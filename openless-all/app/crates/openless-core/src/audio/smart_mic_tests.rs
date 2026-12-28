@@ -112,12 +112,7 @@ fn add_transient_burst(buf: &mut [f32], sample_rate: u32, at_ms: usize, peak_amp
 
 /// Simulate distant room echo / reverberation / cross-room bleed:
 /// acoustic delay + low-pass muffling + dense decaying reflection taps + gain scaling.
-fn synth_echo_bleed(
-    dry: &[f32],
-    sample_rate: u32,
-    delay_ms: usize,
-    gain: f32,
-) -> Vec<f32> {
+fn synth_echo_bleed(dry: &[f32], sample_rate: u32, delay_ms: usize, gain: f32) -> Vec<f32> {
     let delay = (sample_rate as usize * delay_ms) / 1000;
     let mut out = vec![0.0f32; dry.len()];
     // Multi-tap room reverberation taps (ms offset, amplitude weight).
@@ -271,8 +266,12 @@ fn speaker_moves_between_rooms_without_clipped_start_gaps_duplicates_or_flapping
         1,
         "expected exactly 1 clean switch, got statuses: {statuses:?}"
     );
-    assert!(statuses.iter().any(|s| s.active_device.as_deref() == Some("Living Room")));
-    assert!(statuses.iter().any(|s| s.active_device.as_deref() == Some("Bedroom")));
+    assert!(statuses
+        .iter()
+        .any(|s| s.active_device.as_deref() == Some("Living Room")));
+    assert!(statuses
+        .iter()
+        .any(|s| s.active_device.as_deref() == Some("Bedroom")));
 
     // Verify opening of Bedroom utterance (1900..2020 ms) is NOT clipped!
     let b_onset_rms = rms_slice(&output[b_start..b_start + 120 * 16]);
@@ -286,7 +285,10 @@ fn speaker_moves_between_rooms_without_clipped_start_gaps_duplicates_or_flapping
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .fold(0.0f32, f32::max);
-    assert!(max_jump < 0.75, "unexpected audio pop/click: max_jump={max_jump}");
+    assert!(
+        max_jump < 0.75,
+        "unexpected audio pop/click: max_jump={max_jump}"
+    );
 }
 
 #[test]
@@ -606,7 +608,10 @@ fn handles_mixed_sample_rates_and_channel_counts() {
     let speech_44k = synth_speech(44_100, 1_200, 0.14, 175.0, 0.1);
     let start_44k = (44_100 * 1_400) / 1000;
     let copy_len = speech_44k.len().min(mono_44k.len() - start_44k);
-    mix_into(&mut mono_44k[start_44k..start_44k + copy_len], &speech_44k[..copy_len]);
+    mix_into(
+        &mut mono_44k[start_44k..start_44k + copy_len],
+        &speech_44k[..copy_len],
+    );
 
     let mono_16k = synth_noise(16_000, total_ms, 0.001, 113);
 
@@ -639,7 +644,12 @@ fn handles_mixed_sample_rates_and_channel_counts() {
         let next_16 = (t + 1) * 160;
         out.extend_from_slice(
             &mixer
-                .push_frame(0, &stereo_48k[pos_48..next_48.min(stereo_48k.len())], 2, 48_000)
+                .push_frame(
+                    0,
+                    &stereo_48k[pos_48..next_48.min(stereo_48k.len())],
+                    2,
+                    48_000,
+                )
                 .samples,
         );
         out.extend_from_slice(
@@ -782,7 +792,10 @@ fn stalled_microphone_does_not_block_and_degrades_after_timeout() {
     }
     out.extend_from_slice(&mixer.finish().samples);
 
-    assert!(saw_disconnect, "expected stalled channel to trigger DeviceDisconnected");
+    assert!(
+        saw_disconnect,
+        "expected stalled channel to trigger DeviceDisconnected"
+    );
     assert_eq!(mixer.healthy_count(), 1);
     assert_eq!(mixer.active_device_name(), Some("Bedroom"));
     assert!(out.len() > 16_000);
@@ -799,7 +812,10 @@ fn single_device_and_partial_open_report_clear_fallback_states() {
     );
     let status = single.initial_status();
     assert_eq!(status.mode, SmartMicMode::SingleDeviceFallback);
-    assert_eq!(status.fallback_reason, Some(SmartMicFallbackReason::SingleDevice));
+    assert_eq!(
+        status.fallback_reason,
+        Some(SmartMicFallbackReason::SingleDevice)
+    );
     assert_eq!(status.active_device.as_deref(), Some("Only Mic"));
 
     // Emits immediately without lookahead lag when only 1 device is present.
@@ -988,19 +1004,79 @@ fn short_recording_under_lookahead_flushes_cleanly_on_finish() {
     assert!(rms_slice(&output) > 0.02);
 }
 
+fn mixer_with_inputs(count: usize) -> SmartMicMixer {
+    SmartMicMixer::new(
+        (0..count)
+            .map(|index| SmartMicChannelSpec {
+                name: index.to_string(),
+                is_preferred: index == 0,
+            })
+            .collect(),
+        count,
+    )
+}
+
 #[test]
-fn preferences_default_off_and_local_only_sync_exclusion() {
-    let defaults = crate::UserPreferences::default();
-    assert!(!defaults.smart_microphone_enabled);
-    assert!(defaults.smart_microphone_excluded_devices.is_empty());
+fn single_input_preserves_large_callback_and_partial_tail_exactly() {
+    let mut mixer = mixer_with_inputs(1);
+    let input: Vec<_> = (0..(FRAME_SAMPLES * 36 + 37))
+        .map(|i| i as f32 / 8192.)
+        .collect();
+    let mut output = mixer.push_frame(0, &input, 1, 16000).samples;
+    output.extend(mixer.finish().samples);
+    assert_eq!(output.len(), input.len());
+    assert_eq!(output, input);
+    assert_eq!(mixer.emitted_samples(), input.len() as u64);
+    assert!(mixer.finish().samples.is_empty());
+}
 
-    // Legacy JSON without Smart Mic fields decodes to off.
-    let legacy: crate::UserPreferences = serde_json::from_str("{}").unwrap();
-    assert!(!legacy.smart_microphone_enabled);
-    assert!(legacy.smart_microphone_excluded_devices.is_empty());
+#[test]
+fn late_peer_cannot_replay_time_already_emitted() {
+    let mut mixer = mixer_with_inputs(2);
+    let input = vec![0.02; FRAME_SAMPLES * 22 + 59];
+    let mut output = mixer.push_frame(0, &input, 1, 16000).samples;
+    output.extend(mixer.push_frame(1, &input, 1, 16000).samples);
+    output.extend(mixer.finish().samples);
+    assert_eq!(output.len(), input.len());
+}
 
-    // DictationContext freezes smart_microphone off by default and snapshots when on.
-    let default_ctx = crate::DictationContext::default();
-    assert!(!default_ctx.recording.smart_microphone.enabled);
-    assert!(default_ctx.recording.smart_microphone.excluded_devices.is_empty());
+#[test]
+fn first_decision_never_fades_in_from_a_losing_input() {
+    let mut mixer = mixer_with_inputs(2);
+    let loser = synth_stationary_hum(16000, 200, 6200., 0.6);
+    let winner = synth_speech(16000, 200, 0.14, 165., 0.);
+    let (out, _) = drive_mono_16k(&mut mixer, &[loser, winner.clone()]);
+    assert_eq!(mixer.active_channel_index(), Some(1));
+    let first = &out[..FRAME_SAMPLES];
+    assert!(first.iter().zip(winner).all(|(a, b)| (a - b).abs() < 0.01));
+}
+
+#[test]
+fn sequential_open_aligns_first_callback_and_preserves_aec_time() {
+    let mut mixer = mixer_with_inputs(2);
+    let at = Instant::now();
+    let mut out = vec![];
+    for tick in 0..50 {
+        let now = at + Duration::from_millis(tick * 10);
+        out.extend(
+            mixer
+                .push_frame_at(0, &[0.01; FRAME_SAMPLES], 1, 16000, now)
+                .samples,
+        );
+        if tick >= 20 {
+            out.extend(
+                mixer
+                    .push_frame_at(1, &[0.02; FRAME_SAMPLES], 1, 16000, now)
+                    .samples,
+            );
+        }
+        assert_eq!(
+            mixer.output_time(),
+            Some(at + Duration::from_millis(out.len() as u64 / 16))
+        );
+    }
+    out.extend(mixer.finish().samples);
+    assert_eq!(out.len(), 50 * FRAME_SAMPLES);
+    assert_eq!(mixer.healthy_count(), 2);
+    assert_eq!(mixer.output_time(), Some(at + Duration::from_millis(500)));
 }

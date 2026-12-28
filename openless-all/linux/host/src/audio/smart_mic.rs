@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -10,14 +10,15 @@ use openless_core::{
     select_participating_devices, ActiveRecording, AudioConsumer, AudioProcessingConfig,
     AudioProcessor, BackendError, BackendErrorCode, MicrophoneDevice, RecordingArchive,
     RecordingEvent, RecordingProgressSink, SessionId, SmartMicChannelSpec, SmartMicConfig,
-    SmartMicMixer, SmartMicStatus,
+    SmartMicMixer,
 };
 
 use super::{
-    audio_backend_order, capture_time, classify_audio_error, is_loopback_device_name,
-    native_input_alternatives, set_monitor_passive, start_pulse_reference_fallback,
-    start_reference_capture, start_reference_stream, EchoSlot, LinuxRecordingArchive,
-    LinuxRecordingOptions, LinuxWavWriter, ReferenceCapture,
+    audio_backend_order, capture_time, classify_audio_error, create_archives,
+    is_loopback_device_name, native_input_alternatives, set_monitor_passive,
+    start_pulse_reference_fallback, start_reference_capture, start_reference_stream,
+    CreatedArchives, EchoSlot, LinuxRecordingArchive, LinuxRecordingOptions, LinuxWavWriter,
+    ReferenceCapture,
 };
 
 const SMART_MIC_QUEUE_CAPACITY: usize = 2048;
@@ -152,19 +153,16 @@ impl LinuxSmartMicDeviceBackend for LinuxCpalSmartMicBackend {
         {
             Some((backend, host_id)) => {
                 let host = cpal::host_from_id(host_id).map_err(|error| {
-                    classify_audio_error(
-                        &format!("reopen {backend} backend"),
-                        error.to_string(),
-                    )
+                    classify_audio_error(&format!("reopen {backend} backend"), error.to_string())
                 })?;
                 (backend, host)
             }
             None => ("default", cpal::default_host()),
         };
 
-        let devices = host.input_devices().map_err(|error| {
-            classify_audio_error("enumerate input devices", error.to_string())
-        })?;
+        let devices = host
+            .input_devices()
+            .map_err(|error| classify_audio_error("enumerate input devices", error.to_string()))?;
         let mut target = None;
         for device in devices {
             let name = device.to_string();
@@ -203,9 +201,14 @@ impl LinuxSmartMicDeviceBackend for LinuxCpalSmartMicBackend {
         if initial_err.code == BackendErrorCode::PermissionDenied {
             return Err(initial_err);
         }
-        let Ok(ranges) = device.supported_input_configs() else {
-            return Err(initial_err);
-        };
+        let ranges = device.supported_input_configs().map_err(|error| {
+            let err = classify_audio_error("supported input configs", error.to_string());
+            if err.code == BackendErrorCode::PermissionDenied {
+                err
+            } else {
+                initial_err.clone()
+            }
+        })?;
         let mut last_err = initial_err;
         for config in native_input_alternatives(default_cfg.as_ref(), ranges) {
             match open_linux_cpal_config(
@@ -303,10 +306,12 @@ fn open_linux_cpal_config(
         cpal::SampleFormat::F64 => build_fmt!(f64, |s: f64| s as f32),
         cpal::SampleFormat::I64 => build_fmt!(i64, |s: i64| (s as f64 / i64::MAX as f64) as f32),
         cpal::SampleFormat::U64 => {
-            build_fmt!(u64, |s: u64| ((s as f64 / u64::MAX as f64) * 2.0 - 1.0) as f32)
+            build_fmt!(u64, |s: u64| ((s as f64 / u64::MAX as f64) * 2.0 - 1.0)
+                as f32)
         }
         cpal::SampleFormat::U32 => {
-            build_fmt!(u32, |s: u32| (s as f64 / u32::MAX as f64 * 2.0 - 1.0) as f32)
+            build_fmt!(u32, |s: u32| (s as f64 / u32::MAX as f64 * 2.0 - 1.0)
+                as f32)
         }
         cpal::SampleFormat::I16 => build_fmt!(i16, |s: i16| s as f32 / i16::MAX as f32),
         cpal::SampleFormat::U16 => build_fmt!(u16, |s: u16| (s as f32 - 32768.0) / 32768.0),
@@ -499,7 +504,7 @@ pub(super) fn start_linux_smart_mic_with_backend(
     }
 
     let LinuxRecordingOptions {
-        preferred_device_name,
+        preferred_device_name: _,
         recordings_dir,
         require_archive,
         mute_during_recording,
@@ -546,7 +551,6 @@ pub(super) fn start_linux_smart_mic_with_backend(
                 session_id,
                 backend,
                 participating,
-                preferred_device_name,
                 recordings_dir,
                 require_archive,
                 archive_processed,
@@ -623,11 +627,13 @@ pub(super) fn start_linux_smart_mic_with_backend(
         Ok(OwnerStartup::Failed(error)) => {
             let _ = thread.join();
             if enable_system_hooks {
-                crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied {
-                    crate::notifications::Notice::AuthorizationFailed
-                } else {
-                    crate::notifications::Notice::DeviceLost
-                });
+                crate::notifications::publish(
+                    if error.code == BackendErrorCode::PermissionDenied {
+                        crate::notifications::Notice::AuthorizationFailed
+                    } else {
+                        crate::notifications::Notice::DeviceLost
+                    },
+                );
             }
             Err(error)
         }
@@ -641,76 +647,11 @@ pub(super) fn start_linux_smart_mic_with_backend(
     }
 }
 
-struct CreatedArchives {
-    writer: Option<Arc<Mutex<LinuxWavWriter>>>,
-    archive: Option<Arc<LinuxRecordingArchive>>,
-    raw_writer: Option<Arc<Mutex<LinuxWavWriter>>>,
-}
-
-fn create_archives(
-    session_id: SessionId,
-    recordings_dir: Option<std::path::PathBuf>,
-    require_archive: bool,
-    archive_processed: bool,
-    archive_raw: bool,
-) -> Result<CreatedArchives, BackendError> {
-    let wants_archive = archive_processed || archive_raw;
-    match recordings_dir.filter(|_| wants_archive) {
-        Some(directory) => {
-            match LinuxWavWriter::create(directory.join(format!("{session_id}.wav"))) {
-                Ok((writer, archive)) => {
-                    let raw = if archive_processed && archive_raw {
-                        match LinuxWavWriter::create(directory.join(format!("{session_id}.raw.wav")))
-                        {
-                            Ok((raw_writer, _raw_archive)) => Some(Arc::new(Mutex::new(raw_writer))),
-                            Err(error) => {
-                                log::warn!("failed to create Linux smart-mic raw archive: {error}");
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    Ok(CreatedArchives {
-                        writer: Some(Arc::new(Mutex::new(writer))),
-                        archive: Some(archive),
-                        raw_writer: raw,
-                    })
-                }
-                Err(error) => {
-                    if require_archive {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Persistence,
-                            format!("quick note recording archive is required: {error}"),
-                        ));
-                    }
-                    log::warn!("failed to create Linux smart-mic recording archive: {error}");
-                    Ok(CreatedArchives {
-                        writer: None,
-                        archive: None,
-                        raw_writer: None,
-                    })
-                }
-            }
-        }
-        None if require_archive => Err(BackendError::new(
-            BackendErrorCode::Persistence,
-            "quick note recording archive directory is missing",
-        )),
-        None => Ok(CreatedArchives {
-            writer: None,
-            archive: None,
-            raw_writer: None,
-        }),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_smart_mic_owner_thread(
     session_id: SessionId,
     backend: Arc<dyn LinuxSmartMicDeviceBackend>,
     participating: Vec<MicrophoneDevice>,
-    preferred_device_name: Option<String>,
     recordings_dir: Option<std::path::PathBuf>,
     require_archive: bool,
     archive_processed: bool,
@@ -728,15 +669,15 @@ fn run_smart_mic_owner_thread(
     let total_attempted = participating.len();
     let (msg_tx, msg_rx) = sync_channel::<WorkerMsg>(SMART_MIC_QUEUE_CAPACITY);
     let accepting_audio = Arc::new(AtomicBool::new(true));
-    let preferred = preferred_device_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
 
+    let permission_lost = Arc::new(AtomicBool::new(false));
     let mut opened_streams: Vec<Box<dyn LinuxSmartMicStreamHandle>> = Vec::new();
     let mut opened_specs: Vec<SmartMicChannelSpec> = Vec::new();
 
     for device in &participating {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         let channel_id = opened_specs.len();
         let tx_frame = msg_tx.clone();
         let accepting_frame = Arc::clone(&accepting_audio);
@@ -745,21 +686,28 @@ fn run_smart_mic_owner_thread(
                 if !accepting_frame.load(Ordering::Acquire) {
                     return;
                 }
-                match tx_frame.try_send(WorkerMsg::Frame {
+                let _ = tx_frame.try_send(WorkerMsg::Frame {
                     channel_id,
                     samples,
                     channels,
                     sample_rate,
                     captured_at,
-                }) {
-                    Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
-                }
+                });
             });
 
         let tx_err = msg_tx.clone();
         let accepting_err = Arc::clone(&accepting_audio);
+        let revoked = Arc::clone(&permission_lost);
+        let halt = Arc::clone(&stop);
+        let owner = thread::current();
         let on_error: SmartMicErrorCallback = Arc::new(move |error| {
             if !accepting_err.load(Ordering::Acquire) {
+                return;
+            }
+            if error.code == BackendErrorCode::PermissionDenied {
+                revoked.store(true, Ordering::Release);
+                halt.store(true, Ordering::Release);
+                owner.unpark();
                 return;
             }
             let _ = tx_err.try_send(WorkerMsg::ChannelError { channel_id, error });
@@ -767,13 +715,10 @@ fn run_smart_mic_owner_thread(
 
         match backend.open_stream(&device.name, on_frame, on_error) {
             Ok(handle) => {
-                let is_preferred = preferred
-                    .map(|pref| pref == device.name.as_str())
-                    .unwrap_or(device.is_default);
                 opened_streams.push(handle);
                 opened_specs.push(SmartMicChannelSpec {
                     name: device.name.clone(),
-                    is_preferred,
+                    is_preferred: channel_id == 0,
                 });
             }
             Err(error) if error.code == BackendErrorCode::PermissionDenied => {
@@ -785,14 +730,27 @@ fn run_smart_mic_owner_thread(
                 return;
             }
             Err(error) => {
-                log::warn!(
-                    "[smart-mic] Linux failed to open {}: {error}",
-                    device.name
-                );
+                log::warn!("[smart-mic] Linux failed to open {}: {error}", device.name);
             }
         }
     }
 
+    if stop.load(Ordering::Acquire) {
+        accepting_audio.store(false, Ordering::Release);
+        for handle in opened_streams {
+            handle.stop_and_release();
+        }
+        let error = if permission_lost.load(Ordering::Acquire) {
+            BackendError::new(
+                BackendErrorCode::PermissionDenied,
+                "Microphone access revoked",
+            )
+        } else {
+            BackendError::new(BackendErrorCode::Cancelled, "Login session suspended")
+        };
+        let _ = startup_tx.send(OwnerStartup::Failed(error));
+        return;
+    }
     if opened_streams.is_empty() {
         log::warn!(
             "[smart-mic] Linux failed to open any participating device (attempted={total_attempted}); requesting standard fallback"
@@ -831,9 +789,7 @@ fn run_smart_mic_owner_thread(
     };
 
     let mixer = SmartMicMixer::new(opened_specs, total_attempted);
-    let initial_status = mixer.initial_status();
-    let last_status = Arc::new(Mutex::new(None::<SmartMicStatus>));
-    publish_status(&progress, &last_status, initial_status);
+    let _ = progress.publish(RecordingEvent::SmartMic(mixer.initial_status()));
 
     let worker_ref = Arc::clone(&reference_slot);
     let worker_stop = Arc::clone(&stop);
@@ -850,7 +806,6 @@ fn run_smart_mic_owner_thread(
                 audio_processing,
                 consumer,
                 progress,
-                last_status,
                 writer,
                 archive_processed,
                 raw_writer,
@@ -858,6 +813,7 @@ fn run_smart_mic_owner_thread(
                 worker_ref,
                 enable_system_hooks,
                 worker_runtime_error,
+                permission_lost,
                 worker_stop,
                 worker_cancel,
                 owner_thread,
@@ -886,7 +842,7 @@ fn run_smart_mic_owner_thread(
 
     let _ = startup_tx.send(OwnerStartup::Started { archive });
 
-    while !stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) && !worker_handle.is_finished() {
         thread::park_timeout(Duration::from_millis(25));
     }
 
@@ -913,21 +869,6 @@ fn run_smart_mic_owner_thread(
     if let Err(err) = worker_handle.join() {
         log::warn!("[smart-mic] Linux worker join failed: {err:?}");
     }
-}
-
-fn publish_status(
-    progress: &Arc<dyn RecordingProgressSink>,
-    last: &Arc<Mutex<Option<SmartMicStatus>>>,
-    status: SmartMicStatus,
-) {
-    {
-        let mut prev = last.lock().expect("Linux smart-mic status lock poisoned");
-        if prev.as_ref() == Some(&status) {
-            return;
-        }
-        *prev = Some(status.clone());
-    }
-    let _ = progress.publish(RecordingEvent::SmartMic(status));
 }
 
 fn pcm_rms_level(pcm_i16_le: &[u8]) -> f32 {
@@ -957,7 +898,6 @@ fn run_smart_mic_worker(
     audio_processing: AudioProcessingConfig,
     consumer: Arc<dyn AudioConsumer>,
     progress: Arc<dyn RecordingProgressSink>,
-    last_status: Arc<Mutex<Option<SmartMicStatus>>>,
     writer: Option<Arc<Mutex<LinuxWavWriter>>>,
     write_processed: bool,
     raw_writer: Option<Arc<Mutex<LinuxWavWriter>>>,
@@ -965,6 +905,7 @@ fn run_smart_mic_worker(
     reference_slot: EchoSlot,
     enable_system_hooks: bool,
     runtime_error: Arc<Mutex<Option<BackendError>>>,
+    permission_lost: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     owner_thread: thread::Thread,
@@ -991,94 +932,105 @@ fn run_smart_mic_worker(
         }
     };
 
-    let emit_winning =
-        |winning: &[f32], captured_at: Instant, processor: &mut AudioProcessor| {
-            if winning.is_empty() {
-                return;
-            }
-            let need_raw =
-                plain_input || raw_writer.is_some() || (!write_processed && writer.is_some());
-            let raw_pcm = need_raw.then(|| openless_core::pcm_f32_to_i16_le(winning));
-            if let Some(raw_bytes) = &raw_pcm {
-                if raw_writer.is_some() {
-                    append_archive(&raw_writer, raw_bytes, "raw archive");
-                }
-                if !write_processed {
-                    append_archive(&writer, raw_bytes, "recording archive");
-                }
-            }
-            if plain_input {
-                if let Some(pcm_bytes) = raw_pcm {
-                    let level = pcm_rms_level(&pcm_bytes);
-                    consumer.consume_pcm_chunk(&pcm_bytes);
-                    if write_processed {
-                        append_archive(&writer, &pcm_bytes, "recording archive");
-                    }
-                    let _ = progress.publish_level(started.elapsed().as_millis() as u64, level);
-                }
-                return;
-            }
-            let reference = if audio_processing.echo_cancellation_enabled {
-                reference_slot
-                    .lock()
-                    .expect("Linux echo reference lock poisoned")
-                    .clone()
-            } else {
-                None
-            };
-            let reference_samples = reference.as_ref().and_then(|buffer| {
-                buffer.take_for_input_at(
-                    winning.len(),
-                    openless_core::DICTATION_SAMPLE_RATE,
-                    captured_at,
-                )
-            });
-            if let Some(chunk) = processor.process_with_reference(
-                winning,
-                1,
-                openless_core::DICTATION_SAMPLE_RATE,
-                reference_samples.as_deref(),
-            ) {
-                consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
-                if write_processed {
-                    append_archive(&writer, &chunk.pcm_i16_le, "recording archive");
-                }
-                let _ = progress.publish_level(started.elapsed().as_millis() as u64, chunk.level);
-            }
-        };
-
-    let mut faulted_all = false;
-    let handle_all_failed = |faulted_all: &mut bool| {
-        if *faulted_all {
+    let emit_winning = |winning: &[f32], captured_at: Instant, processor: &mut AudioProcessor| {
+        if winning.is_empty() {
             return;
         }
-        *faulted_all = true;
-        let err = BackendError::new(
-            BackendErrorCode::Platform,
-            "all participating Linux microphones disconnected",
-        );
-        if enable_system_hooks {
-            crate::notifications::publish(crate::notifications::Notice::DeviceLost);
-        }
-        {
-            let mut slot = runtime_error
-                .lock()
-                .expect("Linux smart-mic error lock poisoned");
-            if slot.is_none() {
-                *slot = Some(err.clone());
+        let need_raw =
+            plain_input || raw_writer.is_some() || (!write_processed && writer.is_some());
+        let raw_pcm = need_raw.then(|| openless_core::pcm_f32_to_i16_le(winning));
+        if let Some(raw_bytes) = &raw_pcm {
+            if raw_writer.is_some() {
+                append_archive(&raw_writer, raw_bytes, "raw archive");
+            }
+            if !write_processed {
+                append_archive(&writer, raw_bytes, "recording archive");
             }
         }
-        let _ = progress.publish(RecordingEvent::Fatal(err));
-        stop.store(true, Ordering::Release);
-        owner_thread.unpark();
+        if plain_input {
+            if let Some(pcm_bytes) = raw_pcm {
+                let level = pcm_rms_level(&pcm_bytes);
+                consumer.consume_pcm_chunk(&pcm_bytes);
+                if write_processed {
+                    append_archive(&writer, &pcm_bytes, "recording archive");
+                }
+                let _ = progress.publish_level(started.elapsed().as_millis() as u64, level);
+            }
+            return;
+        }
+        let reference = if audio_processing.echo_cancellation_enabled {
+            reference_slot
+                .lock()
+                .expect("Linux echo reference lock poisoned")
+                .clone()
+        } else {
+            None
+        };
+        let reference_samples = reference.as_ref().and_then(|buffer| {
+            buffer.take_for_input_at(
+                winning.len(),
+                openless_core::DICTATION_SAMPLE_RATE,
+                captured_at,
+            )
+        });
+        if let Some(chunk) = processor.process_with_reference(
+            winning,
+            1,
+            openless_core::DICTATION_SAMPLE_RATE,
+            reference_samples.as_deref(),
+        ) {
+            consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
+            if write_processed {
+                append_archive(&writer, &chunk.pcm_i16_le, "recording archive");
+            }
+            let _ = progress.publish_level(started.elapsed().as_millis() as u64, chunk.level);
+        }
     };
 
-    while let Ok(msg) = rx.recv() {
+    let fail = |err: BackendError| {
+        stop.store(true, Ordering::Release);
+        owner_thread.unpark();
+        if enable_system_hooks {
+            crate::notifications::publish(if err.code == BackendErrorCode::PermissionDenied {
+                crate::notifications::Notice::AuthorizationFailed
+            } else {
+                crate::notifications::Notice::DeviceLost
+            });
+        }
+        *runtime_error
+            .lock()
+            .expect("Linux smart-mic error lock poisoned") = Some(err.clone());
+        let _ = progress.publish(RecordingEvent::Fatal(err));
+    };
+
+    let mut origin = None;
+    loop {
+        let msg = match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(msg) => msg,
+            Err(_) => {
+                if !stop.load(Ordering::Acquire) {
+                    fail(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "All microphones stopped delivering audio",
+                    ));
+                }
+                break;
+            }
+        };
+        if permission_lost.load(Ordering::Acquire) {
+            fail(BackendError::new(
+                BackendErrorCode::PermissionDenied,
+                "Microphone access revoked",
+            ));
+            break;
+        }
         if cancel.load(Ordering::Acquire) || crate::session_lifecycle::capture_blocked() {
             mixer.cancel();
             break;
         }
-        match msg {
+        let stopping = matches!(msg, WorkerMsg::Stop);
+        let output_time = mixer.output_time();
+        let output = match msg {
             WorkerMsg::Frame {
                 channel_id,
                 samples,
@@ -1086,46 +1038,42 @@ fn run_smart_mic_worker(
                 sample_rate,
                 captured_at,
             } => {
-                let output = mixer.push_frame(channel_id, &samples, channels, sample_rate);
-                if let Some(status) = output.status_update {
-                    publish_status(&progress, &last_status, status);
-                }
-                emit_winning(&output.samples, captured_at, &mut processor);
-                if mixer.healthy_count() == 0 {
-                    handle_all_failed(&mut faulted_all);
-                }
+                origin.get_or_insert(captured_at);
+                mixer.push_frame_at(channel_id, &samples, channels, sample_rate, captured_at)
             }
             WorkerMsg::ChannelError { channel_id, error } => {
                 log::warn!("[smart-mic] Linux channel={channel_id} stream error: {error}");
-                let output = mixer.mark_channel_failed(channel_id);
-                if let Some(status) = output.status_update {
-                    publish_status(&progress, &last_status, status);
-                }
-                emit_winning(&output.samples, Instant::now(), &mut processor);
-                if mixer.healthy_count() == 0 {
-                    handle_all_failed(&mut faulted_all);
-                }
+                mixer.mark_channel_failed(channel_id)
             }
-            WorkerMsg::Stop => {
-                let tail = mixer.finish();
-                if let Some(status) = tail.status_update {
-                    publish_status(&progress, &last_status, status);
+            WorkerMsg::Stop => mixer.finish(),
+            WorkerMsg::Cancel => break,
+        };
+        if let Some(status) = output.status_update {
+            let _ = progress.publish(RecordingEvent::SmartMic(status));
+        }
+        if let Some(start) = origin {
+            emit_winning(
+                &output.samples,
+                output_time.unwrap_or(start),
+                &mut processor,
+            );
+        }
+        if stopping {
+            if let Some(chunk) = processor.finish() {
+                consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
+                if write_processed {
+                    append_archive(&writer, &chunk.pcm_i16_le, "recording archive");
                 }
-                emit_winning(&tail.samples, Instant::now(), &mut processor);
-                if let Some(chunk) = processor.finish() {
-                    consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
-                    if write_processed {
-                        append_archive(&writer, &chunk.pcm_i16_le, "recording archive");
-                    }
-                    let _ =
-                        progress.publish_level(started.elapsed().as_millis() as u64, chunk.level);
-                }
-                break;
+                let _ = progress.publish_level(started.elapsed().as_millis() as u64, chunk.level);
             }
-            WorkerMsg::Cancel => {
-                mixer.cancel();
-                break;
-            }
+            break;
+        }
+        if mixer.healthy_count() == 0 {
+            fail(BackendError::new(
+                BackendErrorCode::Platform,
+                "all participating Linux microphones disconnected",
+            ));
+            break;
         }
     }
 }

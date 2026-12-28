@@ -6,6 +6,50 @@ use std::sync::Mutex as StdMutex;
 
 use openless_core::{SmartMicFallbackReason, SmartMicMode};
 
+enum SmartMicStartOutcome {
+    Started {
+        recorder: SmartMicRecorder,
+        runtime_errors: Receiver<RecorderError>,
+        archive_active: bool,
+    },
+    FallbackToStandard {
+        total_count: usize,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_mock(
+    backend: Arc<dyn SmartMicDeviceBackend>,
+    preferred: Option<String>,
+    config: SmartMicConfig,
+    consumer: Arc<dyn AudioConsumer>,
+    level: Arc<dyn Fn(f32) + Send + Sync>,
+    status: Option<SmartMicStatusHandler>,
+    archives: ArchiveTargets,
+    processing: AudioProcessingConfig,
+) -> Result<SmartMicStartOutcome, RecorderError> {
+    match SmartMicStagedRecorder::start_with_backend(
+        backend, preferred, config, 64000, processing, false,
+    )? {
+        SmartMicStagedStartOutcome::Started(staged) => {
+            let (recorder, runtime_errors, archive_active) = staged.commit(
+                consumer,
+                level,
+                status.unwrap_or_else(|| Arc::new(|_| {})),
+                archives,
+            )?;
+            Ok(SmartMicStartOutcome::Started {
+                recorder,
+                runtime_errors,
+                archive_active,
+            })
+        }
+        SmartMicStagedStartOutcome::FallbackToStandard { total_count } => {
+            Ok(SmartMicStartOutcome::FallbackToStandard { total_count })
+        }
+    }
+}
+
 fn test_archive_path(prefix: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "{prefix}-{}-{}.wav",
@@ -28,6 +72,7 @@ struct MockStreamCallbacks {
 struct MockSmartMicBackend {
     devices: Vec<MockDeviceSpec>,
     list_error: Option<RecorderError>,
+    interrupted: AtomicBool,
     opened_names: StdMutex<Vec<String>>,
     open_count: Arc<AtomicUsize>,
     released_count: Arc<AtomicUsize>,
@@ -39,6 +84,7 @@ impl MockSmartMicBackend {
         Arc::new(Self {
             devices,
             list_error: None,
+            interrupted: AtomicBool::new(false),
             opened_names: StdMutex::new(Vec::new()),
             open_count: Arc::new(AtomicUsize::new(0)),
             released_count: Arc::new(AtomicUsize::new(0)),
@@ -84,16 +130,22 @@ impl MockSmartMicBackend {
 }
 
 struct MockStreamHandle {
+    owner: thread::ThreadId,
     released_count: Arc<AtomicUsize>,
 }
 
 impl SmartMicStreamHandle for MockStreamHandle {
     fn stop_and_release(self: Box<Self>) {
+        assert_eq!(self.owner, thread::current().id());
         self.released_count.fetch_add(1, Ordering::AcqRel);
     }
 }
 
 impl SmartMicDeviceBackend for MockSmartMicBackend {
+    fn session_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Acquire)
+    }
+
     fn list_devices(&self) -> Result<Vec<CoreMicrophoneDevice>, RecorderError> {
         if let Some(err) = &self.list_error {
             return Err(err.clone());
@@ -133,6 +185,7 @@ impl SmartMicDeviceBackend for MockSmartMicBackend {
             MockStreamCallbacks { on_frame, on_error },
         );
         Ok(Box::new(MockStreamHandle {
+            owner: thread::current().id(),
             released_count: Arc::clone(&self.released_count),
         }))
     }
@@ -247,7 +300,7 @@ fn mock_multi_mic_mixed_rates_archives_only_winning_track_and_releases_all() {
     let processed_path = test_archive_path("smart-mic-processed");
     let raw_path = processed_path.with_extension("raw.wav");
 
-    let outcome = SmartMicRecorder::start_with_backend(
+    let outcome = start_mock(
         Arc::clone(&backend) as Arc<dyn SmartMicDeviceBackend>,
         Some("Living Room 48k".into()),
         SmartMicConfig {
@@ -265,8 +318,6 @@ fn mock_multi_mic_mixed_rates_archives_only_winning_track_and_releases_all() {
             write_processed: true,
         },
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
     .unwrap();
 
@@ -314,7 +365,11 @@ fn mock_multi_mic_mixed_rates_archives_only_winning_track_and_releases_all() {
     }
 
     recorder.stop();
-    assert_eq!(backend.released_count(), 2, "must release all streams on stop");
+    assert_eq!(
+        backend.released_count(),
+        2,
+        "must release all streams on stop"
+    );
     assert!(runtime_errors.try_recv().is_err());
 
     let pcm = consumer.pcm();
@@ -366,7 +421,7 @@ fn mock_mid_recording_disconnect_fails_over_and_all_fail_reports_runtime_error()
         recorder,
         runtime_errors,
         ..
-    } = SmartMicRecorder::start_with_backend(
+    } = start_mock(
         Arc::clone(&backend) as Arc<dyn SmartMicDeviceBackend>,
         Some("Living Room".into()),
         SmartMicConfig {
@@ -380,8 +435,6 @@ fn mock_mid_recording_disconnect_fails_over_and_all_fail_reports_runtime_error()
         })),
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
     .unwrap()
     else {
@@ -452,7 +505,7 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
     ]);
     let statuses = Arc::new(StdMutex::new(Vec::<SmartMicStatus>::new()));
     let slot = Arc::clone(&statuses);
-    let SmartMicStartOutcome::Started { recorder, .. } = SmartMicRecorder::start_with_backend(
+    let SmartMicStartOutcome::Started { recorder, .. } = start_mock(
         Arc::clone(&partial_backend) as Arc<dyn SmartMicDeviceBackend>,
         None,
         SmartMicConfig {
@@ -464,11 +517,8 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
         Some(Arc::new(move |s| slot.lock().unwrap().push(s))),
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected partial start to continue");
     };
     recorder.stop();
@@ -496,7 +546,7 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
     ]);
     let single_statuses = Arc::new(StdMutex::new(Vec::<SmartMicStatus>::new()));
     let slot = Arc::clone(&single_statuses);
-    let SmartMicStartOutcome::Started { recorder, .. } = SmartMicRecorder::start_with_backend(
+    let SmartMicStartOutcome::Started { recorder, .. } = start_mock(
         Arc::clone(&single_backend) as Arc<dyn SmartMicDeviceBackend>,
         None,
         SmartMicConfig {
@@ -508,11 +558,8 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
         Some(Arc::new(move |s| slot.lock().unwrap().push(s))),
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected single device start");
     };
     recorder.stop();
@@ -536,7 +583,7 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
             open_error: Some(RecorderError::EngineFailed("err2".into())),
         },
     ]);
-    let outcome = SmartMicRecorder::start_with_backend(
+    let outcome = start_mock(
         Arc::clone(&fail_backend) as Arc<dyn SmartMicDeviceBackend>,
         None,
         SmartMicConfig {
@@ -548,8 +595,6 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
         None,
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
     .unwrap();
     assert!(matches!(
@@ -572,7 +617,7 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
             open_error: Some(RecorderError::PermissionDenied),
         },
     ]);
-    let err = SmartMicRecorder::start_with_backend(
+    let err = start_mock(
         Arc::clone(&perm_backend) as Arc<dyn SmartMicDeviceBackend>,
         None,
         SmartMicConfig {
@@ -584,8 +629,6 @@ fn mock_partial_open_single_device_all_fail_and_permission_denied() {
         None,
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
     .err()
     .expect("expected PermissionDenied");
@@ -669,7 +712,8 @@ fn mock_staged_commit_discard_and_cancel_release_all_streams() {
         commit_backend.push_audio("Room A", speech[s..s + 160].to_vec(), 1, 16_000);
         commit_backend.push_audio("Room B", quiet[s..s + 160].to_vec(), 1, 16_000);
     }
-    thread::sleep(Duration::from_millis(40));
+    let processed = test_archive_path("staged");
+    let raw = processed.with_extension("raw.wav");
 
     let consumer = Arc::new(CaptureBufferConsumer::default());
     let statuses = Arc::new(StdMutex::new(Vec::<SmartMicStatus>::new()));
@@ -679,10 +723,23 @@ fn mock_staged_commit_discard_and_cancel_release_all_streams() {
             Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
             Arc::new(|_| {}),
             Arc::new(move |s| slot.lock().unwrap().push(s)),
-            ArchiveTargets::default(),
+            ArchiveTargets {
+                processed: Some(processed.clone()),
+                raw: Some(raw.clone()),
+                write_processed: true,
+            },
         )
         .unwrap();
     recorder.stop();
+    assert_eq!(consumer.pcm().len(), 25 * 160 * 2);
+    for path in [processed, raw] {
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(
+            openless_core::audio::decode_dictation_wav(&wav).unwrap(),
+            consumer.pcm()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
     assert_eq!(commit_backend.released_count(), 2);
     assert!(!consumer.pcm().is_empty());
     assert!(
@@ -704,7 +761,7 @@ fn mock_staged_commit_discard_and_cancel_release_all_streams() {
         },
     ]);
     let cancel_consumer = Arc::new(CaptureBufferConsumer::default());
-    let SmartMicStartOutcome::Started { recorder, .. } = SmartMicRecorder::start_with_backend(
+    let SmartMicStartOutcome::Started { recorder, .. } = start_mock(
         Arc::clone(&cancel_backend) as Arc<dyn SmartMicDeviceBackend>,
         None,
         SmartMicConfig {
@@ -716,11 +773,8 @@ fn mock_staged_commit_discard_and_cancel_release_all_streams() {
         None,
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
     for _ in 0..4 {
@@ -755,7 +809,7 @@ fn mock_smart_mic_works_with_downstream_voice_enhancement_dsp() {
         echo_cancellation_enabled: false,
         dsp: openless_core::audio_dsp::AudioDspConfig::default(),
     };
-    let SmartMicStartOutcome::Started { recorder, .. } = SmartMicRecorder::start_with_backend(
+    let SmartMicStartOutcome::Started { recorder, .. } = start_mock(
         Arc::clone(&backend) as Arc<dyn SmartMicDeviceBackend>,
         Some("Desk 48k".into()),
         SmartMicConfig {
@@ -767,11 +821,8 @@ fn mock_smart_mic_works_with_downstream_voice_enhancement_dsp() {
         None,
         ArchiveTargets::default(),
         processing,
-        None,
-        false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
     let total_ms = 800;
@@ -782,8 +833,18 @@ fn mock_smart_mic_works_with_downstream_voice_enhancement_dsp() {
     for t in 0..(total_ms / 10) {
         let n48 = (t + 1) * 480;
         let n44 = ((t + 1) * 44_100) / 100;
-        backend.push_audio("Desk 48k", desk[p48..n48.min(desk.len())].to_vec(), 1, 48_000);
-        backend.push_audio("Sofa 44.1k", sofa[p44..n44.min(sofa.len())].to_vec(), 1, 44_100);
+        backend.push_audio(
+            "Desk 48k",
+            desk[p48..n48.min(desk.len())].to_vec(),
+            1,
+            48_000,
+        );
+        backend.push_audio(
+            "Sofa 44.1k",
+            sofa[p44..n44.min(sofa.len())].to_vec(),
+            1,
+            44_100,
+        );
         p48 = n48;
         p44 = n44;
     }
@@ -813,7 +874,7 @@ fn mock_speaker_movement_and_noise_rejection_through_full_recorder() {
     let statuses = Arc::new(StdMutex::new(Vec::<SmartMicStatus>::new()));
     let slot = Arc::clone(&statuses);
 
-    let SmartMicStartOutcome::Started { recorder, .. } = SmartMicRecorder::start_with_backend(
+    let SmartMicStartOutcome::Started { recorder, .. } = start_mock(
         Arc::clone(&backend) as Arc<dyn SmartMicDeviceBackend>,
         Some("Living Room".into()),
         SmartMicConfig {
@@ -825,11 +886,8 @@ fn mock_speaker_movement_and_noise_rejection_through_full_recorder() {
         Some(Arc::new(move |s| slot.lock().unwrap().push(s))),
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
-        None,
-        false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
 
@@ -890,4 +948,59 @@ fn mock_speaker_movement_and_noise_rejection_through_full_recorder() {
     );
     // Exact canonical PCM duration: 2.3 s * 16000 * 2 bytes = 73600 bytes.
     assert_eq!(consumer.pcm().len(), total_ms * 16 * 2);
+}
+
+#[test]
+fn lock_permission_revocation_and_stalled_drivers_release_every_input_without_stop() {
+    for cause in ["lock", "permission", "stalled"] {
+        let backend = MockSmartMicBackend::new(
+            ["A", "B"]
+                .map(|name| MockDeviceSpec {
+                    name: name.into(),
+                    is_default: name == "A",
+                    open_error: None,
+                })
+                .into(),
+        );
+        let consumer = Arc::new(CaptureBufferConsumer::default());
+        let SmartMicStartOutcome::Started {
+            recorder,
+            runtime_errors,
+            ..
+        } = start_mock(
+            backend.clone(),
+            None,
+            SmartMicConfig {
+                enabled: true,
+                excluded_devices: vec![],
+            },
+            consumer.clone(),
+            Arc::new(|_| {}),
+            None,
+            ArchiveTargets::default(),
+            AudioProcessingConfig::default(),
+        )
+        .unwrap()
+        else {
+            panic!("mock start failed")
+        };
+        backend.push_audio("A", vec![0.2; 160], 1, 16000);
+        match cause {
+            "lock" => backend.interrupted.store(true, Ordering::Release),
+            "permission" => backend.trigger_error("B", RecorderError::PermissionDenied),
+            _ => {}
+        }
+        let err = runtime_errors.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_eq!(
+            matches!(err, RecorderError::PermissionDenied),
+            cause == "permission"
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while backend.released_count() != 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(backend.released_count(), 2, "{cause}");
+        drop(recorder);
+        assert!(consumer.pcm().is_empty());
+    }
 }

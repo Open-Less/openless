@@ -256,8 +256,6 @@ pub struct Workspace {
     pub avatars: crate::avatars::Avatars,
     pub vocabulary: crate::vocabulary::Vocabulary,
     pub overlay: crate::capsule::Overlay,
-    pub(crate) smart_mic_status: Option<(Option<openless_core::SessionId>, openless_core::SmartMicStatus)>,
-    pub(crate) last_smart_mic_status: Option<openless_core::SmartMicStatus>,
     pub history: crate::history::History,
     pub edits: crate::preferences::Edits,
     pub ui: crate::actions::Interaction,
@@ -347,8 +345,6 @@ impl Workspace {
             guide: Default::default(),
             edits: Default::default(),
             overlay: Default::default(),
-            smart_mic_status: None,
-            last_smart_mic_status: None,
             vocabulary: Default::default(),
             packs: Default::default(),
             translation_cache: Default::default(),
@@ -576,12 +572,6 @@ impl Workspace {
                 self.refresh_vocabulary(cx)
             }
             Event::MicrophoneDevicesChanged => self.refresh_tray_devices(cx),
-            Event::SmartMicStatusChanged(status) => {
-                self.smart_mic_status = Some((event.session_id, status.clone()));
-                self.last_smart_mic_status = Some(status);
-                self.sync_smart_mic_capsule(event.session_id, cx);
-                cx.notify();
-            }
             Event::Notification(n) => {
                 let kind = match n.level {
                     NotificationLevel::Info => NotifKind::Info,
@@ -605,10 +595,6 @@ impl Workspace {
             self.desktop.platform.preferences_changed();
         }
         self.refresh_preferences();
-        self.smart_mic_status = self.desktop.core.latest_smart_mic_status();
-        if let Some((_, status)) = &self.smart_mic_status {
-            self.last_smart_mic_status = Some(status.clone());
-        }
         self.sync_selection_window(cx);
         let snapshot = self.desktop.core.snapshot();
         self.services = snapshot.credentials;

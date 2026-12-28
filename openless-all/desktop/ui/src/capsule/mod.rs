@@ -310,9 +310,6 @@ fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Fra
         reference_notice: (!payload.selection_polish)
             .then_some(payload.reference_notice)
             .flatten(),
-        smart_mic_device: None,
-        smart_mic_fallback: false,
-        smart_mic_fallback_reason: None,
     };
     Frame {
         session_id: payload.session_id.unwrap_or_default(),
@@ -368,7 +365,6 @@ impl Workspace {
         let Some(id) = state.session_id else {
             return false;
         };
-        let (sm_dev, sm_fb, sm_reason) = self.active_smart_mic_capsule_fields(Some(id));
         let overlay = &mut self.overlay;
         if !self.prefs.show_capsule
             || overlay.owner != Some(id)
@@ -415,74 +411,8 @@ impl Workspace {
         if current.reference_count != count || current.reference_notice != notice {
             return false;
         }
-        if current.smart_mic_device != sm_dev
-            || current.smart_mic_fallback != sm_fb
-            || current.smart_mic_fallback_reason != sm_reason
-        {
-            return false;
-        }
         self.set_meter(state.level, cx);
         true
-    }
-
-    fn active_smart_mic_capsule_fields(
-        &self,
-        session: Option<SessionId>,
-    ) -> (Option<String>, bool, Option<String>) {
-        if !self.prefs.smart_microphone_enabled || self.overlay.preview {
-            return (None, false, None);
-        }
-        let Some((status_session, status)) = self.smart_mic_status.as_ref() else {
-            return (None, false, None);
-        };
-        if status_session.is_some() && *status_session != session {
-            return (None, false, None);
-        }
-        let reason = status.fallback_reason.map(|r| match r {
-            openless_core::SmartMicFallbackReason::SingleDevice => "singleDevice".to_string(),
-            openless_core::SmartMicFallbackReason::PartialOpenFailed => {
-                "partialOpenFailed".to_string()
-            }
-            openless_core::SmartMicFallbackReason::DeviceDisconnected => {
-                "deviceDisconnected".to_string()
-            }
-            openless_core::SmartMicFallbackReason::FallbackToDefault => {
-                "fallbackToDefault".to_string()
-            }
-        });
-        (status.active_device.clone(), status.is_fallback(), reason)
-    }
-
-    pub(crate) fn sync_smart_mic_capsule(
-        &mut self,
-        session: Option<SessionId>,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.prefs.show_capsule || self.overlay.preview {
-            return;
-        }
-        let Some(frame) = self.overlay.frame.as_ref() else {
-            return;
-        };
-        if frame.leaving || frame.state.phase != "recording" || frame.state.selection_polish {
-            return;
-        }
-        if session.is_some() && self.overlay.owner != session {
-            return;
-        }
-        let (device, fallback, reason) = self.active_smart_mic_capsule_fields(self.overlay.owner);
-        if frame.state.smart_mic_device == device
-            && frame.state.smart_mic_fallback == fallback
-            && frame.state.smart_mic_fallback_reason == reason
-        {
-            return;
-        }
-        if let Some(frame) = self.overlay.frame.as_mut().map(Rc::make_mut) {
-            frame.state.smart_mic_device = device;
-            frame.state.smart_mic_fallback = fallback;
-            frame.state.smart_mic_fallback_reason = reason;
-        }
-        self.overlay.refresh(self.lang, cx);
     }
 
     fn set_meter(&mut self, level: f32, cx: &mut Context<Self>) {
@@ -575,12 +505,6 @@ impl Workspace {
                     .filter(|s| Some(s.session_id) == session)
                     .map(|s| s.target_language)
                     .or(frame.state.translation_target);
-            }
-            if frame.state.phase == "recording" {
-                let (device, fallback, reason) = self.active_smart_mic_capsule_fields(session);
-                frame.state.smart_mic_device = device;
-                frame.state.smart_mic_fallback = fallback;
-                frame.state.smart_mic_fallback_reason = reason;
             }
             frame.transcript_hidden = session.is_some() && self.overlay.caption_hidden == session;
             if frame.show_transcript
@@ -761,6 +685,10 @@ impl Workspace {
             self.selection_window(snapshot, cx);
         }
         match &event.kind {
+            Event::SmartMicStatusChanged(_) if !self.overlay.preview
+                && self.overlay.owner.is_some() && self.overlay.owner == event.session_id => {
+                self.overlay.refresh(self.lang, cx);
+            }
             Event::DictationStateChanged(state) => {
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {

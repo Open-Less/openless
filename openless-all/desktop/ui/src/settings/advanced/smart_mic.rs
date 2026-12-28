@@ -1,10 +1,13 @@
 use super::*;
 use openless_core::{
-    select_participating_devices, PermissionState, SmartMicFallbackReason, SmartMicStatus,
+    PermissionState, SmartMicFallbackReason, SmartMicStatus, select_participating_devices,
 };
 
 impl Workspace {
     fn smart_mic_fallback_text(&self, status: &SmartMicStatus) -> Option<SharedString> {
+        if status.healthy_count == 0 {
+            return Some(self.t("desktop.smartMicBadgeLost"));
+        }
         let reason = status.fallback_reason?;
         let device = status
             .active_device
@@ -46,19 +49,15 @@ impl Workspace {
             preferred,
             &v.smart_microphone_excluded_devices,
         );
-        let recording_active = self.overlay.audio.is_some();
-        let live_status = recording_active
-            .then(|| {
-                self.smart_mic_status
-                    .as_ref()
-                    .filter(|(session, _)| *session == self.overlay.audio)
-                    .map(|(_, status)| status)
-            })
-            .flatten();
+        let latest = self.desktop.core.latest_smart_mic_status();
+        let live_status = latest
+            .as_ref()
+            .filter(|(session, _)| session.is_some() && *session == self.overlay.audio)
+            .map(|(_, status)| status);
         let active_device_now = live_status.and_then(|s| s.active_device.as_deref());
         let amber = Hsla::from(rgb(if p.dark { 0xf59e0b } else { 0xb45309 }));
 
-        let status_banner = if !enabled {
+        let status_banner = if !enabled && live_status.is_none() {
             row()
                 .w_full()
                 .p(dp(12.))
@@ -85,7 +84,11 @@ impl Workspace {
                 .child(
                     row()
                         .gap(dp(8.))
-                        .child(icon("mic", 14., if status.is_fallback() { amber } else { p.blue }))
+                        .child(icon(
+                            "mic",
+                            14.,
+                            if status.is_fallback() { amber } else { p.blue },
+                        ))
                         .child(
                             paragraph(
                                 self.lang.fmt(
@@ -121,7 +124,7 @@ impl Workspace {
             } else {
                 (self.t("settings.smartMic.statusReadyNone"), true)
             };
-            let last_summary = self.last_smart_mic_status.as_ref().and_then(|status| {
+            let last_summary = latest.as_ref().and_then(|(_, status)| {
                 let device = status.active_device.clone();
                 let fallback = self.smart_mic_fallback_text(status);
                 match (device, fallback) {
@@ -186,25 +189,22 @@ impl Workspace {
             );
 
         let devices_body = enabled.then(|| {
-            let mut card = self
-                .group_card("settings.smartMic.devicesTitle")
-                .child(
-                    row()
-                        .w_full()
-                        .gap(dp(10.))
-                        .child(
-                            paragraph(self.t("settings.smartMic.devicesDesc"), 12.5, p.muted)
-                                .flex_1(),
+            let mut card = self.group_card("settings.smartMic.devicesTitle").child(
+                row()
+                    .w_full()
+                    .gap(dp(10.))
+                    .child(
+                        paragraph(self.t("settings.smartMic.devicesDesc"), 12.5, p.muted).flex_1(),
+                    )
+                    .child(
+                        p.tool(
+                            "refresh-smart-mic-devices",
+                            "refresh",
+                            self.t("emptyStates.tryAgain"),
                         )
-                        .child(
-                            p.tool(
-                                "refresh-smart-mic-devices",
-                                "refresh",
-                                self.t("emptyStates.tryAgain"),
-                            )
-                            .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
-                        ),
-                );
+                        .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
+                    ),
+            );
             if !permitted {
                 let button_title = self.t(if mic.loading {
                     "settings.permissions.checking"
@@ -222,29 +222,22 @@ impl Workspace {
                             paragraph(self.t("settings.smartMic.permissionNeeded"), 12.5, p.muted)
                                 .flex_1(),
                         )
-                        .child(
-                            p.button("grant-smart-mic-perm", button_title).on_press(
-                                self.click(cx, |s, _, cx| {
-                                    if s.settings.mic.permission == Some(PermissionState::NoDevice)
-                                    {
-                                        s.load_devices(cx)
-                                    } else {
-                                        s.request_permission(true, cx)
-                                    }
-                                }),
-                            ),
-                        ),
-                );
-            } else if mic.devices.is_empty() {
-                card = card.child(
-                    div()
-                        .pt(dp(6.))
-                        .child(paragraph(
-                            self.t("settings.smartMic.devicesEmpty"),
-                            12.5,
-                            p.muted,
+                        .child(p.button("grant-smart-mic-perm", button_title).on_press(
+                            self.click(cx, |s, _, cx| {
+                                if s.settings.mic.permission == Some(PermissionState::NoDevice) {
+                                    s.load_devices(cx)
+                                } else {
+                                    s.request_permission(true, cx)
+                                }
+                            }),
                         )),
                 );
+            } else if mic.devices.is_empty() {
+                card = card.child(div().pt(dp(6.)).child(paragraph(
+                    self.t("settings.smartMic.devicesEmpty"),
+                    12.5,
+                    p.muted,
+                )));
             } else {
                 for (i, device) in mic.devices.iter().enumerate() {
                     let name = device.name.clone();

@@ -50,7 +50,10 @@ impl AudioRecorder for RecordingSmartMicProbe {
         consumer: Arc<dyn AudioConsumer>,
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
-        self.seen_contexts.lock().unwrap().push(Arc::clone(&context));
+        self.seen_contexts
+            .lock()
+            .unwrap()
+            .push(Arc::clone(&context));
         let status = self.emit_smart_status.clone();
         let enabled = context.recording.smart_microphone.enabled;
         Box::pin(async move {
@@ -67,11 +70,7 @@ impl AudioRecorder for RecordingSmartMicProbe {
     }
 }
 
-fn build_backend(
-    dir: &TempDir,
-    probe: Arc<RecordingSmartMicProbe>,
-    text: &str,
-) -> OpenLessBackend {
+fn build_backend(dir: &TempDir, probe: Arc<RecordingSmartMicProbe>, text: &str) -> OpenLessBackend {
     let engine = Arc::new(PipelineDictationEngine::new(
         probe as Arc<dyn AudioRecorder>,
         Arc::new(FixtureTranscriptionEngine::successful(text, 400)),
@@ -176,7 +175,10 @@ async fn smart_microphone_enabled_via_ui_patch_freezes_config_and_publishes_stat
 
     let saved = backend.get_preferences();
     assert!(saved.smart_microphone_enabled);
-    assert_eq!(saved.smart_microphone_excluded_devices, vec!["BlackHole 2ch"]);
+    assert_eq!(
+        saved.smart_microphone_excluded_devices,
+        vec!["BlackHole 2ch"]
+    );
 
     let mut sub = backend.subscribe();
     let session_id = backend.start_dictation().await.unwrap();
@@ -204,4 +206,25 @@ async fn smart_microphone_enabled_via_ui_patch_freezes_config_and_publishes_stat
         }
     }
     assert_eq!(observed, vec![(Some(session_id), expected_status)]);
+}
+
+#[test]
+fn legacy_preferences_and_context_default_to_single_input() {
+    let defaults = openless_core::UserPreferences::default();
+    assert!(!defaults.smart_microphone_enabled);
+    assert!(defaults.smart_microphone_excluded_devices.is_empty());
+
+    // Legacy JSON without Smart Mic fields decodes to off.
+    let legacy: openless_core::UserPreferences = serde_json::from_str("{}").unwrap();
+    assert!(!legacy.smart_microphone_enabled);
+    assert!(legacy.smart_microphone_excluded_devices.is_empty());
+
+    // DictationContext freezes smart_microphone off by default and snapshots when on.
+    let default_ctx = openless_core::DictationContext::default();
+    assert!(!default_ctx.recording.smart_microphone.enabled);
+    assert!(default_ctx
+        .recording
+        .smart_microphone
+        .excluded_devices
+        .is_empty());
 }

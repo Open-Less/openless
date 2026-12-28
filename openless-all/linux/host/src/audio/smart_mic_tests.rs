@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::atomic::AtomicUsize;
 
-use openless_core::{AudioRecorder, SmartMicFallbackReason, SmartMicMode};
+use openless_core::{AudioRecorder, SmartMicFallbackReason, SmartMicMode, SmartMicStatus};
 
 struct MockDeviceSpec {
     name: String,
@@ -258,7 +258,10 @@ fn tone_magnitude_16k_pcm(pcm_i16_le: &[u8], freq_hz: f64) -> f32 {
     (2.0 * (re * re + im * im).sqrt() / samples.len() as f64) as f32
 }
 
-fn base_options(preferred: Option<&str>, recordings_dir: Option<std::path::PathBuf>) -> LinuxRecordingOptions {
+fn base_options(
+    preferred: Option<&str>,
+    recordings_dir: Option<std::path::PathBuf>,
+) -> LinuxRecordingOptions {
     LinuxRecordingOptions {
         preferred_device_name: preferred.map(str::to_owned),
         recordings_dir,
@@ -341,7 +344,11 @@ async fn linux_mock_multi_mic_mixed_rates_archives_only_winning_track_and_releas
     }
 
     recording.stop().await.unwrap();
-    assert_eq!(backend.released_count(), 2, "must release all streams on stop");
+    assert_eq!(
+        backend.released_count(),
+        2,
+        "must release all streams on stop"
+    );
     assert!(progress.fatals().is_empty());
 
     let pcm = consumer.pcm();
@@ -394,8 +401,7 @@ async fn linux_mock_room_movement_and_noise_rejection_switches_cleanly() {
         Arc::clone(&progress) as Arc<dyn RecordingProgressSink>,
         false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
 
@@ -432,7 +438,9 @@ async fn linux_mock_room_movement_and_noise_rejection_switches_cleanly() {
 
     let statuses = progress.statuses();
     assert!(
-        statuses.iter().any(|s| s.active_device.as_deref() == Some("Living Room")),
+        statuses
+            .iter()
+            .any(|s| s.active_device.as_deref() == Some("Living Room")),
         "should select Living Room initially: {statuses:?}"
     );
     assert_eq!(
@@ -475,8 +483,7 @@ async fn linux_mock_mid_recording_disconnect_fails_over_and_all_fail_reports_fat
         Arc::clone(&progress) as Arc<dyn RecordingProgressSink>,
         false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
 
@@ -531,10 +538,16 @@ async fn linux_mock_mid_recording_disconnect_fails_over_and_all_fail_reports_fat
     while progress.fatals().is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(!progress.fatals().is_empty(), "expected RecordingEvent::Fatal");
+    assert!(
+        !progress.fatals().is_empty(),
+        "expected RecordingEvent::Fatal"
+    );
 
     let stop_result = recording.stop().await;
-    assert!(stop_result.is_err(), "stop should surface all-mic-lost error");
+    assert!(
+        stop_result.is_err(),
+        "stop should surface all-mic-lost error"
+    );
     assert_eq!(backend.released_count(), 2);
 }
 
@@ -571,8 +584,7 @@ async fn linux_mock_partial_open_single_device_all_fail_fallback_and_permission_
         Arc::clone(&progress) as Arc<dyn RecordingProgressSink>,
         false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected partial open to start in DegradedFallback");
     };
     recording.stop().await.unwrap();
@@ -612,8 +624,7 @@ async fn linux_mock_partial_open_single_device_all_fail_fallback_and_permission_
         Arc::clone(&progress) as Arc<dyn RecordingProgressSink>,
         false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected single participating device to start");
     };
     assert_eq!(backend.opened_names(), vec!["Desk Mic".to_string()]);
@@ -727,8 +738,7 @@ async fn linux_mock_drop_without_stop_cancels_and_releases_all_streams() {
         Arc::new(RecordingEventsProbe::default()),
         false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
     assert_eq!(backend.opened_count(), 2);
@@ -790,8 +800,7 @@ async fn linux_smart_mic_bypasses_single_mic_arm_and_supports_dsp_enhancement() 
         Arc::new(RecordingEventsProbe::default()),
         false,
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected Started");
     };
 
@@ -809,4 +818,47 @@ async fn linux_smart_mic_bypasses_single_mic_arm_and_supports_dsp_enhancement() 
         consumer.pcm().len() >= 16_000,
         "enhanced Smart Mic audio should reach consumer"
     );
+}
+
+#[tokio::test]
+async fn linux_runtime_permission_revocation_stops_all_rooms_even_with_no_more_frames() {
+    let devices = ["A", "B"].map(|name| MockDeviceSpec {
+        name: name.into(),
+        is_default: name == "A",
+        open_error: None,
+    });
+    let backend = MockLinuxSmartMicBackend::new(devices.into());
+    let consumer = Arc::new(CaptureBufferConsumer::default());
+    let progress = Arc::new(RecordingEventsProbe::default());
+    let LinuxSmartMicStartOutcome::Started(recording) = start_linux_smart_mic_with_backend(
+        backend.clone(),
+        SessionId::new(),
+        base_options(None, None),
+        SmartMicConfig {
+            enabled: true,
+            excluded_devices: vec![],
+        },
+        consumer.clone(),
+        progress.clone(),
+        false,
+    )
+    .unwrap() else {
+        panic!("expected mock capture");
+    };
+    backend.push_audio("A", vec![0.1; 160], 1, 16000);
+    backend.trigger_error(
+        "B",
+        BackendError::new(BackendErrorCode::PermissionDenied, "revoked"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while backend.released_count() < 2 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(backend.released_count(), 2);
+    assert_eq!(
+        recording.stop().await.unwrap_err().code,
+        BackendErrorCode::PermissionDenied
+    );
+    assert_eq!(progress.fatals().len(), 1);
+    assert!(consumer.pcm().is_empty());
 }

@@ -2,8 +2,8 @@ use crate::desktop_host::{self, runtime, AppHandle, WindowActions};
 use crate::recorder::{
     warm_capture_hub, AudioConsumer as NativeAudioConsumer, AudioConsumerFanout, Recorder,
     RecorderError, SmartMicRecorder, SmartMicStagedRecorder, SmartMicStagedStartOutcome,
-    SmartMicStartOutcome, SmartMicStatusHandler, StagedRecorder, WarmActiveCapture, WarmCaptureHub,
-    WarmStagedRecorder, STAGED_CAPTURE_MAX_BYTES,
+    SmartMicStatusHandler, StagedRecorder, WarmActiveCapture, WarmCaptureHub, WarmStagedRecorder,
+    STAGED_CAPTURE_MAX_BYTES,
 };
 use futures_util::future::BoxFuture;
 use openless_core::{

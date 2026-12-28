@@ -21,9 +21,6 @@ pub struct CapsulePopupState {
     pub skip_auto_style: bool,
     pub style_pack_id: Option<String>,
     pub style_pack_name: Option<String>,
-    pub smart_mic_device: Option<String>,
-    pub smart_mic_fallback: bool,
-    pub smart_mic_fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,13 +140,5 @@ mod tests {
         assert!(!recording.accepts("background-a", 42, Action::Cancel));
         recording.state.phase = "completed".into();
         assert!(!recording.accepts("background-b", 42, Action::Cancel));
-    }
-
-    #[test]
-    fn default_capsule_state_has_no_smart_mic_badge_for_off_mode() {
-        let state = CapsulePopupState::default();
-        assert!(state.smart_mic_device.is_none());
-        assert!(!state.smart_mic_fallback);
-        assert!(state.smart_mic_fallback_reason.is_none());
     }
 }
