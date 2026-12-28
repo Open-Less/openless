@@ -1119,3 +1119,44 @@ fn input_with_no_callback_still_times_out_after_open() {
         Some(SmartMicFallbackReason::DeviceDisconnected)
     );
 }
+
+#[test]
+fn earlier_buffer_arriving_second_rebases_audio_and_reference_clock() {
+    let at = Instant::now();
+    let mut mixer = mixer_with_inputs(2);
+    // B delivers a short buffer first, but A started 50 ms earlier.
+    assert!(mixer
+        .push_frame_at(1, &[0.02; 800], 1, 16_000, at + Duration::from_millis(50))
+        .samples
+        .is_empty());
+    let mut audio = mixer.push_frame_at(0, &[0.01; 1600], 1, 16_000, at).samples;
+    assert_eq!(mixer.output_time(), Some(at));
+    audio.extend(
+        mixer
+            .push_frame_at(1, &[0.02; 800], 1, 16_000, at + Duration::from_millis(100))
+            .samples,
+    );
+    audio.extend(mixer.finish().samples);
+    assert_eq!(audio.len(), 2400);
+    assert!(audio[..800].iter().all(|s| *s == 0.01));
+    assert_eq!(mixer.output_time(), Some(at + Duration::from_millis(150)));
+}
+
+#[test]
+fn earlier_buffer_after_emission_trims_already_consumed_stereo_samples() {
+    let at = Instant::now();
+    let mut mixer = mixer_with_inputs(2);
+    let mut audio = mixer.push_frame_at(0, &[0.01; 3200], 1, 16_000, at).samples;
+    assert!(!audio.is_empty());
+    let mut stereo = vec![0.02; 4000 * 2];
+    stereo[..800 * 2].fill(0.7);
+    audio.extend(
+        mixer
+            .push_frame_at(1, &stereo, 2, 16_000, at - Duration::from_millis(50))
+            .samples,
+    );
+    audio.extend(mixer.finish().samples);
+    assert_eq!(audio.len(), 3200);
+    assert!(audio.iter().all(|s| s.abs() < 0.1));
+    assert_eq!(mixer.output_time(), Some(at + Duration::from_millis(200)));
+}

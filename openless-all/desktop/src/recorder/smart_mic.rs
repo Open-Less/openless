@@ -718,7 +718,6 @@ impl Session {
             !self.processing.enhancement_enabled && !self.processing.echo_cancellation_enabled;
         let mut live: Option<Delivery> = None;
         let mut prefix = Vec::new();
-        let mut origin = None;
         let fail = |err| {
             self.control.stop.store(true, Ordering::Release);
             owner.unpark();
@@ -739,7 +738,7 @@ impl Session {
             if self.control.cancel.load(Ordering::Acquire) {
                 break;
             }
-            let output_time = mixer.output_time();
+            let first_sample = mixer.emitted_samples();
             let stopping = matches!(msg, WorkerMsg::Stop);
             let out = match msg {
                 WorkerMsg::Frame {
@@ -748,10 +747,7 @@ impl Session {
                     channels,
                     sample_rate,
                     captured_at,
-                } => {
-                    origin.get_or_insert(captured_at);
-                    mixer.push_frame_at(channel_id, &samples, channels, sample_rate, captured_at)
-                }
+                } => mixer.push_frame_at(channel_id, &samples, channels, sample_rate, captured_at),
                 WorkerMsg::ChannelError { channel_id, error } => {
                     log::warn!(
                         "[smart-mic] capture={} channel={channel_id}: {error}",
@@ -767,7 +763,7 @@ impl Session {
                         target.archives.append_pcm(&warm_prefix);
                         target.send(&warm_prefix, super::pcm_rms_level(&warm_prefix));
                     }
-                    if let Some(start) = origin {
+                    if let Some(start) = mixer.sample_time(0) {
                         target.emit(&prefix, start, &mut processor, plain, &reference);
                     }
                     prefix = Vec::new();
@@ -781,14 +777,8 @@ impl Session {
                 if let Some(status) = out.status_update {
                     (target.status)(status);
                 }
-                if let Some(start) = origin {
-                    target.emit(
-                        &out.samples,
-                        output_time.unwrap_or(start),
-                        &mut processor,
-                        plain,
-                        &reference,
-                    );
+                if let Some(start) = mixer.sample_time(first_sample) {
+                    target.emit(&out.samples, start, &mut processor, plain, &reference);
                 }
                 if stopping {
                     if let Some(chunk) = processor.finish() {

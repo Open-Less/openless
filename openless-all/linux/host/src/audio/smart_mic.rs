@@ -1003,7 +1003,6 @@ fn run_smart_mic_worker(
         let _ = progress.publish(RecordingEvent::Fatal(err));
     };
 
-    let mut origin = None;
     loop {
         let msg = match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(msg) => msg,
@@ -1029,7 +1028,7 @@ fn run_smart_mic_worker(
             break;
         }
         let stopping = matches!(msg, WorkerMsg::Stop);
-        let output_time = mixer.output_time();
+        let first_sample = mixer.emitted_samples();
         let output = match msg {
             WorkerMsg::Frame {
                 channel_id,
@@ -1037,10 +1036,7 @@ fn run_smart_mic_worker(
                 channels,
                 sample_rate,
                 captured_at,
-            } => {
-                origin.get_or_insert(captured_at);
-                mixer.push_frame_at(channel_id, &samples, channels, sample_rate, captured_at)
-            }
+            } => mixer.push_frame_at(channel_id, &samples, channels, sample_rate, captured_at),
             WorkerMsg::ChannelError { channel_id, error } => {
                 log::warn!("[smart-mic] Linux channel={channel_id} stream error: {error}");
                 mixer.mark_channel_failed(channel_id)
@@ -1051,12 +1047,8 @@ fn run_smart_mic_worker(
         if let Some(status) = output.status_update {
             let _ = progress.publish(RecordingEvent::SmartMic(status));
         }
-        if let Some(start) = origin {
-            emit_winning(
-                &output.samples,
-                output_time.unwrap_or(start),
-                &mut processor,
-            );
+        if let Some(start) = mixer.sample_time(first_sample) {
+            emit_winning(&output.samples, start, &mut processor);
         }
         if stopping {
             if let Some(chunk) = processor.finish() {

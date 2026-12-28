@@ -489,11 +489,14 @@ impl SmartMicMixer {
 
     /// Time of the next selected sample, before lookahead and DSP delay.
     pub fn output_time(&self) -> Option<Instant> {
+        self.sample_time(self.emitted_samples)
+    }
+
+    /// Timestamp on the selected timeline. Resolve after pushing the input:
+    /// a first callback can move the origin until the first sample is emitted.
+    pub fn sample_time(&self, index: u64) -> Option<Instant> {
         self.origin.map(|start| {
-            start
-                + Duration::from_secs_f64(
-                    self.emitted_samples as f64 / SMART_MIC_SAMPLE_RATE as f64,
-                )
+            start + Duration::from_secs_f64(index as f64 / SMART_MIC_SAMPLE_RATE as f64)
         })
     }
 
@@ -515,7 +518,41 @@ impl SmartMicMixer {
         {
             return SmartMicOutput::default();
         }
-        let start = *self.origin.get_or_insert(captured_at);
+        let first = self.channels[channel_id].input_rate == 0;
+        let mut start = *self.origin.get_or_insert(captured_at);
+        if first && captured_at < start && self.emitted_samples == 0 {
+            // A longer native buffer can arrive later but start earlier.
+            // Shift only the channels which have already supplied audio.
+            let shift = ((start.duration_since(captured_at).as_millis() + 5) / 10) as usize;
+            for peer in &mut self.channels {
+                if peer.input_rate != 0 {
+                    peer.starts_in = peer.starts_in.saturating_add(shift);
+                }
+            }
+            start = captured_at;
+            self.origin = Some(start);
+        }
+        if first && self.emitted_samples != 0 {
+            let next = self
+                .output_time()
+                .expect("timestamped input set the origin");
+            if captured_at < next {
+                // Never move the clock behind audio already handed to ASR.
+                // Skip complete native frames before downmixing/resampling.
+                let late = next.duration_since(captured_at).as_nanos();
+                let skip = (late * sample_rate as u128 + 500_000_000) / 1_000_000_000;
+                if skip >= (samples.len() / channels) as u128 {
+                    return SmartMicOutput::default();
+                }
+                self.channels[channel_id].missed_ticks = 0;
+                return self.push_frame(
+                    channel_id,
+                    &samples[skip as usize * channels..],
+                    channels,
+                    sample_rate,
+                );
+            }
+        }
         let ch = &self.channels[channel_id];
         if ch.input_rate == 0 || ch.missed_ticks > 0 {
             let elapsed_ticks =
