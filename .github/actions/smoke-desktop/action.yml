@@ -36,7 +36,49 @@ runs:
         gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
           --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
         openbox >/dev/null 2>&1 &
+        wm=$!
         xcompmgr -n >/dev/null 2>&1 &
+        # GPUI caches WM/compositor support when it opens its first window. The
+        # failed smoke run launched the app 0.33s after openbox (5.7s in a
+        # passing run), logged "compositor present: false", and the main window
+        # never became viewable. Wait for openbox to register before launching,
+        # and replace it if it exited or wedged without registering.
+        for attempt in 1 2 3; do
+          for i in {1..50}; do
+            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id #'; then break 2; fi
+            sleep 0.1
+          done
+          # A WM that came up before the X server was reachable can exit or
+          # wedge without ever selecting SubstructureRedirect; replace it.
+          kill "$wm" 2>/dev/null || true
+          sleep 0.2
+          openbox >/dev/null 2>&1 &
+          wm=$!
+        done
+        if ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id #'; then
+          echo 'openbox did not register a window manager' >&2
+          xwininfo -root -tree || true
+          exit 1
+        fi
+        # xcompmgr is best effort: GPUI falls back to server-side decorations when
+        # no compositor comes up, so only give it a bounded head start.
+        python3 - <<'PY'
+        import ctypes, time
+        x11 = ctypes.CDLL('libX11.so.6')
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XGetSelectionOwner.restype = ctypes.c_ulong
+        x11.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        display = x11.XOpenDisplay(None)
+        if display:
+            atom = x11.XInternAtom(display, b'_NET_WM_CM_S0', 0)
+            for _ in range(40):
+                if x11.XGetSelectionOwner(display, atom):
+                    break
+                time.sleep(0.05)
+        PY
         pulseaudio --start --exit-idle-time=-1
         OPENLESS_PREVIEW_CAPSULE=classic "$APP" > /tmp/openless-native.log 2>&1 &
         app=$!
@@ -47,7 +89,12 @@ runs:
           sleep 0.4
         done
         python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
-        window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        if ! window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1); then
+          echo 'main window did not appear' >&2
+          xwininfo -root -tree || true
+          xdotool search --name 'OpenLess' getwindowname %@ || true
+          exit 1
+        fi
         sleep 2
         capture() {
           import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
