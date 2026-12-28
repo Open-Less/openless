@@ -272,19 +272,32 @@ pub fn command_sender(
     messages: async_channel::Sender<HostMessage>,
 ) -> tokio::sync::mpsc::UnboundedSender<HostMessage> {
     let (commands, mut pending) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = messages.closed() => break,
-                next = pending.recv() => {
-                    let Some(next) = next else { break };
-                    if messages.send(next).await.is_err() {
-                        break;
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = messages.closed() => break,
+                    next = pending.recv() => {
+                        let Some(next) = next else { break };
+                        if messages.send(next).await.is_err() {
+                            break;
+                        }
                     }
                 }
             }
-        }
-    });
+        });
+    } else {
+        std::thread::Builder::new()
+            .name("openless-ui-commands".into())
+            .spawn(move || {
+                while let Some(next) = pending.blocking_recv() {
+                    if messages.send_blocking(next).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn UI command relay thread");
+    }
     commands
 }
 
@@ -653,40 +666,6 @@ fn handle_recording_escape(
     }
 }
 
-#[tokio::test]
-async fn critical_commands_survive_a_full_inbox_in_order() {
-    let (send, inbox) = async_channel::bounded(1);
-    send.try_send(HostMessage::UsageChanged).unwrap();
-    let commands = command_sender(send);
-    let id = openless_core::SessionId::new();
-    commands.send(HostMessage::RecordingEscape(id)).unwrap();
-    commands.send(HostMessage::RecordingEscape(id)).unwrap();
-    commands.send(HostMessage::Tray("mic/usb".into())).unwrap();
-    commands.send(HostMessage::Settings).unwrap();
-    commands.send(HostMessage::Quit).unwrap();
-    drop(commands);
-    tokio::task::yield_now().await;
-    assert!(matches!(inbox.recv().await, Ok(HostMessage::UsageChanged)));
-    let mut picker = Some(id);
-    let mut cancelled = None;
-    for expected in [None, Some(id)] {
-        let HostMessage::RecordingEscape(session) = inbox.recv().await.unwrap() else {
-            panic!("Esc must reach the picker before cancellation");
-        };
-        handle_recording_escape(
-            session,
-            |session| picker.take_if(|active| *active == session).is_some(),
-            |session| cancelled = Some(session),
-        );
-        assert_eq!(picker, None);
-        assert_eq!(cancelled, expected);
-    }
-    assert!(matches!(inbox.recv().await, Ok(HostMessage::Tray(key)) if key == "mic/usb"));
-    assert!(matches!(inbox.recv().await, Ok(HostMessage::Settings)));
-    assert!(matches!(inbox.recv().await, Ok(HostMessage::Quit)));
-    assert!(inbox.recv().await.is_err());
-}
-
 fn application(sender: async_channel::Sender<HostMessage>) -> Application {
     let app = Application::new().with_assets(widgets::Artwork);
     startup::mark(startup::Step::Platform);
@@ -777,4 +756,53 @@ pub fn bootstrap(
         })
         .detach();
     })
+}
+
+#[cfg(test)]
+mod command_sender_tests {
+    use super::{HostMessage, command_sender, handle_recording_escape};
+
+    #[tokio::test]
+    async fn critical_commands_survive_a_full_inbox_in_order() {
+        let (send, inbox) = async_channel::bounded(1);
+        send.try_send(HostMessage::UsageChanged).unwrap();
+        let commands = command_sender(send);
+        let id = openless_core::SessionId::new();
+        commands.send(HostMessage::RecordingEscape(id)).unwrap();
+        commands.send(HostMessage::RecordingEscape(id)).unwrap();
+        commands.send(HostMessage::Tray("mic/usb".into())).unwrap();
+        commands.send(HostMessage::Settings).unwrap();
+        commands.send(HostMessage::Quit).unwrap();
+        drop(commands);
+        tokio::task::yield_now().await;
+        assert!(matches!(inbox.recv().await, Ok(HostMessage::UsageChanged)));
+        let mut picker = Some(id);
+        let mut cancelled = None;
+        for expected in [None, Some(id)] {
+            let HostMessage::RecordingEscape(session) = inbox.recv().await.unwrap() else {
+                panic!("Esc must reach the picker before cancellation");
+            };
+            handle_recording_escape(
+                session,
+                |session| picker.take_if(|active| *active == session).is_some(),
+                |session| cancelled = Some(session),
+            );
+            assert_eq!(picker, None);
+            assert_eq!(cancelled, expected);
+        }
+        assert!(matches!(inbox.recv().await, Ok(HostMessage::Tray(key)) if key == "mic/usb"));
+        assert!(matches!(inbox.recv().await, Ok(HostMessage::Settings)));
+        assert!(matches!(inbox.recv().await, Ok(HostMessage::Quit)));
+        assert!(inbox.recv().await.is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn command_sender_works_without_an_active_tokio_runtime() {
+        let (send, inbox) = async_channel::bounded(1);
+        let commands = command_sender(send);
+        commands.send(HostMessage::Quit).unwrap();
+        drop(commands);
+        assert!(matches!(inbox.recv_blocking(), Ok(HostMessage::Quit)));
+        assert!(inbox.recv_blocking().is_err());
+    }
 }
