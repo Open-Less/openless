@@ -650,6 +650,7 @@ impl Workspace {
             }
             self.ui.refocus = true;
         }
+        self.after_dialog_closed(cx);
         cx.notify();
     }
     fn draft_changed(&self, cx: &App) -> bool {
@@ -829,6 +830,7 @@ impl Workspace {
             self.ui.change_surface();
         }
         window.focus(previous.as_ref().unwrap_or(&self.focus));
+        self.after_dialog_closed(cx);
         cx.notify();
     }
 

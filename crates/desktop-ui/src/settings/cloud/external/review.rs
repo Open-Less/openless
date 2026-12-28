@@ -19,16 +19,26 @@ impl Workspace {
             .begin_review(review_token.clone(), conflicts.clone());
         let submit_token = review_token.clone();
         let submit_conflicts = conflicts.clone();
+        let title_key = if has_conflicts {
+            "desktop.extSyncReviewTitle"
+        } else {
+            "desktop.extSyncReviewNoConflictsTitle"
+        };
         let desc_key = if has_conflicts {
             "desktop.extSyncReviewItemsDesc"
         } else {
             "desktop.extSyncReviewNoConflictsDesc"
         };
+        let confirm_key = if has_conflicts {
+            "desktop.extSyncReviewApply"
+        } else {
+            "common.confirmAction"
+        };
         self.dialog(
             crate::actions::DialogSpec::new(
-                self.t("desktop.extSyncReviewTitle"),
+                self.t(title_key),
                 self.t(desc_key),
-                self.t("desktop.extSyncReviewApply"),
+                self.t(confirm_key),
             ),
             w,
             cx,
@@ -50,13 +60,10 @@ impl Workspace {
                     return;
                 }
                 if submit_conflicts.is_empty() {
-                    let Some(choice) = s.settings.cloud.external.review_choice else {
-                        return;
-                    };
                     s.run_external_op(
                         ExternalOp::Resolve {
                             review: submit_token.clone(),
-                            choice,
+                            choice: ExternalChoice::Local,
                         },
                         cx,
                     );
@@ -94,68 +101,7 @@ impl Workspace {
             let interactive = !disabled && !stale;
             let mut body = col().gap(dp(10.)).flex_shrink_0();
 
-            if conflicts.is_empty() {
-                let selected_choice = ext.review_choice;
-                let option_row = |id: &'static str,
-                                  choice: ExternalChoice,
-                                  title_key: &'static str,
-                                  desc_key: &'static str| {
-                    let active = selected_choice == Some(choice);
-                    row()
-                        .id(id)
-                        .p(dp(12.))
-                        .gap(dp(10.))
-                        .items_start()
-                        .rounded(radius::inner(radius::DIALOG, 20.))
-                        .bg(if active { p.subtle } else { p.card })
-                        .when_else(
-                            interactive,
-                            |d| {
-                                d.cursor_pointer()
-                                    .hover(move |d| d.bg(if active { p.subtle } else { p.hover }))
-                                    .active(move |d| d.bg(p.pressed_bg()))
-                                    .on_press(s.click(cx, move |s, _, cx| {
-                                        if s.settings.cloud.external.is_busy()
-                                            || s.settings.cloud.external.review_stale
-                                        {
-                                            return;
-                                        }
-                                        s.settings.cloud.external.review_choice = Some(choice);
-                                        s.settings.cloud.external.review_checked = false;
-                                        let allowed = s.settings.cloud.external.review_can_submit();
-                                        s.dialog_options(REVIEW_WIDTH, false, allowed);
-                                        cx.notify();
-                                    }))
-                            },
-                            |d| d.cursor_default().opacity(0.45),
-                        )
-                        .child(div().mt(dp(2.)).flex_shrink_0().child(p.check(active)))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(dp(2.))
-                                .child(
-                                    paragraph(s.t(title_key), 13.5, p.ink)
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(paragraph(s.t(desc_key), 12., p.secondary)),
-                        )
-                };
-                body = body
-                    .child(option_row(
-                        "ext-sync-choice-local",
-                        ExternalChoice::Local,
-                        "desktop.extSyncChoiceLocal",
-                        "desktop.extSyncChoiceLocalDesc",
-                    ))
-                    .child(option_row(
-                        "ext-sync-choice-remote",
-                        ExternalChoice::Remote,
-                        "desktop.extSyncChoiceRemote",
-                        "desktop.extSyncChoiceRemoteDesc",
-                    ));
-            } else {
+            if !conflicts.is_empty() {
                 let total = conflicts.len();
                 let (selected_count, local_count, remote_count) =
                     conflict_counts(&conflicts, &ext.review_choices);

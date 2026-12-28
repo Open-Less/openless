@@ -276,7 +276,7 @@ impl Render for HistoryDocumentView {
                             |d| d.opacity(0.35).cursor_default(),
                             |d| {
                                 d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
-                                    s.copy_for_key(copy_key.clone(), text.to_string(), cx)
+                                    s.copy_for_key_quiet(copy_key.clone(), text.to_string(), cx)
                                 }))
                             },
                         ),
@@ -525,18 +525,21 @@ impl Workspace {
         let r = self.records[record_index].clone();
         let id = &r.id;
         let style = self.history_style(&r);
-        let status_badge = history_error_badge(&r, self.lang, p).or_else(|| {
+        let mut status_badges = history_status_badges(&r, self.lang, p);
+        if status_badges.is_empty()
+            && r.source == HistorySource::Voice
+            && !r.final_text.trim().is_empty()
+        {
             use openless_core::HistoryInsertStatus;
-            if r.source != HistorySource::Voice || r.final_text.trim().is_empty() {
-                return None;
-            }
             let label = match r.insert_status {
-                HistoryInsertStatus::Inserted => "history.inserted",
-                HistoryInsertStatus::CopiedFallback => "common.copied",
-                _ => return None,
+                HistoryInsertStatus::Inserted => Some("history.inserted"),
+                HistoryInsertStatus::CopiedFallback => Some("common.copied"),
+                _ => None,
             };
-            Some((self.t(label), p.subtle, p.secondary, None))
-        });
+            if let Some(label) = label {
+                status_badges.push((self.t(label), p.subtle, p.secondary, None));
+            }
+        }
         let fallback_notice = (!r.final_text.trim().is_empty())
             .then_some(r.error_code.as_deref())
             .flatten()
@@ -648,12 +651,17 @@ impl Workspace {
                     .truncate()
                     .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., style.clone()),
             )
-            .when_some(status_badge, |d, (text, bg, fg, hint)| {
-                let badge = div()
-                    .id("history-detail-status-badge")
-                    .child(p.badge(text).bg(bg).text_color(fg));
-                d.child(badge.when_some(hint, |el, tip| el.hover_label(tip)))
-            })
+            .children(
+                status_badges
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (text, bg, fg, hint))| {
+                        let badge = div()
+                            .id(("history-detail-status-badge", idx))
+                            .child(p.badge(text).bg(bg).text_color(fg));
+                        badge.when_some(hint, |el, tip| el.hover_label(tip))
+                    }),
+            )
             .when(r.pipeline_mode.as_deref() == Some("multimodal"), |d| {
                 d.child(
                     p.badge(self.t("history.multimodalPipeline"))
@@ -807,7 +815,7 @@ impl Workspace {
                                 |d| d.opacity(0.35).cursor_default(),
                                 |d| {
                                     d.on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for_key(copy_key.clone(), text.to_string(), cx)
+                                        s.copy_for_key_quiet(copy_key.clone(), text.to_string(), cx)
                                     }))
                                 },
                             ),
@@ -1100,7 +1108,7 @@ impl Workspace {
                                     )
                                     .rounded(radius::sm())
                                     .on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for_key(copy_key.clone(), copy.to_string(), cx)
+                                        s.copy_for_key_quiet(copy_key.clone(), copy.to_string(), cx)
                                     })),
                                 )
                             })

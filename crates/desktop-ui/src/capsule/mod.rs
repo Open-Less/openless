@@ -38,6 +38,26 @@ fn should_skip_starting_queries(phase: Phase, warming: bool) -> bool {
     phase == Phase::Recording && warming
 }
 
+fn preserve_live_sequence(
+    existing: Option<&Frame>,
+    next_session: Option<&str>,
+    incoming: u64,
+    allow_floor_one: bool,
+) -> u64 {
+    if let Some(frame) = existing
+        && frame.sequence > 0
+        && next_session.is_some_and(|id| !id.is_empty() && frame.session_id == id)
+        && (incoming == 0 || incoming < frame.sequence)
+    {
+        return frame.sequence;
+    }
+    if allow_floor_one && incoming == 0 {
+        1
+    } else {
+        incoming
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn should_park_overlay(
     is_macos: bool,
@@ -903,8 +923,28 @@ impl Workspace {
             return;
         }
         let snapshot = self.desktop.core.snapshot();
-        self.recover_capsule(
+        let next_session = matches!(
+            snapshot.dictation.phase,
+            D::Starting | D::Recording | D::Transcribing | D::Polishing | D::Inserting
+        )
+        .then_some(snapshot.dictation.session_id)
+        .flatten()
+        .map(|id| id.to_string())
+        .or_else(|| {
+            snapshot
+                .processing_dictations
+                .iter()
+                .find(|job| pending(job))
+                .and_then(|job| job.session_id.map(|id| id.to_string()))
+        });
+        let effective_seq = preserve_live_sequence(
+            self.overlay.frame.as_deref(),
+            next_session.as_deref(),
             sequence,
+            true,
+        );
+        self.recover_capsule(
+            effective_seq,
             snapshot.dictation,
             snapshot.processing_dictations,
             cx,
@@ -943,7 +983,8 @@ impl Workspace {
         };
         if let Some(active) = active {
             let value = payload(active);
-            if let Some(id) = active.session_id
+            let active_session_id = active.session_id;
+            if let Some(id) = active_session_id
                 && self.overlay.owner == Some(id)
                 && self
                     .overlay
@@ -955,7 +996,13 @@ impl Workspace {
             {
                 self.seed_caption(id);
             }
-            self.present_capsule(value, sequence, cx);
+            let effective_seq = preserve_live_sequence(
+                self.overlay.frame.as_deref(),
+                value.session_id.as_deref(),
+                sequence,
+                false,
+            );
+            self.present_capsule(value, effective_seq, cx);
         } else {
             self.overlay.epoch += 1;
             self.overlay.close(cx);
@@ -1803,6 +1850,57 @@ mod tests {
             transcribing.state,
             transcribing.warming
         ));
+    }
+
+    #[test]
+    fn live_capsule_sequence_is_preserved_across_locale_and_zoom_sync() {
+        use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle};
+
+        let existing = Frame {
+            session_id: "sess-1".into(),
+            sequence: 42,
+            state: CapsulePopupState {
+                phase: "recording".into(),
+                ..Default::default()
+            },
+            transcript: String::new(),
+            show_transcript: false,
+            transcript_hidden: false,
+            transcript_font_size: 14.,
+            transcript_style: TranscriptStyle::Default,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
+            theme: ThemeMode::Light,
+            leaving: false,
+            interactive: true,
+        };
+        assert_eq!(
+            super::preserve_live_sequence(Some(&existing), Some("sess-1"), 0, true),
+            42
+        );
+        assert_eq!(
+            super::preserve_live_sequence(Some(&existing), Some("sess-1"), 10, true),
+            42
+        );
+        assert_eq!(
+            super::preserve_live_sequence(Some(&existing), Some("sess-1"), 45, true),
+            45
+        );
+        // A different live session never inherits the preview sentinel `0` on sync.
+        assert_eq!(
+            super::preserve_live_sequence(Some(&existing), Some("sess-2"), 0, true),
+            1
+        );
+        assert_eq!(
+            super::preserve_live_sequence(None, Some("sess-2"), 0, true),
+            1
+        );
+        // Preview/direct callers without `allow_floor_one` keep `0` when no prior frame matches.
+        assert_eq!(
+            super::preserve_live_sequence(None, Some("sess-preview"), 0, false),
+            0
+        );
     }
 
     #[test]

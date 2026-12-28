@@ -471,11 +471,14 @@ pub fn run() {
             // Push 2 more notifications to exercise the 3-card stack + inbox popover render.
             view.update(cx, |ws, cx| {
                 ws.notify(
-                    NotificationSpec::new("Sync", "Second card", NotifKind::Sync),
+                    NotificationSpec::new("Sync", "Second card", NotifKind::Sync)
+                        .key("co-viewed-sync"),
                     cx,
                 );
                 ws.notify(
-                    NotificationSpec::new("Update", "Third card", NotifKind::Update).decision(),
+                    NotificationSpec::new("Update", "Third card", NotifKind::Update)
+                        .key("co-viewed-update")
+                        .decision(),
                     cx,
                 );
             });
@@ -522,7 +525,23 @@ pub fn run() {
 
             assert_eq!(notif_cb_runs.load(Ordering::SeqCst), 1);
             assert_eq!(toast_cb_runs.load(Ordering::SeqCst), 1);
-            assert_eq!(view.read(cx).unread_notifications, 3);
+            // Action click closes the inbox via finish_close_inbox(), marking co-viewed ordinary
+            // items read while the follow-up pushed after close remains unread.
+            assert!(!view.read(cx).notification_inbox_open);
+            assert_eq!(notif_view.read(cx).total_count(), 3);
+            assert_eq!(
+                notif_view.read(cx).is_read_by_key("co-viewed-sync"),
+                Some(true)
+            );
+            assert_eq!(
+                notif_view.read(cx).is_read_by_key("co-viewed-update"),
+                Some(true)
+            );
+            assert_eq!(
+                notif_view.read(cx).is_read_by_key("reentrant-followup"),
+                Some(false)
+            );
+            assert_eq!(view.read(cx).unread_notifications, 1);
 
             // Render post-action morphing toast + updated notification stack.
             window

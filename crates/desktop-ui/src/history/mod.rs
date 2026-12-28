@@ -343,78 +343,83 @@ fn source_available(record: &DictationSession) -> bool {
     ) && !original_transcript(record).is_empty()
 }
 
-pub(super) fn history_error_badge(
+pub(super) type StatusBadge = (SharedString, Hsla, Hsla, Option<SharedString>);
+
+pub(super) fn history_status_badges(
     r: &DictationSession,
     lang: Language,
     p: Palette,
-) -> Option<(SharedString, Hsla, Hsla, Option<SharedString>)> {
+) -> Vec<StatusBadge> {
     let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
     let bg_alpha = if p.dark { 0.18 } else { 0.12 };
+    let paste_sent_badge = || {
+        (
+            lang.t("history.pasteSent"),
+            amber.opacity(bg_alpha),
+            amber,
+            Some(lang.t("history.failedHint.insertOutcomeUnknown")),
+        )
+    };
     // Old versions stored an uncertain native write as Failed plus a reason.
     // Never reinterpret a shortcut or a stale history entry as a confirmed edit.
     let code = match r.error_code.as_deref() {
         Some("insertOutcomeUnknown" | "selectionPolishWriteUnconfirmed") => "insertOutcomeUnknown",
         Some(code) => code,
         None if r.insert_status == openless_core::HistoryInsertStatus::PasteSent => {
-            "insertOutcomeUnknown"
+            return vec![paste_sent_badge()];
         }
-        None => return None,
+        None => return Vec::new(),
     };
-    match code {
-        "llmNotConfigured" => Some((
+    let primary = match code {
+        "llmNotConfigured" => (
             lang.t("history.failedBadge.llmNotConfigured"),
             amber.opacity(bg_alpha),
             amber,
             Some(lang.t("history.failedHint.llmNotConfigured")),
-        )),
+        ),
         "polishFailed" => {
             if r.final_text.trim().is_empty() {
-                Some((
+                (
                     lang.t("history.failedStatus.polishFailed"),
                     p.red.opacity(bg_alpha),
                     p.red,
                     Some(polish_failure_hint(r, lang)),
-                ))
+                )
             } else {
-                Some((
+                (
                     lang.t("history.failedBadge.polishFailed"),
                     amber.opacity(bg_alpha),
                     amber,
                     Some(polish_failure_hint(r, lang)),
-                ))
+                )
             }
         }
-        "transcribeFailed" => Some((
+        "transcribeFailed" => (
             lang.t("history.failedStatus.transcribeFailed"),
             p.red.opacity(bg_alpha),
             p.red,
             provider_failure_hint(r, lang),
-        )),
-        "recordingFailed" => Some((
+        ),
+        "recordingFailed" => (
             lang.t("history.failedStatus.recordingFailed"),
             p.red.opacity(bg_alpha),
             p.red,
             None,
-        )),
-        "emptyTranscript" => Some((
+        ),
+        "emptyTranscript" => (
             lang.t("history.failedStatus.emptyTranscript"),
             p.surface,
             p.muted,
             None,
-        )),
-        "insertOutcomeUnknown" => Some((
-            lang.t("history.pasteSent"),
-            amber.opacity(bg_alpha),
-            amber,
-            Some(lang.t("history.failedHint.insertOutcomeUnknown")),
-        )),
-        "insertTargetChanged" => Some((
+        ),
+        "insertOutcomeUnknown" => paste_sent_badge(),
+        "insertTargetChanged" => (
             lang.t("history.failedStatus.insertFailed"),
             amber.opacity(bg_alpha),
             amber,
             Some(lang.t("history.failedHint.insertTargetChanged")),
-        )),
-        "insertAccessRequired" | "insertClipboardProtected" => Some((
+        ),
+        "insertAccessRequired" | "insertClipboardProtected" => (
             lang.t("history.failedStatus.insertFailed"),
             amber.opacity(bg_alpha),
             amber,
@@ -423,16 +428,31 @@ pub(super) fn history_error_badge(
             } else {
                 "desktop.clipboardProtected"
             })),
-        )),
-        "insertFailed" => Some((
+        ),
+        "insertFailed" => (
             lang.t("history.failedStatus.insertFailed"),
             p.red.opacity(bg_alpha),
             p.red,
             Some(lang.t("desktop.insertRecovery")),
-        )),
-        "cancelled" => Some((lang.t("quickNote.cancelledTitle"), p.surface, p.muted, None)),
-        _ => None,
+        ),
+        "cancelled" => (lang.t("quickNote.cancelledTitle"), p.surface, p.muted, None),
+        _ => {
+            return if r.insert_status == openless_core::HistoryInsertStatus::PasteSent {
+                vec![paste_sent_badge()]
+            } else {
+                Vec::new()
+            };
+        }
+    };
+    let mut badges = Vec::with_capacity(2);
+    // Keep unconfirmed delivery visible alongside polish fallback errors.
+    if r.insert_status == openless_core::HistoryInsertStatus::PasteSent
+        && matches!(code, "polishFailed" | "llmNotConfigured")
+    {
+        badges.push(paste_sent_badge());
     }
+    badges.push(primary);
+    badges
 }
 
 fn provider_failure_hint(r: &DictationSession, lang: Language) -> Option<SharedString> {
@@ -779,7 +799,24 @@ impl Workspace {
             panels,
             window,
         );
-        col().size_full().child(heading).child(panels)
+        let copy_live = match &self.copy_feedback {
+            Some((key, CopyStatus::Copied, _)) if key.starts_with("history-") => {
+                (self.t("common.copied"), false)
+            }
+            Some((key, CopyStatus::Failed, _)) if key.starts_with("history-") => {
+                (self.t("insertFallbackCard.copyFailed"), true)
+            }
+            _ => (SharedString::default(), false),
+        };
+        col()
+            .size_full()
+            .child(crate::access::live_region(
+                "history-copy-live-region",
+                copy_live.0,
+                copy_live.1,
+            ))
+            .child(heading)
+            .child(panels)
     }
 
     fn render_history_list(
@@ -966,7 +1003,7 @@ impl Workspace {
                 .flex_shrink_0()
                 .justify_center()
                 .opacity(alpha)
-                .when(!hint.is_empty(), |d| d.hover_label(hint))
+                .when(!hint.is_empty(), |d| d.named(hint.clone()).hover_label(hint))
                 .child(icon(glyph, 14., color))
         };
         let ok_on_ink = Hsla::from(rgb(if p.dark { 0x15803d } else { 0x4ade80 }));
@@ -1026,6 +1063,13 @@ impl Workspace {
                         )
                         .child(
                             p.primary("copy-originals", self.t("history.copyOriginals"))
+                                .when(!copy_originals_icon.2.is_empty(), |d| {
+                                    d.named(format!(
+                                        "{} · {}",
+                                        self.t("history.copyOriginals"),
+                                        copy_originals_icon.2
+                                    ))
+                                })
                                 .child(
                                     row()
                                         .size(dp(14.))
@@ -1062,7 +1106,7 @@ impl Workspace {
                                                 .join("\n\n");
                                             if !text.is_empty() {
                                                 let selected = s.history.originals.clone();
-                                                s.copy_for_key_then(
+                                                s.copy_for_key_quiet_then(
                                                     "history-originals",
                                                     text,
                                                     cx,
@@ -1187,7 +1231,7 @@ impl Workspace {
                     )
                     .child({
                         let style_label = self.history_style(r);
-                        let status_badge = history_error_badge(r, self.lang, p);
+                        let status_badges = history_status_badges(r, self.lang, p);
                         row()
                             .min_w_0()
                             .gap(dp(6.))
@@ -1205,9 +1249,9 @@ impl Workspace {
                                         style_label,
                                     ),
                             )
-                            .when_some(status_badge, |d, (text, bg, fg, _)| {
-                                d.child(p.badge(text).bg(bg).text_color(fg))
-                            })
+                            .children(status_badges.into_iter().map(|(text, bg, fg, _)| {
+                                p.badge(text).bg(bg).text_color(fg)
+                            }))
                     }),
             )
             .on_press(Self::ws_click(ws, move |s, w, cx| {
@@ -1514,19 +1558,35 @@ mod tests {
             ] {
                 record.insert_status = status;
                 record.error_code = code.map(str::to_owned);
-                let (label, _, _, hint) =
-                    super::history_error_badge(&record, lang, palette).unwrap();
-                assert_eq!(label, lang.t("history.pasteSent"));
-                assert_ne!(label, lang.t("history.failedStatus.insertFailed"));
-                assert_ne!(label, lang.t("history.inserted"));
+                let badges = super::history_status_badges(&record, lang, palette);
+                assert_eq!(badges.len(), 1);
+                let (label, _, _, hint) = &badges[0];
+                assert_eq!(*label, lang.t("history.pasteSent"));
+                assert_ne!(*label, lang.t("history.failedStatus.insertFailed"));
+                assert_ne!(*label, lang.t("history.inserted"));
                 assert!(hint.is_some());
             }
+            // Mixed state: PasteSent + polishFailed / llmNotConfigured must keep unconfirmed delivery visible.
+            for code in ["polishFailed", "llmNotConfigured"] {
+                record.insert_status = HistoryInsertStatus::PasteSent;
+                record.error_code = Some(code.into());
+                let badges = super::history_status_badges(&record, lang, palette);
+                assert_eq!(badges.len(), 2, "expected both delivery and {code} badges for {}", lang.code);
+                assert_eq!(badges[0].0, lang.t("history.pasteSent"));
+                assert!(badges[0].3.is_some());
+                assert_eq!(badges[1].0, lang.t(&format!("history.failedBadge.{code}")));
+                assert!(badges[1].3.is_some());
+            }
+            // Confirmed insert with polishFailed still shows only polishFailed.
+            record.insert_status = HistoryInsertStatus::Inserted;
+            record.error_code = Some("polishFailed".into());
+            let polish_only = super::history_status_badges(&record, lang, palette);
+            assert_eq!(polish_only.len(), 1);
+            assert_eq!(polish_only[0].0, lang.t("history.failedBadge.polishFailed"));
             record.error_code = Some("insertFailed".into());
             record.insert_status = HistoryInsertStatus::Failed;
             assert_eq!(
-                super::history_error_badge(&record, lang, palette)
-                    .unwrap()
-                    .0,
+                super::history_status_badges(&record, lang, palette)[0].0,
                 lang.t("history.failedStatus.insertFailed"),
             );
         }

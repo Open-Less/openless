@@ -524,7 +524,6 @@ fn defaults_and_stale_callback_guards_fail_closed() {
     assert!(!ext.remember);
     assert!(!ext.consent_checked);
     assert!(!ext.consent_given);
-    assert_eq!(ext.review_choice, None);
     assert!(!ext.review_checked);
 
     let poll1 = ext.begin_poll();
@@ -543,13 +542,11 @@ fn defaults_and_stale_callback_guards_fail_closed() {
     ext.remember = true;
     ext.consent_checked = true;
     ext.consent_given = true;
-    ext.review_choice = Some(ExternalChoice::Local);
     ext.review_checked = true;
     ext.leave();
     assert!(!ext.remember);
     assert!(!ext.consent_checked);
     assert!(!ext.consent_given);
-    assert_eq!(ext.review_choice, None);
     assert!(!ext.review_checked);
     assert_eq!(ext.selected_provider, None);
 }
@@ -699,24 +696,37 @@ fn stale_review_clears_choices_and_no_conflict_mode_stays_separate() {
     ext.invalidate_review();
     assert!(ext.review_stale);
     assert!(ext.review_choices.is_empty());
-    assert_eq!(ext.review_choice, None);
     assert!(!ext.review_checked);
     assert_eq!(ext.review_page, 0);
     assert!(!ext.review_can_submit());
 
-    // No-conflict initial confirmation mode rejects resolve-items and requires explicit side + check.
+    // No-conflict initial confirmation mode rejects resolve-items and confirms directly
+    // without requiring a meaningless local/remote tie-breaker.
     assert_eq!(
         validate_resolve_choices(&[], &BTreeMap::new()),
         Err("stale_review")
     );
     ext.begin_review("tok-empty".into(), Vec::new());
-    assert!(!ext.review_complete());
-    assert!(!ext.review_can_submit());
-    ext.review_choice = Some(ExternalChoice::Remote);
     assert!(ext.review_complete());
     assert!(!ext.review_can_submit());
     ext.review_checked = true;
     assert!(ext.review_can_submit());
+    assert_eq!(
+        super::ExternalOp::Resolve {
+            review: "tok-empty".into(),
+            choice: ExternalChoice::Local,
+        }
+        .success_key(),
+        "desktop.extSyncMergedToast"
+    );
+    assert_eq!(
+        super::ExternalOp::ResolveItems {
+            review: "tok-items".into(),
+            choices: BTreeMap::new(),
+        }
+        .success_key(),
+        "desktop.extSyncResolvedToast"
+    );
 
     // Duplicate or empty conflict IDs fail closed immediately.
     ext.begin_review(
@@ -819,7 +829,9 @@ fn sensitive_redaction_allowlists_and_timestamp_boundaries() {
         for key in [
             "desktop.extSyncReviewBannerCount",
             "desktop.extSyncReviewItemsDesc",
+            "desktop.extSyncReviewNoConflictsTitle",
             "desktop.extSyncReviewNoConflictsDesc",
+            "desktop.extSyncMergedToast",
             "desktop.extSyncFillAllLocal",
             "desktop.extSyncFillAllRemote",
             "desktop.extSyncSelectionSummary",

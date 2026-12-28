@@ -5,7 +5,7 @@ pub(crate) use appearance::{InterfaceBoot, Typography};
 mod cloud;
 mod controls;
 mod general;
-mod microphone;
+pub(crate) mod microphone;
 mod models;
 mod privacy;
 mod remote;
@@ -201,6 +201,7 @@ impl Workspace {
                     && self.settings.privacy.hotkey_failed();
                 self.settings.privacy.microphone = Some(permissions.microphone);
                 self.settings.privacy.accessibility = Some(permissions.accessibility);
+                self.reconcile_guide_permission_recovery(cx);
                 #[cfg(target_os = "macos")]
                 if permissions.accessibility == openless_core::PermissionState::Granted {
                     self.shortcut_access_granted(cx);

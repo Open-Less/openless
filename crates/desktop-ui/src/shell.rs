@@ -271,13 +271,35 @@ impl Refresh {
     }
 }
 struct Snapshot {
-    guide: Option<crate::guide::Startup>,
     ui_read: bool,
     history: Option<(u64, Vec<DictationSession>, Overview)>,
     styles: Option<Vec<StylePack>>,
     locale: String,
     scale: String,
     revision: Option<String>,
+}
+
+fn can_start_deferred_platform(
+    defer_platform_start: bool,
+    startup_guide_ready: bool,
+    guide_waits_for_access: bool,
+) -> bool {
+    defer_platform_start && startup_guide_ready && !guide_waits_for_access
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyToast {
+    Always,
+    ErrorOnly,
+    Never,
+}
+
+fn should_emit_copy_toast(policy: CopyToast, succeeded: bool) -> bool {
+    match policy {
+        CopyToast::Always => true,
+        CopyToast::ErrorOnly => !succeeded,
+        CopyToast::Never => false,
+    }
 }
 
 pub struct Workspace {
@@ -324,6 +346,8 @@ pub struct Workspace {
     pub loading: bool,
     pub ready: bool,
     initialized_interface: bool,
+    pub(crate) startup_guide_ready: bool,
+    startup_guide_loading: bool,
     reload_after: Option<Refresh>,
     pub(crate) history_unavailable: bool,
     groups: [Branch; 2],
@@ -460,6 +484,8 @@ impl Workspace {
             copy_state: CopyTracker::default(),
             loading: false,
             initialized_interface: false,
+            startup_guide_ready: false,
+            startup_guide_loading: false,
             reload_after: None,
             history_unavailable: false,
             ready: false,
@@ -494,11 +520,76 @@ impl Workspace {
         }
     }
     pub(crate) fn start_after_setup(&mut self, cx: &mut Context<Self>) {
-        // A permission snapshot may finish before the initial guide read.
-        if self.defer_platform_start && self.initialized_interface && !self.guide_waits_for_access()
-        {
+        // Platform hotkeys depend on the lightweight guide/permission check rather than
+        // full history/style snapshots so a slow or failing data read cannot stall startup.
+        if can_start_deferred_platform(
+            self.defer_platform_start,
+            self.startup_guide_ready,
+            self.guide_waits_for_access(),
+        ) {
             self.start_platform(cx)
         }
+    }
+    fn start_initial_guide(&mut self, cx: &mut Context<Self>) {
+        if self.startup_guide_ready || self.startup_guide_loading {
+            return;
+        }
+        self.startup_guide_loading = true;
+        let core = self.desktop.core.clone();
+        let configured = self.services.setup_complete();
+        let task = tokio::spawn(async move {
+            let root = core.config().data_dir.clone();
+            let fallback_root = root.clone();
+            match tokio::task::spawn_blocking(move || crate::guide::Startup::load(&root)).await {
+                Ok(mut startup) => {
+                    startup.check(&core, configured).await;
+                    Ok(startup)
+                }
+                Err(error) => {
+                    let onboarded =
+                        crate::guide::onboarding_complete(&fallback_root) || configured;
+                    Err((error, onboarded))
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.startup_guide_loading = false;
+                match result {
+                    Ok(Ok(startup)) => {
+                        let ready = s.guide_start(startup, cx);
+                        s.startup_guide_ready = ready;
+                    }
+                    Ok(Err((error, onboarded))) => {
+                        log::warn!("Initial guide check failed: {error}");
+                        if onboarded {
+                            s.startup_guide_ready = true;
+                        } else {
+                            // Never bypass first-time onboarding if the startup load task failed.
+                            s.startup_guide_ready =
+                                s.guide_start(crate::guide::Startup::fallback_new(), cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("Initial guide task aborted: {error}");
+                        let onboarded =
+                            crate::guide::onboarding_complete(&s.desktop.core.config().data_dir)
+                                || s.services.setup_complete();
+                        if onboarded {
+                            s.startup_guide_ready = true;
+                        } else {
+                            s.startup_guide_ready =
+                                s.guide_start(crate::guide::Startup::fallback_new(), cx);
+                        }
+                    }
+                }
+                s.start_after_setup(cx);
+                s.schedule_cloud_prompt(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     pub fn started(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = result {
@@ -521,6 +612,8 @@ impl Workspace {
         self.resolve_notification("core-start-failed", cx);
         crate::startup::mark(crate::startup::Step::Core);
         self.ready = true;
+        self.refresh_preferences();
+        self.services = self.desktop.core.snapshot().credentials;
         self.watch_date(cx);
         #[cfg(not(target_os = "linux"))]
         self.schedule_updates(cx);
@@ -531,6 +624,7 @@ impl Workspace {
         if std::env::var_os("OPENLESS_PREVIEW_CAPSULE").is_some() {
             self.preview_capsule(cx);
         }
+        self.start_initial_guide(cx);
         self.reload(cx);
     }
     pub fn dispatch_command(&mut self, intent: openless_core::CliIntent, cx: &mut Context<Self>) {
@@ -650,6 +744,9 @@ impl Workspace {
         if matches!(page, Page::Vocab | Page::Corrections) {
             self.refresh_vocabulary(cx);
         }
+        if page == Page::Overview && !self.has_dialog() {
+            self.flush_deferred_startup_guide(cx);
+        }
         self.changed = Instant::now();
         cx.notify();
     }
@@ -697,7 +794,9 @@ impl Workspace {
             Event::VocabularyChanged(_) if matches!(self.page, Page::Vocab | Page::Corrections) => {
                 self.refresh_vocabulary(cx)
             }
-            Event::MicrophoneDevicesChanged => self.refresh_tray_devices(cx),
+            Event::MicrophoneDevicesChanged | Event::PermissionChanged(_) => {
+                self.refresh_tray_devices(cx)
+            }
             Event::Notification(n) => {
                 let kind = match n.level {
                     NotificationLevel::Info => NotifKind::Info,
@@ -776,14 +875,6 @@ impl Workspace {
             } else {
                 None
             };
-            let mut guide = None;
-            if initial {
-                let root = core.config().data_dir.clone();
-                let mut startup =
-                    tokio::task::spawn_blocking(move || crate::guide::Startup::load(&root)).await?;
-                startup.check(&core).await;
-                guide = Some(startup);
-            }
             let saved = ui.as_ref().and_then(|v| v.preferences.as_ref());
             let ui_read = saved.is_some();
             let (locale, scale) = if let Some(saved) = saved {
@@ -810,7 +901,6 @@ impl Workspace {
                     None
                 };
                 Ok::<_, anyhow::Error>(Snapshot {
-                    guide,
                     ui_read,
                     history,
                     styles: if scope != Refresh::History {
@@ -973,10 +1063,8 @@ impl Workspace {
                                 s.update_remote(cx);
                             }
                         }
-                        if let Some(startup) = snapshot.guide {
-                            s.guide_start(startup, cx);
-                            s.start_after_setup(cx);
-                            s.schedule_cloud_prompt(cx)
+                        if initial && s.startup_guide_ready {
+                            s.schedule_cloud_prompt(cx);
                         }
                         cx.notify();
                     }
@@ -1129,11 +1217,12 @@ impl Workspace {
         if !self.notification_inbox_open {
             self.sync_unsaved_dictations(cx);
         }
-        let open = self.notifications_view.update(cx, |overlay, cx| {
+        let (open, count) = self.notifications_view.update(cx, |overlay, cx| {
             overlay.toggle_inbox(cx);
-            overlay.inbox_open()
+            (overlay.inbox_open(), overlay.unread_count())
         });
         self.notification_inbox_open = open;
+        self.unread_notifications = count;
         if !open {
             self.ui.refocus = true;
         }
@@ -1145,11 +1234,12 @@ impl Workspace {
     }
 
     pub(crate) fn close_notification_inbox(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self
+        let (closed, count) = self
             .notifications_view
-            .update(cx, |overlay, cx| overlay.close_inbox(cx));
+            .update(cx, |overlay, cx| (overlay.close_inbox(cx), overlay.unread_count()));
         if closed {
             self.notification_inbox_open = false;
+            self.unread_notifications = count;
             self.ui.refocus = true;
             cx.notify();
         }
@@ -1397,6 +1487,15 @@ impl Workspace {
         self.copy_for_key_then(key, text, cx, |_, _, _| {});
     }
 
+    pub(crate) fn copy_for_key_quiet(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_for_key_quiet_then(key, text, cx, |_, _, _| {});
+    }
+
     pub(crate) fn copy_for_key_then(
         &mut self,
         key: impl Into<String>,
@@ -1404,11 +1503,37 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, Some(key.into()), true, cx, move |s, ok, seq, cx| {
-            if ok {
-                on_success(s, seq, cx);
-            }
-        });
+        self.enqueue_copy(
+            text,
+            Some(key.into()),
+            CopyToast::Always,
+            cx,
+            move |s, ok, seq, cx| {
+                if ok {
+                    on_success(s, seq, cx);
+                }
+            },
+        );
+    }
+
+    pub(crate) fn copy_for_key_quiet_then(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        cx: &mut Context<Self>,
+        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
+    ) {
+        self.enqueue_copy(
+            text,
+            Some(key.into()),
+            CopyToast::ErrorOnly,
+            cx,
+            move |s, ok, seq, cx| {
+                if ok {
+                    on_success(s, seq, cx);
+                }
+            },
+        );
     }
 
     pub(crate) fn copy_for_key_result(
@@ -1418,7 +1543,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_complete: impl FnOnce(&mut Self, bool, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, Some(key.into()), false, cx, on_complete);
+        self.enqueue_copy(text, Some(key.into()), CopyToast::Never, cx, on_complete);
     }
 
     pub(crate) fn copy_with_success(
@@ -1427,7 +1552,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, None, true, cx, move |s, ok, seq, cx| {
+        self.enqueue_copy(text, None, CopyToast::Always, cx, move |s, ok, seq, cx| {
             if ok {
                 on_success(s, seq, cx);
             }
@@ -1438,14 +1563,14 @@ impl Workspace {
         &mut self,
         text: String,
         feedback_key: Option<String>,
-        show_toast: bool,
+        toast_policy: CopyToast,
         cx: &mut Context<Self>,
         on_complete: impl FnOnce(&mut Self, bool, u64, &mut Context<Self>) + 'static,
     ) {
         let req = CopyRequest {
             text,
             feedback_key,
-            show_toast,
+            toast_policy,
             on_complete: Box::new(on_complete),
         };
         let next = self.copy_state.submit(req);
@@ -1463,7 +1588,7 @@ impl Workspace {
         let CopyRequest {
             text,
             feedback_key,
-            show_toast,
+            toast_policy,
             on_complete,
         } = req;
         self.work(
@@ -1478,7 +1603,7 @@ impl Workspace {
                     s.ui.copy_seq = completion.seq;
                     s.copied = None;
                     s.copy_feedback = None;
-                    if show_toast {
+                    if should_emit_copy_toast(toast_policy, completion.succeeded) {
                         s.toast_status(s.t(completion.toast_key), completion.tone, cx);
                     }
                     if completion.succeeded {
@@ -2090,7 +2215,7 @@ type CopyCallback = Box<dyn FnOnce(&mut Workspace, bool, u64, &mut Context<Works
 struct CopyRequest {
     text: String,
     feedback_key: Option<String>,
-    show_toast: bool,
+    toast_policy: CopyToast,
     on_complete: CopyCallback,
 }
 
@@ -2258,6 +2383,26 @@ mod tests {
             );
             assert!(badge_right < inner_right);
         }
+    }
+
+    #[test]
+    fn deferred_platform_start_gates_on_guide_check_not_data_snapshot() {
+        use super::can_start_deferred_platform;
+        assert!(!can_start_deferred_platform(false, true, false));
+        assert!(!can_start_deferred_platform(true, false, false));
+        assert!(!can_start_deferred_platform(true, true, true));
+        assert!(can_start_deferred_platform(true, true, false));
+    }
+
+    #[test]
+    fn copy_toast_policy_suppresses_only_redundant_success_toast() {
+        use super::{CopyToast, should_emit_copy_toast};
+        assert!(should_emit_copy_toast(CopyToast::Always, true));
+        assert!(should_emit_copy_toast(CopyToast::Always, false));
+        assert!(!should_emit_copy_toast(CopyToast::ErrorOnly, true));
+        assert!(should_emit_copy_toast(CopyToast::ErrorOnly, false));
+        assert!(!should_emit_copy_toast(CopyToast::Never, true));
+        assert!(!should_emit_copy_toast(CopyToast::Never, false));
     }
 
     #[test]

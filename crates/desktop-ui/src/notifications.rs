@@ -377,6 +377,10 @@ pub(crate) fn inbox_placement(
     (left_dp, top_dp, panel_w, list_max_h)
 }
 
+fn can_mark_ordinary_read(spec: &NotificationSpec) -> bool {
+    !spec.is_sticky_decision() && !spec.keep_on_action
+}
+
 struct NotificationItem {
     id: u64,
     spec: NotificationSpec,
@@ -386,6 +390,7 @@ struct NotificationItem {
     exiting_screen: Option<Instant>,
     in_inbox: bool,
     read: bool,
+    seen_in_open_inbox: bool,
     action_feedback: ActionFeedback,
     height_dp: Rc<Cell<f32>>,
     offset_y: Scalar,
@@ -405,6 +410,7 @@ impl NotificationItem {
             exiting_screen: None,
             in_inbox: true,
             read: false,
+            seen_in_open_inbox: false,
             action_feedback: ActionFeedback::default(),
             height_dp: Rc::new(Cell::new(0.)),
             offset_y: Scalar::at(0.),
@@ -565,22 +571,63 @@ impl NotificationOverlay {
         self.inbox_open
     }
 
-    pub(crate) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
-        self.inbox_open = !self.inbox_open;
-        if self.inbox_open {
-            self.stack_tapped_open = false;
-            self.focus_inbox_pending = true;
-        } else {
-            self.focus_inbox_pending = false;
+    fn mark_seen_on_open(&mut self) {
+        for item in &mut self.items {
+            item.seen_in_open_inbox = item.in_inbox;
+        }
+    }
+
+    fn mark_seen_ordinary_items_read(&mut self) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            let was_seen = std::mem::take(&mut item.seen_in_open_inbox);
+            if was_seen && item.in_inbox && !item.read && can_mark_ordinary_read(&item.spec) {
+                item.read = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn finish_close_inbox(&mut self, cx: &mut Context<Self>) {
+        self.inbox_open = false;
+        self.focus_inbox_pending = false;
+        if self.mark_seen_ordinary_items_read() {
+            self.clear_live_if_empty();
         }
         cx.notify();
     }
 
+    pub(crate) fn mark_item_read(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|i| i.id == id && i.in_inbox && !i.read && can_mark_ordinary_read(&i.spec))
+        else {
+            return false;
+        };
+        item.read = true;
+        item.seen_in_open_inbox = false;
+        self.clear_live_if_empty();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
+        if !self.inbox_open {
+            self.inbox_open = true;
+            self.stack_tapped_open = false;
+            self.focus_inbox_pending = true;
+            self.mark_seen_on_open();
+            cx.notify();
+        } else {
+            self.finish_close_inbox(cx);
+        }
+    }
+
     pub(crate) fn close_inbox(&mut self, cx: &mut Context<Self>) -> bool {
         if self.inbox_open {
-            self.inbox_open = false;
-            self.focus_inbox_pending = false;
-            cx.notify();
+            self.finish_close_inbox(cx);
             true
         } else {
             false
@@ -589,9 +636,7 @@ impl NotificationOverlay {
 
     pub(crate) fn handle_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
         if self.inbox_open {
-            self.inbox_open = false;
-            self.focus_inbox_pending = false;
-            cx.notify();
+            self.finish_close_inbox(cx);
             return true;
         }
         if self.focus.is_focused(w)
@@ -647,6 +692,7 @@ impl NotificationOverlay {
             }
             existing.in_inbox = true;
             existing.read = false;
+            existing.seen_in_open_inbox = false;
             existing.action_feedback.reset();
             let id = existing.id;
             self.items.insert(0, existing);
@@ -886,9 +932,10 @@ impl NotificationOverlay {
             });
         if let Some((cb, keep_on_action)) = found {
             if !keep_on_action {
-                self.inbox_open = false;
-                self.focus_inbox_pending = false;
                 self.dismiss_from_screen(item_id, true, cx);
+                if self.inbox_open {
+                    self.finish_close_inbox(cx);
+                }
             }
             // Defer workspace callback until after NotificationOverlay's entity lease ends,
             // so callbacks that push/resolve notifications cannot re-entrantly lease this view.
@@ -1237,7 +1284,9 @@ impl NotificationOverlay {
                 })
                 .gap(dp(8.))
                 .children(inbox_items.into_iter().map(|item| {
+                    let item_id = item.id;
                     let can_close = !item.spec.is_sticky_decision();
+                    let can_read_on_click = !item.read && can_mark_ordinary_read(&item.spec);
                     let card_bg = if item.read { p.bg } else { p.card };
                     let card_border = if item.read {
                         p.line.opacity(if p.dark { 0.72 } else { 0.65 })
@@ -1245,6 +1294,7 @@ impl NotificationOverlay {
                         border_col
                     };
                     div()
+                        .id(("inbox-item", item_id))
                         .w_full()
                         .flex_shrink_0()
                         .p(dp(12.))
@@ -1252,6 +1302,14 @@ impl NotificationOverlay {
                         .bg(card_bg)
                         .border_1()
                         .border_color(card_border)
+                        .when(can_read_on_click, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(p.hover))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.mark_item_read(item_id, cx);
+                                }))
+                        })
                         .child(Self::render_card_body(
                             p, self.lang, item, true, true, can_close, cx,
                         ))
@@ -1328,9 +1386,7 @@ impl NotificationOverlay {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
-                    s.inbox_open = false;
-                    s.focus_inbox_pending = false;
-                    cx.notify();
+                    s.finish_close_inbox(cx);
                 }),
             )
             .child(animated_panel)
@@ -2060,6 +2116,93 @@ mod tests {
                 let badge = badge_visual(p, kind, None, true, false);
                 assert!(contrast_ratio(badge.fg, badge.bg) >= 3.0);
             }
+        }
+    }
+
+    #[test]
+    fn ordinary_notifications_mark_read_on_close_or_click_while_sticky_and_recovery_stay_unread() {
+        use super::can_mark_ordinary_read;
+
+        let now = Instant::now();
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+
+        let mut ordinary_warn = NotificationItem::new(
+            1,
+            NotificationSpec::new("Warn", "Ordinary warning", NotifKind::Warning),
+            now,
+        );
+        let mut ordinary_with_action = NotificationItem::new(
+            2,
+            NotificationSpec::new("History", "Load failed", NotifKind::Error)
+                .action(NotifAction::primary("Retry", cb.clone())),
+            now,
+        );
+        let mut sticky = NotificationItem::new(
+            3,
+            NotificationSpec::new("Conflict", "Choose", NotifKind::Sync)
+                .decision()
+                .action(NotifAction::primary("Review", cb.clone())),
+            now,
+        );
+        let mut recovery = NotificationItem::new(
+            4,
+            NotificationSpec::new("Archive", "Copy", NotifKind::Error)
+                .keep_on_action()
+                .action(NotifAction::primary("Copy", cb)),
+            now,
+        );
+        let mut arrived_after_open = NotificationItem::new(
+            5,
+            NotificationSpec::new("Late", "New warning", NotifKind::Warning),
+            now,
+        );
+
+        assert!(can_mark_ordinary_read(&ordinary_warn.spec));
+        assert!(can_mark_ordinary_read(&ordinary_with_action.spec));
+        assert!(!can_mark_ordinary_read(&sticky.spec));
+        assert!(!can_mark_ordinary_read(&recovery.spec));
+
+        // Simulate open -> seen snapshot on items 1..=4 only, item 5 arrives while open.
+        for item in [
+            &mut ordinary_warn,
+            &mut ordinary_with_action,
+            &mut sticky,
+            &mut recovery,
+        ] {
+            item.seen_in_open_inbox = true;
+        }
+        // Items stay unread while inbox is open.
+        assert!(!ordinary_warn.read);
+        assert!(!ordinary_with_action.read);
+        assert!(!sticky.read);
+        assert!(!recovery.read);
+
+        // Simulate closing the inbox: only seen ordinary items become read.
+        for item in [
+            &mut ordinary_warn,
+            &mut ordinary_with_action,
+            &mut sticky,
+            &mut recovery,
+            &mut arrived_after_open,
+        ] {
+            let was_seen = std::mem::take(&mut item.seen_in_open_inbox);
+            if was_seen && item.in_inbox && !item.read && can_mark_ordinary_read(&item.spec) {
+                item.read = true;
+            }
+        }
+        assert!(ordinary_warn.read);
+        assert!(ordinary_with_action.read);
+        assert!(!sticky.read);
+        assert!(!recovery.read);
+        assert!(!arrived_after_open.read);
+
+        // Subdued semantic warning icon is now genuinely reached for read warnings.
+        for dark in [false, true] {
+            let p = Palette::new(dark);
+            let visual = badge_visual(p, ordinary_warn.spec.kind, None, ordinary_warn.read, false);
+            assert_eq!(visual.icon, "alert");
+            assert_eq!(visual.bg, p.surface);
+            assert_ne!(visual.fg, p.muted);
         }
     }
 

@@ -65,7 +65,6 @@ pub(super) struct External {
     review_token: Option<String>,
     review_conflicts: Vec<ExternalConflict>,
     review_choices: BTreeMap<String, ExternalChoice>,
-    review_choice: Option<ExternalChoice>,
     review_checked: bool,
     review_page: usize,
     review_stale: bool,
@@ -107,7 +106,6 @@ impl External {
         self.review_token = None;
         self.review_conflicts.clear();
         self.review_choices.clear();
-        self.review_choice = None;
         self.review_checked = false;
         self.review_page = 0;
         self.review_stale = false;
@@ -118,7 +116,6 @@ impl External {
         self.review_token = Some(token);
         self.review_conflicts = conflicts;
         self.review_choices.clear();
-        self.review_choice = None;
         self.review_checked = false;
         self.review_page = 0;
         self.review_stale = !conflicts_list_valid(&self.review_conflicts);
@@ -127,7 +124,6 @@ impl External {
 
     fn invalidate_review(&mut self) {
         self.review_choices.clear();
-        self.review_choice = None;
         self.review_checked = false;
         self.review_page = 0;
         self.review_stale = true;
@@ -161,7 +157,7 @@ impl External {
 
     fn review_complete(&self) -> bool {
         if self.review_conflicts.is_empty() {
-            self.review_choice.is_some()
+            true
         } else {
             validate_resolve_choices(&self.review_conflicts, &self.review_choices).is_ok()
         }
@@ -568,7 +564,8 @@ impl ExternalOp {
             } => "desktop.extSyncConfiguredToast",
             Self::Unlock { .. } => "desktop.extSyncUnlockedToast",
             Self::SyncNow => "desktop.extSyncSynced",
-            Self::Resolve { .. } | Self::ResolveItems { .. } => "desktop.extSyncResolvedToast",
+            Self::Resolve { .. } => "desktop.extSyncMergedToast",
+            Self::ResolveItems { .. } => "desktop.extSyncResolvedToast",
             Self::SetEnabled(true) => "desktop.extSyncResumedToast",
             Self::SetEnabled(false) => "desktop.extSyncPausedToast",
             Self::Disconnect => "desktop.extSyncDisconnectedToast",

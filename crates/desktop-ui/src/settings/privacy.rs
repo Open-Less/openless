@@ -383,6 +383,7 @@ impl Workspace {
                             s.resolve_notification("hotkey-failed", cx);
                             s.resolve_notification("platform-start-failed", cx);
                         }
+                        s.reconcile_guide_permission_recovery(cx);
                         #[cfg(target_os = "macos")]
                         if values.1 == Permission::Granted {
                             s.shortcut_access_granted(cx);

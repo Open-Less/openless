@@ -366,6 +366,68 @@ fn warming_indicator(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RevealLifecycle {
+    generation: u64,
+    reveal_gen: Option<u64>,
+    awaiting_reveal: bool,
+}
+
+impl RevealLifecycle {
+    #[cfg(any(target_os = "macos", test))]
+    fn arm(&mut self) {
+        self.awaiting_reveal = true;
+        self.reveal_gen = Some(self.generation);
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn park(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.reveal_gen = None;
+        self.awaiting_reveal = false;
+    }
+
+    #[cfg(all(target_os = "macos", feature = "perf-bench"))]
+    fn suppress_reveal(&mut self) {
+        self.reveal_gen = None;
+        self.awaiting_reveal = false;
+    }
+
+    fn next_reused(&self) -> Self {
+        let generation = self.generation.wrapping_add(1);
+        Self {
+            generation,
+            reveal_gen: Some(generation),
+            awaiting_reveal: true,
+        }
+    }
+
+    fn next_session_switch(&self) -> Self {
+        let generation = self.generation.wrapping_add(1);
+        let pending = self.awaiting_reveal || self.reveal_gen.is_some();
+        Self {
+            generation,
+            reveal_gen: pending.then_some(generation),
+            awaiting_reveal: pending,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn take_for_render(&mut self) -> Option<u64> {
+        self.reveal_gen.take()
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn complete_reveal(&mut self, reveal_generation: u64) -> bool {
+        if self.generation == reveal_generation {
+            self.awaiting_reveal = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(crate) struct Panel {
     desktop: Arc<Desktop>,
     frame: Rc<Frame>,
@@ -402,9 +464,7 @@ pub(crate) struct Panel {
     siri: siri::SiriState,
     dispatch: ControlDispatch,
     parked: bool,
-    lifecycle_gen: u64,
-    #[cfg(target_os = "macos")]
-    reveal_gen: Option<u64>,
+    lifecycle: RevealLifecycle,
 }
 
 fn should_query_style_picker(frame: &Frame) -> bool {
@@ -576,9 +636,7 @@ impl Panel {
             siri: siri::SiriState::default(),
             dispatch: ControlDispatch::default(),
             parked: false,
-            lifecycle_gen: 0,
-            #[cfg(target_os = "macos")]
-            reveal_gen: None,
+            lifecycle: RevealLifecycle::default(),
         }
     }
     #[cfg(all(target_os = "macos", feature = "perf-bench"))]
@@ -603,12 +661,11 @@ impl Panel {
     }
     #[cfg(target_os = "macos")]
     pub(super) fn arm_reveal(&mut self) {
-        self.reveal_gen = Some(self.lifecycle_gen);
+        self.lifecycle.arm();
     }
     #[cfg(target_os = "macos")]
     pub(super) fn park(&mut self, w: &mut Window) {
-        self.lifecycle_gen = self.lifecycle_gen.wrapping_add(1);
-        self.reveal_gen = None;
+        self.lifecycle.park();
         self.parked = true;
         self.scheduled = false;
         self.frame = Rc::new(blank_parked_frame());
@@ -645,7 +702,7 @@ impl Panel {
         assert!(self.picker.is_none() && self.closing_picker.is_none() && self.last_rear_title.is_none());
         self.reset_for_reuse(self.desktop.clone(), frame, self.lang, meter);
         // The measurement window is hidden for its full lifetime.
-        self.reveal_gen = None;
+        self.lifecycle.suppress_reveal();
     }
 
     #[cfg(target_os = "macos")]
@@ -656,10 +713,9 @@ impl Panel {
         lang: Language,
         meter: Rc<Cell<f32>>,
     ) {
-        let next_gen = self.lifecycle_gen.wrapping_add(1);
+        let next_lifecycle = self.lifecycle.next_reused();
         let mut next = Self::new(desktop, frame, lang, meter);
-        next.lifecycle_gen = next_gen;
-        next.reveal_gen = Some(next_gen);
+        next.lifecycle = next_lifecycle;
         *self = next;
     }
     pub(crate) fn set_style(&mut self, style: CapsuleStyle) {
@@ -688,15 +744,11 @@ impl Panel {
     }
     pub fn present(&mut self, frame: Rc<Frame>, lang: Language) {
         if self.parked {
-            let next_gen = self.lifecycle_gen.wrapping_add(1);
+            let next_lifecycle = self.lifecycle.next_reused();
             let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
             next.style = self.style;
             next.metrics = self.metrics;
-            next.lifecycle_gen = next_gen;
-            #[cfg(target_os = "macos")]
-            {
-                next.reveal_gen = Some(next_gen);
-            }
+            next.lifecycle = next_lifecycle;
             *self = next;
             return;
         }
@@ -706,9 +758,11 @@ impl Panel {
             let both_selection = self.frame.state.selection_polish && frame.state.selection_polish;
             let both_dictation =
                 !self.frame.state.selection_polish && !frame.state.selection_polish;
+            let next_lifecycle = self.lifecycle.next_session_switch();
             let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
             next.style = self.style;
             next.metrics = self.metrics;
+            next.lifecycle = next_lifecycle;
             let now = self.created.elapsed().as_secs_f64();
             if both_dictation {
                 if !super::transition::Transition::starts_with_controls(&next.frame) {
@@ -1486,11 +1540,11 @@ impl Render for Panel {
             return div();
         }
         #[cfg(target_os = "macos")]
-        if let Some(reveal_generation) = self.reveal_gen.take() {
+        if let Some(reveal_generation) = self.lifecycle.take_for_render() {
             let weak = cx.weak_entity();
             w.on_next_frame(move |window, cx| {
                 let _ = weak.update(cx, |panel, _| {
-                    if !panel.parked && panel.lifecycle_gen == reveal_generation {
+                    if !panel.parked && panel.lifecycle.complete_reveal(reveal_generation) {
                         window_manager::reveal_overlay(window);
                     }
                 });
@@ -2008,6 +2062,47 @@ mod tests {
     use super::{
         CapsuleColors, CapsuleMetrics, Language, clamp_badge_widths, translation_badge_title,
     };
+
+    #[test]
+    fn reveal_lifecycle_survives_rapid_session_switches_without_getting_stuck_transparent() {
+        use super::RevealLifecycle;
+
+        // Switch before first render consumed reveal_gen.
+        let mut lc = RevealLifecycle::default();
+        lc.arm();
+        let before_render_gen = lc.generation;
+        let mut switched = lc.next_session_switch();
+        assert!(switched.generation > before_render_gen);
+        assert_eq!(switched.reveal_gen, Some(switched.generation));
+        assert!(switched.awaiting_reveal);
+        assert!(!switched.complete_reveal(before_render_gen));
+        let token = switched.take_for_render().expect("reveal token must survive switch");
+        assert!(switched.awaiting_reveal);
+
+        // Switch after render consumed reveal_gen but before on_next_frame fired.
+        let mut switched_again = switched.next_session_switch();
+        assert!(!switched_again.complete_reveal(token));
+        let token2 = switched_again
+            .take_for_render()
+            .expect("second session must re-arm reveal while still hidden");
+        assert!(switched_again.complete_reveal(token2));
+        assert!(!switched_again.awaiting_reveal);
+
+        // Switch after window is already revealed must not schedule redundant reveal.
+        let mut already_visible = switched_again.next_session_switch();
+        assert_eq!(already_visible.reveal_gen, None);
+        assert!(!already_visible.awaiting_reveal);
+        assert!(already_visible.take_for_render().is_none());
+
+        // Park cancels pending reveal; reuse starts a new generation armed for reveal.
+        let mut reused = already_visible.next_reused();
+        assert!(reused.awaiting_reveal);
+        let reused_token = reused.take_for_render().expect("reused panel must reveal");
+        reused.park();
+        assert!(!reused.awaiting_reveal);
+        assert_eq!(reused.reveal_gen, None);
+        assert!(!reused.complete_reveal(reused_token));
+    }
 
     #[test]
     fn capsule_colors_stay_fully_opaque_with_distinct_interactive_states() {

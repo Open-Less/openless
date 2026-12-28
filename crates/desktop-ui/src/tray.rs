@@ -15,11 +15,74 @@ impl Workspace {
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use desktop::Tray;
 
+#[cfg(any(windows, target_os = "macos", test))]
+use crate::settings::microphone::{MicEmptyState, classify_mic_empty_state};
+#[cfg(any(windows, target_os = "macos", test))]
+use openless_core::PermissionState;
+
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Default)]
+struct TrayRefreshState {
+    scanning: bool,
+    scanned: bool,
+    pending: bool,
+    load_failed: bool,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl TrayRefreshState {
+    fn request(&mut self, has_icon: bool) -> bool {
+        if !has_icon {
+            return false;
+        }
+        if self.scanning {
+            self.pending = true;
+            return false;
+        }
+        self.scanning = true;
+        self.pending = false;
+        true
+    }
+
+    fn finish(&mut self, ok: bool) -> bool {
+        self.scanning = false;
+        self.scanned = true;
+        self.load_failed = !ok;
+        std::mem::take(&mut self.pending)
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn clear_tray_devices_on_error<T>(
+    devices: &mut Vec<T>,
+    permission: &mut Option<PermissionState>,
+) -> bool {
+    let had_state = !devices.is_empty() || permission.is_some();
+    devices.clear();
+    *permission = None;
+    had_state
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn tray_mic_empty_key(permission: Option<PermissionState>, refresh: &TrayRefreshState) -> &'static str {
+    match classify_mic_empty_state(
+        permission,
+        refresh.scanning,
+        refresh.scanned,
+        refresh.load_failed,
+    ) {
+        MicEmptyState::Checking => "emptyStates.noAccess.micCheckingTitle",
+        MicEmptyState::Denied => "emptyStates.noAccess.micDeniedTitle",
+        MicEmptyState::MissingDevice => "emptyStates.noAccess.micMissingTitle",
+        MicEmptyState::Unknown => "settings.permissions.indeterminate",
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 mod desktop {
     use super::*;
     use crate::HostMessage;
-    use openless_core::{HostAction, MicrophoneDevice, PermissionState};
+    use openless_core::{HostAction, MicrophoneDevice};
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, Submenu},
@@ -28,8 +91,7 @@ mod desktop {
     #[derive(Default)]
     pub(crate) struct Tray {
         icon: Option<TrayIcon>,
-        scanning: bool,
-        scanned: bool,
+        refresh: TrayRefreshState,
         permission: Option<PermissionState>,
         devices: Vec<MicrophoneDevice>,
     }
@@ -119,16 +181,7 @@ mod desktop {
                 None,
             ))?;
             if self.tray.devices.is_empty() {
-                let key = if !self.tray.scanned || self.tray.scanning {
-                    "emptyStates.noAccess.micCheckingTitle"
-                } else if matches!(
-                    self.tray.permission,
-                    Some(PermissionState::Denied | PermissionState::Restricted)
-                ) {
-                    "emptyStates.noAccess.micDeniedTitle"
-                } else {
-                    "emptyStates.noAccess.micMissingTitle"
-                };
+                let key = tray_mic_empty_key(self.tray.permission, &self.tray.refresh);
                 devices.append(&MenuItem::with_id("mic/empty", self.t(key), false, None))?;
             }
             for device in &self.tray.devices {
@@ -173,10 +226,9 @@ mod desktop {
             }
         }
         pub fn refresh_tray_devices(&mut self, cx: &mut Context<Self>) {
-            if self.tray.scanning || self.tray.icon.is_none() {
+            if !self.tray.refresh.request(self.tray.icon.is_some()) {
                 return;
             }
-            self.tray.scanning = true;
             let core = self.desktop.core.clone();
             self.work(
                 cx,
@@ -191,15 +243,34 @@ mod desktop {
                     }
                     Ok((permission, api.microphone_devices().await?))
                 },
-                |s, result, _| {
-                    s.tray.scanning = false;
-                    s.tray.scanned = true;
-                    if let Ok((permission, devices)) = result
-                        && (s.tray.devices != devices || s.tray.permission != Some(permission))
-                    {
-                        s.tray.permission = Some(permission);
-                        s.tray.devices = devices;
-                        s.sync_tray()
+                |s, result, cx| {
+                    let prev_failed = s.tray.refresh.load_failed;
+                    let prev_scanned = s.tray.refresh.scanned;
+                    let rerun = s.tray.refresh.finish(result.is_ok());
+                    match result {
+                        Ok((permission, devices)) => {
+                            if s.tray.devices != devices
+                                || s.tray.permission != Some(permission)
+                                || !prev_scanned
+                                || prev_failed
+                            {
+                                s.tray.permission = Some(permission);
+                                s.tray.devices = devices;
+                                s.sync_tray();
+                            }
+                        }
+                        Err(_) => {
+                            let cleared = clear_tray_devices_on_error(
+                                &mut s.tray.devices,
+                                &mut s.tray.permission,
+                            );
+                            if cleared || !prev_failed || !prev_scanned {
+                                s.sync_tray();
+                            }
+                        }
+                    }
+                    if rerun {
+                        s.refresh_tray_devices(cx);
                     }
                 },
             );
@@ -247,5 +318,81 @@ mod desktop {
                 self.sync_tray()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PermissionState, TrayRefreshState, clear_tray_devices_on_error, tray_mic_empty_key,
+    };
+
+    #[test]
+    fn tray_refresh_queues_requests_arriving_in_flight() {
+        let mut state = TrayRefreshState::default();
+        assert!(!state.request(false));
+        assert!(!state.pending);
+        assert!(state.request(true));
+        assert!(state.scanning);
+        // Concurrent device/permission events coalesce into one follow-up refresh.
+        assert!(!state.request(true));
+        assert!(!state.request(true));
+        assert!(state.pending);
+        assert!(state.finish(true));
+        assert!(!state.scanning);
+        assert!(state.scanned);
+        assert!(!state.pending);
+        // Follow-up refresh completes cleanly without looping.
+        assert!(state.request(true));
+        assert!(!state.finish(false));
+        assert!(state.load_failed);
+    }
+
+    #[test]
+    fn tray_mic_empty_key_aligns_with_microphone_settings_on_unknown_and_errors() {
+        let mut state = TrayRefreshState::default();
+        assert_eq!(
+            tray_mic_empty_key(None, &state),
+            "emptyStates.noAccess.micCheckingTitle"
+        );
+        state.request(true);
+        assert_eq!(
+            tray_mic_empty_key(None, &state),
+            "emptyStates.noAccess.micCheckingTitle"
+        );
+        state.finish(true);
+        assert_eq!(
+            tray_mic_empty_key(Some(PermissionState::Unknown), &state),
+            "settings.permissions.indeterminate"
+        );
+        assert_eq!(
+            tray_mic_empty_key(Some(PermissionState::Denied), &state),
+            "emptyStates.noAccess.micDeniedTitle"
+        );
+        assert_eq!(
+            tray_mic_empty_key(Some(PermissionState::NoDevice), &state),
+            "emptyStates.noAccess.micMissingTitle"
+        );
+        state.finish(false);
+        assert_eq!(
+            tray_mic_empty_key(None, &state),
+            "settings.permissions.indeterminate"
+        );
+
+        // Regression: a successful non-empty scan followed by a scan failure must
+        // clear stale devices and permission so tray matches microphone settings.
+        let mut devices = vec!["Built-in Mic"];
+        let mut permission = Some(PermissionState::Granted);
+        state.request(true);
+        state.finish(true);
+        state.request(true);
+        state.finish(false);
+        assert!(clear_tray_devices_on_error(&mut devices, &mut permission));
+        assert!(devices.is_empty());
+        assert_eq!(permission, None);
+        assert_eq!(
+            tray_mic_empty_key(permission, &state),
+            "settings.permissions.indeterminate"
+        );
     }
 }
