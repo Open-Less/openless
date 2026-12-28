@@ -66,6 +66,10 @@ struct UserPreferencesWire {
     #[serde(default)]
     microphone_device_name: String,
     #[serde(default)]
+    smart_microphone_enabled: bool,
+    #[serde(default)]
+    smart_microphone_excluded_devices: Vec<String>,
+    #[serde(default)]
     voice_activation_enabled: bool,
     #[serde(default)]
     voice_activation_hotkey_linked: bool,
@@ -570,6 +574,8 @@ impl UserPreferencesWire {
             silence_auto_stop_enabled: wire.silence_auto_stop_enabled,
             silence_auto_stop_seconds: wire.silence_auto_stop_seconds,
             microphone_device_name: wire.microphone_device_name,
+            smart_microphone_enabled: wire.smart_microphone_enabled,
+            smart_microphone_excluded_devices: wire.smart_microphone_excluded_devices,
             voice_activation_enabled: wire.voice_activation_enabled,
             voice_activation_hotkey_linked: wire.voice_activation_hotkey_linked,
             voice_activation_wake_enabled: wire.voice_activation_wake_enabled,

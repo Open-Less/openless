@@ -191,9 +191,15 @@ impl PlatformApi for LinuxPlatformApi {
 
 #[cfg(target_os = "linux")]
 fn enumerate_microphones() -> Result<Vec<MicrophoneDevice>, BackendError> {
+    enumerate_microphones_on_host(&cpal::default_host())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn enumerate_microphones_on_host(
+    host: &cpal::Host,
+) -> Result<Vec<MicrophoneDevice>, BackendError> {
     use cpal::traits::{DeviceTrait, HostTrait};
 
-    let host = cpal::default_host();
     let default_name = host.default_input_device().map(|device| device.to_string());
     let pulse = pulse_sources();
     let devices = host.input_devices().map_err(|error| {

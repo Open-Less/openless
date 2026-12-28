@@ -1,7 +1,8 @@
 use crate::desktop_host::{self, runtime, AppHandle, WindowActions};
 use crate::recorder::{
     warm_capture_hub, AudioConsumer as NativeAudioConsumer, AudioConsumerFanout, Recorder,
-    RecorderError, StagedRecorder, WarmActiveCapture, WarmCaptureHub, WarmStagedRecorder,
+    RecorderError, SmartMicRecorder, SmartMicStagedRecorder, SmartMicStagedStartOutcome,
+    SmartMicStatusHandler, StagedRecorder, WarmActiveCapture, WarmCaptureHub, WarmStagedRecorder,
     STAGED_CAPTURE_MAX_BYTES,
 };
 use futures_util::future::BoxFuture;
