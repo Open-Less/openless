@@ -904,22 +904,104 @@ pub fn run() {
             notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
             assert_eq!(view.read(cx).unread_notifications, 0);
 
-            // Warning toast routes to inbox with dedup and never pops as a toast.
+            // Warning toast stays visible in ToastOverlay without silently turning into an inbox badge.
             let warn_before = view.read(cx).unread_notifications;
             view.update(cx, |ws, cx| {
                 ws.toast_status("Routine warning", ToastTone::Warning, cx);
-                ws.toast_status("Routine warning", ToastTone::Warning, cx);
             });
-            assert_eq!(view.read(cx).unread_notifications, warn_before + 1);
+            assert_eq!(view.read(cx).unread_notifications, warn_before);
             assert_eq!(notif_view.read(cx).on_screen_count(), 0);
-            assert_ne!(
+            assert_eq!(
                 toasts_view.read(cx).active_message(),
                 Some("Routine warning")
             );
-            notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+            toasts_view.update(cx, |overlay, cx| overlay.dismiss(cx));
             window
                 .update(cx, |_, w, cx| w.draw(cx).clear())
-                .expect("draw after warning-to-inbox check");
+                .expect("draw after warning-toast check");
+
+            // Closing the inbox through NotificationOverlay itself (scrim/Esc/action) must
+            // schedule refocus via Workspace's observer without waiting for an unrelated click.
+            view.update(cx, |ws, _| {
+                ws.ui.refocus = false;
+            });
+            notif_view.update(cx, |overlay, cx| overlay.toggle_inbox(cx));
+            assert!(view.read(cx).notification_inbox_open(cx));
+            notif_view.update(cx, |overlay, cx| {
+                assert!(overlay.close_inbox(cx));
+            });
+            assert!(!view.read(cx).notification_inbox_open(cx));
+            assert!(view.read(cx).ui.refocus);
+
+            // Clearing search on History/QuickNote clears the page-specific key and keeps focus.
+            window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.go(crate::shell::Page::History, cx);
+                        let key = crate::actions::search_key_for_page(crate::shell::Page::History);
+                        let input = ws.watch_input(key, "Search", w, cx);
+                        input.update(cx, |state, cx| state.set_value("needle", w, cx));
+                        ws.clear_and_focus_input(key, w, cx);
+                        assert!(ws.input_value(key, cx).is_empty());
+                        assert!(ws.input_focused(key, w, cx));
+                        // Language change clears all page-specific search inputs so placeholders refresh.
+                        let hist_in = ws.watch_input(
+                            crate::actions::search_key_for_page(crate::shell::Page::History),
+                            "Search",
+                            w,
+                            cx,
+                        );
+                        hist_in.update(cx, |state, cx| state.set_value("h", w, cx));
+                        let note_in = ws.watch_input(
+                            crate::actions::search_key_for_page(crate::shell::Page::QuickNote),
+                            "Search",
+                            w,
+                            cx,
+                        );
+                        note_in.update(cx, |state, cx| state.set_value("n", w, cx));
+                        let vocab_in = ws.watch_input(
+                            crate::actions::search_key_for_page(crate::shell::Page::Vocab),
+                            "Search",
+                            w,
+                            cx,
+                        );
+                        vocab_in.update(cx, |state, cx| state.set_value("v", w, cx));
+                        let general = ws.watch_input("search", "Search", w, cx);
+                        general.update(cx, |state, cx| state.set_value("g", w, cx));
+                        let previous = ws.locale.clone();
+                        ws.apply_locale(previous.clone());
+                        assert_eq!(ws.input_value("search", cx), "g");
+                        ws.apply_locale(if previous == "de" { "en" } else { "de" }.into());
+                        assert!(ws.input_value("search", cx).is_empty());
+                        ws.apply_locale(previous);
+                        assert!(ws.input_value(
+                            crate::actions::search_key_for_page(crate::shell::Page::History),
+                            cx,
+                        ).is_empty());
+                        assert!(ws.input_value(
+                            crate::actions::search_key_for_page(crate::shell::Page::QuickNote),
+                            cx,
+                        ).is_empty());
+                        assert!(ws.input_value(
+                            crate::actions::search_key_for_page(crate::shell::Page::Vocab),
+                            cx,
+                        ).is_empty());
+                        // Opening a recent record clears any stale History query.
+                        let hist_in = ws.watch_input(
+                            crate::actions::search_key_for_page(crate::shell::Page::History),
+                            "Search",
+                            w,
+                            cx,
+                        );
+                        hist_in.update(cx, |state, cx| state.set_value("stale", w, cx));
+                        ws.open_recent("missing-id", cx);
+                        assert!(ws.input_value(
+                            crate::actions::search_key_for_page(crate::shell::Page::History),
+                            cx,
+                        ).is_empty());
+                    });
+                })
+                .expect("exercise clear-search, language reset, and open_recent");
 
             // Style editor undo toast from Pack A must NOT overwrite Pack B after closing Pack A.
             let pack_a = openless_core::StylePack {

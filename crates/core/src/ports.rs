@@ -292,6 +292,8 @@ impl ResourceResolver for DirectoryResourceResolver {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineResult {
+    /// The final speech already passed through the captured correction rules.
+    pub corrections_applied: bool,
     pub raw_text: String,
     pub asr_transcript: Option<String>,
     pub polished_text: String,
@@ -1003,6 +1005,11 @@ pub trait TextInserter: Send + Sync {
     }
 
     fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
+    /// Revoke the cancelled capture immediately. The returned work releases
+    /// only its unpublished copies after any in-flight clipboard read settles.
+    fn discard_unpublished_references(&self, _session_id: SessionId) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
     /// Optional desktop reference enrichment after all text processing, before history/delivery.
     /// Other hosts retain exact legacy behavior without implementing this hook.
     fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }

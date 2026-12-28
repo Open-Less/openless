@@ -135,7 +135,11 @@ impl EncryptedSyncService {
         input: SecretInput,
         remember: bool,
     ) -> SyncResult<()> {
-        let (bytes, remote) = match target.store.read(None).await.map_err(transport_error)? {
+        let (bytes, remote) = match self
+            .until_shutdown(target.store.read(None))
+            .await?
+            .map_err(transport_error)?
+        {
             Read::Found { bytes, version } => {
                 let digest = hex::encode(Sha256::digest(&bytes));
                 (bytes, Some((version, digest)))
@@ -209,7 +213,11 @@ impl EncryptedSyncService {
         let store = (self.0.objects)(&config).map_err(transport_error)?;
         let id = owner(store.identity());
         let mut initial = None;
-        let (image, key) = match store.read(None).await.map_err(transport_error)? {
+        let (image, key) = match self
+            .until_shutdown(store.read(None))
+            .await?
+            .map_err(transport_error)?
+        {
             Read::Found { version, bytes } => {
                 let digest = hex::encode(Sha256::digest(&bytes));
                 let (image, key) = unlock(store.identity().into(), input, bytes).await?;
@@ -368,12 +376,16 @@ impl EncryptedSyncService {
                 return Err(cancelled);
             }
         }
-        match target
-            .store
-            .write(proposal.expected.as_deref(), &bytes, &|| {
-                self.check_external_running().is_ok()
-            })
-            .await
+        // Interruption after dispatch is not a refusal. Leave pending intact.
+        match self
+            .until_shutdown(
+                target
+                    .store
+                    .write(proposal.expected.as_deref(), &bytes, &|| {
+                        self.check_external_running().is_ok()
+                    }),
+            )
+            .await?
         {
             Ok(()) | Err(StoreError::OutcomeUnknown) => {}
             Err(failure) => {
@@ -392,10 +404,9 @@ impl EncryptedSyncService {
         let Read::Found {
             version,
             bytes: found,
-        } = target
-            .store
-            .read(None)
-            .await
+        } = self
+            .until_shutdown(target.store.read(None))
+            .await?
             .map_err(|_| error("outcome_unknown"))?
         else {
             return Err(error("outcome_unknown"));
@@ -422,7 +433,8 @@ impl EncryptedSyncService {
         if proposal.expected.is_none() {
             self.save_head(target, head, proposal.generation).await?;
         } else if self.0.data.generation()? == proposal.generation {
-            self.install_head(target, head, proposal.generation).await?;
+            self.install_head(target, head, proposal.generation, true)
+                .await?;
         } else {
             // Never replay an accepted restore over an edit made while its response was in flight.
             self.0.local.remove(&target.owner(), "pending").await?;

@@ -1334,16 +1334,19 @@ impl OpenAICompatibleLLMProvider {
                 .require_complete(require_complete);
             let mut full_text = String::new();
             let mut delta_count = 0usize;
+            let mut last_content = None::<std::time::Instant>;
             while !events.done {
                 if should_cancel() {
                     cancelled = true;
                     break;
                 }
-                let budget = if full_text.is_empty() {
-                    timeouts.first_token.saturating_sub(started.elapsed())
-                } else {
-                    timeouts.idle
+                let budget = match last_content {
+                    Some(at) => timeouts.idle.saturating_sub(at.elapsed()),
+                    None => timeouts.first_token.saturating_sub(started.elapsed()),
                 };
+                if budget.is_zero() {
+                    return Err(LLMError::Timeout);
+                }
                 let chunk = tokio::select! {
                     _ = &mut cancellation => { cancelled = true; break; }
                     result = tokio::time::timeout(budget, response.chunk()) => {
@@ -1371,12 +1374,15 @@ impl OpenAICompatibleLLMProvider {
                         break;
                     };
                     if let StreamEvent::Text(delta) = event {
-                        if full_text.is_empty() {
-                            log::info!(
-                                "[llm] request_id={} first content delta after {:.2}s",
-                                request_id,
-                                started.elapsed().as_secs_f64()
-                            );
+                        if !delta.trim().is_empty() {
+                            if last_content.is_none() {
+                                log::info!(
+                                    "[llm] request_id={} first content delta after {:.2}s",
+                                    request_id,
+                                    started.elapsed().as_secs_f64()
+                                );
+                            }
+                            last_content = Some(std::time::Instant::now());
                         }
                         delta_count += 1;
                         full_text.push_str(&delta);
@@ -1413,7 +1419,7 @@ impl OpenAICompatibleLLMProvider {
                 Self::requested_service_tier_label(&body),
                 response_tier,
             );
-            if full_text.is_empty() {
+            if last_content.is_none() {
                 return Err(LLMError::InvalidResponse {
                     status: 200,
                     body: "empty polish stream".into(),
@@ -4066,6 +4072,38 @@ mod tests {
 
         assert!(matches!(err, LLMError::Timeout), "got {err:?}");
         drop(server);
+    }
+
+    #[tokio::test]
+    async fn streaming_heartbeats_and_whitespace_do_not_renew_progress_deadlines() {
+        for first in ["", "hello"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_http_request(&mut stream);
+                let start = content_event(first);
+                let space = content_event("  ");
+                let mut plan = vec![(start.as_slice(), Duration::ZERO)];
+                for _ in 0..10 {
+                    plan.push((b": keep-alive\n\n", Duration::from_millis(25)));
+                    plan.push((&space, Duration::from_millis(25)));
+                }
+                plan.push((b"data: [DONE]\n\n", Duration::ZERO));
+                write_chunked_sse_response_with_delays(&mut stream, &plan);
+            });
+            let short = Duration::from_millis(180);
+            let long = Duration::from_secs(3);
+            let timeouts = StreamingTimeouts {
+                first_token: if first.is_empty() { short } else { long },
+                idle: if first.is_empty() { long } else { short },
+            };
+            let result = streaming_test_provider(addr)
+                .chat_completion_messages_streaming(test_messages(), timeouts, |_| {}, || false)
+                .await;
+            assert!(matches!(result, Err(LLMError::Timeout)), "{result:?}");
+            server.join().unwrap();
+        }
     }
 
     #[tokio::test]

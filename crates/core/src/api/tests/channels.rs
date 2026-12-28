@@ -629,6 +629,72 @@ async fn pipeline_passes_corrected_asr_text_to_the_polisher_and_preserves_origin
 }
 
 #[tokio::test]
+async fn raw_marker_only_and_unchanged_polish_correct_speech_once_and_keep_material_history() {
+    use crate::dictation_references::{self, ClipboardContent, Collector, PreparedMaterials, Reference, ReferenceStore};
+
+    struct Materials(Vec<Reference>);
+    impl TextInserter for Materials {
+        fn dictation_references(&self, _: SessionId) -> Vec<Reference> {
+            self.0.clone()
+        }
+        fn enrich_dictation_text(&self, _: SessionId, text: String, duration: u64) -> String {
+            dictation_references::enrich(&text, &self.0, duration)
+        }
+        fn begin(&self, id: SessionId, context: Arc<DictationContext>)
+            -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>>
+        {
+            FakeInserter.begin(id, context)
+        }
+    }
+
+    for mode in ["raw", "marker", "unknown", "punctuation", "echo", "echo-image", "echo-missing-image"] {
+        let data = TestDataDir::new("material-corrections");
+        let store = ReferenceStore::for_process(data.path().join("copy")).unwrap();
+        let mut collector = Collector::default();
+        let has_image = mode != "echo";
+        if has_image {
+            collector.capture(&store.begin("test", 0).unwrap(), 10, ClipboardContent::Image(b"image".to_vec(), "png"));
+        }
+        let materials = PreparedMaterials::new("hello world", collector.references.clone(), 10);
+        let reply = match mode {
+            "unknown" => "[OPENLESS_MATERIAL_fake_42]",
+            "punctuation" => "[OPENLESS_MATERIAL_unknown]。",
+            "echo" | "echo-image" => &materials.marked_text,
+            "echo-missing-image" => "hello world",
+            _ => materials.marked_text.split_whitespace().find(|s| s.starts_with("[OPENLESS_")).unwrap(),
+        };
+        let polisher = Arc::new(crate::testing::FixtureTextPolisher::successful(reply));
+        let engine = crate::PipelineDictationEngine::new(
+            Arc::new(crate::testing::FixtureAudioRecorder::new(vec![[1u8, 0, 2, 0].repeat(800)], vec![])),
+            Arc::new(crate::testing::FixtureTranscriptionEngine::successful("hello", 10)),
+            polisher.clone(),
+        );
+        let mut backend = backend_with_dictation_engine(data.path().to_owned(), Arc::new(engine));
+        backend.deps.text_inserter = Arc::new(Materials(collector.references));
+        backend.add_correction_rule("hello".into(), "hello world".into()).unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.polish_skip_max_chars = 0;
+        prefs.dictation_references_enabled = true;
+        backend.set_preferences(prefs).unwrap();
+        backend.start().await.unwrap();
+        backend.start_dictation().await.unwrap();
+        let result = backend.stop_dictation_with_options(DictationStopOptions {
+            raw_requested: Some(mode == "raw"),
+            ..Default::default()
+        }).await.unwrap();
+        assert_eq!(polisher.inputs().len(), usize::from(mode != "raw"));
+        assert_eq!(result.polish_failed, matches!(mode, "marker" | "unknown" | "punctuation"), "{mode}");
+        assert_eq!(result.polished_text.matches("world").count(), 1, "{mode}");
+        assert_eq!(result.polished_text.contains(".copy1.png"), has_image, "{mode}");
+        assert!(!result.polished_text.contains("OPENLESS_MATERIAL"));
+        let history = backend.list_history().unwrap();
+        assert_eq!(history[0].final_text, result.polished_text);
+        assert_eq!(history[0].references.len(), usize::from(has_image));
+        backend.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn unconfigured_llm_runs_as_raw_without_polish_failure() {
     // Issue #1032: with no LLM API key the default Light mode must not dispatch
     // polish (which would fail and record polishFailed); the dictation runs as Raw.

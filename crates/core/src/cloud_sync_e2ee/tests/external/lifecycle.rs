@@ -288,3 +288,213 @@ async fn pause_queued_during_background_capture_prevents_the_put() {
     assert!(!status.enabled && status.locked);
     assert_eq!(dav.writes(), (1, 1));
 }
+
+#[tokio::test]
+async fn offline_repair_isolates_an_unknown_put_before_reconnect_or_official_sync() {
+    for official in [false, true] {
+        let server = Server::start().await;
+        let dav = Dav::start().await;
+        let client = Fixture::new(&server).await;
+        dav.join(&client).await;
+        client.data.edit("unconfirmed");
+        {
+            let mut object = dav.object.lock().unwrap();
+            object.lose_response = true;
+            object.fail_receipt = true;
+        }
+        assert_eq!(
+            client
+                .service
+                .external_sync_now()
+                .await
+                .unwrap_err()
+                .message,
+            "outcome_unknown"
+        );
+        let object = crate::cloud_sync_e2ee::object_store::open_loopback(&dav.config).unwrap();
+        let owner = format!("external-v1:{}", object.identity());
+        let local = client.local(&server);
+        assert!(local
+            .read::<Value>(&owner, "pending")
+            .await
+            .unwrap()
+            .is_some());
+        client.service.suspend_for_quarantine().await;
+        client.data.edit("repaired-local");
+        client
+            .service
+            .repair_offline(async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(client.service.external_status().provider.is_none());
+        let isolated = client.root.join("protected/isolated-external-0");
+        let evidence = cache_snapshot(&isolated);
+        assert!(evidence.len() >= 3, "binding, receipt and baseline");
+        for name in ["pending", "baseline-a", "baseline-b", "observed"] {
+            assert!(local.read::<Value>(&owner, name).await.unwrap().is_none());
+        }
+        client.service.shutdown().await;
+        if official {
+            // Simulate interruption after the epoch advanced but before the
+            // old client moved its binding and pending receipt out of service.
+            for name in evidence.keys() {
+                crate::fs_ops::rename(
+                    isolated.join(name),
+                    client.root.join("protected").join(name),
+                )
+                .unwrap();
+            }
+        }
+        let reopened = client.reopen(&server);
+        if official {
+            let next = reopened
+                .prepare_enable(CONSENT_VERSION.into())
+                .await
+                .unwrap();
+            assert_eq!(next.next_step, EnableStep::Create);
+            let status = reopened
+                .create(
+                    PASSWORD.into(),
+                    PASSWORD.into(),
+                    false,
+                    CONSENT_VERSION.into(),
+                    "0".into(),
+                )
+                .await
+                .unwrap();
+            assert!(status.enabled);
+            assert_eq!(server.state.lock().unwrap().put_attempts, 1);
+        } else {
+            let status = reopened
+                .external_configure(dav.config.clone(), PASSWORD.into(), false, true)
+                .await
+                .unwrap();
+            assert!(status.review.is_some());
+            assert!(status.revision.is_none());
+        }
+        assert_eq!(preference(&client, "futureLayout"), json!("repaired-local"));
+        assert_eq!(dav.writes(), (2, 2));
+        assert_eq!(cache_snapshot(&isolated), evidence);
+        reopened.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn pause_at_download_commit_keeps_local_documents_and_baseline() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let writer = Fixture::new(&server).await;
+    let reader = Fixture::with_device(&server, false, Some(PEER)).await;
+    dav.join(&writer).await;
+    let ticket = dav.join(&reader).await.review.unwrap();
+    let service = &reader.service;
+    service
+        .external_resolve(ticket, ExternalChoice::Remote)
+        .await
+        .unwrap();
+    writer.data.edit("after-review");
+    writer.service.external_sync_now().await.unwrap();
+    let before = preference(&reader, "futureLayout");
+    let (arrived, release) = service.pause_download_for_test();
+    let sync = service.external_sync_now();
+    tokio::pin!(sync);
+    tokio::select! {
+        result = &mut sync => panic!("unexpected sync result {result:?}"),
+        _ = arrived.notified() => {}
+    }
+    let pause = service.external_set_enabled(false);
+    tokio::pin!(pause);
+    tokio::select! {
+        biased;
+        _ = &mut pause => panic!("pause must queue"),
+        _ = std::future::ready(()) => {}
+    }
+    release.notify_one();
+    assert_eq!(sync.await.unwrap_err().message, "cancelled");
+    let status = pause.await.unwrap();
+    assert_eq!(status.revision.as_deref(), Some("1"));
+    assert_eq!(preference(&reader, "futureLayout"), before);
+    assert_eq!(dav.writes(), (2, 2));
+}
+
+#[tokio::test]
+async fn parked_sync_worker_does_not_pin_service_after_bounded_shutdown() {
+    #[derive(Default)]
+    struct Parked(std::sync::Mutex<Vec<futures_util::future::BoxFuture<'static, ()>>>);
+    impl crate::TaskSpawner for Parked {
+        fn spawn(&self, task: futures_util::future::BoxFuture<'static, ()>) {
+            self.0.lock().unwrap().push(task);
+        }
+    }
+    let server = Server::start().await;
+    let client = Fixture::new(&server).await;
+    let data = Arc::downgrade(&client.data);
+    let parked = Arc::new(Parked::default());
+    client.service.start(parked.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), client.service.shutdown())
+        .await.expect("a queued worker must not exceed the iOS shutdown budget");
+    drop(client);
+    assert!(data.upgrade().is_none(), "parked worker retained the service");
+    let pending = std::mem::take(&mut *parked.0.lock().unwrap());
+    assert_eq!(pending.len(), 1);
+    for task in pending {
+        task.await;
+    }
+}
+
+#[tokio::test]
+async fn stalled_put_does_not_delay_recording_cancel_and_same_backend_restarts() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    let service = &client.service;
+    service.suspend_for_quarantine().await;
+    service.repair_offline(async { Ok(()) }).await.unwrap();
+    service
+        .external_configure(dav.config.clone(), PASSWORD.into(), true, true)
+        .await
+        .unwrap();
+    let (backend, cancelled) = crate::OpenLessBackend::with_sync_for_shutdown_test(
+        &client.root.join("backend"),
+        service.clone(),
+    );
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    dav.object.lock().unwrap().hold_put = Some(arrived.clone());
+    client.data.edit("stalled");
+    backend.start().await.unwrap();
+    backend.start_dictation().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), backend.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cancelled());
+    assert!(!backend.snapshot().running);
+    assert_eq!(dav.writes(), (2, 2));
+    let object = crate::cloud_sync_e2ee::object_store::open_loopback(&dav.config).unwrap();
+    let owner = format!("external-v1:{}", object.identity());
+    let local = client.local(&server);
+    let pending = local
+        .read::<Value>(&owner, "pending")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pending["wire"],
+        json!(base64::engine::general_purpose::STANDARD.encode(&dav.object.lock().unwrap().bytes))
+    );
+    backend.start().await.unwrap();
+    wait_for_auto_sync(|| service.external_status().revision.as_deref() == Some("2")).await;
+    assert!(local
+        .read::<Value>(&owner, "pending")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(dav.writes(), (2, 2));
+    client.data.edit("resumed");
+    wait_for_auto_sync(|| service.external_status().revision.as_deref() == Some("3")).await;
+    assert_eq!(dav.writes(), (3, 3));
+    backend.shutdown().await.unwrap();
+}

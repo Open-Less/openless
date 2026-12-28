@@ -10,6 +10,7 @@ struct Object {
     puts: usize,
     unchanged: usize,
     reads: usize,
+    hold_put: Option<Arc<tokio::sync::Notify>>,
     lose_response: bool,
     fail_receipt: bool,
     fail_next_read: bool,
@@ -166,7 +167,20 @@ impl Dav {
                         if body.len() < length {
                             continue;
                         }
-                        let reply = state.lock().unwrap().respond(&head, &body[..length]);
+                        let (reply, hold) = {
+                            let mut object = state.lock().unwrap();
+                            let reply = object.respond(&head, &body[..length]);
+                            let hold = head
+                                .starts_with("PUT ")
+                                .then(|| object.hold_put.take())
+                                .flatten();
+                            (reply, hold)
+                        };
+                        if let Some(arrived) = hold {
+                            arrived.notify_one();
+                            let _ = socket.read(&mut buf).await;
+                            return;
+                        }
                         if let Some(bytes) = reply {
                             let _ = socket.write_all(&bytes).await;
                         }

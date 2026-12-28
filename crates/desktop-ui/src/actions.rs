@@ -6,6 +6,7 @@ use std::{collections::HashMap, rc::Rc};
 pub struct Field {
     label: SharedString,
     value: String,
+    placeholder: Option<SharedString>,
     lines: usize,
     secret: bool,
 }
@@ -14,9 +15,14 @@ impl Field {
         Self {
             label: label.into(),
             value: value.into(),
+            placeholder: None,
             lines: 1,
             secret: false,
         }
+    }
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
     }
     pub fn lines(mut self, lines: usize) -> Self {
         self.lines = lines;
@@ -238,6 +244,7 @@ pub(crate) fn warning_banner(
 
 type DialogContent = Rc<dyn Fn(&Workspace, &Context<Workspace>) -> Div>;
 type Submit = Rc<dyn Fn(&mut Workspace, Vec<String>, &mut Window, &mut Context<Workspace>)>;
+type SubmitGuard = Rc<dyn Fn(&Workspace, &App) -> bool>;
 struct Discard {
     focus: Option<FocusHandle>,
     quit: bool,
@@ -251,6 +258,7 @@ struct Dialog {
     danger: bool,
     width: Option<f32>,
     can_submit: bool,
+    submit_when: Option<SubmitGuard>,
     fields: Vec<(SharedString, Entity<InputState>, usize, bool)>,
     submit: Submit,
     extra: Option<DialogContent>,
@@ -342,6 +350,21 @@ impl Workspace {
             state.update(cx, |input, cx| input.focus(window, cx));
         }
     }
+    pub fn clear_and_focus_input(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.ui.fields.get(key).cloned() {
+            state.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+        } else {
+            self.reset_input(key);
+        }
+    }
     pub fn input_focused(&self, key: &str, w: &Window, cx: &App) -> bool {
         self.ui
             .fields
@@ -386,6 +409,33 @@ impl Workspace {
         let name = label.into();
         self.picker_select(id, name.clone(), name, false, None, entries, cx, choose)
     }
+    pub fn picker_with_icon(
+        &self,
+        id: impl Into<ElementId>,
+        leading_icon: &'static str,
+        label: impl Into<SharedString>,
+        entries: Vec<(SharedString, bool)>,
+        cx: &Context<Self>,
+        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let id = id.into();
+        let name = label.into();
+        self.picker_select_inner(
+            id,
+            name.clone(),
+            name,
+            Some(leading_icon),
+            false,
+            None,
+            self.t("vocab.searchPlaceholder"),
+            entries
+                .into_iter()
+                .map(|(title, checked)| (title, checked, None))
+                .collect(),
+            cx,
+            choose,
+        )
+    }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn picker_select(
         &self,
@@ -426,12 +476,44 @@ impl Workspace {
         cx: &Context<Self>,
         choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        self.picker_select_inner(
+            id,
+            name,
+            label,
+            None,
+            fill,
+            bg,
+            search_placeholder,
+            entries,
+            cx,
+            choose,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn picker_select_inner(
+        &self,
+        id: ElementId,
+        name: SharedString,
+        label: SharedString,
+        leading_icon: Option<&'static str>,
+        fill: bool,
+        bg: Option<Hsla>,
+        search_placeholder: SharedString,
+        entries: Vec<(SharedString, bool, Option<String>)>,
+        cx: &Context<Self>,
+        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
         let view = cx.weak_entity();
         crate::access::Menu {
             id,
             name,
             palette: self.p,
-            trigger: crate::access::MenuTrigger::Select { label, fill, bg },
+            trigger: crate::access::MenuTrigger::Select {
+                label,
+                leading_icon,
+                fill,
+                bg,
+            },
             anchor: if fill {
                 Corner::TopLeft
             } else {
@@ -495,10 +577,14 @@ impl Workspace {
         let mut inputs = Vec::with_capacity(fields.len());
         let protect = fields.iter().any(|f| f.lines > 1 && !f.secret);
         for f in fields {
+            let placeholder = f.placeholder;
             let node = cx.new(|cx| {
-                let input = InputState::new(window, cx)
+                let mut input = InputState::new(window, cx)
                     .default_value(f.value)
                     .masked(f.secret);
+                if let Some(hint) = placeholder {
+                    input = input.placeholder(hint);
+                }
                 if f.lines > 1 {
                     input.multi_line(true).rows(f.lines)
                 } else {
@@ -548,6 +634,7 @@ impl Workspace {
             danger: false,
             width: None,
             can_submit: true,
+            submit_when: None,
             busy: false,
             cancel: None,
             problem: None,
@@ -576,6 +663,19 @@ impl Workspace {
             modal.danger = danger;
             modal.can_submit = can_submit;
         }
+    }
+    pub fn dialog_submit_when(&mut self, check: impl Fn(&Workspace, &App) -> bool + 'static) {
+        if let Some(modal) = self.ui.dialog.as_mut() {
+            modal.submit_when = Some(Rc::new(check));
+        }
+    }
+    pub fn dialog_field_value(&self, index: usize, cx: &App) -> String {
+        self.ui
+            .dialog
+            .as_ref()
+            .and_then(|d| d.fields.get(index))
+            .map(|(_, state, _, _)| state.read(cx).value().to_string())
+            .unwrap_or_default()
     }
     pub fn dialog_busy(&mut self, busy: bool) {
         if let Some(modal) = self.ui.dialog.as_mut() {
@@ -904,7 +1004,12 @@ impl Workspace {
         {
             return;
         }
-        if !dialog.can_submit {
+        let can_submit = dialog.can_submit
+            && dialog
+                .submit_when
+                .as_ref()
+                .is_none_or(|check| check(self, cx));
+        if !can_submit {
             return;
         }
         let values = dialog
@@ -1059,6 +1164,11 @@ impl Workspace {
                     ))
                 }),
         };
+        let can_submit = dialog.can_submit
+            && dialog
+                .submit_when
+                .as_ref()
+                .is_none_or(|check| check(self, cx));
         let panel = col()
             .id("dialog-panel")
             .occlude()
@@ -1136,7 +1246,7 @@ impl Workspace {
                                         .when_else(
                                             dialog.busy
                                                 || show_close_guard
-                                                || (!discarding && !dialog.can_submit),
+                                                || (!discarding && !can_submit),
                                             |d| d.opacity(0.48).cursor_default(),
                                             |d| {
                                                 d.on_press(
@@ -1378,7 +1488,7 @@ impl Workspace {
             ) {
                 self.show_history_list();
             }
-            self.focus_input("search", window, cx);
+            self.focus_input(search_key_for_page(self.page), window, cx);
             cx.notify();
             cx.stop_propagation();
         }
@@ -1420,6 +1530,16 @@ impl Workspace {
 fn should_clear_copied(current_seq: u64, timer_seq: u64, current_key: Option<&str>, key: &str) -> bool {
     current_seq == timer_seq && current_key == Some(key)
 }
+pub(crate) fn search_key_for_page(page: crate::shell::Page) -> &'static str {
+    use crate::shell::Page;
+    match page {
+        Page::History => "history-search",
+        Page::QuickNote => "quick-note-search",
+        Page::Vocab => "vocab-search",
+        _ => "search",
+    }
+}
+
 impl Interaction {
     pub fn change_surface(&mut self) {
         self.serial += 1;
@@ -1428,7 +1548,12 @@ impl Interaction {
         self.dialog.is_some()
     }
     pub fn clear_search(&mut self) {
-        self.fields.remove("search");
+        self.fields.remove("vocab-search");
+    }
+    pub fn clear_all_searches(&mut self) {
+        for key in ["search", "history-search", "quick-note-search", "vocab-search"] {
+            self.fields.remove(key);
+        }
     }
 }
 impl Workspace {

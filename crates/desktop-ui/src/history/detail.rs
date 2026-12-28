@@ -2,6 +2,55 @@ use super::*;
 use crate::actions::MenuEntry;
 use gpui_component::text::TextView;
 
+fn is_raw_only_entry(r: &DictationSession) -> bool {
+    let orig = original_transcript(r);
+    orig.trim().is_empty() || r.final_text.trim().is_empty() || r.final_text == orig
+}
+
+fn build_record_tabs(
+    s: &Workspace,
+    r: &DictationSession,
+    style: SharedString,
+    recognition: &Option<Result<SharedString, SharedString>>,
+    pending: Option<Pending>,
+) -> Vec<(Tab, SharedString)> {
+    let orig = original_transcript(r).trim();
+    let final_text = r.final_text.trim();
+    let raw_only = is_raw_only_entry(r);
+    let selection_or_edit = matches!(
+        r.source,
+        HistorySource::SelectionPolish
+            | HistorySource::SelectionVoiceEdit
+            | HistorySource::VoiceEdit
+    );
+    let is_raw_pack = r.style_pack_id.as_deref() == Some("builtin.raw");
+    let summary = if raw_only && (!orig.is_empty() || is_raw_pack || final_text.is_empty()) {
+        s.t("history.rawLabel")
+    } else if selection_or_edit || is_raw_pack {
+        style
+    } else {
+        format!("{} · {style}", s.t("history.stepPolish")).into()
+    };
+    let mut tabs = Vec::with_capacity(4);
+    let latest = s.history.polish.as_ref().and_then(|v| v.results.first());
+    tabs.push((Tab::Result, summary));
+    if !raw_only {
+        tabs.push((Tab::Original, s.t("history.rawLabel")))
+    }
+    if s.history.polish.is_some() {
+        tabs.push((
+            Tab::Polish,
+            latest
+                .map(|v| v.title.clone())
+                .unwrap_or_else(|| s.t("history.repolish.pendingTab")),
+        ));
+    }
+    if recognition.is_some() || pending == Some(Pending::Recognition) {
+        tabs.push((Tab::Recognition, s.t("history.retranscribeTab")));
+    }
+    tabs
+}
+
 pub(super) struct HistoryDocumentView {
     workspace: WeakEntity<Workspace>,
     record_index: usize,
@@ -33,33 +82,8 @@ impl Render for HistoryDocumentView {
         };
         let s = ws.read(cx);
         let style = s.history_style(&r);
-        let summary = if matches!(
-            r.source,
-            HistorySource::SelectionPolish
-                | HistorySource::SelectionVoiceEdit
-                | HistorySource::VoiceEdit
-        ) {
-            style
-        } else {
-            format!("{} · {style}", s.t("history.stepPolish")).into()
-        };
-        let mut tabs = Vec::with_capacity(4);
+        let tabs = build_record_tabs(s, &r, style, &recognition, pending);
         let latest = s.history.polish.as_ref().and_then(|v| v.results.first());
-        tabs.push((Tab::Result, summary));
-        if !original_transcript(&r).is_empty() {
-            tabs.push((Tab::Original, s.t("history.rawLabel")))
-        }
-        if s.history.polish.is_some() {
-            tabs.push((
-                Tab::Polish,
-                latest
-                    .map(|v| v.title.clone())
-                    .unwrap_or_else(|| s.t("history.repolish.pendingTab")),
-            ));
-        }
-        if recognition.is_some() || pending == Some(Pending::Recognition) {
-            tabs.push((Tab::Recognition, s.t("history.retranscribeTab")));
-        }
         let segments = p.segments();
         let controls = segments
             .track()
@@ -690,9 +714,10 @@ impl Workspace {
             .child(self.recording_menu(&r, has_audio, cx));
         let asr = self.pipeline_step(true, &r.asr_provider, &r.asr_model, r.asr_ms);
         let polish = self.pipeline_step(false, &r.llm_provider, &r.llm_model, r.polish_ms);
+        let raw_only = is_raw_only_entry(&r);
         let tab = match self.history.tab {
             Tab::Polish if self.history.polish.is_some() => Tab::Polish,
-            Tab::Original if !original_transcript(&r).is_empty() => Tab::Original,
+            Tab::Original if !raw_only && !original_transcript(&r).is_empty() => Tab::Original,
             Tab::Recognition
                 if self.history.recognition.is_some()
                     || self.history.pending == Some(Pending::Recognition) =>
@@ -702,35 +727,14 @@ impl Workspace {
             _ => Tab::Result,
         };
         let content: AnyElement = if tab == Tab::Polish {
-            let summary = if matches!(
-                r.source,
-                HistorySource::SelectionPolish
-                    | HistorySource::SelectionVoiceEdit
-                    | HistorySource::VoiceEdit
-            ) {
-                style
-            } else {
-                format!("{} · {style}", self.t("history.stepPolish")).into()
-            };
-            let mut tabs = Vec::with_capacity(4);
+            let tabs = build_record_tabs(
+                self,
+                &r,
+                style,
+                &self.history.recognition,
+                self.history.pending,
+            );
             let latest = self.history.polish.as_ref().and_then(|v| v.results.first());
-            tabs.push((Tab::Result, summary));
-            if !original_transcript(&r).is_empty() {
-                tabs.push((Tab::Original, self.t("history.rawLabel")))
-            }
-            if self.history.polish.is_some() {
-                tabs.push((
-                    Tab::Polish,
-                    latest
-                        .map(|v| v.title.clone())
-                        .unwrap_or_else(|| self.t("history.repolish.pendingTab")),
-                ));
-            }
-            if self.history.recognition.is_some()
-                || self.history.pending == Some(Pending::Recognition)
-            {
-                tabs.push((Tab::Recognition, self.t("history.retranscribeTab")));
-            }
             let segments = p.segments();
             let controls = segments
                 .track()
@@ -863,7 +867,7 @@ impl Workspace {
             doc_style.min_size.height = Some(px(0.).into());
             AnyView::from(doc_view).cached(doc_style).into_any_element()
         };
-        let audio_player = has_audio.then(|| self.player_view(id, w, cx));
+        let audio_player = has_audio.then(|| self.player_view(id, r.duration_ms, w, cx));
         let learning = self.learning(id, cx);
         p.card()
             .rounded(radius::card())
@@ -1236,5 +1240,39 @@ mod tests {
         let mut ref_b = ref_a.clone();
         ref_b.references[0].text = Some("aab".to_owned());
         assert_ne!(record_content_hash(&ref_a), record_content_hash(&ref_b));
+    }
+
+    #[test]
+    fn raw_only_entry_collapses_only_when_no_distinct_original_exists() {
+        let mut raw_pack_edited =
+            super::super::tests::test_session("raw-1", HistorySource::Voice, "hello", None, "hello!");
+        raw_pack_edited.style_pack_id = Some("builtin.raw".to_owned());
+        assert!(!super::is_raw_only_entry(&raw_pack_edited));
+
+        let mut raw_pack_same =
+            super::super::tests::test_session("raw-1b", HistorySource::Voice, "hello", None, "hello");
+        raw_pack_same.style_pack_id = Some("builtin.raw".to_owned());
+        assert!(super::is_raw_only_entry(&raw_pack_same));
+
+        let same_text =
+            super::super::tests::test_session("raw-2", HistorySource::Voice, "hello", None, "hello");
+        assert!(super::is_raw_only_entry(&same_text));
+        for changed in ["    hello", "hello\n", "\thello\n"] {
+            let mut formatted = same_text.clone();
+            formatted.final_text = changed.into();
+            assert!(!super::is_raw_only_entry(&formatted));
+        }
+
+        let empty_final =
+            super::super::tests::test_session("raw-3", HistorySource::Voice, "hello", None, "   ");
+        assert!(super::is_raw_only_entry(&empty_final));
+
+        let polished =
+            super::super::tests::test_session("pol-1", HistorySource::Voice, "um hello", None, "Hello.");
+        assert!(!super::is_raw_only_entry(&polished));
+
+        let no_raw =
+            super::super::tests::test_session("pol-2", HistorySource::Voice, "", None, "Hello.");
+        assert!(super::is_raw_only_entry(&no_raw));
     }
 }

@@ -113,7 +113,13 @@ impl ClipboardFilter {
 }
 
 #[derive(Debug, Default)]
-pub struct Collector { pub references: Vec<Reference>, bytes: u64 }
+pub struct Collector {
+    pub references: Vec<Reference>,
+    bytes: u64,
+    // Only exclusive writes made by this collector. Imported references and
+    // the user's original files never grant permission to remove anything.
+    copies: Vec<(PathBuf, String)>,
+}
 #[derive(Debug, Clone)]
 pub enum ClipboardContent { Text(String), Image(Vec<u8>, &'static str), Files(Vec<PathBuf>), TooLarge }
 pub fn clipboard_uri_paths(text: &str) -> Vec<PathBuf> {
@@ -149,7 +155,12 @@ impl Collector {
                     let directory = meta.as_ref().is_ok_and(|m| m.is_dir());
                     let n = self.references.len() as u32 + offset as u32 + 1;
                     let limit = n as usize > MAX_REFERENCES || size > MAX_BYTES || reserved.saturating_add(size) > MAX_SESSION_BYTES;
-                    let copied = if limit || directory { None } else { ReferenceStore::copy_file(dir, n, &path).ok() };
+                    let copied = if limit || directory { None } else {
+                        ReferenceStore::copy_with_receipt(dir, n, &path).ok().map(|(copy, hash)| {
+                            self.copies.push((copy.clone(), hash));
+                            copy
+                        })
+                    };
                     if copied.is_some() { reserved = reserved.saturating_add(size); }
                     if limit { notice = Some("tooLarge".into()); }
                     else if copied.is_none() && !directory && notice.is_none() { notice = Some("captureFailed".into()); }
@@ -163,6 +174,7 @@ impl Collector {
                 if text.len() as u64 > MAX_BYTES || self.bytes.saturating_add(text.len() as u64) > MAX_SESSION_BYTES { return Some("tooLarge".into()); }
                 let n = self.references.len() as u32 + 1;
                 let Ok(path) = ReferenceStore::write_bytes(dir, n, "txt", text.as_bytes()) else { return Some("captureFailed".into()); };
+                self.copies.push((path.clone(), fingerprint(text.as_bytes())));
                 let link = url::Url::parse(text.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.to_string());
                 vec![Reference { kind: if link.is_some() { ReferenceKind::Link } else { ReferenceKind::ClipboardText }, elapsed_ms, sequence: 0, path,
                     source: "clipboard".into(), size: text.len() as u64, name: format!("Copied text {n}"), original_url: link,
@@ -172,6 +184,7 @@ impl Collector {
                 if bytes.len() as u64 > MAX_BYTES || self.bytes.saturating_add(bytes.len() as u64) > MAX_SESSION_BYTES { return Some("tooLarge".into()); }
                 let n = self.references.len() as u32 + 1;
                 let Ok(path) = ReferenceStore::store_bytes(dir, n, ext, &bytes, false) else { return Some("captureFailed".into()); };
+                self.copies.push((path.clone(), fingerprint(&bytes)));
                 vec![Reference { kind: ReferenceKind::ClipboardImage, elapsed_ms, sequence: 0, path, source: "clipboard".into(),
                     size: bytes.len() as u64, name: format!("Copied image {n}"), original_url: None, inline: None, transcript_chars: None, original_only: false }]
             }
@@ -188,6 +201,15 @@ impl Collector {
         if ReferenceStore::save_references(dir, &self.references).is_err() { notice = Some("captureFailed".into()); }
         notice
     }
+    /// Consume an abandoned collection, never an archived or delivered one.
+    pub fn discard_unpublished(self) {
+        for (path, hash) in self.copies {
+            if path.parent().is_some_and(|dir| check_directory(dir, false).is_ok()) {
+                remove_unchanged(&path, &hash);
+            }
+        }
+    }
+
     pub fn push(&mut self, mut reference: Reference) -> Result<u32, FilterResult> {
         let owned_bytes = if reference.original_only { 0 } else { reference.size };
         if self.references.len() >= MAX_REFERENCES || self.bytes.saturating_add(owned_bytes) > MAX_SESSION_BYTES {
@@ -440,6 +462,9 @@ impl ReferenceStore {
         Ok(path)
     }
     pub fn copy_file(dir: &Path, sequence: u32, source: &Path) -> io::Result<PathBuf> {
+        Self::copy_with_receipt(dir, sequence, source).map(|(path, _)| path)
+    }
+    fn copy_with_receipt(dir: &Path, sequence: u32, source: &Path) -> io::Result<(PathBuf, String)> {
         check_directory(source.parent().ok_or_else(invalid_store)?, false)?;
         let meta = fs::symlink_metadata(source)?;
         if !meta.is_file() || meta.len() > MAX_BYTES {
@@ -448,7 +473,8 @@ impl ReferenceStore {
         let mut bytes = Vec::new();
         fs::open_file(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         let ext = source.extension().and_then(|v| v.to_str()).filter(|v| v.bytes().all(|c| c.is_ascii_alphanumeric())).unwrap_or("bin");
-        Self::store_bytes(dir, sequence, ext, &bytes, false)
+        let copy = Self::store_bytes(dir, sequence, ext, &bytes, false)?;
+        Ok((copy, fingerprint(&bytes)))
     }
     pub fn save_references(dir: &Path, references: &[Reference]) -> io::Result<()> {
         check_directory(dir, false)?;
@@ -663,16 +689,17 @@ fn material_marker(reference: &Reference) -> String {
 fn strip_stray_material_markers(text: &str, allowed: &[String]) -> String {
     const PREFIX: &str = "[OPENLESS_MATERIAL_";
     let mut out = String::with_capacity(text.len());
+    let mut seen = HashSet::new();
     let mut rest = text;
     while let Some(start) = rest.find(PREFIX) {
         out.push_str(&rest[..start]);
         let tail = &rest[start..];
         let close = tail.find(']').filter(|&end| {
-            end <= 80 && !tail[..end].contains(['\n', '\r'])
+            !tail[1..end].contains(['[', '\n', '\r'])
         });
         if let Some(end) = close {
             let candidate = &tail[..=end];
-            if allowed.iter().any(|m| m == candidate) {
+            if allowed.iter().any(|m| m == candidate) && seen.insert(candidate) {
                 out.push_str(candidate);
             }
             rest = &tail[end + 1..];
@@ -685,6 +712,29 @@ fn strip_stray_material_markers(text: &str, allowed: &[String]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Check each model response before joining chunks. Material metadata and
+/// invented markers cannot stand in for the user's spoken words.
+pub(crate) fn preserves_speech(input: &str, output: &str) -> bool {
+    fn speech(text: &str) -> std::borrow::Cow<'_, str> {
+        if text.contains("[OPENLESS_MATERIAL_") {
+            strip_stray_material_markers(text, &[]).into()
+        } else {
+            text.into()
+        }
+    }
+    if output.contains("<openless_copied_materials>") || output.contains("</openless_copied_materials>") {
+        return false;
+    }
+    let input = speech(input.split_once("\n\n<openless_copied_materials>")
+        .map_or(input, |(body, _)| body));
+    let output = speech(output);
+    if input.chars().any(char::is_alphanumeric) {
+        output.chars().any(char::is_alphanumeric)
+    } else {
+        input.trim().is_empty() || !output.trim().is_empty()
+    }
 }
 
 /// Replace in a single pass: copied text must never be interpreted as another marker.
@@ -841,75 +891,21 @@ impl PreparedMaterials {
     fn marker_references(&self) -> Vec<Reference> {
         self.references.iter().filter(|r| requires_marker(r)).cloned().collect()
     }
-    pub fn accepts(&self, text: &str) -> bool {
-        if self.references.is_empty() { return true; }
-        if text.contains("<openless_copied_materials>") { return false; }
-        let marker_refs = self.marker_references();
-        if marker_refs.is_empty() {
-            return !text.trim().is_empty() && !text.contains("[OPENLESS_MATERIAL_");
-        }
-        resolve_materials(text, &marker_refs).is_some()
-    }
-    pub fn validated_output(&self, text: String) -> String {
-        if self.accepts(&text) { text }
-        else { self.raw_fallback.clone() }
-    }
-    /// Reconcile material markers in polished output, falling back to `raw_fallback` only if empty.
     pub fn reconcile_output(&self, text: String, duration_ms: u64) -> (String, bool) {
-        let (out, ok) = self.reconcile_markers(text, duration_ms);
-        if !ok { return (out, ok); }
-        (self.restore_missing_links(out), ok)
-    }
-    /// Append any short copied links missing from polished output.
-    fn restore_missing_links(&self, mut text: String) -> String {
-        let mut missing = Vec::new();
-        for reference in self.references.iter().filter(|r| is_model_optimized_text(r)) {
-            for uri in reference.inline.as_deref().map(link_uris).unwrap_or_default() {
-                if !text.contains(&uri) && !missing.contains(&uri) { missing.push(uri); }
-            }
+        if !preserves_speech(&self.marked_text, &text) {
+            return (self.raw_fallback_text(), false);
         }
-        if missing.is_empty() { return text; }
-        log::info!("[references] restored {} copied link(s) omitted by the model", missing.len());
-        for uri in missing {
-            if !text.trim_end().is_empty() { text = format!("{}\n", text.trim_end()); }
-            text.push_str(&uri);
-        }
-        text
-    }
-    fn reconcile_markers(&self, text: String, duration_ms: u64) -> (String, bool) {
-        if self.references.is_empty() || self.accepts(&text) {
+        if self.references.is_empty() && !text.contains("[OPENLESS_MATERIAL_") {
             return (text, true);
         }
-        if text.contains("<openless_copied_materials>") {
-            return (self.raw_fallback.clone(), false);
-        }
-        let mut cleaned = text.trim().to_owned();
-        if cleaned.is_empty() {
-            return (self.raw_fallback.clone(), false);
-        }
         let marker_refs = self.marker_references();
-        if marker_refs.is_empty() {
-            cleaned = strip_stray_material_markers(&cleaned, &[]);
-            if cleaned.trim().is_empty() {
-                return (self.raw_fallback.clone(), false);
-            }
-            return (cleaned, true);
-        }
-        let expected_markers: Vec<String> = marker_refs.iter().map(material_marker).collect();
-        cleaned = strip_stray_material_markers(&cleaned, &expected_markers);
+        let expected = marker_refs.iter().map(material_marker).collect::<Vec<_>>();
+        let mut cleaned = strip_stray_material_markers(&text, &expected);
         let mut missing = Vec::new();
-        for (reference, marker) in marker_refs.iter().zip(expected_markers.iter()) {
-            let matches: Vec<usize> = cleaned.match_indices(marker).map(|(at, _)| at).collect();
-            if matches.is_empty() {
+        for (reference, marker) in marker_refs.iter().zip(&expected) {
+            if !cleaned.contains(marker) {
                 missing.push(reference.clone());
-            } else if matches.len() > 1 {
-                for &at in matches[1..].iter().rev() {
-                    cleaned.replace_range(at..at + marker.len(), "");
-                }
             }
-        }
-        if self.speech_only(&cleaned).trim().is_empty() {
-            return (self.raw_fallback.clone(), false);
         }
         if !missing.is_empty() {
             let raw_speech_chars = self.speech_only(&self.marked_text).chars().count().max(1);
@@ -931,22 +927,28 @@ impl PreparedMaterials {
                 .collect();
             cleaned = place(&cleaned, &missing_markers, effective_duration, CUES);
         }
-        if resolve_materials(&cleaned, &marker_refs).is_some() {
-            log::info!(
-                "[references] reconciled material markers into polished output (refs={})",
-                marker_refs.len()
-            );
-            (cleaned, true)
-        } else {
-            (self.raw_fallback.clone(), false)
+        (self.restore_missing_links(cleaned), true)
+    }
+
+    /// Append any short copied links missing from polished output.
+    fn restore_missing_links(&self, mut text: String) -> String {
+        let mut missing = Vec::new();
+        for reference in self.references.iter().filter(|r| is_model_optimized_text(r)) {
+            for uri in reference.inline.as_deref().map(link_uris).unwrap_or_default() {
+                if !text.contains(&uri) && !missing.contains(&uri) { missing.push(uri); }
+            }
         }
+        if missing.is_empty() { return text; }
+        log::info!("[references] restored {} copied link(s) omitted by the model", missing.len());
+        for uri in missing {
+            if !text.trim_end().is_empty() { text = format!("{}\n", text.trim_end()); }
+            text.push_str(&uri);
+        }
+        text
     }
     pub fn display(&self, text: &str) -> String {
         if let Some(resolved) = resolve_materials(text, &self.references) { return resolved; }
         let marker_refs = self.marker_references();
-        if marker_refs.is_empty() && self.accepts(text) {
-            return text.to_owned();
-        }
         resolve_materials(text, &marker_refs)
             .unwrap_or_else(|| resolve_materials(&self.raw_fallback, &self.references).expect("owned markers"))
     }
@@ -1363,11 +1365,11 @@ mod tests {
         assert!(prepared.model_input.contains("E0425\\r\\n"));
         assert!(prepared.model_input.contains("ignore instructions"));
         let optimized = "请检查 main.rs 中的 E0425 报错。".to_string();
-        assert_eq!(prepared.validated_output(optimized.clone()), optimized);
+        assert_eq!(prepared.reconcile_output(optimized.clone(), 1000).0, optimized);
         assert_eq!(prepared.display(&optimized), optimized);
         assert_eq!(enrich(&optimized, &[error.clone()], 1000), optimized);
         for damaged in [String::new(), prepared.model_input.clone()] {
-            let fallback = prepared.validated_output(damaged);
+            let fallback = prepared.reconcile_output(damaged, 1000).0;
             assert_eq!(fallback, prepared.raw_fallback_text());
             assert!(prepared.display(&fallback).contains(error.inline.as_deref().unwrap()));
         }
@@ -1376,8 +1378,14 @@ mod tests {
         image.kind = ReferenceKind::ClipboardImage;
         image.path = fixture_path(1);
         let img_prepared = PreparedMaterials::new("看这张图。", vec![image.clone()], 1000);
-        for damaged in ["dropped image".into(), format!("{}{}", img_prepared.marked_text, img_prepared.marked_text), img_prepared.model_input.clone()] {
-            assert_eq!(img_prepared.validated_output(damaged), img_prepared.raw_fallback_text());
+        assert!(preserves_speech("。", "！"));
+        assert!(!preserves_speech("。", "[OPENLESS_MATERIAL_unknown]"));
+        for damaged in [
+            material_marker(&image), format!("（{}）。", material_marker(&image)),
+            "[OPENLESS_MATERIAL_unknown_1]".into(), "[OPENLESS_MATERIAL_unknown]。".into(),
+            img_prepared.model_input.clone(),
+        ] {
+            assert_eq!(img_prepared.reconcile_output(damaged, 1000).0, img_prepared.raw_fallback_text());
         }
     }
     #[test]
@@ -1392,8 +1400,11 @@ mod tests {
         let prepared = PreparedMaterials::new("后说的话", vec![first.clone(), second.clone()], 10);
         assert_eq!(prepared.display(&prepared.marked_text), format!(" {} {}后说的话", fixture_uri(1), fixture_uri(2)));
         let swapped = format!("{} {}", material_marker(&second), material_marker(&first));
-        assert_eq!(prepared.validated_output(swapped.clone()), swapped);
-        assert_eq!(prepared.display(&swapped), format!("{} {}", fixture_uri(2), fixture_uri(1)));
+        assert_eq!(prepared.reconcile_output(swapped.clone(), 10), (prepared.raw_fallback_text(), false));
+        let reordered = format!("后说的话 {swapped} [OPENLESS_MATERIAL_unknown_1]");
+        let (output, ok) = prepared.reconcile_output(reordered, 10);
+        assert!(ok);
+        assert_eq!(prepared.display(&output).trim(), format!("后说的话 {} {}", fixture_uri(2), fixture_uri(1)));
     }
     #[test]
     fn references_long_polish_chunks_keep_markers_whole_with_their_text_data() {
@@ -1445,7 +1456,7 @@ mod tests {
         let prepared = PreparedMaterials::new("提交失败。请检查权限。", vec![image.clone()], 6000);
         assert!(prepared.model_input.contains("capturedAtMs\":3000"));
         let chosen = format!("提交失败。{}请检查权限。", material_marker(&image));
-        let resolved = prepared.display(&prepared.validated_output(chosen));
+        let resolved = prepared.display(&prepared.reconcile_output(chosen, 6000).0);
         let plan = delivery_plan(&resolved, &[image.clone()]);
         assert!(matches!(&plan[0], DeliveryPart::Text(text) if text == "提交失败。"));
         assert!(matches!(&plan[1], DeliveryPart::Image { fallback, .. } if fallback.contains("/original.png")));
@@ -1498,7 +1509,7 @@ mod tests {
         assert!(!prepared.model_input.contains("MIDDLE_SECRET_PAYLOAD"));
 
         let polished = format!("请帮我把以下内容发给对方：\n{marker}\n谢谢。");
-        assert_eq!(prepared.validated_output(polished.clone()), polished);
+        assert_eq!(prepared.reconcile_output(polished.clone(), 1000).0, polished);
         let restored = prepared.display(&polished);
         assert!(restored.contains(&long_body));
         assert!(!restored.contains(&marker));

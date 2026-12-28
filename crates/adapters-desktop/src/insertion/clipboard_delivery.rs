@@ -38,6 +38,8 @@ pub trait ClipboardDelivery {
     fn owns_write(&mut self, receipt: Option<u64>) -> bool {
         revision_matches(receipt, self.sequence())
     }
+    /// Finish any modifier release or wait before the final target and ownership checks.
+    fn prepare_paste(&mut self) {}
     fn paste(&mut self) -> Result<(), DispatchError>;
     fn wait_for_consumption(&mut self);
 
@@ -480,6 +482,7 @@ pub fn insert_with_confirmation_result(
         previous: previous.filter(|_| restore_after_paste),
         sequence: write_rev,
     };
+    clipboard.prepare_paste();
     if !still_current() {
         return finish_unsent(clipboard, &plan);
     }

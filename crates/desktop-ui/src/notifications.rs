@@ -49,6 +49,9 @@ pub(crate) struct NotifAction {
     pub(crate) primary: bool,
     pub(crate) danger: bool,
     pub(crate) callback: Option<NotifCallback>,
+    /// Override action label when already on `Page::History`.
+    /// `Some(empty)` hides the redundant action entirely.
+    pub(crate) history_label: Option<SharedString>,
 }
 
 impl NotifAction {
@@ -58,6 +61,7 @@ impl NotifAction {
             primary: true,
             danger: false,
             callback: Some(callback),
+            history_label: None,
         }
     }
 
@@ -67,6 +71,7 @@ impl NotifAction {
             primary: false,
             danger: false,
             callback: Some(callback),
+            history_label: None,
         }
     }
 
@@ -77,6 +82,28 @@ impl NotifAction {
             primary: true,
             danger: true,
             callback: Some(callback),
+            history_label: None,
+        }
+    }
+
+    pub(crate) fn in_history(mut self, label: impl Into<SharedString>) -> Self {
+        self.history_label = Some(label.into());
+        self
+    }
+
+    pub(crate) fn hide_in_history(mut self) -> Self {
+        self.history_label = Some(SharedString::default());
+        self
+    }
+
+    pub(crate) fn resolved_label(&self, in_history: bool) -> Option<SharedString> {
+        if !in_history {
+            return Some(self.label.clone());
+        }
+        match &self.history_label {
+            Some(override_label) if override_label.is_empty() => None,
+            Some(override_label) => Some(override_label.clone()),
+            None => Some(self.label.clone()),
         }
     }
 }
@@ -377,8 +404,85 @@ pub(crate) fn inbox_placement(
     (left_dp, top_dp, panel_w, list_max_h)
 }
 
+fn should_preserve_existing_on_dedup(
+    existing: &NotificationSpec,
+    incoming: &NotificationSpec,
+) -> bool {
+    existing.keep_on_action && !incoming.keep_on_action
+}
+
+fn push_item_preserving_recovery(
+    items: &mut Vec<NotificationItem>,
+    seq: &mut u64,
+    spec: NotificationSpec,
+    now: Instant,
+) -> (u64, SharedString, bool) {
+    // Deduplicate only live inbox items so logically closed cards finishing
+    // their exit animation never reuse an old identity or key. Hidden sticky
+    // decisions stay in the inbox and merge in place without re-popping.
+    // Hard invariant: non-recovery notifications never overwrite or downgrade
+    // an existing `keep_on_action` recovery card.
+    let announcement = NotificationOverlay::announcement_for(&spec);
+    if let Some(key) = spec.dedup_key.as_ref()
+        && let Some(pos) = items.iter().position(|i| {
+            i.matches_active_key(key.as_ref())
+                && !should_preserve_existing_on_dedup(&i.spec, &spec)
+        })
+    {
+        let mut existing = items.remove(pos);
+        let keep_visible = existing.is_active_on_screen() && spec.allows_screen_popup();
+        if existing.is_active_on_screen() && !spec.allows_screen_popup() {
+            existing.begin_screen_exit(now);
+        }
+        existing.spec = spec;
+        existing.created_at = SystemTime::now();
+        if keep_visible {
+            existing.entered = now;
+        }
+        existing.in_inbox = true;
+        existing.read = false;
+        existing.seen_in_open_inbox = false;
+        existing.action_feedback.reset();
+        let id = existing.id;
+        items.insert(0, existing);
+        return (id, announcement, keep_visible);
+    }
+    *seq = seq.wrapping_add(1).max(1);
+    let id = *seq;
+    let alert = spec.allows_screen_popup();
+    items.insert(0, NotificationItem::new(id, spec, now));
+    (id, announcement, alert)
+}
+
 fn can_mark_ordinary_read(spec: &NotificationSpec) -> bool {
     !spec.is_sticky_decision() && !spec.keep_on_action
+}
+
+fn should_show_inbox_total(panel_w: f32) -> bool {
+    panel_w >= 330.0
+}
+
+fn inbox_header_summary(
+    lang: Language,
+    unread_count: usize,
+    total_count: usize,
+) -> Option<(SharedString, Option<SharedString>)> {
+    if total_count == 0 {
+        return None;
+    }
+    if unread_count == 0 {
+        return Some((
+            lang.t("desktop.notificationsAllRead"),
+            Some(lang.fmt("desktop.notificationsTotal", &[("count", total_count.to_string())])),
+        ));
+    }
+    let unread_label = lang.fmt(
+        "desktop.notificationsUnread",
+        &[("count", unread_count.to_string())],
+    );
+    let total_label = (total_count > unread_count)
+        .then(|| lang.fmt("desktop.notificationsTotal", &[("count", total_count.to_string())]));
+    Some((unread_label, total_label))
 }
 
 struct NotificationItem {
@@ -459,6 +563,7 @@ pub(crate) struct NotificationOverlay {
     inbox_surface: Surface,
     focus_inbox_pending: bool,
     in_settings: bool,
+    in_history: bool,
     seq: u64,
     items: Vec<NotificationItem>,
     stack_hovered: bool,
@@ -467,6 +572,14 @@ pub(crate) struct NotificationOverlay {
     inbox_open: bool,
     live_text: SharedString,
     live_alert: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CardRenderContext {
+    show_content: bool,
+    in_inbox: bool,
+    in_history: bool,
+    can_close: bool,
 }
 
 impl NotificationOverlay {
@@ -485,6 +598,7 @@ impl NotificationOverlay {
             inbox_surface: Surface::default(),
             focus_inbox_pending: false,
             in_settings: false,
+            in_history: false,
             seq: 0,
             items: Vec::new(),
             stack_hovered: false,
@@ -500,8 +614,18 @@ impl NotificationOverlay {
         self.in_settings = in_settings;
     }
 
+    pub(crate) fn set_in_history(&mut self, in_history: bool, cx: &mut Context<Self>) {
+        if self.in_history != in_history {
+            self.in_history = in_history;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette.dark != palette.dark || self.palette.fonts.ui != palette.fonts.ui {
+        if self.palette.dark != palette.dark
+            || self.palette.fonts.ui != palette.fonts.ui
+            || self.palette.fonts.numbers != palette.fonts.numbers
+        {
             self.palette = palette;
             cx.notify();
         }
@@ -670,45 +794,8 @@ impl NotificationOverlay {
 
     pub(crate) fn push(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
         let now = Instant::now();
-        // Deduplicate only live inbox items so logically closed cards finishing
-        // their exit animation never reuse an old identity or key. Hidden sticky
-        // decisions stay in the inbox and merge in place without re-popping.
-        if let Some(key) = spec.dedup_key.as_ref()
-            && let Some(pos) = self
-                .items
-                .iter()
-                .position(|i| i.matches_active_key(key.as_ref()))
-        {
-            let mut existing = self.items.remove(pos);
-            let announcement = Self::announcement_for(&spec);
-            let keep_visible = existing.is_active_on_screen() && spec.allows_screen_popup();
-            if existing.is_active_on_screen() && !spec.allows_screen_popup() {
-                existing.begin_screen_exit(now);
-            }
-            existing.spec = spec;
-            existing.created_at = SystemTime::now();
-            if keep_visible {
-                existing.entered = now;
-            }
-            existing.in_inbox = true;
-            existing.read = false;
-            existing.seen_in_open_inbox = false;
-            existing.action_feedback.reset();
-            let id = existing.id;
-            self.items.insert(0, existing);
-            self.clear_stale_hover();
-            self.live_text = announcement;
-            self.live_alert = keep_visible;
-            cx.notify();
-            return id;
-        }
-
-        self.seq = self.seq.wrapping_add(1).max(1);
-        let id = self.seq;
-        let announcement = Self::announcement_for(&spec);
-        let alert = spec.allows_screen_popup();
-        let item = NotificationItem::new(id, spec, now);
-        self.items.insert(0, item);
+        let (id, announcement, alert) =
+            push_item_preserving_recovery(&mut self.items, &mut self.seq, spec, now);
         self.items.retain(|i| i.in_inbox || i.on_screen);
         // Cap inbox history at 40 items (preserving sticky decision & on-screen items first).
         while self.items.len() > MAX_INBOX_ITEMS {
@@ -986,11 +1073,15 @@ impl NotificationOverlay {
         p: Palette,
         lang: Language,
         item: &NotificationItem,
-        show_content: bool,
-        in_inbox: bool,
-        can_close: bool,
+        opts: CardRenderContext,
         cx: &Context<Self>,
     ) -> Div {
+        let CardRenderContext {
+            show_content,
+            in_inbox,
+            in_history,
+            can_close,
+        } = opts;
         let id = item.id;
         let time = Self::relative_time(lang, item.created_at);
         let (inline_time, sub_time) = if in_inbox {
@@ -1006,8 +1097,17 @@ impl NotificationOverlay {
         let title_color = if is_read { p.secondary } else { p.ink };
         let body_color = if is_read { p.muted } else { p.secondary };
         // Order buttons so the primary action is ALWAYS last (bottom-right), per 4B.
-        let mut ordered: Vec<(usize, &NotifAction)> = item.spec.actions.iter().enumerate().collect();
-        ordered.sort_by_key(|(_, a)| a.primary);
+        let mut ordered: Vec<(usize, &NotifAction, SharedString)> = item
+            .spec
+            .actions
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, act)| {
+                let label = act.resolved_label(in_inbox && in_history)?;
+                Some((idx, act, label))
+            })
+            .collect();
+        ordered.sort_by_key(|(_, a, _)| a.primary);
 
         let content = col()
             .flex_1()
@@ -1053,7 +1153,21 @@ impl NotificationOverlay {
                     }),
             )
             .when_some(sub_time, |d, t| {
-                d.child(p.numeric(t, 11.5, p.muted).flex_shrink_0())
+                d.child(
+                    row()
+                        .gap(dp(6.))
+                        .flex_shrink_0()
+                        .child(p.numeric(t, 11.5, p.muted).flex_shrink_0())
+                        .when(!is_read, |r| {
+                            r.child(
+                                div()
+                                    .size(dp(6.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(p.accent()),
+                            )
+                        }),
+                )
             })
             .when(!item.spec.body.is_empty(), |d| {
                 d.child(
@@ -1071,7 +1185,7 @@ impl NotificationOverlay {
                         .gap(dp(8.))
                         .flex_wrap()
                         .justify_end()
-                        .children(ordered.into_iter().map(|(act_idx, act)| {
+                        .children(ordered.into_iter().map(|(act_idx, act, act_label)| {
                             let btn_id: ElementId = if in_inbox {
                                 ("inbox-act", id * 4 + act_idx as u64).into()
                             } else {
@@ -1081,7 +1195,7 @@ impl NotificationOverlay {
                                 highlighted_action_status(is_recovery, active_feedback, act_idx);
                             let btn = if act.danger {
                                 p.solid(btn_id, p.red)
-                                    .named(act.label.clone())
+                                    .named(act_label.clone())
                                     .px(dp(12.))
                                     .h(dp(32.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
@@ -1091,9 +1205,9 @@ impl NotificationOverlay {
                                             .unwrap_or_else(transparent_black);
                                         b.border_1().border_color(border)
                                     })
-                                    .child(act.label.clone())
+                                    .child(act_label.clone())
                             } else if act.primary {
-                                p.primary(btn_id, act.label.clone())
+                                p.primary(btn_id, act_label.clone())
                                     .h(dp(32.))
                                     .px(dp(12.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
@@ -1105,7 +1219,7 @@ impl NotificationOverlay {
                                     })
                             } else {
                                 let base = p
-                                    .button(btn_id, act.label.clone())
+                                    .button(btn_id, act_label.clone())
                                     .h(dp(32.))
                                     .px(dp(12.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
@@ -1198,6 +1312,10 @@ impl NotificationOverlay {
         let scroll_panel = inbox_scrolls_panel(list_max_h);
         let border_col = if p.dark { p.line_strong() } else { p.line };
 
+        let unread_count = inbox_items.iter().filter(|i| !i.read).count();
+        let total_count = inbox_items.len();
+        let show_total = should_show_inbox_total(panel_w);
+        let count_summary = inbox_header_summary(self.lang, unread_count, total_count);
         let header = row()
             .w_full()
             .min_w_0()
@@ -1209,15 +1327,37 @@ impl NotificationOverlay {
                 row()
                     .flex_1()
                     .min_w_0()
-                    .gap(dp(8.))
+                    .overflow_hidden()
+                    .gap(dp(6.))
                     .child(p.truncated(
                         self.lang.t("desktop.notifications"),
                         15.,
                         FontWeight::SEMIBOLD,
                         p.ink,
                     ))
-                    .when(!inbox_items.is_empty(), |d| {
-                        d.child(p.numeric_badge(inbox_items.len().to_string(), 22.))
+                    .when_some(count_summary, |d, (primary, secondary)| {
+                        d.child(
+                            p.badge(primary)
+                                .min_w_0()
+                                .truncate()
+                                .bg(if unread_count > 0 {
+                                    p.accent().opacity(if p.dark { 0.2 } else { 0.12 })
+                                } else {
+                                    p.surface
+                                })
+                                .text_color(if unread_count > 0 {
+                                    p.accent()
+                                } else {
+                                    p.muted
+                                }),
+                        )
+                        .when_some(secondary.filter(|_| show_total), |d, total_label| {
+                            d.child(
+                                label(total_label, 11.5, p.muted)
+                                    .whitespace_nowrap()
+                                    .flex_shrink_0(),
+                            )
+                        })
                     }),
             )
             .when(has_clearable, |d| {
@@ -1311,7 +1451,16 @@ impl NotificationOverlay {
                                 }))
                         })
                         .child(Self::render_card_body(
-                            p, self.lang, item, true, true, can_close, cx,
+                            p,
+                            self.lang,
+                            item,
+                            CardRenderContext {
+                                show_content: true,
+                                in_inbox: true,
+                                in_history: self.in_history,
+                                can_close,
+                            },
+                            cx,
                         ))
                 }))
                 .into_any_element()
@@ -1652,7 +1801,18 @@ impl Render for NotificationOverlay {
 
             let height_cell = item.height_dp.clone();
             let card_hovered = self.hovered_card == Some(id) && !is_exiting;
-            let body = Self::render_card_body(p, self.lang, item, show_content, false, false, cx);
+            let body = Self::render_card_body(
+                p,
+                self.lang,
+                item,
+                CardRenderContext {
+                    show_content,
+                    in_inbox: false,
+                    in_history: false,
+                    can_close: false,
+                },
+                cx,
+            );
 
             let card_inner = div()
                 .w(dp(card_w))
@@ -2405,5 +2565,78 @@ mod tests {
 
         item.remove_from_inbox(later);
         assert_eq!(item.exiting_screen, Some(now));
+    }
+
+    #[test]
+    fn inbox_header_summary_clarifies_unread_vs_total_and_history_actions_adapt() {
+        let en = crate::locale::Language::new("en");
+        assert!(super::inbox_header_summary(en, 0, 0).is_none());
+        assert_eq!(
+            super::inbox_header_summary(en, 2, 2),
+            Some(("2 unread".into(), None))
+        );
+        assert_eq!(
+            super::inbox_header_summary(en, 2, 5),
+            Some(("2 unread".into(), Some("5 total".into())))
+        );
+        assert_eq!(
+            super::inbox_header_summary(en, 0, 3),
+            Some(("All read".into(), Some("3 total".into())))
+        );
+
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+        let open_with_id = NotifAction::primary("Open history", cb.clone()).in_history("View record");
+        assert_eq!(open_with_id.resolved_label(false), Some("Open history".into()));
+        assert_eq!(open_with_id.resolved_label(true), Some("View record".into()));
+
+        let open_no_id = NotifAction::primary("Open history", cb).hide_in_history();
+        assert_eq!(open_no_id.resolved_label(false), Some("Open history".into()));
+        assert_eq!(open_no_id.resolved_label(true), None);
+        assert!(!super::should_show_inbox_total(280.0));
+        assert!(super::should_show_inbox_total(360.0));
+    }
+
+    #[test]
+    fn non_recovery_notifications_never_overwrite_recovery_card_in_either_order() {
+        let now = Instant::now();
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+        let make_recovery = || {
+            NotificationSpec::new("Save failed", "Copy text", NotifKind::Error)
+                .key("dictation-42")
+                .keep_on_action()
+                .action(NotifAction::primary("Copy result", cb.clone()))
+                .action(NotifAction::secondary("Copy original", cb.clone()))
+        };
+        let make_warning = || {
+            NotificationSpec::new("Polish fallback", "Used raw", NotifKind::Warning)
+                .key("dictation-42")
+        };
+
+        // Order A: recovery card arrives first, then ordinary warning with same key.
+        let mut order_a = Vec::new();
+        let mut seq_a = 0;
+        super::push_item_preserving_recovery(&mut order_a, &mut seq_a, make_recovery(), now);
+        super::push_item_preserving_recovery(&mut order_a, &mut seq_a, make_warning(), now);
+        assert_eq!(order_a.len(), 2);
+        let recovery_a = order_a
+            .iter()
+            .find(|i| i.spec.keep_on_action)
+            .expect("recovery card must survive");
+        assert_eq!(recovery_a.spec.title.as_ref(), "Save failed");
+        assert_eq!(recovery_a.spec.actions.len(), 2);
+        // A repeated ordinary warning deduplicates with the warning, never touching the recovery card.
+        super::push_item_preserving_recovery(&mut order_a, &mut seq_a, make_warning(), now);
+        assert_eq!(order_a.len(), 2);
+        assert!(order_a.iter().any(|i| i.spec.keep_on_action));
+
+        // Order B: ordinary warning arrives first, then recovery card upgrades it in place.
+        let mut order_b = Vec::new();
+        let mut seq_b = 0;
+        super::push_item_preserving_recovery(&mut order_b, &mut seq_b, make_warning(), now);
+        super::push_item_preserving_recovery(&mut order_b, &mut seq_b, make_recovery(), now);
+        assert_eq!(order_b.len(), 1);
+        assert!(order_b[0].spec.keep_on_action);
+        assert_eq!(order_b[0].spec.title.as_ref(), "Save failed");
+        assert_eq!(order_b[0].spec.actions.len(), 2);
     }
 }

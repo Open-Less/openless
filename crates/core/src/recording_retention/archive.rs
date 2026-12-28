@@ -579,24 +579,21 @@ pub fn delete_history_with_recordings(
     }
 
     let removed_ids = if let Some(target) = id {
-        if !core.delete_history_if_present(target)? {
+        if !core.delete_history_if_present(target, true)? {
             return Err(HistoryDeleteError::EntryUnavailable);
         }
         vec![target.to_string()]
     } else {
-        core.clear_history_with_removed_ids()
+        core.clear_history_with_cleanup(true)
             .map_err(HistoryDeleteError::Storage)?
     };
 
     let still_active = active_session_ids(core);
-    for entry_id in removed_ids {
-        if still_active.contains(&entry_id) {
-            continue;
-        }
-        if let Err(error) = remove_session_recordings(core.data_dir(), &entry_id) {
-            log::warn!("Recording cleanup for {entry_id}: {error}");
-        }
-    }
+    core.cleanup_deleted_recordings(
+        removed_ids
+            .into_iter()
+            .filter(|id| !still_active.contains(id)),
+    );
     Ok(())
 }
 

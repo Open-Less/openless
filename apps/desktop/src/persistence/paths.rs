@@ -6,12 +6,15 @@ use std::sync::{LazyLock, Mutex};
 use anyhow::{Context, Result};
 
 use super::{data_dir, ensure_dir};
-use openless_core::HISTORY_CAP;
+use openless_core::recording_retention::{recording_session_key, recordings_to_prune, session_cap};
 
 static RECORDING_ARCHIVE_LEASES: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn normalized_archive_lease_key(path: &Path) -> PathBuf {
+    // The raw and processed writers share a single session lease.
+    let processed = recording_session_key(path).map(|id| path.with_file_name(format!("{id}.wav")));
+    let path = processed.as_deref().unwrap_or(path);
     if let Ok(canonical) = fs::canonicalize(path) {
         return canonical;
     }
@@ -51,7 +54,8 @@ pub fn acquire_recording_archive_lease(path: &Path) -> RecordingArchiveLease {
     RecordingArchiveLease { key }
 }
 
-pub fn is_recording_archive_leased(path: &Path) -> bool {
+#[cfg(test)]
+fn is_recording_archive_leased(path: &Path) -> bool {
     let key = normalized_archive_lease_key(path);
     let leases = RECORDING_ARCHIVE_LEASES
         .lock()
@@ -113,62 +117,11 @@ fn prune_recordings_in_dir(
     retention_days: u32,
     max_entries: Option<u32>,
 ) -> Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-
-    if retention_days > 0 {
-        let cutoff = std::time::SystemTime::now()
-            - std::time::Duration::from_secs(u64::from(retention_days) * 24 * 3600);
-        for entry in fs::read_dir(dir).context("read recordings dir")?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
-                continue;
-            }
-            if is_recording_archive_leased(&path) {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            if modified < cutoff {
-                if let Err(err) = remove_unleased_recording(&path) {
-                    log::warn!("[recordings] prune (days) remove failed for {path:?}: {err}");
-                }
-            }
-        }
-    }
-
-    let cap = max_entries
-        .map(|n| (n as usize).clamp(1, HISTORY_CAP))
-        .unwrap_or(HISTORY_CAP);
-    let mut entries: Vec<(PathBuf, std::time::SystemTime)> = fs::read_dir(dir)
+    for path in recordings_to_prune(dir, retention_days, session_cap(max_entries))
         .context("read recordings dir")?
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
-                return None;
-            }
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((path, modified))
-        })
-        .collect();
-    if entries.len() <= cap {
-        return Ok(());
-    }
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    for (path, _) in entries.into_iter().skip(cap) {
-        if is_recording_archive_leased(&path) {
-            continue;
-        }
-        if let Err(err) = remove_unleased_recording(&path) {
-            log::warn!(
-                "[recordings] prune (count) remove failed for {:?}: {err}",
-                path
-            );
+    {
+        if let Err(error) = remove_unleased_recording(&path) {
+            log::warn!("[recordings] prune failed for {path:?}: {error}");
         }
     }
     Ok(())
@@ -253,15 +206,23 @@ mod tests {
             std::env::temp_dir().join(format!("openless-prune-lease-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
 
-        let leased_path = dir.join("leased.wav");
-        let expired_unleased = dir.join("expired.wav");
-        let newer_unleased = dir.join("newer.wav");
+        crate::filesystem::install();
+        let wav = || dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
+        let leased_path = wav();
+        let leased_raw = leased_path.with_extension("raw.wav");
+        let expired_unleased = wav();
+        let newer_unleased = wav();
+        let newer_raw = newer_unleased.with_extension("raw.wav");
+        let foreign = dir.join("voice-memo.wav");
 
         let old_time = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
         let mid_time = SystemTime::now() - Duration::from_secs(60);
 
         for (path, modified) in [
             (&leased_path, old_time),
+            (&leased_raw, old_time),
+            (&newer_raw, mid_time),
+            (&foreign, old_time),
             (&expired_unleased, old_time),
             (&newer_unleased, mid_time),
         ] {
@@ -281,10 +242,12 @@ mod tests {
         assert!(leased_path.exists());
         assert!(newer_unleased.exists());
 
+        assert!(leased_raw.exists() && newer_raw.exists() && foreign.exists());
         drop(lease);
         assert!(!is_recording_archive_leased(&leased_path));
         prune_recordings_in_dir(&dir, 0, Some(1)).unwrap();
-        assert!(!leased_path.exists());
+        assert!(!leased_path.exists() && !leased_raw.exists());
+        assert!(newer_raw.exists() && foreign.exists());
         assert!(newer_unleased.exists());
 
         let _ = fs::remove_dir_all(&dir);

@@ -436,7 +436,7 @@ fn report<T>(core: &OpenLessBackend, result: Result<T, BackendError>) {
 async fn action(
     core: Arc<OpenLessBackend>,
     action: Shortcut,
-    send: Option<async_channel::Sender<HostMessage>>,
+    send: Option<tokio::sync::mpsc::UnboundedSender<HostMessage>>,
 ) {
     match action {
         Shortcut::Dictate | Shortcut::Select => unreachable!(),
@@ -493,7 +493,7 @@ async fn action(
 
 async fn notify_style_switch(
     core: &OpenLessBackend,
-    send: Option<&async_channel::Sender<HostMessage>>,
+    send: Option<&tokio::sync::mpsc::UnboundedSender<HostMessage>>,
     pack: openless_core::StylePack,
 ) {
     let Some(send) = send else {
@@ -506,7 +506,7 @@ async fn notify_style_switch(
         return;
     }
     let missing_llm = core.style_pack_missing_llm(&pack).await;
-    let _ = send.try_send(HostMessage::StyleSwitched {
+    let _ = send.send(HostMessage::StyleSwitched {
         pack_id: pack.id,
         name: pack.name,
         missing_llm,
@@ -569,7 +569,7 @@ impl Platform {
     ) -> impl FnMut(Combo) + Send + 'static {
         let muted = self.capturing.clone();
         let weak = Arc::downgrade(core);
-        let send = self.host.messages.clone();
+        let send = self.host.commands.clone();
         let mut held = None;
         move |edge| {
             if (registration.strong_count() == 0 || muted.load(Ordering::Acquire))
@@ -595,11 +595,11 @@ impl Platform {
                 (Shortcut::Select, Combo::Pressed { at }) if held.is_none() => {
                     held = Some(hotkey::next_press_id());
                     let _ =
-                        send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed { at }));
+                        send.send(HostMessage::SelectionEdge(SelectionEdge::Pressed { at }));
                 }
                 (Shortcut::Select, Combo::Released { at }) if held.take().is_some() => {
                     let _ =
-                        send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released { at }));
+                        send.send(HostMessage::SelectionEdge(SelectionEdge::Released { at }));
                 }
                 (Shortcut::Dictate | Shortcut::Select, _) => {}
                 (_, Combo::Pressed { .. }) => {
@@ -840,7 +840,7 @@ impl Platform {
     ) -> anyhow::Result<()> {
         let muted = self.capturing.clone();
         let weak = Arc::downgrade(core);
-        let send = self.host.messages.clone();
+        let send = self.host.commands.clone();
         let activation = self.activation.clone();
         let registration = Arc::downgrade(&bindings.lifetime);
         #[cfg(target_os = "macos")]
@@ -867,7 +867,7 @@ impl Platform {
                     registration.clone(),
                     status_slot.clone(),
                 );
-                let _ = send.send_blocking(HostMessage::OnMain(Box::new(move || {
+                let _ = send.send(HostMessage::OnMain(Box::new(move || {
                     let (Some(owner), Some(core)) = (owner.upgrade(), weak.upgrade()) else {
                         return;
                     };
@@ -897,7 +897,7 @@ impl Platform {
             if (!current || recording) && !matches!(event, HotkeyEvent::Released { .. }) {
                 #[cfg(target_os = "macos")]
                 if current && matches!(event, HotkeyEvent::FnRecordingPressed) {
-                    let _ = send.try_send(HostMessage::FnPressed);
+                    let _ = send.send(HostMessage::FnPressed);
                 }
                 return;
             }
@@ -946,13 +946,13 @@ impl Platform {
                     runtime::spawn(action(core, Shortcut::Translate, None));
                 }
                 HotkeyEvent::SelectionPolishShortcutPressed => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed {
+                    let _ = send.send(HostMessage::SelectionEdge(SelectionEdge::Pressed {
                         at: std::time::Instant::now(),
                     }));
                 }
                 HotkeyEvent::QaShortcutPressed => {}
                 HotkeyEvent::SelectionPolishShortcutReleased => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released {
+                    let _ = send.send(HostMessage::SelectionEdge(SelectionEdge::Released {
                         at: std::time::Instant::now(),
                     }));
                 }
@@ -961,7 +961,7 @@ impl Platform {
             }
         })?;
         let weak = Arc::downgrade(core);
-        let send = self.host.messages.clone();
+        let send = self.host.commands.clone();
         let registration = Arc::downgrade(&bindings.lifetime);
         let muted = self.capturing.clone();
         relay("cancel", esc, move |()| {
@@ -970,7 +970,8 @@ impl Platform {
             }
             if let Some(core) = weak.upgrade() {
                 if let Some(id) = core.dictation_cancel_target() {
-                    let _ = send.try_send(HostMessage::RecordingEscape(id));
+                    // Only the UI can decide whether Esc dismisses the picker.
+                    let _ = send.send(HostMessage::RecordingEscape(id));
                 }
             }
         })?;

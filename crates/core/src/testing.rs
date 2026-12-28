@@ -803,6 +803,7 @@ impl FixtureDictationEngine {
     ) -> Self {
         Self {
             result: Ok(EngineResult {
+                corrections_applied: false,
                 raw_text: raw_text.into(),
                 asr_transcript: None,
                 polished_text: polished_text.into(),

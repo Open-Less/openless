@@ -883,6 +883,9 @@ impl CoreTextInserter for NativeTextInserter {
     ) -> Vec<openless_core::dictation_references::Reference> {
         crate::dictation_references::references(session_id)
     }
+    fn discard_unpublished_references(&self, session_id: SessionId) -> BoxFuture<'static, ()> {
+        crate::dictation_references::discard_unpublished(session_id)
+    }
     fn enrich_dictation_text(
         &self,
         session_id: SessionId,
@@ -1173,6 +1176,7 @@ impl NativeTextInsertionSession {
                 self.verify_insertion_target()
             })? {
                 let target = self.insertion_target.clone();
+                let cancelled = Arc::clone(&self.explicitly_cancelled);
                 let restore = self.frozen_params.restore_clipboard_after_paste;
                 let shortcut = self.frozen_params.paste_shortcut;
                 let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
@@ -1199,9 +1203,9 @@ impl NativeTextInsertionSession {
                         return insert_without_clipboard(&bound, &text, epoch);
                     }
                     match crate::insertion::native::paste_materials(
-                        &parts, restore, shortcut, &bound, epoch,
+                        &parts, restore, shortcut, &bound, epoch, &cancelled,
                     ) {
-                        Some(status) => map_insert_status(status),
+                        Some(status) => map_insert_status(status?),
                         None => insert_without_clipboard(&bound, &text, epoch),
                     }
                 })

@@ -1012,6 +1012,15 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
 #[tokio::test]
 async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_refreshes_prior_turns(
 ) {
+    check_fifo(false).await;
+}
+
+#[tokio::test]
+async fn dropped_stop_waiter_keeps_fifo_and_persists_prior_turn_before_next_polish() {
+    check_fifo(true).await;
+}
+
+async fn check_fifo(drop_waiter: bool) {
     use crate::ports::{
         ActiveRecording, AudioConsumer, AudioRecorder, PolishOutput, RecordingProgressSink,
         TextPolisher, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
@@ -1162,6 +1171,9 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     let b1 = Arc::clone(&backend);
     let stop1 = tokio::spawn(async move { b1.stop_dictation_session(id1).await });
     backend.wait_for_dictation_submission(id1).await;
+    if drop_waiter {
+        stop1.abort();
+    }
 
     let id2 = backend.start_dictation().await.unwrap();
     let b2 = Arc::clone(&backend);
@@ -1178,20 +1190,22 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     );
 
     seg1_release.add_permits(1);
-    let r1 = tokio::time::timeout(std::time::Duration::from_secs(2), stop1)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let r1 = tokio::time::timeout(std::time::Duration::from_secs(2), stop1).await.unwrap();
     let r2 = tokio::time::timeout(std::time::Duration::from_secs(2), stop2)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(
-        r1.polished_text,
-        "polished:raw segment 1 long enough to polish"
-    );
+    if drop_waiter {
+        assert!(r1.unwrap_err().is_cancelled());
+        assert!(backend.submitted_dictation_context(id1).is_none());
+        assert!(!backend.text_insertions.lock().unwrap().contains_key(&id1));
+    } else {
+        assert_eq!(
+            r1.unwrap().unwrap().polished_text,
+            "polished:raw segment 1 long enough to polish"
+        );
+    }
     assert_eq!(
         r2.polished_text,
         "polished:raw segment 2 long enough to polish"

@@ -41,10 +41,13 @@ impl Workspace {
                 text.clone(),
                 crate::notifications::NotifKind::Warning,
             )
-            .action(crate::notifications::NotifAction::primary(
-                self.t("desktop.viewHistory"),
-                std::rc::Rc::new(|s, _, cx| s.go(crate::shell::Page::History, cx)),
-            ));
+            .action(
+                crate::notifications::NotifAction::primary(
+                    self.t("desktop.viewHistory"),
+                    std::rc::Rc::new(|s, _, cx| s.go(crate::shell::Page::History, cx)),
+                )
+                .hide_in_history(),
+            );
             self.notify(spec, cx);
         }
         if self.overlay.audio.is_none() && !self.overlay.preview {

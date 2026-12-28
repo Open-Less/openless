@@ -57,7 +57,7 @@ impl Workspace {
             .unwrap_or(&entries[0])
             .0
             .clone();
-        self.picker("guide-language", current, entries, cx, |s, i, _, cx| {
+        self.picker_with_icon("guide-language", "globe", current, entries, cx, |s, i, _, cx| {
             let code = if i == 0 { "system" } else { LANGUAGES[i - 1].0 };
             s.set_interface(code.into(), s.scale.clone(), cx)
         })

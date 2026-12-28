@@ -125,7 +125,9 @@ impl OpenLessBackend {
             Some(Arc::clone(&guard)),
         )
         .expect("memory-only blocked backend is constructible");
-        backend.startup_error = Some(error);
+        Arc::get_mut(&mut backend.0)
+            .expect("new backend is unique")
+            .startup_error = Some(error);
         backend
     }
 
@@ -540,7 +542,7 @@ impl OpenLessBackend {
                     })?;
             }
         }
-        Ok(Self {
+        Ok(Self(Arc::new(BackendInner {
             config,
             startup_error: None,
             deps,
@@ -611,7 +613,7 @@ impl OpenLessBackend {
             backend_lifecycle_gate: tokio::sync::Mutex::new(None),
             backend_shutdown_requested: AtomicBool::new(false),
             voice_activation_session: Arc::new(Mutex::new(None)),
-        })
+        })))
     }
 
     pub fn repositories(&self) -> BackendRepositories {

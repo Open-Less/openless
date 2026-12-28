@@ -28,11 +28,7 @@ pub(super) struct CapsuleColors {
     pub secondary: Hsla,
     pub red: Hsla,
     pub pill_bg: Hsla,
-    pub pill_hover: Hsla,
-    pub pill_active: Hsla,
     pub pill_border: Hsla,
-    pub siri_glass_hover: Hsla,
-    pub siri_glass_active: Hsla,
     pub badge_bg: Hsla,
     pub badge_open: Hsla,
     pub badge_hover: Hsla,
@@ -48,8 +44,6 @@ pub(super) struct CapsuleColors {
     pub picker_row_hover: Hsla,
     pub picker_row_active: Hsla,
     pub rear_bg: Hsla,
-    pub rear_hover: Hsla,
-    pub rear_active: Hsla,
     pub rear_border: Hsla,
     pub notice_bg: Hsla,
     pub notice_border: Hsla,
@@ -72,11 +66,7 @@ impl CapsuleColors {
             secondary: pair(0x52525b, 0xa1a1aa),
             red: pair(0xdc353e, 0xfd8187),
             pill_bg: pair(0xffffff, 0x1c1c1f),
-            pill_hover: pair(0xf4f4f5, 0x26262a),
-            pill_active: pair(0xe4e4e7, 0x323238),
             pill_border: pair(0xd4d4d8, 0x3f3f46),
-            siri_glass_hover: pair(0xedf2ff, 0x1a2338),
-            siri_glass_active: pair(0xe0e8ff, 0x25324e),
             badge_bg: pair(0xffffff, 0x1c1c1f),
             badge_open: pair(0xe5eeff, 0x253040),
             badge_hover: pair(0xeff4ff, 0x283344),
@@ -92,8 +82,6 @@ impl CapsuleColors {
             picker_row_hover: pair(0xe4edff, 0x2d3b4e),
             picker_row_active: pair(0xd4e4ff, 0x374c66),
             rear_bg: pair(0xf4f4f5, 0x2a2a2e),
-            rear_hover: pair(0xe4e4e7, 0x36363c),
-            rear_active: pair(0xd4d4d8, 0x424249),
             rear_border: pair(0xd4d4d8, 0x3f3f46),
             notice_bg: pair(0xfafafa, 0x1b222c),
             notice_border: pair(0xd4d4d8, 0x3b4656),
@@ -504,6 +492,10 @@ pub(super) fn capsule_icon(name: &str, size_px: f32, color: Hsla) -> Svg {
 
 pub(super) fn processing(phase: &str) -> bool {
     matches!(phase, "transcribing" | "polishing" | "inserting")
+}
+
+fn pill_body_action(_phase: &str) -> Option<Action> {
+    None
 }
 fn line(text: impl Into<SharedString>, font: f32, color: Hsla) -> Div {
     static TABULAR: std::sync::LazyLock<FontFeatures> =
@@ -1061,12 +1053,6 @@ impl Panel {
     ) -> Stateful<Div> {
         let state = &self.frame.state;
         let running = processing(&state.phase);
-        let cancel_interactive = running
-            && self.frame.interactive
-            && !self.frame.leaving
-            && self
-                .session()
-                .is_some_and(|id| self.dispatch.sent.can_send(id, Action::Cancel));
         let is_siri = siri_sample.is_some();
         let mood = siri::SiriMood::from_phase(&state.phase);
         let ink = if is_siri {
@@ -1096,11 +1082,7 @@ impl Panel {
                 .size_full()
                 .flex()
                 .items_center()
-                .justify_center()
-                .when(cancel_interactive, |d| {
-                    d.hover(move |d| d.bg(colors.siri_glass_hover))
-                        .active(move |d| d.bg(colors.siri_glass_active))
-                });
+                .justify_center();
             if let Some((progress, alpha)) = sweep_sample {
                 inner = inner.child(siri::progress_ribbon(
                     progress,
@@ -1360,16 +1342,14 @@ impl Panel {
                 pill = pill.child(message);
             }
         }
-        if cancel_interactive {
+        // Keep processing pills passive so accidental clicks never discard in-flight dictation;
+        // cancellation stays explicit via Esc or visible cancel buttons.
+        if let Some(action) = pill_body_action(&state.phase) {
             pill = self
                 .regions
                 .mark(pill)
                 .cursor_pointer()
-                .when(!is_siri, |d| {
-                    d.hover(move |d| d.bg(colors.pill_hover))
-                        .active(move |d| d.bg(colors.pill_active))
-                })
-                .on_click(self.activate(Action::Cancel, false, cx));
+                .on_click(self.activate(action, false, cx));
         }
         pill
     }
@@ -1884,16 +1864,6 @@ impl Render for Panel {
         {
             let rear_op = self.satellite_presence.opacity(now);
             let rear_prog = self.satellite_presence.progress(now);
-            let rear_session = self
-                .frame
-                .processing_session_id
-                .as_deref()
-                .and_then(|id| uuid::Uuid::parse_str(id).ok())
-                .map(SessionId::from_uuid);
-            let rear_interactive = interactive
-                && !leaving
-                && self.satellite_presence.accepts_input(now)
-                && rear_session.is_some_and(|id| self.dispatch.sent.can_send(id, Action::Cancel));
             let rear = row()
                 .id("rear")
                 .absolute()
@@ -1914,15 +1884,19 @@ impl Render for Panel {
                         .flex_shrink()
                         .min_w_0()
                         .truncate(),
-                )
-                .when(rear_interactive, |d| {
-                    self.regions
-                        .mark(d)
-                        .cursor_pointer()
-                        .hover(move |d| d.bg(colors.rear_hover))
-                        .active(move |d| d.bg(colors.rear_active))
-                        .on_click(self.activate(Action::Cancel, true, cx))
-                });
+                );
+            let rear = if let Some(action) = pill_body_action(&self.frame.state.phase)
+                && interactive
+                && !leaving
+                && self.satellite_presence.accepts_input(now)
+            {
+                self.regions
+                    .mark(rear)
+                    .cursor_pointer()
+                    .on_click(self.activate(action, true, cx))
+            } else {
+                rear
+            };
             stage = stage.child(motion::project(
                 rear,
                 0.96 + 0.04 * rear_prog,
@@ -2110,11 +2084,7 @@ mod tests {
             let c = CapsuleColors::for_theme(dark);
             for (name, color) in [
                 ("pill_bg", c.pill_bg),
-                ("pill_hover", c.pill_hover),
-                ("pill_active", c.pill_active),
                 ("pill_border", c.pill_border),
-                ("siri_glass_hover", c.siri_glass_hover),
-                ("siri_glass_active", c.siri_glass_active),
                 ("badge_bg", c.badge_bg),
                 ("badge_open", c.badge_open),
                 ("badge_hover", c.badge_hover),
@@ -2130,8 +2100,6 @@ mod tests {
                 ("picker_row_hover", c.picker_row_hover),
                 ("picker_row_active", c.picker_row_active),
                 ("rear_bg", c.rear_bg),
-                ("rear_hover", c.rear_hover),
-                ("rear_active", c.rear_active),
                 ("rear_border", c.rear_border),
                 ("notice_bg", c.notice_bg),
                 ("notice_border", c.notice_border),
@@ -2151,14 +2119,10 @@ mod tests {
             assert_ne!(c.picker_row_hover, c.picker_row_bg);
             assert_ne!(c.picker_row_hover, c.picker_row_highlighted);
             assert_ne!(c.picker_row_active, c.picker_row_hover);
-            assert_ne!(c.rear_hover, c.rear_bg);
-            assert_ne!(c.rear_active, c.rear_hover);
             assert_ne!(c.control_cancel_hover, c.control_cancel_bg);
             assert_ne!(c.control_cancel_active, c.control_cancel_hover);
             assert_ne!(c.control_confirm_hover, c.control_confirm_bg);
             assert_ne!(c.control_confirm_active, c.control_confirm_hover);
-            assert_ne!(c.pill_hover, c.pill_bg);
-            assert_ne!(c.pill_active, c.pill_hover);
         }
     }
 
@@ -2480,5 +2444,14 @@ mod tests {
             assert_eq!(recv_control(&rx).await, (id, true));
             assert!(rx.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn processing_pill_body_never_triggers_implicit_cancel() {
+        for phase in ["recording", "transcribing", "polishing", "inserting", "completed", "error"] {
+            assert_eq!(super::pill_body_action(phase), None, "phase={phase}");
+        }
+        assert!(super::processing("transcribing"));
+        assert!(super::processing("polishing"));
     }
 }

@@ -298,6 +298,10 @@ pub fn run(renderer: Option<Renderer>) {
         }
     }
     let clean = if let Some(render) = renderer.filter(|_| !cli_headless) {
+        // Run UI delivery independently so a full queue cannot stall backend cleanup.
+        let shutdown = host.shutdown.clone();
+        let events = host.host_events.clone();
+        lifecycle_runtime.spawn(async move { shutdown.notify_desktop(events).await });
         desktop::run(host.clone(), &lifecycle_runtime, signals, requested_intent, render, inbox)
     } else {
         lifecycle_runtime.block_on(lifecycle::wait_and_shutdown(host.clone(), signals))
@@ -321,6 +325,14 @@ fn initialize_logging(dir: &Path) {
         if log::set_logger(&LOGGER).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
+    }
+}
+
+// The tray has its own thread. Wait there for capacity so GPUI can
+// confirm unsaved changes before DesktopSession::quit requests shutdown.
+fn send_tray_event(events: &mpsc::Sender<DesktopEvent>, event: DesktopEvent) {
+    if events.blocking_send(event).is_err() {
+        log::debug!("Desktop closed before tray action was delivered");
     }
 }
 
@@ -403,12 +415,10 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                 }
                 tray.drain(|command| match command {
                     openless_linux_host::TrayCommand::ShowMain => {
-                        let _ = host
-                            .host_events
-                            .try_send(DesktopEvent::Action(HostAction::ShowMain));
+                        send_tray_event(&host.host_events, DesktopEvent::Action(HostAction::ShowMain));
                     }
                     openless_linux_host::TrayCommand::Quit => {
-                        let _ = host.host_events.try_send(DesktopEvent::Quit);
+                        send_tray_event(&host.host_events, DesktopEvent::Quit);
                     }
                     openless_linux_host::TrayCommand::ActivatePreviousStyle => {
                         let _ = backend.activate_previous_style_pack();
@@ -568,7 +578,21 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     let host_actions = std::sync::Arc::new(if headless {
         openless_linux_host::LinuxHostActions::headless()
     } else {
-        let events = host.host_events.clone();
+        let desktop = host.host_events.clone();
+        let (events, mut commands) = mpsc::unbounded_channel();
+        runtime.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = desktop.closed() => break,
+                    next = commands.recv() => {
+                        let Some(next) = next else { break };
+                        if desktop.send(next).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
         let preview = host.selection_preview_pending.clone();
         openless_linux_host::LinuxHostActions::direct(move |action| {
             use std::sync::atomic::Ordering;
@@ -577,7 +601,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                 HostAction::HideSelectionPreview => preview.store(false, Ordering::Release),
                 _ => {}
             }
-            events.try_send(DesktopEvent::Action(action)).map_err(|_| {
+            events.send(DesktopEvent::Action(action)).map_err(|_| {
                 openless_core::BackendError::new(
                     openless_core::BackendErrorCode::Platform,
                     "Desktop window queue is unavailable",
@@ -972,6 +996,16 @@ fn startup_failure_log(error: &openless_core::BackendError) -> String {
 mod runtime_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn tray_quit_waits_for_the_ui_with_a_full_queue() {
+        let (send, mut receive) = mpsc::channel(1);
+        send.try_send(DesktopEvent::UsageChanged).unwrap();
+        let tray = std::thread::spawn(move || send_tray_event(&send, DesktopEvent::Quit));
+        assert!(matches!(receive.blocking_recv(), Some(DesktopEvent::UsageChanged)));
+        tray.join().unwrap();
+        assert!(matches!(receive.try_recv(), Ok(DesktopEvent::Quit)));
+    }
 
     fn test_host(dir: &Path) -> Host {
         openless_adapters_storage::filesystem::install();

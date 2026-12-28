@@ -796,6 +796,7 @@ impl DictationEngine for SharedOmniDictationEngine {
             let has_audio_recording = archive.as_ref().map(|item| item.is_available());
             remove_omni_session(&sessions, session_id, &session);
             Ok(EngineResult {
+                corrections_applied: false,
                 raw_text: source_text.clone().unwrap_or(speech),
                 asr_transcript: None,
                 polished_text: output,

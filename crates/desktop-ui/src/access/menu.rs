@@ -29,6 +29,7 @@ pub(crate) struct Choice {
 pub(crate) enum MenuTrigger {
     Select {
         label: SharedString,
+        leading_icon: Option<&'static str>,
         fill: bool,
         bg: Option<Hsla>,
     },
@@ -496,7 +497,12 @@ impl Menu {
 
         let trigger_fill = matches!(trigger, MenuTrigger::Select { fill: true, .. });
         let trigger_el = match trigger {
-            MenuTrigger::Select { label, fill, bg } => {
+            MenuTrigger::Select {
+                label,
+                leading_icon,
+                fill,
+                bg,
+            } => {
                 let trigger_width = (!fill).then(|| {
                     let mut h = DefaultHasher::new();
                     f32::from(w.rem_size()).to_bits().hash(&mut h);
@@ -531,7 +537,8 @@ impl Menu {
                                 FontWeight::MEDIUM,
                             ));
                         }
-                        let target = (max_w + 48.).clamp(140., 240.);
+                        let icon_pad = if leading_icon.is_some() { 20. } else { 0. };
+                        let target = (max_w + 48. + icon_pad).clamp(140., 240.);
                         state.update(cx, |s, _| {
                             s.width_hash = key_hash;
                             s.width_target = target;
@@ -581,6 +588,9 @@ impl Menu {
                     .cursor_pointer()
                     .hover(move |d| d.bg(hover_bg))
                     .active(move |d| d.bg(active_bg))
+                    .when_some(leading_icon, |d, name| {
+                        d.child(icon(name, 13., if shown { p.ink } else { p.muted }))
+                    })
                     .child({
                         use crate::hover::HoverExt as _;
                         p.tabular(

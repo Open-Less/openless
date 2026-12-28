@@ -426,7 +426,7 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-fn store_meta_set(
+pub(crate) fn store_meta_set(
     tx: &rusqlite::Transaction<'_>,
     key: &str,
     value: &str,
@@ -717,13 +717,31 @@ impl DocHandle {
         &self,
         update: impl FnOnce(Option<&str>) -> Result<(String, T), BackendError>,
     ) -> Result<T, BackendError> {
-        if let Some(error) = self.failure() {
+        self.update_document_with_rows(None, |_, previous| update(previous))
+    }
+
+    pub(crate) fn update_document_with_rows<T>(
+        &self,
+        rows: Option<&Self>,
+        update: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            Option<&str>,
+        ) -> Result<(String, T), BackendError>,
+    ) -> Result<T, BackendError> {
+        if let Some(error) = self.failure().or_else(|| rows.and_then(Self::failure)) {
             return Err(error);
         }
-        if take_test_fault(&self.path, false) {
+        if rows.is_some_and(|other| !Arc::ptr_eq(&self.db, &other.db)) {
+            return Err(persistence_error("documents must share a database"));
+        }
+        let fault = |after| {
+            take_test_fault(&self.path, after)
+                || rows.is_some_and(|other| take_test_fault(&other.path, after))
+        };
+        if fault(false) {
             return Err(persistence_error("fixture pre-write failure"));
         }
-        let (result, changed) = self.db.write(|tx| {
+        let (result, changed, rows_changed) = self.db.write(|tx| {
             use rusqlite::OptionalExtension;
             let previous: Option<String> = tx
                 .query_row(
@@ -733,7 +751,16 @@ impl DocHandle {
                 )
                 .optional()
                 .map_err(|_| persistence_error("read document for update"))?;
-            let (payload, result) = update(previous.as_deref())?;
+            let before = tx.total_changes();
+            let (payload, result) = update(tx, previous.as_deref())?;
+            let rows_changed = tx.total_changes() != before;
+            if let Some(other) = rows.filter(|_| rows_changed) {
+                store_meta_set(
+                    tx,
+                    &format!("modified_at:{}", other.name),
+                    &now_ms().to_string(),
+                )?;
+            }
             let payload = if self.name == "preferences.json" {
                 match previous.as_deref().filter(|text| !text.is_empty()) {
                     Some(previous) => source::patch_text(previous, &payload)?,
@@ -751,12 +778,15 @@ impl DocHandle {
                     &now_ms().to_string(),
                 )?;
             }
-            Ok((result, changed))
+            Ok((result, changed, rows_changed))
         })?;
         if changed {
             crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
         }
-        if take_test_fault(&self.path, true) {
+        if let Some(other) = rows.filter(|_| rows_changed) {
+            crate::cloud_sync_e2ee_store::gate::note_successful_write(other.path());
+        }
+        if fault(true) {
             return Err(BackendError::new(
                 BackendErrorCode::OutcomeUnknown,
                 "fixture post-write failure",

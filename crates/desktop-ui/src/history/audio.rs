@@ -11,17 +11,37 @@ use std::{
 /// Isolated GPUI entity for the recording audio player bar.
 /// 75ms playback progress ticks notify only this entity while `SidebarView`,
 /// `HistoryListView`, and `HistoryDocumentView` replay from cache in O(1).
+fn resolve_audio_duration_ms(
+    clip_duration: u64,
+    inspected_duration: Option<u64>,
+    record_duration: Option<u64>,
+) -> u64 {
+    if clip_duration > 0 {
+        clip_duration
+    } else if let Some(d) = inspected_duration.filter(|&d| d > 0) {
+        d
+    } else {
+        record_duration.unwrap_or_default()
+    }
+}
+
 pub(crate) struct AudioPlayerView {
     workspace: WeakEntity<Workspace>,
     record_id: String,
+    fallback_duration_ms: Option<u64>,
     seek_rect: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl AudioPlayerView {
-    fn new(workspace: WeakEntity<Workspace>, record_id: String) -> Self {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        record_id: String,
+        fallback_duration_ms: Option<u64>,
+    ) -> Self {
         Self {
             workspace,
             record_id,
+            fallback_duration_ms,
             seek_rect: Rc::new(Cell::new(Bounds::default())),
         }
     }
@@ -50,12 +70,12 @@ impl Render for AudioPlayerView {
         }
         let clip = s.history.playing.as_ref().filter(|p| p.id == id);
         let ms = clip.map_or(0, |v| v.controls.position.load(Ordering::Relaxed));
-        let total = clip.map_or(0, |v| v.controls.duration.load(Ordering::Acquire));
-        let total = if total == 0 {
-            s.history.audio_duration.unwrap_or_default()
-        } else {
-            total
-        };
+        let clip_total = clip.map_or(0, |v| v.controls.duration.load(Ordering::Acquire));
+        let total = resolve_audio_duration_ms(
+            clip_total,
+            s.history.audio_duration,
+            self.fallback_duration_ms,
+        );
         let fraction = (ms as f32 / total.max(1) as f32).min(1.);
         let playing = clip.is_some_and(|c| !c.controls.paused.load(Ordering::Acquire));
         let p = s.p;
@@ -252,12 +272,15 @@ impl Workspace {
                     Err(error) => Err(anyhow::Error::from(error)),
                 }
             },
-            move |s, result, _| {
+            move |s, result, cx| {
                 if s.history.generation == generation
                     && let Ok(duration) = result
                 {
                     s.history.audio_duration = duration;
-                    s.history.audio_missing = duration.is_none()
+                    s.history.audio_missing = duration.is_none();
+                    if let Some(player) = &s.history.audio_view {
+                        gpui::App::notify(cx, player.entity_id());
+                    }
                 }
             },
         )
@@ -343,6 +366,7 @@ impl Workspace {
     pub(super) fn player_view(
         &mut self,
         record_id: &str,
+        fallback_duration_ms: Option<u64>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<AudioPlayerView> {
@@ -350,12 +374,15 @@ impl Workspace {
         let view = self
             .history
             .audio_view
-            .get_or_insert_with(|| cx.new(|_| AudioPlayerView::new(weak, record_id.to_owned())))
+            .get_or_insert_with(|| {
+                cx.new(|_| AudioPlayerView::new(weak, record_id.to_owned(), fallback_duration_ms))
+            })
             .clone();
         let mut changed = false;
         view.update(cx, |v, _| {
-            if v.record_id != record_id {
+            if v.record_id != record_id || v.fallback_duration_ms != fallback_duration_ms {
                 v.record_id = record_id.to_owned();
+                v.fallback_duration_ms = fallback_duration_ms;
                 changed = true;
             }
         });
@@ -642,5 +669,19 @@ impl Workspace {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_audio_duration_ms;
+
+    #[test]
+    fn audio_duration_falls_back_to_record_duration_before_inspection_resolves() {
+        assert_eq!(resolve_audio_duration_ms(0, None, Some(14_200)), 14_200);
+        assert_eq!(resolve_audio_duration_ms(0, Some(0), Some(14_200)), 14_200);
+        assert_eq!(resolve_audio_duration_ms(0, Some(15_000), Some(14_200)), 15_000);
+        assert_eq!(resolve_audio_duration_ms(15_123, Some(15_000), Some(14_200)), 15_123);
+        assert_eq!(resolve_audio_duration_ms(0, None, None), 0);
     }
 }

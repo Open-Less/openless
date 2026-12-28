@@ -428,9 +428,7 @@ impl Workspace {
             && !new
             && matches!(progress.step.as_str(), "accessibility" | "microphone")
         {
-            let _ = self.desktop.messages.try_send(crate::HostMessage::Action(
-                openless_core::HostAction::ShowMain,
-            ));
+            let _ = self.desktop.core.request_host_action(openless_core::HostAction::ShowMain);
         }
         progress.finished = false;
         self.guide.progress = progress;

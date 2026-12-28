@@ -328,6 +328,13 @@ impl MutableState {
             self.advance_dictation_style_epoch();
         }
     }
+    fn unfinished_dictations(&self) -> Vec<SessionId> {
+        self.dictation.session_id.into_iter()
+            .chain(self.processing_dictations.keys().copied())
+            .filter(|id| ensure_active_session(self, *id).is_ok())
+            .collect()
+    }
+
     fn processing_snapshots(&self) -> Vec<DictationStateSnapshot> {
         let mut tasks: Vec<_> = self.processing_dictations.values().collect();
         tasks.sort_by_key(|task| task.submitted_at);
@@ -398,7 +405,26 @@ pub struct AsrUsage {
 
 pub mod history_learning;
 
-pub struct OpenLessBackend {
+pub struct OpenLessBackend(Arc<BackendInner>);
+
+impl std::ops::Deref for OpenLessBackend {
+    type Target = BackendInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+// Fixtures replace ports before handing the backend to a running session.
+#[cfg(test)]
+impl std::ops::DerefMut for OpenLessBackend {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::get_mut(&mut self.0).expect("fixture backend already shared")
+    }
+}
+
+#[doc(hidden)]
+pub struct BackendInner {
     config: Arc<BackendConfig>,
     startup_error: Option<BackendError>,
     deps: BackendDependencies,
@@ -579,6 +605,7 @@ impl OpenLessBackend {
             .running
         {
             self.recover_cloud_notes()?;
+            self.retry_recording_cleanup();
         }
         let before = self.get_preferences();
         let warmed = crate::provider_resolution::credentials_status(
@@ -660,49 +687,82 @@ impl OpenLessBackend {
     }
 
     pub async fn shutdown(&self) -> Result<(), BackendError> {
-        let mut startup_refresh = self.backend_lifecycle_gate.lock().await;
-        self.backend_shutdown_requested
-            .store(true, Ordering::Release);
-        if let Some(refresh) = startup_refresh.as_ref() {
-            refresh.stop().await;
-            *startup_refresh = None;
-        }
-        self.flush_pending_persistence().await;
-        self.input_history.recovery.discard(None);
-        let _ = self
-            .stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Disabled)
-            .await;
-        if let Some(sync) = &self.encrypted_sync {
-            sync.shutdown().await;
-        }
-        let (active_session, preserve_quick_note, was_running) = {
+        self.backend_shutdown_requested.store(true, Ordering::Release);
+        let mut startup_refresh = match self.backend_lifecycle_gate.try_lock() {
+            Ok(gate) => gate,
+            Err(_) => {
+                // Startup may still be warming credentials. Fence native work
+                // immediately, without releasing the resources owned by cleanup.
+                let ids = {
+                    let state = self.state.read().expect("backend state lock poisoned");
+                    state.unfinished_dictations()
+                };
+                for id in ids {
+                    if let Ok(hold) = self.voice_sessions.hold_resources(id) {
+                        hold.cancel.cancel();
+                    }
+                    self.request_insertion_cancel(id);
+                }
+                let gate = self.backend_lifecycle_gate.lock().await;
+                self.backend_shutdown_requested.store(true, Ordering::Release);
+                gate
+            }
+        };
+        let (active_session, submitted, preserve_quick_note, was_running) = {
             let mut state = self.state.write().expect("backend state lock poisoned");
             if !state.running {
-                (None, false, false)
+                (None, Vec::new(), false, false)
             } else {
-                let active_session = state.dictation.session_id;
+                let mut submitted = state.unfinished_dictations();
+                let active_session = state.dictation.session_id.filter(|id| submitted.contains(id));
                 let preserve_quick_note = active_session.is_some()
                     && state.dictation_context.as_ref().is_some_and(|context| {
                         context.output_target == DictationOutputTarget::QuickNote
                     });
                 self.events.publish(None, BackendEventKind::BackendStopping);
-                if let Some(active) =
-                    active_session.filter(|id| ensure_active_session(&state, *id).is_ok())
-                {
-                    state.retire_dictation_style(active);
-                    state.dictation.phase = DictationPhase::Cancelled;
+                for &id in &submitted {
+                    state.retire_dictation_style(id);
+                    let snapshot = state.session_mut(id).expect("unfinished session");
+                    snapshot.phase = DictationPhase::Cancelled;
                     self.events.publish(
-                        state.dictation.session_id,
-                        BackendEventKind::DictationStateChanged(state.dictation.clone()),
+                        Some(id),
+                        BackendEventKind::DictationStateChanged(snapshot.clone()),
                     );
                 }
+                submitted.retain(|id| Some(*id) != active_session);
                 state.running = false;
                 state.clear_capture();
                 state.transcripts.clear();
                 self.phase_changed.notify_waiters();
-                (active_session, preserve_quick_note, true)
+                (active_session, submitted, preserve_quick_note, true)
             }
         };
+        // Stop intake and dispatch native cancellation before the first
+        // cleanup await. The adapter owns teardown if this caller disappears.
+        let dictation_cleanup =
+            active_session.map(|session_id| self.cancel_session_adapters(session_id));
+        let submitted_cleanup = submitted.into_iter()
+            .map(|id| (id, self.cancel_session_adapters(id)))
+            .collect::<Vec<_>>();
+        let drain = self.encrypted_sync.as_ref().map(|sync| sync.shutdown());
+        let stop_sync = async {
+            if let Some(drain) = drain {
+                drain.await;
+            }
+        };
+        let settle = async {
+            if let Some(refresh) = startup_refresh.as_ref() {
+                refresh.stop().await;
+                *startup_refresh = None;
+            }
+            self.flush_pending_persistence().await;
+            self.input_history.recovery.discard(None);
+        };
+        let _ = tokio::join!(
+            stop_sync,
+            settle,
+            self.stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Disabled),
+        );
         let pending_captures = std::mem::take(
             &mut *self
                 .pending_audio_captures
@@ -712,20 +772,15 @@ impl OpenLessBackend {
         for capture in pending_captures.into_values() {
             let _ = capture.discard().await;
         }
-        let submitted = self.snapshot().processing_dictations;
-        for task in submitted {
-            if let Some(id) = task.session_id {
-                let _ = self.cancel_session_adapters(id).await;
-                self.reset_dictation_session(id);
-                self.remove_recording_draft(id);
-            }
+        for (id, cleanup) in submitted_cleanup {
+            let _ = cleanup.await;
+            self.reset_dictation_session(id);
+            self.remove_recording_draft(id);
         }
         if !was_running {
             return Ok(());
         }
-        // Mirror cancel_dictation: settle provisional recording drafts before
-        // adapter teardown so shutdown cannot leave orphan `recording` rows
-        // (including when no abandoned starter remains to reconcile them).
+        // Settle provisional drafts even when no abandoned starter remains.
         if let Some(session_id) = active_session {
             let _ = self
                 .settle_cancelled_history_off_thread(
@@ -737,10 +792,6 @@ impl OpenLessBackend {
                 .await;
         }
         self.disarm_edit_observation();
-        // Start native teardown before awaiting unrelated domain shutdown.
-        // This also retains a cleanup hold if the shutdown caller disappears.
-        let dictation_cleanup =
-            active_session.map(|session_id| self.cancel_session_adapters(session_id));
         let selection_result = match self.deps.services.selection.snapshot().await {
             Ok(snapshot)
                 if matches!(

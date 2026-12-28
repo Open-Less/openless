@@ -139,9 +139,33 @@ impl EncryptedSyncService {
         self.0.auto_suspended.load(Ordering::Acquire) || self.0.shutdown.load(Ordering::Acquire)
     }
 
+    fn can_initialize_worker(&self) -> bool {
+        // The official worker can remain paused after repair or sign-out.
+        // A subsequently configured external target has its own consent.
+        !self.0.shutdown.load(Ordering::Acquire)
+            && !self.0.quarantined.load(Ordering::Acquire)
+            && (!self.0.auto_suspended.load(Ordering::Acquire)
+                || self.external_status().provider.is_some())
+    }
+
     pub(crate) async fn start(&self, spawner: Arc<dyn crate::TaskSpawner>) -> SyncResult<()> {
-        if self.0.auto_started.swap(true, Ordering::AcqRel) {
-            return Ok(());
+        let mut worker = self.0.worker.lock().await;
+        if let Some(exit) = worker.as_mut() {
+            if self.0.shutdown.load(Ordering::Acquire) {
+                let _ = exit.await;
+            } else if matches!(
+                exit.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ) {
+                return Ok(());
+            }
+            *worker = None;
+        }
+        if self.0.shutdown.load(Ordering::Acquire) {
+            // Also drains a manual operation left behind by a bounded shutdown.
+            *self.0.runtime.lock().await = Runtime::default();
+            self.0.shutdown.store(false, Ordering::Release);
+            self.0.cancelled.store(false, Ordering::Release);
         }
         // A local transaction may have changed preferences or credentials.
         // Opening the remote cache, by contrast, may wait for a system vault.
@@ -151,15 +175,22 @@ impl EncryptedSyncService {
             let mut runtime = self.0.runtime.lock().await;
             self.finish(&mut runtime, &recovery);
         }
-        let service = self.clone();
+        // A parked executor can itself be owned by a service adapter.
+        // Acquire the worker's strong reference only when it actually runs.
+        let service = Arc::downgrade(&self.0);
         let mut changes = self.0.data.changes();
+        let (finished, exit) = tokio::sync::oneshot::channel();
+        *worker = Some(exit);
         spawner.spawn(Box::pin(async move {
-            if ready && !service.auto_sync_suspended() {
+            // Closing the sender also acknowledges early returns and task drop.
+            let _finished = finished;
+            let Some(service) = service.upgrade().map(EncryptedSyncService) else { return };
+            if ready && service.can_initialize_worker() {
                 let initialized = {
                     let mut runtime = service.0.runtime.lock().await;
                     // A queued cold start must not reopen a quarantined client
                     // or overwrite a sign-out that completed while it waited.
-                    if service.auto_sync_suspended() {
+                    if !service.can_initialize_worker() {
                         false
                     } else {
                         let result = service.initialize_client(&mut runtime).await;
@@ -273,19 +304,60 @@ impl EncryptedSyncService {
             // A later manual operation owns its own outcome. In particular an
             // old local retry must never reconcile that operation's unknown PUT.
             retry_sequence = Some(completed_sequence);
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            if self
+                .until_shutdown(tokio::time::sleep(Duration::from_millis(delay)))
+                .await
+                .is_err()
+            {
+                return;
+            }
         }
     }
 
-    pub(crate) async fn shutdown(&self) {
+    // Only interrupt transport or a backoff. Dropping a local restore or a journal write
+    // would let the next worker race an unfinished local commit.
+    pub(super) async fn until_shutdown<T>(
+        &self,
+        request: impl std::future::Future<Output = T>,
+    ) -> SyncResult<T> {
+        let stop = self.0.shutdown_signal.notified();
+        tokio::pin!(stop);
+        stop.as_mut().enable();
+        if self.0.shutdown.load(Ordering::Acquire) {
+            return Err(error("cancelled"));
+        }
+        tokio::select! {
+            biased;
+            _ = stop => Err(error("cancelled")),
+            result = request => Ok(result),
+        }
+    }
+
+    pub(crate) fn shutdown(&self) -> impl std::future::Future<Output = ()> + '_ {
         self.0.shutdown.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
+        self.0.shutdown_signal.notify_waiters();
         self.0.wake.notify_one();
-        let mut runtime = self.0.runtime.lock().await;
-        runtime.key = None;
-        runtime.external = None;
-        runtime.preview = None;
-        runtime.connection = None;
+        self.drain_worker()
+    }
+
+    async fn drain_worker(&self) {
+        let drain = async {
+            let mut worker = self.0.worker.lock().await;
+            if let Some(exit) = worker.as_mut() {
+                let _ = exit.await;
+                *worker = None;
+            }
+            *self.0.runtime.lock().await = Runtime::default();
+        };
+        // Leave time for host teardown within the iOS one-second deadline.
+        // Retain the worker receipt and pending PUT journal on timeout.
+        if tokio::time::timeout(Duration::from_millis(700), drain)
+            .await
+            .is_err()
+        {
+            log::warn!("Sync shutdown is still draining; restart will wait for completion");
+        }
     }
 
     pub(crate) async fn suspend_for_quarantine(&self) {
@@ -326,6 +398,7 @@ impl EncryptedSyncService {
                 .checked_add(1)
                 .ok_or_else(|| error("recovery_required"))?;
             self.save_settings(&runtime).await?;
+            self.retire_repaired_external(&mut runtime).await?;
             repair.await
         }
         .await;

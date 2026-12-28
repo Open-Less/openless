@@ -21,6 +21,15 @@ impl Shutdown {
         }
         first
     }
+    pub(super) async fn notify_desktop(
+        &self,
+        events: tokio::sync::mpsc::Sender<crate::DesktopEvent>,
+    ) {
+        self.wait().await;
+        // A closed receiver means the UI already exited.
+        let _ = events.send(crate::DesktopEvent::Quit).await;
+    }
+
     async fn wait(&self) {
         loop {
             let notified = self.wake.notified();
@@ -79,7 +88,6 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     if let Some(ask) = &host.ask {
         ask.revoke();
     }
-    let _ = host.host_events.try_send(crate::DesktopEvent::Quit);
     let cleanup = async {
         if let Some(backend) = host.backend.as_ref() {
             backend.shutdown().await.map_err(|_| ())?;
@@ -270,6 +278,32 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_event_queue_cannot_drop_a_shutdown_request() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let shutdown = Shutdown::default();
+            let (send, mut receive) = tokio::sync::mpsc::channel(1);
+            send.try_send(crate::DesktopEvent::UsageChanged).unwrap();
+            shutdown.request();
+            let quit = shutdown.notify_desktop(send);
+            tokio::pin!(quit);
+            tokio::select! {
+                biased;
+                _ = &mut quit => panic!("quit must wait for capacity"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(matches!(
+                receive.recv().await,
+                Some(crate::DesktopEvent::UsageChanged)
+            ));
+            quit.await;
+            assert!(matches!(
+                receive.recv().await,
+                Some(crate::DesktopEvent::Quit)
+            ));
+        });
+    }
+
     #[test]
     fn shutdown_is_idempotent_and_retains_an_early_request() {
         let runtime = tokio::runtime::Runtime::new().unwrap();

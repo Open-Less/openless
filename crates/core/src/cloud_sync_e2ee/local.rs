@@ -409,6 +409,56 @@ impl LocalStorage {
         .map_err(|_| error("local_storage_unavailable"))?
     }
 
+    /// Keep the original ciphertext and filename together for offline recovery.
+    /// Callers retire the binding last, so a crash can resume the move.
+    pub(super) async fn isolate_external(
+        &self,
+        owner: &str,
+        epoch: u64,
+        binding: &str,
+    ) -> SyncResult<()> {
+        let io = self.io.clone().lock_owned().await;
+        let root = self.root.clone();
+        let isolated = root.join(format!("isolated-external-{epoch}"));
+        let records =
+            ["pending", "baseline-a", "baseline-b", "observed"].map(|name| self.path(owner, name));
+        let binding = self.path("device", binding);
+        tokio::task::spawn_blocking(move || {
+            let _io = io;
+            let unavailable = || error("local_storage_unavailable");
+            fs::create_dir_all(&isolated).map_err(|_| unavailable())?;
+            if !fs::symlink_metadata(&isolated)
+                .map_err(|_| unavailable())?
+                .is_dir()
+            {
+                return Err(unavailable());
+            }
+            let retire = |path: &std::path::Path| {
+                let destination = isolated.join(path.file_name().ok_or_else(unavailable)?);
+                if !fs::exists(path).map_err(|_| unavailable())? {
+                    return Ok(());
+                }
+                if fs::exists(&destination).map_err(|_| unavailable())? {
+                    // An explicit cache reset may have reused an epoch.
+                    let archive =
+                        destination.with_extension(format!("{}.enc", uuid::Uuid::new_v4()));
+                    fs::rename(&destination, archive).map_err(|_| unavailable())?;
+                }
+                fs::rename(path, destination).map_err(|_| unavailable())
+            };
+            for record in records {
+                retire(&record)?;
+            }
+            sync_directory(&isolated)?;
+            sync_directory(&root)?;
+            retire(&binding)?;
+            sync_directory(&isolated)?;
+            sync_directory(&root)
+        })
+        .await
+        .map_err(|_| error("local_storage_unavailable"))?
+    }
+
     pub(crate) async fn remove(&self, owner: &str, name: &str) -> SyncResult<()> {
         let io = self.io.clone().lock_owned().await;
         let path = self.path(owner, name);

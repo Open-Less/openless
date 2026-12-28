@@ -245,6 +245,18 @@ impl RouteCache {
     }
 }
 
+fn category_icon_name(category_id: &str) -> &'static str {
+    match category_id {
+        "coding" => "keyboard",
+        "chat" => "message",
+        "email" => "mail",
+        "writing" => "feather",
+        "office" => "doc",
+        "browser" => "globe",
+        _ => "folder",
+    }
+}
+
 impl Workspace {
     pub(crate) fn routing_on_focus(&mut self, cx: &mut Context<Self>) {
         let local_cooldown = if self.packs.route_initial_error.is_some() {
@@ -669,7 +681,7 @@ impl Workspace {
             .border_1()
             .border_color(p.line.opacity(0.6))
             .justify_center()
-            .child(icon("folder", 16., p.secondary));
+            .child(icon(category_icon_name(&id), 16., p.secondary));
         let title_row = row()
             .w_full()
             .min_w_0()
@@ -1590,5 +1602,18 @@ mod tests {
         assert_eq!(resolve_default_pack(&styles, "c").map(|p| p.id.as_str()), Some("b"));
         assert_eq!(resolve_default_pack(&styles, "missing").map(|p| p.id.as_str()), Some("b"));
         assert!(resolve_default_pack(&[], "missing").is_none());
+    }
+
+    #[test]
+    fn category_icons_are_distinct_for_all_six_groups() {
+        let icons: std::collections::HashSet<_> = [
+            "coding", "chat", "email", "writing", "office", "browser",
+        ]
+        .into_iter()
+        .map(super::category_icon_name)
+        .collect();
+        assert_eq!(icons.len(), 6);
+        assert!(!icons.contains("folder"));
+        assert_eq!(super::category_icon_name("unknown"), "folder");
     }
 }

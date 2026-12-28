@@ -125,11 +125,15 @@ pub(crate) fn copy_selection() -> bool {
     false
 }
 
-pub(crate) fn paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {
+pub(super) fn prepare_paste(shortcut: PasteShortcut) {
+    release_conflicting_windows_modifiers(windows_paste_vks(shortcut).0);
+}
+
+// No waits here: the caller just verified the selection, cancellation and clipboard lease.
+pub(super) fn paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 
     let (modifiers, primary, primary_extended) = windows_paste_vks(shortcut);
-    release_conflicting_windows_modifiers(modifiers);
 
     let mut inputs = Vec::with_capacity(modifiers.len() * 2 + 2);
     for &modifier in modifiers {

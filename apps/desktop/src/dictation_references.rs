@@ -6,7 +6,7 @@ mod windows;
 #[cfg(windows)]
 mod windows_formats;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,35 +15,17 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Default)]
-struct OwnWrites {
-    depth: usize,
-    revisions: VecDeque<u64>,
-}
-static WRITES: OnceLock<Mutex<OwnWrites>> = OnceLock::new();
-fn writes() -> &'static Mutex<OwnWrites> {
-    WRITES.get_or_init(Default::default)
-}
+static WRITE_DEPTH: Mutex<usize> = Mutex::new(0);
+
 pub(crate) struct SelfWrite;
-impl SelfWrite {
-    pub(crate) fn commit_revision(&self, revision: Option<u64>) {
-        if let Some(revision) = revision {
-            let mut writes = writes().lock();
-            writes.revisions.push_back(revision);
-            while writes.revisions.len() > 256 {
-                writes.revisions.pop_front();
-            }
-        }
-    }
-}
+
 pub(crate) fn self_write() -> SelfWrite {
-    writes().lock().depth += 1;
+    *WRITE_DEPTH.lock() += 1;
     SelfWrite
 }
 impl Drop for SelfWrite {
     fn drop(&mut self) {
-        let mut writes = writes().lock();
-        writes.depth = writes.depth.saturating_sub(1);
+        *WRITE_DEPTH.lock() -= 1;
     }
 }
 fn now_ms() -> u64 {
@@ -88,13 +70,32 @@ static TARGETS: std::sync::LazyLock<Mutex<HashMap<SessionId, std::sync::Weak<Tar
 
 pub(crate) struct TargetLease(SessionId);
 
+fn retire(id: SessionId) -> Option<Arc<Session>> {
+    TARGETS.lock().remove(&id);
+    let session = sessions().lock().remove(&id)?;
+    session.collecting.store(false, Ordering::Release);
+    Some(session)
+}
+
 impl Drop for TargetLease {
     fn drop(&mut self) {
-        TARGETS.lock().remove(&self.0);
-        if let Some(s) = sessions().lock().remove(&self.0) {
-            s.collecting.store(false, Ordering::Release);
-        }
+        retire(self.0);
     }
+}
+
+pub(crate) fn discard_unpublished(id: SessionId) -> futures_util::future::BoxFuture<'static, ()> {
+    let Some(session) = retire(id) else {
+        return Box::pin(async {});
+    };
+    let cleanup = crate::desktop_host::runtime::spawn_blocking(move || {
+        let collector = std::mem::take(&mut session.data.lock().collector);
+        collector.discard_unpublished();
+    });
+    Box::pin(async move {
+        if let Err(error) = cleanup.await {
+            log::warn!("[references] cancelled copy cleanup failed: {error}");
+        }
+    })
 }
 
 pub(crate) fn bind_target(id: SessionId) -> Arc<TargetLease> {
@@ -185,14 +186,14 @@ fn freeze_clipboard(
     let transcript_chars = anchor(session);
     let elapsed_ms = session.data.lock().started.elapsed().as_millis() as u64;
     {
-        let own = writes().lock();
-        if own.depth > 0 {
+        let own = WRITE_DEPTH.lock();
+        if *own > 0 {
             return None;
         }
     }
     let content = read();
-    let own = writes().lock();
-    if own.depth > 0 || sequence() != Some(revision) {
+    let own = WRITE_DEPTH.lock();
+    if *own > 0 || sequence() != Some(revision) {
         return None;
     }
     Some(FrozenClipboard {
@@ -432,8 +433,8 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
     if crate::insertion::clipboard_sequence() != Some(revision) {
         return;
     }
-    let own = writes().lock();
-    if own.depth > 0 {
+    let own = WRITE_DEPTH.lock();
+    if *own > 0 {
         return;
     }
     drop(own);
@@ -442,8 +443,8 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
         return;
     }
     let content = clipboard_content();
-    let own = writes().lock();
-    if own.depth > 0 || crate::insertion::clipboard_sequence() != Some(revision) {
+    let own = WRITE_DEPTH.lock();
+    if *own > 0 || crate::insertion::clipboard_sequence() != Some(revision) {
         return;
     }
     drop(own);
@@ -665,41 +666,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn references_failed_or_noop_write_guard_never_claims_a_user_revision() {
-        let user_revision = 98765432101;
-        {
-            let _failed_lock_or_backup = self_write();
-        }
-        assert!(!writes().lock().revisions.contains(&user_revision));
-        let mut filter = ClipboardFilter::new(user_revision - 1);
-        assert_eq!(
-            filter.observe(
-                user_revision,
-                42,
-                2,
-                writes().lock().revisions.contains(&user_revision)
-            ),
-            FilterResult::Accept
-        );
-        let app_revision = user_revision + 1;
-        let guard = self_write();
-        guard.commit_revision(Some(app_revision));
-        drop(guard);
-        assert_eq!(
-            filter.observe(
-                app_revision,
-                43,
-                2,
-                writes().lock().revisions.contains(&app_revision)
-            ),
-            FilterResult::SelfWrite
-        );
-        assert_eq!(
-            filter.observe(app_revision + 1, 43, 2, false),
-            FilterResult::Accept
-        );
-    }
-    #[test]
     fn references_revoked_recording_never_flushes_a_new_clipboard_value() {
         crate::filesystem::install();
         let root =
@@ -742,22 +708,6 @@ mod tests {
         sessions().lock().remove(&id);
         drop(backend);
         let _ = std::fs::remove_dir_all(root);
-    }
-    #[test]
-    fn reference_self_write_ownership_is_revision_not_text() {
-        let own = OwnWrites {
-            depth: 0,
-            revisions: VecDeque::from([12]),
-        };
-        let mut filter = ClipboardFilter::new(10);
-        assert_eq!(
-            filter.observe(12, 42, 2, own.revisions.contains(&12)),
-            FilterResult::SelfWrite
-        );
-        assert_eq!(
-            filter.observe(13, 42, 2, own.revisions.contains(&13)),
-            FilterResult::Accept
-        );
     }
     #[test]
     fn references_host_clipboard_without_intent_images_files_limits_and_feedback() {

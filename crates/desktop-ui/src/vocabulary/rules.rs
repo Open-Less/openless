@@ -322,12 +322,7 @@ impl Workspace {
                     self.t("emptyStates.firstUse.correctionsTitle"),
                 )
                 .description(self.t("vocab.corrections.tip"))
-                .icon("arrow-left-right")
-                .primary(EmptyAction::new(
-                    "rule-focus",
-                    self.t("emptyStates.firstUse.correctionsAdd"),
-                    self.click(cx, |s, w, cx| s.focus_input("pattern", w, cx)),
-                )),
+                .icon("arrow-left-right"),
             );
         }
         let indexes = self

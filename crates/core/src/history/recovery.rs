@@ -78,6 +78,24 @@ impl Recovery {
         (!value.trim().is_empty()).then(|| value.to_string())
     }
 
+    // Snapshot identities only. A later replacement of the same session has
+    // its own expiry and must survive a slow SQLite commit.
+    pub(crate) fn snapshot(&self) -> Vec<(SessionId, Instant)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|entry| (entry.id, entry.expires))
+            .collect()
+    }
+
+    pub(crate) fn discard_snapshot(&self, snapshot: &[(SessionId, Instant)]) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|entry| !snapshot.contains(&(entry.id, entry.expires)));
+    }
+
     pub(crate) fn discard(&self, id: Option<SessionId>) {
         self.0
             .lock()

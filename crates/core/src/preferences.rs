@@ -622,6 +622,14 @@ impl PreferencesStore {
         &self,
         update: impl FnOnce(&mut UserPreferences) -> Result<R, BackendError>,
     ) -> Result<R, BackendError> {
+        self.try_update_with_rows(None, |_, next| update(next))
+    }
+
+    pub(crate) fn try_update_with_rows<R>(
+        &self,
+        rows: Option<&DocHandle>,
+        update: impl FnOnce(&rusqlite::Transaction<'_>, &mut UserPreferences) -> Result<R, BackendError>,
+    ) -> Result<R, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation_deciding(&self.path, || {
             let mut state = self
                 .state
@@ -631,7 +639,7 @@ impl PreferencesStore {
                 .doc
                 .as_ref()
                 .ok_or_else(|| persistence_error("preferences store is memory only"))?;
-            let (result, origin, next) = doc.update_document(|previous_payload| {
+            let saved = doc.update_document_with_rows(rows, |tx, previous_payload| {
                 let previous_bytes = previous_payload.map(str::as_bytes);
                 let mut next = match previous_bytes {
                     Some(bytes) if !bytes.is_empty() => {
@@ -642,7 +650,7 @@ impl PreferencesStore {
                 };
                 let previous =
                     preferences_json_preserving_bytes(previous_bytes, &next, &self.profile)?;
-                let result = update(&mut next)?;
+                let result = update(tx, &mut next)?;
                 if next
                     .host_extensions
                     .keys()
@@ -665,7 +673,7 @@ impl PreferencesStore {
                     || self.profile.declared_extensions().any(|spec| {
                         spec.permits_sync() && previous.get(&spec.key) != value.get(&spec.key)
                     });
-                let origin = if changed {
+                let origin = if changed || rows.is_some() {
                     crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User
                 } else {
                     crate::cloud_sync_e2ee_store::gate::ChangeOrigin::LocalOnly
@@ -673,7 +681,20 @@ impl PreferencesStore {
                 let json = serde_json::to_string_pretty(&value)
                     .map_err(|_| persistence_error("encode preferences"))?;
                 Ok((json, (result, origin, next)))
-            })?;
+            });
+            if saved
+                .as_ref()
+                .is_err_and(|e| e.code == BackendErrorCode::OutcomeUnknown)
+            {
+                if let Ok(Some(bytes)) = doc.document_bytes() {
+                    if let Ok(current) = UserPreferences::decode_with_profile(&bytes, &self.profile)
+                    {
+                        self.document_transition(&state, &current);
+                        *state = current;
+                    }
+                }
+            }
+            let (result, origin, next) = saved?;
             self.document_transition(&state, &next);
             *state = next;
             Ok((result, origin))

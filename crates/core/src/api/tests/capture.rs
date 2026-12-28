@@ -777,6 +777,7 @@ async fn captured_duration_ms_updates_session_elapsed_ms_for_long_recording_thre
                 entered.notify_one();
                 release.notified().await;
                 Ok(EngineResult {
+                    corrections_applied: false,
                     raw_text: "long recovered text".to_string(),
                     asr_transcript: None,
                     polished_text: "long polished text".to_string(),
@@ -1045,6 +1046,7 @@ async fn stop_during_provider_preparation_releases_capture_before_finalization()
                 };
                 let reservation = backend.reserve_dictation_session(&options, None).unwrap();
                 let session_id = reservation.session_id;
+                let mut events = backend.subscribe();
                 let mut stopping = Some(Box::pin(backend.stop_dictation()));
                 if stop_before_start {
                     assert!(futures_util::poll!(stopping.as_mut().unwrap().as_mut()).is_pending());
@@ -1078,7 +1080,13 @@ async fn stop_during_provider_preparation_releases_capture_before_finalization()
                 assert_eq!(starting.await.unwrap().unwrap(), session_id);
                 let result = match stopping {
                     Some(stopping) => stopping.await,
-                    None => backend.stop_dictation().await,
+                    None => tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        loop {
+                            if let BackendEventKind::DictationCompleted(result) = events.recv().await.unwrap().kind {
+                                break Ok(result);
+                            }
+                        }
+                    }).await.expect("the original stop owns completion after its waiter drops"),
                 };
                 // A device can disconnect after delivering valid audio. Keep the captured samples.
                 let result = result.unwrap();

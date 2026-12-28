@@ -308,7 +308,10 @@ impl ToastOverlay {
     }
 
     pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette.dark != palette.dark || self.palette.fonts.ui != palette.fonts.ui {
+        if self.palette.dark != palette.dark
+            || self.palette.fonts.ui != palette.fonts.ui
+            || self.palette.fonts.numbers != palette.fonts.numbers
+        {
             self.palette = palette;
             cx.notify();
         }
@@ -1344,5 +1347,20 @@ mod tests {
                 .expect("progress restored last");
         assert_eq!(last.message.as_ref(), "working");
         assert!(!ann_last);
+    }
+
+    #[test]
+    fn warning_toast_mounts_in_overlay_with_extended_readable_duration() {
+        let req = ToastRequest::status("Heads up", ToastTone::Warning);
+        assert_eq!(req.kind, ToastKind::Status(ToastTone::Warning));
+        assert!(req.duration_ms.unwrap_or_default() >= 4000.);
+        assert_eq!(plan_push(None, req.kind), PushDecision::Mount);
+        assert_eq!(
+            plan_push(Some(ToastKind::Action { undo: true }), req.kind),
+            PushDecision::Morph {
+                suspend_progress: false,
+                suspend_undo: true,
+            }
+        );
     }
 }

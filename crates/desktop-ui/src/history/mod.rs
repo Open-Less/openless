@@ -93,6 +93,8 @@ pub struct History {
     audio_error: Option<SharedString>,
     inspected: bool,
     audio_duration: Option<u64>,
+    saved_selected: Option<String>,
+    saved_notes_selected: Option<String>,
     learning: Option<(String, String, LearningResult)>,
     learning_done: Option<String>,
     learning_error: Option<SharedString>,
@@ -223,6 +225,47 @@ impl History {
         self.dirty = true;
         if let Some(list) = &self.list {
             list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+    }
+
+    pub(crate) fn save_selected_for(&mut self, page: Page, selected: Option<String>) {
+        match page {
+            Page::History => self.saved_selected = selected,
+            Page::QuickNote => self.saved_notes_selected = selected,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn restored_selected_for(&self, page: Page) -> Option<String> {
+        match page {
+            Page::History => self.saved_selected.clone(),
+            Page::QuickNote => self.saved_notes_selected.clone(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn clear_saved_state(&mut self) {
+        self.saved_selected = None;
+        self.saved_notes_selected = None;
+        self.query.clear();
+        self.dirty = true;
+    }
+
+    pub(crate) fn clear_query(&mut self) {
+        self.query.clear();
+        self.dirty = true;
+    }
+
+    pub(crate) fn restore_record_caches(&mut self, id: &str) {
+        if let Some(saved) = self.saved_polishes.get(id).cloned() {
+            self.polish = Some(Polishing {
+                pack: saved.first().map(|p| p.pack.clone()).unwrap_or_default(),
+                results: saved,
+                error: None,
+            });
+        }
+        if let Some(transcript) = self.saved_recognitions.get(id).cloned() {
+            self.recognition = Some(Ok(transcript));
         }
     }
 
@@ -561,8 +604,13 @@ impl Workspace {
         let p = self.p;
         let notes = self.page == Page::QuickNote;
         let narrow = self.size.width < 964.;
+        let search_key = crate::actions::search_key_for_page(self.page);
         let search_hint = self.lang.fmt(
-            "history.searchPlaceholder",
+            if notes {
+                "quickNote.searchPlaceholder"
+            } else {
+                "history.searchPlaceholder"
+            },
             &[(
                 "shortcut",
                 if cfg!(target_os = "macos") {
@@ -573,8 +621,8 @@ impl Workspace {
                 .into(),
             )],
         );
-        let search_state = self.watch_input("search", search_hint.clone(), window, cx);
-        let query = self.input_value("search", cx).trim().to_lowercase();
+        let search_state = self.watch_input(search_key, search_hint.clone(), window, cx);
+        let query = self.input_value(search_key, cx).trim().to_lowercase();
         if query != self.history.query {
             self.history.missing_open = None;
         }
@@ -607,7 +655,10 @@ impl Workspace {
         let visible = selected.map(|i| self.records[i].id.clone());
         if visible != self.selected {
             self.history.reset_record(&self.desktop.core);
-            self.selected = visible;
+            self.selected = visible.clone();
+            if let Some(id) = visible.as_deref() {
+                self.history.restore_record_caches(id);
+            }
             if selected.is_some_and(|i| {
                 source_available(&self.records[i]) && self.records[i].final_text.trim().is_empty()
             }) {
@@ -933,10 +984,10 @@ impl Workspace {
                     "clear-history-search",
                     self.t("emptyStates.clearSearch"),
                     Self::ws_click(ws, |s, w, cx| {
-                        s.reset_input("search");
+                        let search_key = crate::actions::search_key_for_page(s.page);
                         s.history.missing_open = None;
-                        s.history.dirty = true;
-                        s.focus_input("search", w, cx);
+                        s.history.clear_query();
+                        s.clear_and_focus_input(search_key, w, cx);
                         cx.notify();
                     }),
                 )),
@@ -1269,12 +1320,7 @@ impl Workspace {
     }
 
     pub(crate) fn open_recent(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.go(Page::History, cx);
-        if self.page == Page::History
-            && let Some(i) = self.records.iter().position(|r| r.id == id)
-        {
-            self.select_record(i, true, cx);
-        }
+        self.open_record_by_id(id, cx);
     }
 
     pub(crate) fn show_history_list(&mut self) {
@@ -1290,18 +1336,11 @@ impl Workspace {
         self.history.missing_open = None;
         if self.selected.as_ref() != Some(&r.id) {
             self.history.reset_record(&self.desktop.core);
-            self.selected = Some(r.id.clone());
-            if let Some(saved) = self.history.saved_polishes.get(&r.id).cloned() {
-                self.history.polish = Some(Polishing {
-                    pack: saved.first().map(|p| p.pack.clone()).unwrap_or_default(),
-                    results: saved,
-                    error: None,
-                });
-            }
-            if let Some(transcript) = self.history.saved_recognitions.get(&r.id).cloned() {
-                self.history.recognition = Some(Ok(transcript));
-            }
-            if source_available(r) && r.final_text.trim().is_empty() {
+            let id = r.id.clone();
+            let raw_only_empty_final = source_available(r) && r.final_text.trim().is_empty();
+            self.selected = Some(id.clone());
+            self.history.restore_record_caches(&id);
+            if raw_only_empty_final {
                 self.history.tab = Tab::Original
             }
         }
@@ -1361,10 +1400,11 @@ impl Workspace {
         if !matches!(self.page, Page::History | Page::QuickNote) {
             return false;
         }
-        let searching = self.input_focused("search", w, cx);
+        let search_key = crate::actions::search_key_for_page(self.page);
+        let searching = self.input_focused(search_key, w, cx);
         if searching {
             if key == "escape" {
-                self.reset_input("search");
+                self.reset_input(search_key);
                 w.focus(&self.focus);
                 cx.notify();
                 return true;
@@ -1746,6 +1786,38 @@ mod tests {
         assert_eq!(
             format_history_stamp(&prior_year, new_year, "zh-CN"),
             "2025/12/31 23:59"
+        );
+    }
+
+    #[test]
+    fn restore_record_caches_and_clear_query_work_across_page_switches() {
+        let mut history = super::History {
+            query: "filtered".into(),
+            ..Default::default()
+        };
+        history.saved_polishes.insert(
+            "rec-1".into(),
+            vec![super::Polished {
+                text: "Polished text".into(),
+                pack: "builtin.formal".into(),
+                title: "Formal".into(),
+            }],
+        );
+        history
+            .saved_recognitions
+            .insert("rec-1".into(), "Retranscribed".into());
+
+        history.clear_query();
+        assert!(!history.has_query());
+        assert!(history.dirty);
+
+        history.restore_record_caches("rec-1");
+        let polish = history.polish.as_ref().expect("polish cache restored");
+        assert_eq!(polish.pack, "builtin.formal");
+        assert_eq!(polish.results.len(), 1);
+        assert_eq!(
+            history.recognition.as_ref().and_then(|r| r.as_ref().ok()).map(|s| s.as_ref()),
+            Some("Retranscribed")
         );
     }
 }

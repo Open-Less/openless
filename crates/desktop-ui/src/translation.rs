@@ -111,6 +111,16 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
+fn instruction_grid_columns(stacked_pref: bool, viewport_width_dp: f32, step_count: usize) -> u16 {
+    if stacked_pref || viewport_width_dp <= 720. {
+        1
+    } else if step_count == 4 && viewport_width_dp < 1360. {
+        2
+    } else {
+        step_count.clamp(1, 4) as u16
+    }
+}
+
 impl Workspace {
     fn language_button(
         &self,
@@ -380,9 +390,9 @@ impl Workspace {
             (inner + 16.) * 7. / 12. - 16.
         };
         let min_tile = if matches!(l.code, "zh-CN" | "zh-TW" | "ko" | "ja") {
-            118.
+            128.
         } else {
-            138.
+            176.
         };
         let columns = if self.prefs.stacked_row_layout {
             1
@@ -542,13 +552,11 @@ impl Workspace {
                     .pt(dp(12.))
                     .grid()
                     .w_full()
-                    .grid_cols(
-                        if self.prefs.stacked_row_layout || self.size.width <= 720. {
-                            1
-                        } else {
-                            3
-                        },
-                    )
+                    .grid_cols(instruction_grid_columns(
+                        self.prefs.stacked_row_layout,
+                        self.size.width,
+                        steps.len(),
+                    ))
                     .gap(dp(16.))
                     .children(steps.into_iter().enumerate().map(|(i, instruction)| {
                         row()
@@ -629,5 +637,19 @@ impl Workspace {
                     .child(target),
             )
             .child(instructions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instruction_grid_columns;
+
+    #[test]
+    fn instruction_steps_avoid_orphaned_fourth_step() {
+        assert_eq!(instruction_grid_columns(true, 1440., 4), 1);
+        assert_eq!(instruction_grid_columns(false, 700., 4), 1);
+        assert_eq!(instruction_grid_columns(false, 1200., 4), 2);
+        assert_eq!(instruction_grid_columns(false, 1440., 4), 4);
+        assert_eq!(instruction_grid_columns(false, 1200., 2), 2);
     }
 }

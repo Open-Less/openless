@@ -171,7 +171,7 @@ impl OpenLessBackend {
         // A submitted recording may move out of capture just as its cancel
         // arrives. Resolve and claim the terminal state under the same locks
         // as submission. A newer recording never inherits this cancellation.
-        let (active, preserve_quick_note, submitted, _settling) = {
+        let (active, preserve_quick_note, submitted, inserting, _settling) = {
             let mut hotkey = self
                 .hotkey
                 .lock()
@@ -217,6 +217,7 @@ impl OpenLessBackend {
             let snapshot = state
                 .session_mut(active)
                 .expect("active session was checked");
+            let inserting = snapshot.phase == DictationPhase::Inserting;
             snapshot.phase = DictationPhase::Cancelled;
             self.main_dictation_trace
                 .record(active, format_args!("stage=terminal phase=cancelled"));
@@ -230,11 +231,21 @@ impl OpenLessBackend {
                 state.transcripts.remove(&active);
             }
             self.phase_changed.notify_waiters();
-            (active, preserve_quick_note, submitted, settling)
+            (active, preserve_quick_note, submitted, inserting, settling)
         };
+        // An in-flight paste can already have exposed file URLs to the editor.
+        let discard = (!inserting).then(|| {
+            self.deps
+                .text_inserter
+                .discard_unpublished_references(active)
+        });
         let history_hold = self.voice_sessions.hold_resources(active).ok();
+        let cleanup = self.cancel_session_adapters(active);
+        if let Some(discard) = discard {
+            discard.await;
+        }
         if submitted {
-            let result = self.cancel_session_adapters(active).await;
+            let result = cleanup.await;
             let _ = self.hide_dictation_feedback(active);
             self.reset_dictation_session(active);
             self.cleanup_voice_activation_after_dictation(active).await;
@@ -250,7 +261,6 @@ impl OpenLessBackend {
         }
         // Revoke native capture now. The session IO gate orders abandoned starters,
         // final checkpoints and cancellation without making audio wait for disk.
-        let cleanup = self.cancel_session_adapters(active);
         let history_result = self
             .settle_cancelled_history_off_thread(
                 active,

@@ -804,7 +804,13 @@ impl Workspace {
                     ))
                     .into_any_element()
             })
-            .when(!compact, |d| d.child(dates))
+            .when(
+                !compact
+                    && !(o.buckets.is_empty() && (self.loading || !self.ready))
+                    && !(o.failed && total == 0)
+                    && !(total == 0 && self.records.is_empty() && self.ready),
+                |d| d.child(dates),
+            )
     }
 
     fn recent(&self, ws: &Entity<Workspace>, rem: Pixels) -> Div {
@@ -864,7 +870,7 @@ impl Workspace {
                                 ),
                             )
                             .into_any_element()
-                    } else if !self.ready {
+                    } else if self.loading || !self.ready {
                         let skel_rows = crate::skeleton::fill_rows(
                             (self.size.height * 0.42).max(225.),
                             75.,

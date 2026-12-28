@@ -217,22 +217,26 @@ impl OpenLessBackend {
             .settings_write_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = self.preferences.get();
-        self.style_packs.remove_imported(id)?;
-        let mut preferences = previous.clone();
-        preferences
-            .style_pack_hotkeys
-            .retain(|entry| entry.pack_id != id);
-        if preferences.active_style_pack_id == id {
-            preferences.active_style_pack_id = crate::style_packs::default_active_style_pack_id();
-        }
-        sync_style_pack_preferences(&mut preferences, &self.style_packs.list()?);
-        let effects = crate::SettingsEffectPlan::between_with_profile(
-            &previous,
-            &preferences,
-            self.platform_profile(),
-        );
-        self.preferences.set(preferences)?;
+        let effects = self.style_packs.remove_with_preferences(
+            id,
+            &self.preferences,
+            |preferences, packs| {
+                let previous = preferences.clone();
+                preferences
+                    .style_pack_hotkeys
+                    .retain(|entry| entry.pack_id != id);
+                if preferences.active_style_pack_id == id {
+                    preferences.active_style_pack_id =
+                        crate::style_packs::default_active_style_pack_id();
+                }
+                sync_style_pack_preferences(preferences, packs);
+                crate::SettingsEffectPlan::between_with_profile(
+                    &previous,
+                    preferences,
+                    self.platform_profile(),
+                )
+            },
+        )?;
         self.publish_preferences_changed();
         self.publish_style_packs_changed();
         Ok(crate::StylePackRemovalOutcome { effects })

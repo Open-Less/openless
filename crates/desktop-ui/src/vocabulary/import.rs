@@ -300,13 +300,9 @@ impl Import {
         let text_hash = text_hasher.finish();
         let mut existing_hasher = DefaultHasher::new();
         existing.len().hash(&mut existing_hasher);
-        if let Some(first) = existing.first() {
-            first.id.hash(&mut existing_hasher);
-            first.phrase.hash(&mut existing_hasher);
-        }
-        if let Some(last) = existing.last() {
-            last.id.hash(&mut existing_hasher);
-            last.phrase.hash(&mut existing_hasher);
+        for entry in existing {
+            entry.id.hash(&mut existing_hasher);
+            entry.phrase.hash(&mut existing_hasher);
         }
         let existing_hash = existing_hasher.finish();
         let key = (
@@ -706,5 +702,32 @@ mod tests {
         assert_eq!(parse_cell_column("AA1"), Some(26));
         assert_eq!(parse_cell_column("XFD10"), Some(16_383));
         assert_eq!(parse_cell_column("123"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn import_words_cache_invalidates_when_middle_existing_phrase_changes() {
+        let entry = |id: &str, phrase: &str| DictionaryEntry {
+            id: id.into(),
+            phrase: phrase.into(),
+            enabled: true,
+            hits: 0,
+            note: None,
+            created_at: String::new(),
+        };
+        let import = Import::default();
+        let mut existing = vec![
+            entry("1", "alpha"),
+            entry("2", "beta"),
+            entry("3", "gamma"),
+        ];
+        assert_eq!(
+            import.words("beta\ndelta", &existing),
+            Ok((vec!["delta".into()], 1))
+        );
+        existing[1].phrase = "omega".into();
+        assert_eq!(
+            import.words("beta\ndelta", &existing),
+            Ok((vec!["beta".into(), "delta".into()], 0))
+        );
     }
 }

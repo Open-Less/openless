@@ -276,7 +276,10 @@ impl OmniDictationStream {
     }
 
     fn publish(&mut self, text: &str, ended: bool) -> String {
-        let text = self.sections.push(text);
+        let mut text = self.sections.push(text);
+        if ended {
+            text.push_str(&self.sections.finish());
+        }
         let text = match self.state {
             OmniStreamState::Passing => text,
             OmniStreamState::Holding => return String::new(),

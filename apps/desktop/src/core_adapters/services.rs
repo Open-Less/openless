@@ -252,7 +252,7 @@ impl openless_core::PlatformApi for NativePlatformApi {
             let app = app?;
             #[cfg(target_os = "macos")]
             {
-                let _ = app.messages.try_send(openless_ui::HostMessage::Action(
+                let _ = app.commands.send(openless_ui::HostMessage::Action(
                     openless_core::HostAction::FocusMain,
                 ));
                 let microphone = crate::permissions::request_microphone().await;

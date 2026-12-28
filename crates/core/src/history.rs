@@ -1,6 +1,7 @@
 //! Newest-first dictation history with retention and count caps.
 
 mod input;
+mod recording_cleanup;
 pub(crate) mod recovery;
 pub const HISTORY_WRITE_WARNING: &str = "无法确认本次输入已保存到历史记录。";
 pub const UNSAVED_DICTATION: &str = "unsaved_dictation";
@@ -517,12 +518,26 @@ impl HistoryStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<bool, BackendError> {
+        self.delete_with_cleanup(id, false)
+    }
+
+    pub(crate) fn delete_with_cleanup(
+        &self,
+        id: &str,
+        remove_audio: bool,
+    ) -> Result<bool, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let removed = self.write_locked(|tx| crate::store::history_rows::delete(tx, id))?;
+                let removed = self.write_locked(|tx| {
+                    let removed = crate::store::history_rows::delete(tx, id)?;
+                    if remove_audio && removed > 0 {
+                        recording_cleanup::enqueue(tx, id)?;
+                    }
+                    Ok(removed)
+                })?;
                 if removed > 0 {
                     if let Some(data_dir) = self.data_dir() {
                         remove_history_materials(data_dir, id);
@@ -591,10 +606,13 @@ impl HistoryStore {
     }
 
     pub fn clear(&self) -> Result<(), BackendError> {
-        self.clear_with_removed_ids().map(|_| ())
+        self.clear_with_removed_ids(false).map(|_| ())
     }
 
-    pub(crate) fn clear_with_removed_ids(&self) -> Result<Vec<String>, BackendError> {
+    pub(crate) fn clear_with_removed_ids(
+        &self,
+        remove_audio: bool,
+    ) -> Result<Vec<String>, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
@@ -613,6 +631,11 @@ impl HistoryStore {
                         }
                     }
                     history_rows::delete_many(tx, &removed)?;
+                    if remove_audio {
+                        for id in &removed {
+                            recording_cleanup::enqueue(tx, id)?;
+                        }
+                    }
                     Ok(removed)
                 })?;
                 self.cleanup_pruned_materials(&removed_ids);

@@ -1225,6 +1225,7 @@ async fn quick_note_cancel_during_startup_preserves_cancelled_history() {
         ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
             boxed(async {
                 Ok(EngineResult {
+                    corrections_applied: false,
                     raw_text: String::new(),
                     asr_transcript: None,
                     polished_text: String::new(),
@@ -1626,4 +1627,87 @@ fn retention_pruned_terminal_row_is_not_reported_as_saved() {
     prefs.history_retention_days = 1;
     assert!(!backend.input_history.archive(expired, &prefs));
     assert!(backend.read_history_entry("expired").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn recovery_survives_failed_history_mutations_and_records_arriving_during_clear() {
+    let (backend, _) = backend();
+    let backend = Arc::new(backend);
+    let id = SessionId::new();
+    let new = SessionId::new();
+    let keep = |id| {
+        assert!(backend
+            .input_history
+            .recovery
+            .keep(id, "raw".into(), "edited".into()))
+    };
+    keep(id);
+    backend.delete_history(&id.to_string()).unwrap();
+    assert!(backend.has_unsaved_dictation(id));
+    backend
+        .append_history(history_session(&id.to_string()), 0, None)
+        .unwrap();
+    let path = backend.data_dir().join("history.json");
+    for single in [true, false] {
+        crate::store::fail_next_store_write(&path, false);
+        let result = if single {
+            backend.delete_history(&id.to_string())
+        } else {
+            backend.clear_history()
+        };
+        assert_eq!(result.unwrap_err().code, BackendErrorCode::Persistence);
+        assert_eq!(
+            backend.unsaved_dictation_text(id, false).as_deref(),
+            Some("edited")
+        );
+    }
+    let (entered, resume) = backend.history.pause_next_recording_write();
+    let clearing = Arc::clone(&backend);
+    let task = tokio::task::spawn_blocking(move || clearing.clear_history());
+    entered.await.unwrap();
+    assert!(backend.has_unsaved_dictation(id));
+    keep(new);
+    resume.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(!backend.has_unsaved_dictation(id));
+    assert!(backend.has_unsaved_dictation(new));
+    backend
+        .append_history(history_session(&new.to_string()), 0, None)
+        .unwrap();
+    backend.delete_history(&new.to_string()).unwrap();
+    assert!(!backend.has_unsaved_dictation(new));
+}
+
+#[tokio::test]
+async fn failed_recording_cleanup_retries_only_committed_deletions_on_restart() {
+    let dir = TestDataDir::new("retry-wav");
+    let open = || backend_with_dictation_engine(dir.path().to_owned(), Arc::new(FakeEngine));
+    let backend = open();
+    let id = SessionId::new().to_string();
+    let path = dir.path().join("recordings").join(format!("{id}.raw.wav"));
+    crate::fs_ops::create_dir_all(&path).unwrap();
+    backend
+        .append_history(history_session(&id), 0, None)
+        .unwrap();
+    crate::store::fail_next_store_write(&dir.path().join("history.json"), false);
+    assert!(crate::recording_retention::delete_history_with_recordings(&backend, None).is_err());
+    assert!(backend
+        .history
+        .pending_recording_cleanup()
+        .unwrap()
+        .is_empty());
+    crate::recording_retention::delete_history_with_recordings(&backend, None).unwrap();
+    assert_eq!(backend.history.pending_recording_cleanup().unwrap(), [id]);
+    drop(backend);
+    crate::fs_ops::remove_dir_all(&path).unwrap();
+    crate::fs_ops::write(&path, "retry").unwrap();
+    let restarted = open();
+    restarted.start().await.unwrap();
+    assert!(!path.exists());
+    assert!(restarted
+        .history
+        .pending_recording_cleanup()
+        .unwrap()
+        .is_empty());
+    restarted.shutdown().await.unwrap();
 }

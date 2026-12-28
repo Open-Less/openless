@@ -298,9 +298,9 @@ pub(super) async fn guarded_omni_text(
     provider: &crate::omni::OmniProvider,
     context: &DictationContext,
     raw: &str,
-) -> Result<String, BackendError> {
+) -> Result<PolishOutput, BackendError> {
     let permit = context.document_request_permit();
-    crate::polish::history_guard::for_context(
+    let reply = crate::polish::history_guard::for_context(
         context,
         raw,
         &|_| {},
@@ -323,7 +323,35 @@ pub(super) async fn guarded_omni_text(
             }
         },
     )
-    .await
+    .await?;
+    parse_omni_text(&reply, context.polish.translation_active)
+}
+
+fn parse_omni_text(reply: &str, translation: bool) -> Result<PolishOutput, BackendError> {
+    let cleaned = crate::output_cleaning::clean_polish_output(reply);
+    let invalid = || BackendError::new(BackendErrorCode::Provider, "llmResponseIncomplete");
+    let contains_wrapper = |text: &str| {
+        text.contains("[OPENLESS_")
+            || text.contains("[/OPENLESS_")
+            || text.contains("OPENLESS_TEXT]]")
+            || text.contains("OPENLESS_TRANSLATION]]")
+            || text.contains("OPENLESS_POLISHED_SOURCE]]")
+    };
+    let text = if translation && crate::prompt_compose::contains_translation_marker(&cleaned) {
+        let (source, target) = crate::split_polish_translate_output(&cleaned).ok_or_else(invalid)?;
+        if source.as_deref().is_some_and(contains_wrapper) {
+            return Err(invalid());
+        }
+        target
+    } else if let Some(body) = cleaned.strip_prefix(crate::prompts::OMNI_TEXT_MARKER) {
+        body.strip_suffix("[[/OPENLESS_TEXT]]").ok_or_else(invalid)?.trim().to_owned()
+    } else {
+        cleaned
+    };
+    if text.is_empty() || contains_wrapper(&text) {
+        return Err(invalid());
+    }
+    Ok(PolishOutput::text(text))
 }
 
 /// Plain-text completion on the Omni channel.
@@ -347,22 +375,7 @@ pub(crate) async fn polish_with_omni_text(
             omni_usage_purpose(context),
         );
     }
-    let polished = guarded_omni_text(&provider, context, raw_text).await?;
-    let cleaned = crate::output_cleaning::clean_polish_output(&polished);
-    let text = if context.polish.translation_active {
-        crate::split_polish_translate_output(&cleaned)
-            .map(|(_, translation)| translation)
-            .unwrap_or(cleaned)
-    } else {
-        cleaned
-    };
-    if text.trim().is_empty() {
-        return Err(BackendError::new(
-            BackendErrorCode::Provider,
-            "Omni provider returned empty polish output",
-        ));
-    }
-    Ok(PolishOutput::text(text))
+    guarded_omni_text(&provider, context, raw_text).await
 }
 
 /// Validate an Omni provider using the dictation request path.

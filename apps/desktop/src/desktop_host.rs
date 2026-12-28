@@ -46,6 +46,7 @@ pub(crate) struct Monitor {
 pub(crate) struct AppHandle {
     backend: BackendSlot,
     pub messages: async_channel::Sender<HostMessage>,
+    pub commands: tokio::sync::mpsc::UnboundedSender<HostMessage>,
     mic: Arc<Monitor>,
     placement: Arc<VocabPlacementState>,
 }
@@ -53,6 +54,7 @@ impl AppHandle {
     pub fn new(backend: BackendSlot, messages: async_channel::Sender<HostMessage>) -> Self {
         Self {
             backend,
+            commands: openless_ui::command_sender(messages.clone()),
             messages,
             mic: Arc::default(),
             placement: Arc::default(),
@@ -108,12 +110,12 @@ impl HostActions for WindowActions {
             .app
             .lock()
             .as_ref()
-            .map(|host| host.messages.clone())
+            .map(|host| host.commands.clone())
             .ok_or_else(|| {
                 BackendError::new(BackendErrorCode::InvalidState, "Window host closed")
             })?;
         queue
-            .try_send(HostMessage::Action(action))
+            .send(HostMessage::Action(action))
             .map_err(|_| BackendError::new(BackendErrorCode::Platform, "Window host unavailable"))
     }
 }

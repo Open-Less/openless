@@ -266,7 +266,29 @@ impl Desktop {
 
 actions!(openless, [Quit, Preferences, Close, Hide, Minimize, Zoom, NewLine]);
 
-fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
+/// Native callbacks cannot wait for GPUI to make room in its own inbox.
+/// Only discrete commands use this FIFO. Meter and backend traffic stay bounded.
+pub fn command_sender(
+    messages: async_channel::Sender<HostMessage>,
+) -> tokio::sync::mpsc::UnboundedSender<HostMessage> {
+    let (commands, mut pending) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = messages.closed() => break,
+                next = pending.recv() => {
+                    let Some(next) = next else { break };
+                    if messages.send(next).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    commands
+}
+
+fn menus(messages: tokio::sync::mpsc::UnboundedSender<HostMessage>, cx: &mut App) {
     let shortcut = |key: &str| {
         if cfg!(target_os = "macos") {
             format!("cmd-{key}")
@@ -285,10 +307,10 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-h", Hide, None)]);
     let quit = messages.clone();
     cx.on_action(move |_: &Quit, _| {
-        let _ = quit.try_send(HostMessage::Quit);
+        let _ = quit.send(HostMessage::Quit);
     });
     cx.on_action(move |_: &Preferences, _| {
-        let _ = messages.try_send(HostMessage::Settings);
+        let _ = messages.send(HostMessage::Settings);
     });
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &Close, cx| {
@@ -368,10 +390,11 @@ fn awake(
     // transient capsule must never be responsible for keeping it alive.
     #[cfg(target_os = "linux")]
     cx.set_quit_on_last_window(false);
-    menus(desktop.messages.clone(), cx);
+    let commands = command_sender(desktop.messages.clone());
+    menus(commands.clone(), cx);
     let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
     window_manager::set_app_appearance(view.read(cx).prefs.theme_mode);
-    let tray = view.update(cx, |s, cx| s.install_tray(cx));
+    let tray = view.update(cx, |s, cx| s.install_tray(commands, cx));
     let silent = initial.is_some()
         || ((tray || cfg!(target_os = "linux")) && desktop.platform.silent_start(&view.read(cx).prefs));
     view.update(cx, |s, cx| {
@@ -500,11 +523,11 @@ fn awake(
                         error,
                     } => s.restore_selection_preview(id, source, text, error, cx),
                     HostMessage::RecordingControl(id, cancel) => s.control_recording(id, cancel),
-                    HostMessage::RecordingEscape(id) => {
-                        if !s.overlay.dismiss_picker(id, cx) {
-                            s.control_recording(id, true);
-                        }
-                    }
+                    HostMessage::RecordingEscape(id) => handle_recording_escape(
+                        id,
+                        |session| s.overlay.dismiss_picker(session, cx),
+                        |session| s.control_recording(session, true),
+                    ),
                     HostMessage::Window(request) => {
                         if std::time::Instant::now() < request.deadline {
                             let result = s.window_command(request.command, cx);
@@ -620,11 +643,56 @@ fn awake(
     Ok(())
 }
 
+fn handle_recording_escape(
+    id: openless_core::SessionId,
+    dismiss_picker: impl FnOnce(openless_core::SessionId) -> bool,
+    cancel: impl FnOnce(openless_core::SessionId),
+) {
+    if !dismiss_picker(id) {
+        cancel(id);
+    }
+}
+
+#[tokio::test]
+async fn critical_commands_survive_a_full_inbox_in_order() {
+    let (send, inbox) = async_channel::bounded(1);
+    send.try_send(HostMessage::UsageChanged).unwrap();
+    let commands = command_sender(send);
+    let id = openless_core::SessionId::new();
+    commands.send(HostMessage::RecordingEscape(id)).unwrap();
+    commands.send(HostMessage::RecordingEscape(id)).unwrap();
+    commands.send(HostMessage::Tray("mic/usb".into())).unwrap();
+    commands.send(HostMessage::Settings).unwrap();
+    commands.send(HostMessage::Quit).unwrap();
+    drop(commands);
+    tokio::task::yield_now().await;
+    assert!(matches!(inbox.recv().await, Ok(HostMessage::UsageChanged)));
+    let mut picker = Some(id);
+    let mut cancelled = None;
+    for expected in [None, Some(id)] {
+        let HostMessage::RecordingEscape(session) = inbox.recv().await.unwrap() else {
+            panic!("Esc must reach the picker before cancellation");
+        };
+        handle_recording_escape(
+            session,
+            |session| picker.take_if(|active| *active == session).is_some(),
+            |session| cancelled = Some(session),
+        );
+        assert_eq!(picker, None);
+        assert_eq!(cancelled, expected);
+    }
+    assert!(matches!(inbox.recv().await, Ok(HostMessage::Tray(key)) if key == "mic/usb"));
+    assert!(matches!(inbox.recv().await, Ok(HostMessage::Settings)));
+    assert!(matches!(inbox.recv().await, Ok(HostMessage::Quit)));
+    assert!(inbox.recv().await.is_err());
+}
+
 fn application(sender: async_channel::Sender<HostMessage>) -> Application {
     let app = Application::new().with_assets(widgets::Artwork);
     startup::mark(startup::Step::Platform);
+    let sender = command_sender(sender);
     app.on_reopen(move |_| {
-        let _ = sender.try_send(HostMessage::Action(HostAction::ShowMain));
+        let _ = sender.send(HostMessage::Action(HostAction::ShowMain));
     });
     app
 }

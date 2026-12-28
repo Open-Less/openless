@@ -3,7 +3,7 @@ use gpui::Context;
 
 #[cfg(target_os = "linux")]
 impl Workspace {
-    pub fn install_tray(&mut self, _: &mut Context<Self>) -> bool {
+    pub fn install_tray(&mut self, _: tokio::sync::mpsc::UnboundedSender<crate::HostMessage>, _: &mut Context<Self>) -> bool {
         // The Linux host owns its StatusNotifierItem independently of GPUI.
         false
     }
@@ -96,7 +96,11 @@ mod desktop {
         devices: Vec<MicrophoneDevice>,
     }
     impl Workspace {
-        pub fn install_tray(&mut self, cx: &mut Context<Self>) -> bool {
+        pub fn install_tray(
+            &mut self,
+            commands: tokio::sync::mpsc::UnboundedSender<HostMessage>,
+            cx: &mut Context<Self>,
+        ) -> bool {
             let build = || -> anyhow::Result<TrayIcon> {
                 #[cfg(target_os = "macos")]
                 let bytes: &[u8] = include_bytes!("../../../shared/assets/desktop/tray-template.png");
@@ -121,7 +125,7 @@ mod desktop {
                     return false;
                 }
             }
-            let sender = self.desktop.messages.clone();
+            let sender = commands.clone();
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
                 let msg = match event.id.as_ref() {
                     "show" => HostMessage::Action(HostAction::ShowMain),
@@ -129,9 +133,9 @@ mod desktop {
                     "settings" => HostMessage::Settings,
                     _ => HostMessage::Tray(event.id.0),
                 };
-                let _ = sender.try_send(msg);
+                let _ = sender.send(msg);
             }));
-            let sender = self.desktop.messages.clone();
+            let sender = commands;
             TrayIconEvent::set_event_handler(Some(move |event| {
                 let message = match event {
                     TrayIconEvent::Enter { .. } => HostMessage::Tray("devices".into()),
@@ -142,7 +146,7 @@ mod desktop {
                     } => HostMessage::Action(HostAction::ShowMain),
                     _ => return,
                 };
-                let _ = sender.try_send(message);
+                let _ = sender.send(message);
             }));
             self.refresh_tray_devices(cx);
             true

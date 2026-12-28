@@ -83,6 +83,23 @@ fn single(name: &str) -> Binding {
     }
 }
 
+fn format_record_shortcut_title(
+    lang: crate::locale::Language,
+    mode: openless_core::HotkeyMode,
+) -> SharedString {
+    let suffix = match mode {
+        openless_core::HotkeyMode::Auto => "hotkey.modeAutoSuffix",
+        openless_core::HotkeyMode::Hold => "hotkey.modeHoldSuffix",
+        _ => "hotkey.modeToggleSuffix",
+    };
+    format!(
+        "{}{}",
+        lang.t("settings.shortcuts.recordBase"),
+        lang.t(suffix)
+    )
+    .into()
+}
+
 #[derive(Default)]
 pub(super) struct Shortcuts {
     category: usize,
@@ -803,17 +820,19 @@ impl Workspace {
             if !matches(
                 command.group(),
                 binding.is_some(),
-                &format!("{label} {display} {keys} {extra}"),
+                &format!(
+                    "{label} {} {display} {keys} {extra}",
+                    if command == Record {
+                        self.t("settings.shortcuts.recordBase")
+                    } else {
+                        SharedString::default()
+                    }
+                ),
             ) {
                 continue;
             }
             let title = if command == Record {
-                let mode = match self.prefs.hotkey.mode {
-                    openless_core::HotkeyMode::Auto => "hotkey.modeAutoSuffix",
-                    openless_core::HotkeyMode::Hold => "hotkey.modeHoldSuffix",
-                    _ => "hotkey.modeToggleSuffix",
-                };
-                format!("{label}{}", self.t(mode)).into()
+                format_record_shortcut_title(self.lang, self.prefs.hotkey.mode)
             } else {
                 label
             };
@@ -1037,5 +1056,30 @@ impl Workspace {
                     )
                     .child(right_column),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_record_shortcut_title;
+    use openless_core::HotkeyMode;
+
+    #[test]
+    fn record_shortcut_label_does_not_stutter_across_locales_or_modes() {
+        for &(code, _) in crate::locale::LANGUAGES {
+            let lang = crate::locale::Language::new(code);
+            let base = lang.t("settings.shortcuts.recordBase");
+            assert!(!base.is_empty());
+            for mode in [HotkeyMode::Auto, HotkeyMode::Hold, HotkeyMode::Toggle] {
+                let title = format_record_shortcut_title(lang, mode);
+                assert!(title.starts_with(base.as_ref()), "{code}: {title}");
+                let lower = title.to_lowercase();
+                assert_eq!(
+                    lower.matches("start / stop").count(),
+                    usize::from(code == "en" && mode == HotkeyMode::Toggle),
+                    "{code} {mode:?}: {title}"
+                );
+            }
+        }
     }
 }

@@ -363,6 +363,7 @@ pub struct Workspace {
     page_body_key: u64,
     self_rev: u64,
     last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
+    last_overlay_sync: Option<(bool, &'static str, &'static str, &'static str, bool, bool)>,
     copy_state: CopyTracker<CopyRequest>,
     pub size: Size<f32>,
 }
@@ -427,6 +428,8 @@ impl Workspace {
             ws.self_rev = ws.self_rev.wrapping_add(1);
         })
         .detach();
+        let mut ui = crate::actions::Interaction::default();
+        ui.refocus = true;
         Self {
             #[cfg(not(target_os = "linux"))]
             updates: Default::default(),
@@ -445,7 +448,7 @@ impl Workspace {
             avatars: Default::default(),
             settings,
             usage: Default::default(),
-            ui: Default::default(),
+            ui,
             motion: Default::default(),
             tuning: Default::default(),
             desktop,
@@ -481,6 +484,7 @@ impl Workspace {
             page_body_key: 0,
             self_rev: 0,
             last_theme_state: None,
+            last_overlay_sync: None,
             copy_state: CopyTracker::default(),
             loading: false,
             initialized_interface: false,
@@ -714,9 +718,15 @@ impl Workspace {
         if let Some(index) = page.group() {
             self.groups[index].set(true);
         }
+        if matches!(self.page, Page::History | Page::QuickNote) {
+            self.history.save_selected_for(self.page, self.selected.clone());
+        }
         self.history.leave(&self.desktop.core);
         self.packs.market.close_detail();
         self.reset_input("search");
+        if page != Page::Settings {
+            self.ui.refocus = true;
+        }
         self.page_dir = if page.order() >= self.page.order() {
             1
         } else {
@@ -731,8 +741,14 @@ impl Workspace {
                 self.reconcile_history(cx);
             }
             Page::History | Page::QuickNote => {
-                self.selected = None;
-                self.history.show_latest();
+                let restored = self.history.restored_selected_for(page);
+                self.selected = restored.clone();
+                if let Some(id) = restored.as_deref() {
+                    self.history.restore_record_caches(id);
+                    self.history.mark_dirty();
+                } else {
+                    self.history.show_latest();
+                }
                 self.reconcile_history(cx);
             }
             Page::Rules => self.routing(true, cx),
@@ -765,6 +781,9 @@ impl Workspace {
             }
             Event::StylePacksChanged(_) => self.refresh(Refresh::Styles, cx),
             Event::CloudSyncRestoreCompleted(_) => {
+                self.ui.clear_all_searches();
+                self.history.clear_saved_state();
+                self.selected = None;
                 self.desktop.platform.preferences_changed();
                 self.reload(cx);
             }
@@ -1053,11 +1072,9 @@ impl Workspace {
                                 });
                             }
                             if changed {
-                                s.lang = Language::new(&snapshot.locale);
+                                s.apply_locale(snapshot.locale);
                                 log::debug!("Snapshot ready, locale {}", s.lang.code);
                                 s.scale = snapshot.scale;
-                                s.locale = snapshot.locale;
-                                gpui_component::set_locale(s.lang.code);
                                 s.sync_tray();
                                 s.sync_live_capsule(0, cx);
                                 s.update_remote(cx);
@@ -1102,19 +1119,7 @@ impl Workspace {
         tone: ToastTone,
         cx: &mut Context<Self>,
     ) {
-        let message: SharedString = message.into();
-        if tone == ToastTone::Warning {
-            let dedup_key = format!("toast-warn:{message}");
-            let spec = NotificationSpec::new(
-                self.t("desktop.systemNoticeTitle"),
-                message,
-                NotifKind::Warning,
-            )
-            .key(dedup_key);
-            self.notify(spec, cx);
-            return;
-        }
-        let req = ToastRequest::status(message, tone);
+        let req = ToastRequest::status(message.into(), tone);
         self.toasts_view
             .update(cx, |overlay, cx| {
                 overlay.push(req, cx);
@@ -1207,8 +1212,17 @@ impl Workspace {
             (overlay.unread_count(), overlay.inbox_open())
         };
         if self.unread_notifications != count || self.notification_inbox_open != open {
+            let was_open = self.notification_inbox_open;
             self.unread_notifications = count;
             self.notification_inbox_open = open;
+            if should_refocus_after_inbox_close(
+                was_open,
+                open,
+                self.has_dialog(),
+                self.setup_open(),
+            ) {
+                self.ui.refocus = true;
+            }
             cx.notify();
         }
     }
@@ -1217,13 +1231,14 @@ impl Workspace {
         if !self.notification_inbox_open {
             self.sync_unsaved_dictations(cx);
         }
+        let was_open = self.notification_inbox_open;
         let (open, count) = self.notifications_view.update(cx, |overlay, cx| {
             overlay.toggle_inbox(cx);
             (overlay.inbox_open(), overlay.unread_count())
         });
         self.notification_inbox_open = open;
         self.unread_notifications = count;
-        if !open {
+        if should_refocus_after_inbox_close(was_open, open, self.has_dialog(), self.setup_open()) {
             self.ui.refocus = true;
         }
         cx.notify();
@@ -1234,19 +1249,28 @@ impl Workspace {
     }
 
     pub(crate) fn close_notification_inbox(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = self.notification_inbox_open;
         let (closed, count) = self
             .notifications_view
             .update(cx, |overlay, cx| (overlay.close_inbox(cx), overlay.unread_count()));
         if closed {
             self.notification_inbox_open = false;
             self.unread_notifications = count;
-            self.ui.refocus = true;
+            if should_refocus_after_inbox_close(
+                was_open,
+                false,
+                self.has_dialog(),
+                self.setup_open(),
+            ) {
+                self.ui.refocus = true;
+            }
             cx.notify();
         }
         closed
     }
 
     pub(crate) fn handle_overlay_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let was_open = self.notification_inbox_open;
         let (handled, count, open) = self.notifications_view.update(cx, |overlay, cx| {
             let handled = overlay.handle_escape(w, cx);
             (handled, overlay.unread_count(), overlay.inbox_open())
@@ -1254,7 +1278,12 @@ impl Workspace {
         if handled {
             self.unread_notifications = count;
             self.notification_inbox_open = open;
-            if !open {
+            if should_refocus_after_inbox_close(
+                was_open,
+                open,
+                self.has_dialog(),
+                self.setup_open(),
+            ) {
                 self.ui.refocus = true;
             }
             cx.notify();
@@ -1387,8 +1416,10 @@ impl Workspace {
             {
                 self.groups[index].set(true);
             }
-            if !self.input_value("search", cx).is_empty() || self.history.has_query() {
-                self.reset_input("search");
+            let search_key = crate::actions::search_key_for_page(target);
+            if !self.input_value(search_key, cx).is_empty() || self.history.has_query() {
+                self.reset_input(search_key);
+                self.history.clear_query();
                 self.history.mark_dirty();
             }
             return true;
@@ -1404,9 +1435,13 @@ impl Workspace {
         if let Some(index) = target.group() {
             self.groups[index].set(true);
         }
+        if matches!(self.page, Page::History | Page::QuickNote) {
+            self.history.save_selected_for(self.page, self.selected.clone());
+        }
         self.history.leave(&self.desktop.core);
         self.packs.market.close_detail();
-        self.reset_input("search");
+        self.reset_input(crate::actions::search_key_for_page(target));
+        self.history.clear_query();
         self.history.mark_dirty();
         self.page_dir = if target.order() >= self.page.order() {
             1
@@ -2039,7 +2074,7 @@ impl Render for Workspace {
         }
         #[cfg(not(target_os = "linux"))]
         self.offer_update(window, cx);
-        if std::mem::take(&mut self.ui.refocus) || window.focused(cx).is_none() {
+        if std::mem::take(&mut self.ui.refocus) {
             let focus = self.ui.restore_focus.take();
             window.focus(focus.as_ref().unwrap_or(&self.focus));
         }
@@ -2154,17 +2189,30 @@ impl Render for Workspace {
             self.has_preview(cx),
         );
         crate::hover::sync_palette(p, window, cx);
-        let close_label = self.t("common.close");
-        let lang = self.lang;
-        self.toasts_view.update(cx, |overlay, cx| {
-            overlay.set_close_label(close_label);
-            overlay.set_palette(p, cx);
-        });
-        self.notifications_view.update(cx, |overlay, cx| {
-            overlay.set_in_settings(settings);
-            overlay.set_lang(lang, cx);
-            overlay.set_palette(p, cx);
-        });
+        let in_history = self.page == Page::History;
+        let overlay_key = (
+            p.dark,
+            p.fonts.ui,
+            p.fonts.numbers,
+            self.lang.code,
+            settings,
+            in_history,
+        );
+        if self.last_overlay_sync != Some(overlay_key) {
+            self.last_overlay_sync = Some(overlay_key);
+            let close_label = self.t("common.close");
+            let lang = self.lang;
+            self.toasts_view.update(cx, |overlay, cx| {
+                overlay.set_close_label(close_label);
+                overlay.set_palette(p, cx);
+            });
+            self.notifications_view.update(cx, |overlay, cx| {
+                overlay.set_in_settings(settings);
+                overlay.set_in_history(in_history, cx);
+                overlay.set_lang(lang, cx);
+                overlay.set_palette(p, cx);
+            });
+        }
         crate::hover::sync_scope(scope, window, cx);
         let shell = row()
             .relative()
@@ -2314,6 +2362,15 @@ async fn run_copy_blocking(
     tokio::task::spawn_blocking(move || copy(&text))
         .await
         .map_err(anyhow::Error::from)?
+}
+
+fn should_refocus_after_inbox_close(
+    was_open: bool,
+    is_open: bool,
+    has_dialog: bool,
+    setup_open: bool,
+) -> bool {
+    was_open && !is_open && !has_dialog && !setup_open
 }
 
 #[cfg(test)]
@@ -2574,5 +2631,46 @@ mod tests {
             .expect("panic completion");
         assert!(!panic_done.succeeded);
         assert_eq!(tracker.submit("recovered").map(|(seq, _)| seq), Some(panic_seq + 1));
+    }
+
+    #[test]
+    fn cross_page_search_keys_and_history_selection_stay_isolated() {
+        use super::Page;
+        use crate::actions::search_key_for_page;
+        let history_key = search_key_for_page(Page::History);
+        let notes_key = search_key_for_page(Page::QuickNote);
+        let vocab_key = search_key_for_page(Page::Vocab);
+        assert_ne!(history_key, notes_key);
+        assert_ne!(history_key, vocab_key);
+        assert_ne!(notes_key, vocab_key);
+        assert_ne!(history_key, "search");
+        assert_eq!(search_key_for_page(Page::Settings), "search");
+        assert_eq!(search_key_for_page(Page::Marketplace), "search");
+        assert_eq!(search_key_for_page(Page::Translation), "search");
+
+        let mut history = crate::history::History::default();
+        history.save_selected_for(Page::History, Some("h-1".into()));
+        history.save_selected_for(Page::QuickNote, Some("n-1".into()));
+        assert_eq!(
+            history.restored_selected_for(Page::History),
+            Some("h-1".into())
+        );
+        assert_eq!(
+            history.restored_selected_for(Page::QuickNote),
+            Some("n-1".into())
+        );
+        history.clear_saved_state();
+        assert_eq!(history.restored_selected_for(Page::History), None);
+        assert_eq!(history.restored_selected_for(Page::QuickNote), None);
+    }
+
+    #[test]
+    fn closing_inbox_refocuses_only_without_active_dialog_or_setup() {
+        use super::should_refocus_after_inbox_close;
+        assert!(should_refocus_after_inbox_close(true, false, false, false));
+        assert!(!should_refocus_after_inbox_close(false, false, false, false));
+        assert!(!should_refocus_after_inbox_close(true, true, false, false));
+        assert!(!should_refocus_after_inbox_close(true, false, true, false));
+        assert!(!should_refocus_after_inbox_close(true, false, false, true));
     }
 }

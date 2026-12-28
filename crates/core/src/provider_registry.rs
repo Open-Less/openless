@@ -797,6 +797,7 @@ mod tests {
             let tag = self.tag.to_string();
             Box::pin(async move {
                 Ok(EngineResult {
+                    corrections_applied: false,
                     raw_text: tag.clone(),
                     asr_transcript: None,
                     polished_text: tag,

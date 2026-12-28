@@ -528,6 +528,43 @@ fn failure_message(lang: Language, code: Option<&str>) -> SharedString {
     lang.t(key)
 }
 
+fn should_report_failure_in_inbox(code: Option<&str>) -> bool {
+    code != Some("empty_transcript")
+}
+
+fn should_notify_background_polish_fallback(
+    completed_session: SessionId,
+    owner: Option<SessionId>,
+    polish_failed: bool,
+) -> bool {
+    polish_failed && Some(completed_session) != owner
+}
+
+fn polish_fallback_notification_key(session_id: SessionId) -> String {
+    format!("dictation-polish-{session_id}")
+}
+
+fn polish_fallback_summary(
+    lang: Language,
+    inserted: &openless_core::types::InsertStatus,
+    provider_failure: Option<openless_core::ProviderFailure>,
+) -> String {
+    use openless_core::types::InsertStatus;
+    let delivered = lang.t(match inserted {
+        InsertStatus::Inserted => "capsule.insertedRawFallback",
+        InsertStatus::PasteSent => "capsule.pasteSentRawFallback",
+        InsertStatus::CopiedFallback => "capsule.copiedRawFallback",
+        InsertStatus::NotRequested => "capsule.savedRawFallback",
+    });
+    match provider_failure {
+        Some(failure) => format!(
+            "{delivered} · {}",
+            crate::error_map::format_channel_test_error(&lang, failure.as_str())
+        ),
+        None => delivered.to_string(),
+    }
+}
+
 fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Frame {
     let phase = match payload.state {
         Phase::Idle => "idle",
@@ -709,8 +746,35 @@ impl Workspace {
         }
     }
 
+    fn history_notification_action(&self, id: Option<String>) -> crate::notifications::NotifAction {
+        use crate::notifications::NotifAction;
+        let has_id = id.is_some();
+        let action = NotifAction::primary(
+            self.t("desktop.viewHistory"),
+            Rc::new(move |s, _, cx| {
+                if let Some(id) = id.as_deref() {
+                    s.reset_input(crate::actions::search_key_for_page(
+                        crate::shell::Page::History,
+                    ));
+                    s.open_record_by_id(id, cx);
+                    s.ui.refocus = true;
+                } else {
+                    s.go(crate::shell::Page::History, cx);
+                }
+            }),
+        );
+        if has_id {
+            action.in_history(self.t("desktop.viewRecord"))
+        } else {
+            action.hide_in_history()
+        }
+    }
+
     fn report_dictation_failure(&mut self, state: &State, cx: &mut Context<Self>) {
         use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
+        if !should_report_failure_in_inbox(state.message.as_deref()) {
+            return;
+        }
         let code = state.message.as_deref().unwrap_or_default();
         let id = state.session_id.map(|s| s.to_string());
         let mut spec = NotificationSpec::new(
@@ -721,18 +785,7 @@ impl Workspace {
         if let Some(id) = id.as_ref() {
             spec = spec.key(format!("dictation-{id}"));
         }
-        let recovery = id.clone();
-        spec = spec.action(NotifAction::primary(
-            self.t("desktop.viewHistory"),
-            Rc::new(move |s, _, cx| {
-                if let Some(id) = recovery.as_deref() {
-                    s.reset_input("search");
-                    s.open_record_by_id(id, cx);
-                } else {
-                    s.go(crate::shell::Page::History, cx);
-                }
-            }),
-        ));
+        spec = spec.action(self.history_notification_action(id.clone()));
         if code == "insertAccessRequired" && cfg!(target_os = "macos") {
             spec = spec.action(NotifAction::secondary(
                 self.t("desktop.openPermissions"),
@@ -1196,28 +1249,42 @@ impl Workspace {
                     self.overlay.refresh(self.lang, cx);
                 }
             }
-            Event::DictationCompleted(result) if Some(result.session_id) == self.overlay.owner => {
+            Event::DictationCompleted(result) => {
+                if should_notify_background_polish_fallback(
+                    result.session_id,
+                    self.overlay.owner,
+                    result.polish_failed,
+                ) {
+                    let body = polish_fallback_summary(
+                        self.lang,
+                        &result.inserted,
+                        result.provider_failure,
+                    );
+                    let spec = crate::notifications::NotificationSpec::new(
+                        self.t("desktop.polishFallbackTitle"),
+                        body,
+                        crate::notifications::NotifKind::Warning,
+                    )
+                    .key(polish_fallback_notification_key(result.session_id))
+                    .action(
+                        self.history_notification_action(Some(result.session_id.to_string())),
+                    );
+                    self.notify(spec, cx);
+                    return;
+                }
+                if Some(result.session_id) != self.overlay.owner {
+                    return;
+                }
                 let mut status = payload(&State::default());
                 status.state = Phase::Done;
                 status.session_id = Some(result.session_id.to_string());
                 use openless_core::types::InsertStatus;
                 if result.polish_failed {
-                    let delivered = self.t(match result.inserted {
-                        InsertStatus::Inserted => "capsule.insertedRawFallback",
-                        InsertStatus::PasteSent => "capsule.pasteSentRawFallback",
-                        InsertStatus::CopiedFallback => "capsule.copiedRawFallback",
-                        InsertStatus::NotRequested => "capsule.savedRawFallback",
-                    });
-                    status.message = Some(match result.provider_failure {
-                        Some(failure) => format!(
-                            "{delivered} · {}",
-                            crate::error_map::format_channel_test_error(
-                                &self.lang,
-                                failure.as_str()
-                            )
-                        ),
-                        None => delivered.to_string(),
-                    });
+                    status.message = Some(polish_fallback_summary(
+                        self.lang,
+                        &result.inserted,
+                        result.provider_failure,
+                    ));
                 } else {
                     match result.inserted {
                         InsertStatus::Inserted => {
@@ -1912,5 +1979,59 @@ mod tests {
         assert!(!super::should_park_overlay(true, true, false, true, 1));
         assert!(!super::should_park_overlay(true, true, false, false, 0));
         assert!(!super::should_park_overlay(true, true, false, false, 2));
+    }
+
+    #[test]
+    fn empty_transcript_is_excluded_from_inbox_while_real_errors_report() {
+        assert!(!super::should_report_failure_in_inbox(Some("empty_transcript")));
+        assert!(super::should_report_failure_in_inbox(Some("insertFailed")));
+        assert!(super::should_report_failure_in_inbox(Some("Platform")));
+        assert!(super::should_report_failure_in_inbox(None));
+    }
+
+    #[test]
+    fn background_polish_fallback_notifies_only_when_not_foreground_owner() {
+        use openless_core::{SessionId, types::InsertStatus};
+        let owner = SessionId::new();
+        let earlier = SessionId::new();
+
+        assert!(super::should_notify_background_polish_fallback(
+            earlier,
+            Some(owner),
+            true,
+        ));
+        assert!(super::should_notify_background_polish_fallback(
+            earlier, None, true,
+        ));
+        assert!(!super::should_notify_background_polish_fallback(
+            owner,
+            Some(owner),
+            true,
+        ));
+        assert!(!super::should_notify_background_polish_fallback(
+            earlier,
+            Some(owner),
+            false,
+        ));
+
+        for &(code, _) in crate::locale::LANGUAGES {
+            let lang = crate::locale::Language::new(code);
+            let title = lang.t("desktop.polishFallbackTitle");
+            assert!(!title.is_empty() && !title.starts_with("desktop."));
+            for status in [
+                InsertStatus::Inserted,
+                InsertStatus::PasteSent,
+                InsertStatus::CopiedFallback,
+                InsertStatus::NotRequested,
+            ] {
+                let summary = super::polish_fallback_summary(lang, &status, None);
+                assert!(!summary.is_empty() && !summary.starts_with("capsule."));
+            }
+        }
+
+        let recovery_key = format!("dictation-{earlier}");
+        let polish_key = super::polish_fallback_notification_key(earlier);
+        assert_ne!(polish_key, recovery_key);
+        assert!(polish_key.contains(&earlier.to_string()));
     }
 }

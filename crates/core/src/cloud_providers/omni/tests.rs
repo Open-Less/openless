@@ -82,6 +82,37 @@ async fn openai_omni_fixture(
     };
     (store, Arc::new(context))
 }
+#[tokio::test]
+async fn omni_and_auxiliary_reject_broken_reply_wrappers() {
+    use crate::cloud_providers::{tests::IgnoreTextStreamSink, SharedAuxiliaryTextPolisher};
+    use crate::ports::TextPolisher;
+    for body in [
+        r#"{"choices":[{"message":{"content":"[[OPENLESS_TRANSLATION]]a[[OPENLESS_TRANSLATION]]b"}}]}"#,
+        r#"{"choices":[{"message":{"content":"[[OPENLESS_TEXT]]a[[OPENLESS_TEXT]]b[[/OPENLESS_TEXT]]"}}]}"#,
+        r#"{"choices":[{"message":{"content":"[OPENLESS_TRANSLATION]]translated"}}]}"#,
+        r#"{"choices":[{"message":{"content":"[OPENLESS_TEXT]]body"}}]}"#,
+    ] {
+        let (url, _, server) = serve_omni_responses(vec![("200 OK", body); 2]).await;
+        let (store, mut context) = openai_omni_fixture(&url, "relay-voice-model").await;
+        let ctx = Arc::make_mut(&mut context);
+        ctx.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
+        ctx.polish.translation_active = true;
+        let direct = polish_with_omni_text(store.as_ref(), &context, "hello").await;
+        let auxiliary = SharedAuxiliaryTextPolisher::new(
+            store, Arc::new(crate::testing::FixtureTextPolisher::successful("unexpected")),
+        ).polish(crate::SessionId::new(), context, "hello".into(), Arc::new(IgnoreTextStreamSink)).await;
+        for result in [direct, auxiliary] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, BackendErrorCode::Provider);
+            assert_eq!(error.message, "llmResponseIncomplete");
+        }
+        server.await.unwrap();
+    }
+    for reply in ["ok", "[[OPENLESS_TRANSLATION]]ok", "[[OPENLESS_TEXT]]ok[[/OPENLESS_TEXT]]"] {
+        assert_eq!(parse_omni_text(reply, true).unwrap().text, "ok");
+    }
+}
+
 const AUDIO_REQUIRED: &str = r#"{"error":{"message":"This model requires that either input content or output modality contain audio.","type":"invalid_request_error","param":"model","code":"invalid_value"}}"#;
 const EMPTY_REPLY: &str = r#"{"choices":[{"message":{"content":""}}]}"#;
 #[tokio::test]

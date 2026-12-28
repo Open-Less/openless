@@ -139,15 +139,21 @@ impl OpenLessBackend {
     }
 
     pub fn delete_history(&self, id: &str) -> Result<(), BackendError> {
-        self.delete_history_if_present(id).map(|_| ())
+        self.delete_history_if_present(id, false).map(|_| ())
     }
 
-    pub(crate) fn delete_history_if_present(&self, id: &str) -> Result<bool, BackendError> {
-        if let Ok(id) = uuid::Uuid::parse_str(id) {
-            self.input_history.recovery.discard(Some(SessionId::from_uuid(id)));
-        }
-        let removed = self.history.delete(id)?;
+    pub(crate) fn delete_history_if_present(
+        &self,
+        id: &str,
+        remove_audio: bool,
+    ) -> Result<bool, BackendError> {
+        let removed = self.history.delete_with_cleanup(id, remove_audio)?;
         if removed {
+            if let Ok(id) = uuid::Uuid::parse_str(id) {
+                self.input_history
+                    .recovery
+                    .discard(Some(SessionId::from_uuid(id)));
+            }
             self.publish_history_changed();
         }
         Ok(removed)
@@ -271,10 +277,50 @@ impl OpenLessBackend {
     }
 
     pub fn clear_history_with_removed_ids(&self) -> Result<Vec<String>, BackendError> {
-        self.input_history.recovery.discard(None);
-        let ids = self.history.clear_with_removed_ids()?;
+        self.clear_history_with_cleanup(false)
+    }
+
+    pub(crate) fn clear_history_with_cleanup(
+        &self,
+        remove_audio: bool,
+    ) -> Result<Vec<String>, BackendError> {
+        let previous = self.input_history.recovery.snapshot();
+        let ids = self.history.clear_with_removed_ids(remove_audio)?;
+        self.input_history.recovery.discard_snapshot(&previous);
         self.publish_history_changed();
         Ok(ids)
+    }
+
+    pub(super) fn retry_recording_cleanup(&self) {
+        match self.history.pending_recording_cleanup() {
+            Ok(ids) => self.cleanup_deleted_recordings(ids),
+            Err(error) => log::warn!("Cannot load recording cleanup queue: {error}"),
+        }
+    }
+
+    pub(crate) fn cleanup_deleted_recordings(&self, ids: impl IntoIterator<Item = String>) {
+        let completed = ids
+            .into_iter()
+            .filter(|id| {
+                match self.history.contains(id) {
+                    Ok(true) => true, // A restored row owns the recording again.
+                    Err(_) => false,
+                    Ok(false) => match crate::recording_retention::remove_session_recordings(
+                        self.data_dir(),
+                        id,
+                    ) {
+                        Ok(_) => true,
+                        Err(error) => {
+                            log::warn!("Recording cleanup for {id}: {error}");
+                            false
+                        }
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        if let Err(error) = self.history.finish_recording_cleanup(&completed) {
+            log::warn!("Cannot acknowledge recording cleanup: {error}");
+        }
     }
 
     fn publish_history_changed(&self) {

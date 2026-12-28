@@ -21,8 +21,12 @@ async fn assert_native_insertion_lifecycle(
         started: Arc<tokio::sync::Semaphore>,
         release: Arc<tokio::sync::Semaphore>,
         lose_ack: bool,
+        cancelled: Arc<AtomicBool>,
     }
     impl TextInsertionSession for BlockingInsertion {
+        fn request_cancel(&self) {
+            self.cancelled.store(true, Ordering::Release);
+        }
         fn write(
             &self,
             text: String,
@@ -88,7 +92,9 @@ async fn assert_native_insertion_lifecycle(
     let mut deps = BackendDependencies::unsupported();
     deps.host_actions = host.clone();
     deps.credential_store = llm_configured_credentials();
+    let cancelled = Arc::new(AtomicBool::new(false));
     deps.text_inserter = Arc::new(BlockingInserter(Arc::new(BlockingInsertion {
+        cancelled: Arc::clone(&cancelled),
         actions: Arc::clone(&actions),
         started: Arc::clone(&started),
         release: Arc::clone(&release),
@@ -182,7 +188,12 @@ async fn assert_native_insertion_lifecycle(
             ["write started", "write finished", "input source restored"]
         );
         if ending == NativeInsertionEnd::DropStopReply {
-            backend.cancel_dictation(Some(session_id)).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while backend.snapshot().dictation.session_id.is_some() {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            assert!(backend.read_history_entry(&session_id.to_string()).unwrap().is_some());
         }
         let next = backend.start_dictation().await.unwrap();
         backend.cancel_dictation(Some(next)).await.unwrap();
@@ -255,6 +266,7 @@ async fn assert_native_insertion_lifecycle(
     // admit another voice session before this in-flight effect has drained.
     let mut cancel = std::pin::pin!(backend.cancel_dictation(Some(session_id)));
     assert!(futures_util::poll!(cancel.as_mut()).is_pending());
+    assert!(cancelled.load(Ordering::Acquire), "native cancellation must precede the write acknowledgement");
     assert_eq!(*actions.lock().unwrap(), vec!["write started"]);
     assert_eq!(
         backend.start_dictation().await.unwrap_err().code,
@@ -890,6 +902,19 @@ fn composition_test_insertion(
         Arc::new(TokioTaskSpawner),
         gate.hold_resources(session_id).unwrap(),
     )
+}
+
+#[tokio::test]
+async fn shutdown_signal_alone_stops_pending_composition_and_final_paste() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut context = DictationContext::default();
+    context.insertion.composition_input = true;
+    let insertion = composition_test_insertion(&context, log.clone());
+    insertion.push_partial("pending".into());
+    insertion.request_cancel();
+    let result = insertion.finish("late".into()).await;
+    assert_eq!(result.unwrap_err().code, BackendErrorCode::Cancelled);
+    assert!(log.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

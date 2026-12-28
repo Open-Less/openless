@@ -682,29 +682,53 @@ impl StylePackStore {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
-            || {
-                let mut live = self.lock_for_mutation()?;
-                let mut packs = live.clone();
-                let index = packs
-                    .iter()
-                    .position(|pack| pack.id == id)
-                    .ok_or_else(|| not_found(id))?;
-                if packs[index].kind == StylePackKind::Builtin {
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "builtin style pack cannot be deleted",
-                    ));
-                }
-                let removed = packs.remove(index);
-                ensure_at_least_one_enabled(&mut packs);
-                self.persist_locked(&live, &packs)?;
-                *live = packs;
-                if let Some(asset_root) = &self.asset_root {
-                    cleanup_style_pack_asset_dir(asset_root, &removed.id);
-                }
-                Ok(())
-            },
+            || self.remove_with(id, |expected, packs| self.persist_locked(expected, packs)),
         )
+    }
+
+    pub(crate) fn remove_with_preferences<R>(
+        &self,
+        id: &str,
+        preferences: &crate::PreferencesStore,
+        update: impl FnOnce(&mut UserPreferences, &[StylePack]) -> R,
+    ) -> Result<R, BackendError> {
+        let doc = self
+            .doc
+            .as_ref()
+            .ok_or_else(|| persistence_error("style pack store is memory only"))?;
+        self.remove_with(id, |expected, packs| {
+            preferences.try_update_with_rows(Some(doc), |tx, next| {
+                Self::replace_if_current(tx, expected, packs)?;
+                Ok(update(next, packs))
+            })
+        })
+    }
+
+    fn remove_with<R>(
+        &self,
+        id: &str,
+        commit: impl FnOnce(&[StylePack], &[StylePack]) -> Result<R, BackendError>,
+    ) -> Result<R, BackendError> {
+        let mut live = self.lock_for_mutation()?;
+        let index = live
+            .iter()
+            .position(|pack| pack.id == id)
+            .ok_or_else(|| not_found(id))?;
+        if live[index].kind == StylePackKind::Builtin {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "builtin style pack cannot be deleted",
+            ));
+        }
+        let mut packs = live.clone();
+        packs.remove(index);
+        ensure_at_least_one_enabled(&mut packs);
+        let result = commit(&live, &packs)?;
+        *live = packs;
+        if let Some(asset_root) = &self.asset_root {
+            cleanup_style_pack_asset_dir(asset_root, id);
+        }
+        Ok(result)
     }
 
     pub fn import_from_zip(&self, path: &Path) -> Result<StylePack, BackendError> {
@@ -898,17 +922,22 @@ impl StylePackStore {
         packs: &[StylePack],
     ) -> Result<(), BackendError> {
         match &self.doc {
-            Some(doc) => doc.store(|tx| {
-                let current = crate::store::style_pack_rows::load_all(tx)?;
-                if current.as_slice() != expected {
-                    return Err(persistence_error(
-                        "style packs changed in another process; retry the edit",
-                    ));
-                }
-                crate::store::style_pack_rows::replace_all(tx, packs)
-            }),
+            Some(doc) => doc.store(|tx| Self::replace_if_current(tx, expected, packs)),
             None => Ok(()),
         }
+    }
+
+    fn replace_if_current(
+        tx: &rusqlite::Transaction<'_>,
+        expected: &[StylePack],
+        packs: &[StylePack],
+    ) -> Result<(), BackendError> {
+        if crate::store::style_pack_rows::load_all(tx)?.as_slice() != expected {
+            return Err(persistence_error(
+                "style packs changed in another process; retry the edit",
+            ));
+        }
+        crate::store::style_pack_rows::replace_all(tx, packs)
     }
 }
 

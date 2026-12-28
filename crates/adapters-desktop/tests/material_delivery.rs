@@ -28,6 +28,7 @@ struct Board {
     image_not_sent: bool,
     move_at_dispatch: Option<(u64, u64)>,
     waits: usize,
+    during_paste: Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
     intents: Vec<WriteIntent>,
     defer: bool,
     lease: Option<DeferredPasteLease>,
@@ -56,6 +57,7 @@ impl Default for Board {
             image_not_sent: false,
             move_at_dispatch: None,
             waits: 0,
+            during_paste: None,
             intents: vec![],
             defer: false,
             lease: None,
@@ -137,6 +139,13 @@ impl ClipboardDelivery for Board {
     }
     fn wait_for_consumption(&mut self) {
         self.waits += 1;
+        if let Some((started, cancellation)) = self.during_paste.take() {
+            started.notify_one();
+            cancellation
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .expect("cancel must signal the native session before joining it");
+            self.target.store(false, Ordering::Release);
+        }
         let mut cursor = self.cursor.lock().unwrap();
         let delta = self
             .sent
@@ -267,7 +276,7 @@ fn replacement_can_start_with_text_or_image_and_continue_at_the_new_caret() {
         );
         assert_eq!(
             material_delivery::deliver(&mut board, &parts()[start..], true, target),
-            InsertStatus::PasteSent
+            Ok(InsertStatus::PasteSent)
         );
         let expected = ["speech before", "image:/owned/copy.png", " speech after"];
         assert_eq!(board.sent.as_slice(), &expected[start..]);
@@ -292,7 +301,8 @@ fn moved_selection_at_native_dispatch_restores_or_explicitly_copies_without_send
                 || Some(1),
                 Some(1),
             );
-            let status = material_delivery::deliver(&mut board, &parts()[start..], restore, target);
+            let status =
+                material_delivery::deliver(&mut board, &parts()[start..], restore, target).unwrap();
             assert!(board.sent.is_empty());
             assert_eq!(board.waits, 0);
             if restore {
@@ -328,7 +338,11 @@ fn uncertain_send_does_not_restore_over_a_new_copy() {
     let gate = Gate(board.target.clone());
     assert_eq!(
         material_delivery::deliver(&mut board, &parts(), true, gate),
-        InsertStatus::PasteSent
+        Err(material_delivery::Interrupted {
+            dispatched: 0,
+            uncertain: true,
+            unsent: 2
+        })
     );
     assert_eq!(board.sent, ["speech before"]);
     assert_eq!(board.waits, 1);
@@ -349,7 +363,11 @@ fn uncertain_text_waits_for_consumption_or_leaves_restore_to_the_final_lease() {
         let gate = Gate(board.target.clone());
         assert_eq!(
             material_delivery::deliver(&mut board, &parts()[..end], true, gate),
-            InsertStatus::PasteSent
+            Err(material_delivery::Interrupted {
+                dispatched: 0,
+                uncertain: true,
+                unsent: end - 1
+            })
         );
         assert_eq!(board.sent, ["speech before"]);
         if end == 1 {
@@ -377,7 +395,7 @@ fn captured_epoch_cannot_be_replaced_by_input_during_material_setup() {
         TargetContinuity::from_epoch(Some((0, 0)), || true, || Some((0, 0)), || Some(10), Some(9));
     assert_eq!(
         material_delivery::deliver(&mut board, &parts(), true, target),
-        InsertStatus::NotRequested
+        Ok(InsertStatus::NotRequested)
     );
     assert!(board.sent.is_empty());
     assert_eq!(board.value, original);
@@ -395,7 +413,7 @@ fn native_image_dispatch_omits_local_path_when_pasted_and_falls_back_when_reject
     );
     assert_eq!(
         material_delivery::deliver(&mut board, &parts(), true, continuity),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(
         board.sent,
@@ -409,7 +427,7 @@ fn native_image_dispatch_omits_local_path_when_pasted_and_falls_back_when_reject
     let gate = Gate(unsupported.target.clone());
     assert_eq!(
         material_delivery::deliver(&mut unsupported, &parts(), false, gate),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(
         unsupported.sent,
@@ -425,7 +443,11 @@ fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remai
     let gate = Gate(unknown.target.clone());
     assert_eq!(
         material_delivery::deliver(&mut unknown, &parts(), true, gate),
-        InsertStatus::PasteSent
+        Err(material_delivery::Interrupted {
+            dispatched: 1,
+            uncertain: true,
+            unsent: 1
+        })
     );
     assert_eq!(unknown.sent.len(), 2);
     assert_eq!(unknown.waits, 2);
@@ -439,7 +461,7 @@ fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remai
         ..Default::default()
     };
     let gate = Gate(external.target.clone());
-    material_delivery::deliver(&mut external, &parts(), true, gate);
+    material_delivery::deliver(&mut external, &parts(), true, gate).unwrap_err();
     assert_eq!(external.sent, ["speech before"]);
     assert_eq!(external.value, "new user copy");
     let mut moved = Board {
@@ -447,7 +469,7 @@ fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remai
         ..Default::default()
     };
     let target = moved.target.clone();
-    material_delivery::deliver(&mut moved, &parts(), true, Gate(target));
+    material_delivery::deliver(&mut moved, &parts(), true, Gate(target)).unwrap_err();
     assert_eq!(moved.sent, ["speech before"]);
     assert_eq!(moved.value, "original");
 }
@@ -461,7 +483,7 @@ fn write_receipt_never_adopts_external_B_and_definite_image_not_sent_keeps_path(
     let gate = Gate(replaced.target.clone());
     assert_eq!(
         material_delivery::deliver(&mut replaced, &parts(), false, gate),
-        InsertStatus::NotRequested
+        Ok(InsertStatus::NotRequested)
     );
     assert!(replaced.sent.is_empty());
     assert_eq!(replaced.value, "external B");
@@ -477,7 +499,7 @@ fn write_receipt_never_adopts_external_B_and_definite_image_not_sent_keeps_path(
         },
         DeliveryPart::Text(" after".into()),
     ];
-    material_delivery::deliver(&mut image_replaced, &image_first, false, gate);
+    material_delivery::deliver(&mut image_replaced, &image_first, false, gate).unwrap();
     assert!(image_replaced.sent.is_empty());
     assert_eq!(image_replaced.value, "external B");
     let mut rejected = Board {
@@ -485,7 +507,7 @@ fn write_receipt_never_adopts_external_B_and_definite_image_not_sent_keeps_path(
         ..Default::default()
     };
     let gate = Gate(rejected.target.clone());
-    material_delivery::deliver(&mut rejected, &parts(), false, gate);
+    material_delivery::deliver(&mut rejected, &parts(), false, gate).unwrap();
     assert_eq!(
         rejected.sent,
         ["speech before", " /owned/copy.png", " speech after"]
@@ -504,7 +526,7 @@ fn same_control_user_reselection_stops_segments_and_copies_only_remaining_text()
         || Some(*cursor.lock().unwrap()),
         || Some(0),
     );
-    material_delivery::deliver(&mut board, &parts(), false, target);
+    material_delivery::deliver(&mut board, &parts(), false, target).unwrap_err();
     assert_eq!(board.sent, ["speech before"]);
     assert_eq!(board.value, " /owned/copy.png speech after");
     assert!(!board.value.contains("speech before"));
@@ -523,7 +545,7 @@ fn physical_navigation_cannot_masquerade_as_a_one_unit_image_advance() {
         || Some(*cursor.lock().unwrap()),
         || Some(activity.load(Ordering::Acquire)),
     );
-    material_delivery::deliver(&mut board, &parts(), false, target);
+    material_delivery::deliver(&mut board, &parts(), false, target).unwrap_err();
     assert_eq!(board.sent, ["speech before", "image:/owned/copy.png"]);
     assert_eq!(board.value, " speech after");
 }
@@ -541,7 +563,7 @@ fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_inp
     let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
     assert_eq!(
         material_delivery::deliver(&mut board, &short_parts, true, continuity),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(
         board.sent,
@@ -560,7 +582,7 @@ fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_inp
     let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
     assert_eq!(
         material_delivery::deliver(&mut rejected, &short_parts, false, continuity),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(
         rejected.sent,
@@ -584,7 +606,11 @@ fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_inp
     );
     assert_eq!(
         material_delivery::deliver(&mut navigated, &short_parts, false, continuity),
-        InsertStatus::PasteSent
+        Err(material_delivery::Interrupted {
+            dispatched: 2,
+            uncertain: false,
+            unsent: 1
+        })
     );
     assert_eq!(
         navigated.sent,
@@ -613,7 +639,7 @@ fn rich_editor_caret_normalization_and_transient_none_deliver_all_segments() {
     );
     assert_eq!(
         material_delivery::deliver(&mut board, &parts(), false, target),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(
         board.sent,
@@ -631,7 +657,7 @@ fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segme
         || Some(*cursor.lock().unwrap()),
         || None,
     );
-    material_delivery::deliver(&mut board, &parts(), false, target);
+    material_delivery::deliver(&mut board, &parts(), false, target).unwrap();
     assert_eq!(
         board.sent,
         ["speech before", " /owned/copy.png", " speech after"]
@@ -658,7 +684,7 @@ fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segme
         ..Default::default()
     };
     let gate = Gate(unknown.target.clone());
-    material_delivery::deliver(&mut unknown, &parts(), false, gate);
+    material_delivery::deliver(&mut unknown, &parts(), false, gate).unwrap_err();
     assert_eq!(unknown.sent, ["speech before"]);
     assert_eq!(unknown.value, " /owned/copy.png speech after");
     assert!(!unknown.value.contains("speech before"));
@@ -686,6 +712,7 @@ fn target_unavailable() -> BackendError {
 struct FinalMaterialInserter {
     board: Arc<Mutex<Board>>,
     activation_succeeds: bool,
+    cancellation: Option<std::sync::mpsc::Sender<()>>,
     retains_cleanup: bool,
     calls: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -707,6 +734,12 @@ impl TextInserter for FinalMaterialInserter {
 }
 
 impl TextInsertionSession for FinalMaterialInserter {
+    fn request_cancel(&self) {
+        if let Some(cancel) = &self.cancellation {
+            cancel.send(()).unwrap();
+        }
+    }
+
     fn retains_cleanup_on_terminal_error(&self) -> bool {
         self.retains_cleanup
     }
@@ -745,9 +778,14 @@ impl TextInsertionSession for FinalMaterialInserter {
             })?
             .expect("fixture contains an image");
             session.calls.lock().unwrap().push("transaction");
-            let mut board = session.board.lock().unwrap();
-            let gate = Gate(board.target.clone());
-            match material_delivery::deliver(&mut *board, &prepared, true, gate) {
+            let result = tokio::task::spawn_blocking(move || {
+                let mut board = session.board.lock().unwrap();
+                let gate = Gate(board.target.clone());
+                material_delivery::deliver(&mut *board, &prepared, true, gate)
+            })
+            .await
+            .unwrap();
+            match result? {
                 InsertStatus::PasteSent => Ok(InsertOutcome::PasteSent),
                 status => panic!("unexpected fixture transaction status: {status:?}"),
             }
@@ -812,13 +850,31 @@ impl DictationEngine for CopyDuringProcessing {
 async fn upstream_activation_failure_preserves_new_copy_and_full_failed_history() {
     openless_adapters_storage::filesystem::install();
     for retains_cleanup in [false, true] {
-        check_activation_failure(retains_cleanup).await;
+        check_delivery_failure(retains_cleanup, false, false).await;
     }
 }
 
-async fn check_activation_failure(retains_cleanup: bool) {
+#[tokio::test]
+async fn interrupted_material_paste_retains_whole_failed_history_without_completed_or_replay() {
+    openless_adapters_storage::filesystem::install();
+    check_delivery_failure(true, true, false).await;
+}
+
+#[tokio::test]
+async fn cancellation_mid_material_paste_signals_native_before_join_and_stops_remaining_segments() {
+    openless_adapters_storage::filesystem::install();
+    check_delivery_failure(false, true, true).await;
+}
+
+async fn check_delivery_failure(retains_cleanup: bool, interrupt: bool, cancel: bool) {
     let data = tempfile::tempdir().unwrap();
-    let board = Arc::new(Mutex::new(Board::default()));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let (signal, receive) = std::sync::mpsc::channel();
+    let board = Arc::new(Mutex::new(Board {
+        during_paste: cancel.then_some((started.clone(), receive)),
+        change_target: interrupt && !cancel,
+        ..Default::default()
+    }));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let backend = OpenLessBackend::new(
         BackendConfig {
@@ -829,7 +885,8 @@ async fn check_activation_failure(retains_cleanup: bool) {
             host_actions: Arc::new(RecordingHostActions::default()),
             text_inserter: Arc::new(FinalMaterialInserter {
                 board: board.clone(),
-                activation_succeeds: false,
+                activation_succeeds: interrupt,
+                cancellation: cancel.then_some(signal),
                 retains_cleanup,
                 calls: calls.clone(),
             }),
@@ -860,13 +917,42 @@ async fn check_activation_failure(retains_cleanup: bool) {
         .unwrap();
     backend.start().await.unwrap();
     let mut events = backend.subscribe();
-    backend.start_dictation().await.unwrap();
-    assert_eq!(
-        backend.stop_dictation().await.unwrap_err(),
-        target_unavailable()
-    );
+    let id = backend.start_dictation().await.unwrap();
+    if cancel {
+        let (stop, cancellation) = tokio::join!(backend.stop_dictation_session(id), async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+                .await
+                .unwrap();
+            backend.cancel_dictation(Some(id)).await
+        });
+        assert_eq!(stop.unwrap_err().code, BackendErrorCode::Cancelled);
+        if let Err(error) = cancellation {
+            assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
+        }
+        assert_eq!(board.lock().unwrap().sent, ["speech before"]);
+        assert_eq!(board.lock().unwrap().waits, 1);
+        assert_eq!(board.lock().unwrap().value, "external B");
+        assert_eq!(*calls.lock().unwrap(), ["activate", "transaction"]);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(
+                event.kind,
+                BackendEventKind::DictationCompleted(_)
+            ));
+        }
+        backend.shutdown().await.unwrap();
+        return;
+    }
+    let error = backend.stop_dictation().await.unwrap_err();
+    if interrupt {
+        assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
+        assert!(error.message.contains("unsent=2"));
+    } else {
+        assert_eq!(error, target_unavailable());
+    }
     assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-    let expected_calls = if retains_cleanup {
+    let expected_calls = if interrupt {
+        vec!["activate", "transaction"]
+    } else if retains_cleanup {
         vec!["activate", "cancel"]
     } else {
         vec!["activate"]
@@ -875,16 +961,27 @@ async fn check_activation_failure(retains_cleanup: bool) {
     {
         let board = board.lock().unwrap();
         assert_eq!(board.value, "external B");
-        assert_eq!(board.revision, 2);
-        assert_eq!((board.text_writes, board.image_writes), (0, 0));
-        assert!(board.sent.is_empty());
+        if interrupt {
+            assert_eq!(board.sent, ["speech before"]);
+        } else {
+            assert_eq!(board.revision, 2);
+            assert_eq!((board.text_writes, board.image_writes), (0, 0));
+            assert!(board.sent.is_empty());
+        }
     }
     let history = backend.list_history().unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].raw_transcript, "raw speech");
     assert_eq!(history[0].final_text, ENRICHED);
     assert_eq!(history[0].insert_status, HistoryInsertStatus::Failed);
-    assert_eq!(history[0].error_code.as_deref(), Some("insertFailed"));
+    assert_eq!(
+        history[0].error_code.as_deref(),
+        Some(if interrupt {
+            "insertOutcomeUnknown"
+        } else {
+            "insertFailed"
+        })
+    );
     loop {
         match events.try_recv() {
             Ok(event) => assert!(!matches!(
@@ -908,6 +1005,7 @@ async fn upstream_successful_activation_reaches_ordered_transaction() {
     let session = FinalMaterialInserter {
         board: board.clone(),
         activation_succeeds: true,
+        cancellation: None,
         retains_cleanup: false,
         calls: calls.clone(),
     };
@@ -948,7 +1046,7 @@ fn switching_to_sibling_window_of_same_process_blocks_text_and_image_delivery() 
         || Some(0),
     );
     let status = material_delivery::deliver(&mut board, &parts(), true, continuity);
-    assert_eq!(status, InsertStatus::NotRequested);
+    assert_eq!(status.unwrap(), InsertStatus::NotRequested);
     assert!(
         board.sent.is_empty(),
         "neither text nor image may paste into Window B"
@@ -1067,7 +1165,7 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
     };
     assert_eq!(
         material_delivery::deliver(&mut non_text, &parts(), true, ok_gate()),
-        InsertStatus::Failed
+        Ok(InsertStatus::Failed)
     );
     assert_eq!(non_text.snapshot, ClipboardSnapshot::NonText);
     assert_eq!((non_text.text_writes, non_text.image_writes), (0, 0));
@@ -1080,7 +1178,7 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
     };
     assert_eq!(
         material_delivery::deliver(&mut busy, &parts(), true, ok_gate()),
-        InsertStatus::Failed
+        Ok(InsertStatus::Failed)
     );
     assert_eq!((busy.text_writes, busy.image_writes), (0, 0));
 
@@ -1092,7 +1190,7 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
     };
     assert_eq!(
         material_delivery::deliver(&mut no_restore, &parts(), false, ok_gate()),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(no_restore.backup_calls, 0);
     assert_eq!(no_restore.sent.len(), 3);
@@ -1104,7 +1202,7 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
     };
     assert_eq!(
         material_delivery::deliver(&mut empty, &parts(), true, ok_gate()),
-        InsertStatus::PasteSent
+        Ok(InsertStatus::PasteSent)
     );
     assert_eq!(empty.snapshot, ClipboardSnapshot::Empty);
     assert_eq!(empty.clears, 1);
@@ -1116,7 +1214,11 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
     };
     assert_eq!(
         material_delivery::deliver(&mut mid_flight, &parts(), false, ok_gate()),
-        InsertStatus::PasteSent
+        Err(material_delivery::Interrupted {
+            dispatched: 1,
+            uncertain: false,
+            unsent: 2
+        })
     );
     assert_eq!(mid_flight.image_writes, 0);
     assert_eq!(
@@ -1136,7 +1238,11 @@ fn interrupted_second_part_preserves_original_or_newer_copy_for_both_preferences
             let gate = Gate(board.target.clone());
             assert_eq!(
                 material_delivery::deliver(&mut board, &parts(), restore, gate),
-                InsertStatus::PasteSent
+                Err(material_delivery::Interrupted {
+                    dispatched: 1,
+                    uncertain: false,
+                    unsent: 2
+                })
             );
             assert_eq!(board.sent, ["speech before"]);
             assert_eq!(board.value, if race { "external" } else { "original" });

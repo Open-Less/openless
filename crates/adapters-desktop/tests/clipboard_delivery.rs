@@ -20,6 +20,7 @@ struct Clipboard {
     at_consumption: Option<mpsc::Sender<()>>,
     allow_consumption: Option<mpsc::Receiver<()>>,
     during_consumption: Option<Box<dyn FnOnce() + Send>>,
+    during_preparation: Option<Box<dyn FnOnce() + Send>>,
     dispatch_error: Option<DispatchError>,
     backup_error: bool,
 }
@@ -31,6 +32,7 @@ impl Clipboard {
             at_consumption: None,
             allow_consumption: None,
             during_consumption: None,
+            during_preparation: None,
             dispatch_error: None,
             backup_error: false,
         }
@@ -53,6 +55,12 @@ impl ClipboardDelivery for Clipboard {
 
     fn sequence(&self) -> Option<u64> {
         Some(self.board.lock().unwrap().revision)
+    }
+
+    fn prepare_paste(&mut self) {
+        if let Some(action) = self.during_preparation.take() {
+            action();
+        }
     }
 
     fn paste(&mut self) -> Result<(), DispatchError> {
@@ -90,6 +98,24 @@ fn external_copy(board: &Arc<Mutex<Board>>, text: &str) {
     let mut board = board.lock().unwrap();
     board.text = Some(text.into());
     board.revision += 1;
+}
+
+#[test]
+fn selection_change_or_cancellation_during_modifier_release_prevents_dispatch() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let board = Arc::new(Mutex::new(Board::default()));
+    external_copy(&board, "original");
+    let mut clipboard = Clipboard::new(&board);
+    let current = Arc::new(AtomicBool::new(true));
+    let changed = current.clone();
+    clipboard.during_preparation = Some(Box::new(move || changed.store(false, Ordering::Release)));
+    let delivery = clipboard_delivery::insert_with_certainty(
+        &mut clipboard, "dictation", true, None, || current.load(Ordering::Acquire),
+    );
+    assert!(!delivery.dispatch_confirmed);
+    let board = board.lock().unwrap();
+    assert!(board.dispatched.is_empty());
+    assert_eq!(board.text.as_deref(), Some("original"));
 }
 
 #[test]

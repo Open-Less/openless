@@ -487,7 +487,7 @@ fn retention_never_prunes_unknown_or_inconsistent_rows_or_their_materials() {
             .collect::<Vec<_>>(),
         ["new", "processing"]
     );
-    assert_eq!(store.clear_with_removed_ids().unwrap(), ["new"]);
+    assert_eq!(store.clear_with_removed_ids(false).unwrap(), ["new"]);
     assert!(material.exists());
     assert!(store.contains("unknown").unwrap());
     assert!(store.contains("unreadable").unwrap());

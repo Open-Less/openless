@@ -18,6 +18,11 @@ fn slot(alternate: bool) -> &'static str {
 }
 
 impl EncryptedSyncService {
+    #[cfg(test)]
+    pub(crate) fn pause_download_for_test(&self) -> &(tokio::sync::Notify, tokio::sync::Notify) {
+        self.0.before_download.get_or_init(Default::default)
+    }
+
     async fn baseline_image(&self, target: &Target) -> SyncResult<Option<Image>> {
         let Some(revision) = target.binding.revision else {
             return Ok(None);
@@ -145,6 +150,7 @@ impl EncryptedSyncService {
         target: &mut Target,
         head: &Head,
         generation: Revision,
+        verified_put: bool,
     ) -> SyncResult<()> {
         let scope = target.scope(self.0.data.device().id.clone());
         let captured = self.export_local(scope.clone()).await?;
@@ -157,6 +163,9 @@ impl EncryptedSyncService {
         )?;
         let desired = self.sync_documents_at(head.image.documents.clone(), head.image.revision)?;
         let applied = if same_documents(local.documents(), desired.documents()) {
+            if !verified_put {
+                self.check_external_running()?;
+            }
             generation
         } else {
             let desired = self.prepare_local_restore(
@@ -171,6 +180,14 @@ impl EncryptedSyncService {
                 local_generation: generation,
                 target_device: self.0.data.device(),
             };
+            if !verified_put {
+                #[cfg(test)]
+                if let Some((arrived, release)) = self.0.before_download.get() {
+                    arrived.notify_one();
+                    release.notified().await;
+                }
+                self.check_external_running()?;
+            }
             let restored = self.0.data.restore(desired, context).await?;
             self.emit_restored(&scope, &restored);
             restored.generation
@@ -218,7 +235,10 @@ impl EncryptedSyncService {
         if pending.is_none() {
             self.check_external_running()?;
         }
-        let current = target.store.read(known).await.map_err(transport_error)?;
+        let current = self
+            .until_shutdown(target.store.read(known))
+            .await?
+            .map_err(transport_error)?;
         let mut head = if let Some(proposal) = pending {
             if approval.is_some() {
                 return Err(error("stale_review"));
@@ -324,7 +344,7 @@ impl EncryptedSyncService {
             let stamps = stamps.for_upload(upload.documents(), &head.image);
             if same_documents(upload.documents(), remote.documents()) && stamps == head.image.stamps
             {
-                return self.install_head(target, &head, generation).await;
+                return self.install_head(target, &head, generation, false).await;
             }
             self.check_external_running()?;
             let identity = target.store.identity().to_owned();

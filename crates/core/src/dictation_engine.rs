@@ -1689,7 +1689,8 @@ impl PipelineDictationEngine {
                     &backup_asr.as_ref().unwrap_or(&context.asr).provider_type,
                 );
             let mut provider_failure = None;
-            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher
+            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok, chunks_unchanged) =
+                if uses_polisher
             {
                 publish_progress(
                     &session,
@@ -1713,9 +1714,15 @@ impl PipelineDictationEngine {
                 // A failed first channel must never leave a prefix in the editor.
                 // Material-bearing requests stay on the original destination.
                 let use_backups = materials.is_empty() && context.can_retry_polish();
-                let polish_partials: Arc<dyn TextStreamSink> = if materials.is_empty() && !use_backups {
-                    Arc::new(PolishProgressForwarder { session_id, progress: Arc::clone(&progress) })
-                } else { Arc::new(DiscardTextStream) };
+                let polish_partials: Arc<dyn TextStreamSink> =
+                    if materials.is_empty() && !use_backups {
+                        Arc::new(PolishProgressForwarder::new(
+                            session_id,
+                            Arc::clone(&progress),
+                        ))
+                    } else {
+                        Arc::new(DiscardTextStream)
+                    };
                 let polish_started = std::time::Instant::now();
                 let mut polish_context = strategy_overrides.as_ref().map_or_else(
                     || Arc::clone(&context),
@@ -1747,6 +1754,7 @@ impl PipelineDictationEngine {
                             polisher
                                 .polish(session_id, route, materials.model_input.clone(), partials)
                                 .await
+                                .map(|output| (output, false))
                         }
                     };
                     let mut result = run(Arc::clone(&polish_context), polish_partials).await;
@@ -1767,7 +1775,7 @@ impl PipelineDictationEngine {
                     result
                 };
                 let result = match output {
-                    Ok(text) => (text, false, true),
+                    Ok((text, chunks_unchanged)) => (text, false, true, chunks_unchanged),
                     // Offline after local recognition: the raw transcript is the
                     // expected output. A rejected key or quota is still reported.
                     Err(error) if can_fallback_to_raw(policy, &error) => {
@@ -1778,6 +1786,7 @@ impl PipelineDictationEngine {
                         (
                             crate::ports::PolishOutput::text(materials.raw_fallback_text()),
                             failed,
+                            false,
                             false,
                         )
                     }
@@ -1803,16 +1812,23 @@ impl PipelineDictationEngine {
                 };
                 let polish_ms = Some(polish_started.elapsed().as_millis() as u64);
                 session.polishing.store(false, Ordering::Release);
-                (result.0, result.1, polish_ms, result.2)
+                (result.0, result.1, polish_ms, result.2, result.3)
             } else {
                 (
                     crate::ports::PolishOutput::text(materials.raw_fallback_text()),
                     false,
                     None,
                     false,
+                    false,
                 )
             };
             let mut polish_output = polish_output;
+            // Compare before reconciliation adds missing attachments or copied URLs.
+            // An echo (including chunked long-recording echoes joined with `\n\n`) still
+            // carries the corrections already made to the ASR text.
+            let unchanged = chunks_unchanged
+                || polish_output.text.trim() == materials.marked_text.trim()
+                || polish_output.text.trim() == transcript.text.trim();
             if polish_returned_ok {
                 let (reconciled, ok) =
                     materials.reconcile_output(polish_output.text, transcript.duration_ms);
@@ -1894,6 +1910,7 @@ impl PipelineDictationEngine {
 
             remove_session(&sessions, session_id, &session);
             Ok(EngineResult {
+                corrections_applied: !polish_returned_ok || polish_failed || unchanged,
                 raw_text: transcript.text,
                 asr_transcript,
                 polished_text: polish_output.text,
@@ -2503,8 +2520,18 @@ pub(crate) async fn polish_long_recording(
     raw_text: String,
     cancelled: &AtomicBool,
 ) -> Result<crate::ports::PolishOutput, BackendError> {
-    polish_recording_chunks(polisher, session_id, context,
-        crate::long_recording::text_chunks(&raw_text).into_iter().map(str::to_owned).collect(), cancelled).await
+    polish_recording_chunks(
+        polisher,
+        session_id,
+        context,
+        crate::long_recording::text_chunks(&raw_text)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        cancelled,
+    )
+    .await
+    .map(|(output, _)| output)
 }
 
 async fn polish_recording_chunks(
@@ -2513,7 +2540,7 @@ async fn polish_recording_chunks(
     context: Arc<DictationContext>,
     chunks: Vec<String>,
     cancelled: &AtomicBool,
-) -> Result<crate::ports::PolishOutput, BackendError> {
+) -> Result<(crate::ports::PolishOutput, bool), BackendError> {
     let mut context = (*context).clone();
     context.polish.llm_thinking_enabled = false;
     // Keep the selected style and every input character; reduce reasoning work,
@@ -2525,6 +2552,7 @@ async fn polish_recording_chunks(
     let mut result = crate::ports::PolishOutput::text(String::new());
     let mut sources = Vec::new();
     let mut all_have_source = true;
+    let mut all_chunks_unchanged = true;
     for chunk in chunks {
         if chunk.trim().is_empty() {
             result.text.push_str(&chunk);
@@ -2546,7 +2574,7 @@ async fn polish_recording_chunks(
                 )
                 .await;
             match output {
-                Ok(output) if !output.text.trim().is_empty() => {
+                Ok(output) if crate::dictation_references::preserves_speech(&chunk, &output.text) => {
                     accepted = Some(output);
                     break;
                 }
@@ -2566,6 +2594,7 @@ async fn polish_recording_chunks(
             }
         }
         let output = accepted.expect("a polishing attempt either returned or completed");
+        all_chunks_unchanged &= output.text.trim() == chunk.trim();
         if !result.text.is_empty() {
             result.text.push_str("\n\n");
         }
@@ -2577,7 +2606,7 @@ async fn polish_recording_chunks(
         result.llm_call_label = output.llm_call_label.or(result.llm_call_label);
     }
     result.source_text = (all_have_source && !sources.is_empty()).then(|| sources.join("\n\n"));
-    Ok(result)
+    Ok((result, all_chunks_unchanged))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3615,21 +3644,77 @@ impl TextStreamSink for TranscriptProgressForwarder {
     }
 }
 
+#[derive(Default)]
+struct PolishStreamGuard {
+    pending: String,
+    emitted_chars: u64,
+    blocked: bool,
+}
+
 struct PolishProgressForwarder {
     session_id: SessionId,
     progress: Arc<dyn EngineProgressSink>,
+    guard: Mutex<PolishStreamGuard>,
+}
+
+impl PolishProgressForwarder {
+    fn new(session_id: SessionId, progress: Arc<dyn EngineProgressSink>) -> Self {
+        Self {
+            session_id,
+            progress,
+            guard: Mutex::new(PolishStreamGuard::default()),
+        }
+    }
+
+    fn trailing_material_prefix_len(text: &str) -> usize {
+        const PREFIX: &[u8] = b"[OPENLESS_MATERIAL_";
+        let bytes = text.as_bytes();
+        let max_len = bytes.len().min(PREFIX.len() - 1);
+        for len in (1..=max_len).rev() {
+            if bytes[bytes.len() - len..] == PREFIX[..len] {
+                return len;
+            }
+        }
+        0
+    }
 }
 
 impl TextStreamSink for PolishProgressForwarder {
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
-        self.progress.publish(
-            self.session_id,
-            EngineProgress::PolishDelta(PolishDelta {
-                text: chunk.text,
-                offset: chunk.offset,
-                is_final: false,
-            }),
-        )
+        let to_emit = {
+            let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.blocked {
+                return Ok(());
+            }
+            guard.pending.push_str(&chunk.text);
+            if guard.pending.contains("[OPENLESS_MATERIAL_") {
+                guard.blocked = true;
+                guard.pending.clear();
+                return Ok(());
+            }
+            let hold = Self::trailing_material_prefix_len(&guard.pending);
+            let emit_end = guard.pending.len() - hold;
+            if emit_end == 0 {
+                None
+            } else {
+                let text = guard.pending[..emit_end].to_string();
+                guard.pending.drain(..emit_end);
+                let offset = guard.emitted_chars;
+                guard.emitted_chars += text.chars().count() as u64;
+                Some((text, offset))
+            }
+        };
+        if let Some((text, offset)) = to_emit {
+            self.progress.publish(
+                self.session_id,
+                EngineProgress::PolishDelta(PolishDelta {
+                    text,
+                    offset,
+                    is_final: false,
+                }),
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -3640,6 +3725,63 @@ mod tests {
 
     use super::*;
     use crate::ports::{RecordingArchive, TranscriptOutput};
+
+    #[test]
+    fn polish_progress_forwarder_blocks_split_material_markers_before_forwarding() {
+        let sink = Arc::new(RecordingProgress::default());
+        let forwarder = PolishProgressForwarder::new(SessionId::new(), sink.clone());
+        for piece in ["hello ", "[", "OPENLESS_", "MATERIAL_", "unknown]。", "tail"] {
+            forwarder
+                .publish(TextStreamChunk {
+                    text: piece.to_string(),
+                    offset: 0,
+                })
+                .unwrap();
+        }
+        let deltas: Vec<String> = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                EngineProgress::PolishDelta(delta) => Some(delta.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, vec!["hello ".to_string()]);
+        assert!(deltas.iter().all(|text| !text.contains("OPENLESS_MATERIAL")));
+    }
+
+    #[tokio::test]
+    async fn chunked_polish_marks_unchanged_when_all_chunks_echo_verbatim() {
+        struct EchoPolisher;
+        impl TextPolisher for EchoPolisher {
+            fn polish(
+                &self,
+                _session_id: SessionId,
+                _context: Arc<DictationContext>,
+                raw_text: String,
+                _partials: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
+                Box::pin(async move { Ok(crate::ports::PolishOutput::text(raw_text)) })
+            }
+            fn cancel(&self, _session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let context = Arc::new(DictationContext::default());
+        let (output, all_unchanged) = polish_recording_chunks(
+            Arc::new(EchoPolisher),
+            SessionId::new(),
+            context,
+            vec!["hello world".to_string(), "second chunk".to_string()],
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.text, "hello world\n\nsecond chunk");
+        assert!(all_unchanged);
+    }
 
     #[derive(Default)]
     struct RecordingProgress {
@@ -4190,6 +4332,34 @@ mod tests {
             assert_eq!(text.matches("E0425").count(), 1);
             assert_eq!(calls.load(Ordering::SeqCst), usize::from(outcome != 3));
             assert!(!fixture.progress.events.lock().unwrap().iter().any(|event| matches!(event, EngineProgress::PolishDelta(delta) if delta.text.contains("OPENLESS_MATERIAL"))));
+        }
+    }
+
+    #[tokio::test]
+    async fn polish_chunks_never_hide_a_marker_only_response_behind_good_speech() {
+        struct LosingChunk;
+        impl TextPolisher for LosingChunk {
+            fn polish(&self, _: SessionId, _: Arc<DictationContext>, raw: String, _: Arc<dyn TextStreamSink>)
+                -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>>
+            {
+                Box::pin(async move {
+                    let text = raw.split_whitespace().find(|s| s.starts_with("[OPENLESS_")).unwrap_or("good speech");
+                    Ok(crate::ports::PolishOutput::text(text))
+                })
+            }
+            fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        for marker in [
+            "[OPENLESS_MATERIAL_0011223344556677_1]", "[OPENLESS_MATERIAL_unknown]",
+            "[OPENLESS_MATERIAL_0011223344556677_1]）。", "[OPENLESS_MATERIAL_unknown]。",
+        ] {
+            let chunks = vec!["first speech".into(), format!("second speech {marker}"), "last speech".into()];
+            let err = polish_recording_chunks(
+                Arc::new(LosingChunk), SessionId::new(), raw_dictation_context(), chunks, &AtomicBool::new(false),
+            ).await.unwrap_err();
+            assert_eq!(err.message, "llmResponseIncomplete");
         }
     }
 

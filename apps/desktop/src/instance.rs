@@ -36,13 +36,19 @@ pub fn own(
     }))
 }
 
-fn forward(events: &Sender<HostMessage>, args: impl Iterator<Item = impl AsRef<str>>) {
+fn message(args: impl Iterator<Item = impl AsRef<str>>) -> HostMessage {
     let args: Vec<_> = args.take(64).collect();
-    let message = match parse_cli_intent(&args) {
+    match parse_cli_intent(&args) {
         Some(intent) => HostMessage::Command(intent),
         None => HostMessage::Action(HostAction::ShowMain),
-    };
-    let _ = events.try_send(message);
+    }
+}
+
+pub(crate) async fn deliver(events: &Sender<HostMessage>, message: HostMessage) -> bool {
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_millis(250), events.send(message)).await,
+        Ok(Ok(()))
+    )
 }
 
 fn args(requested: Option<CliIntent>) -> &'static str {
@@ -59,7 +65,7 @@ mod platform {
     use super::*;
     use std::{
         fs,
-        io::{ErrorKind, Write},
+        io::{ErrorKind, Read, Write},
         os::unix::{
             fs::{FileTypeExt, MetadataExt, PermissionsExt},
             net::UnixStream,
@@ -67,7 +73,10 @@ mod platform {
         path::PathBuf,
         time::Duration,
     };
-    use tokio::{io::AsyncReadExt, net::UnixListener};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+    };
     pub(super) struct Endpoint {
         file: PathBuf,
         inode: u64,
@@ -107,6 +116,11 @@ mod platform {
                         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
                         stream.write_all(b".\0\0")?;
                         stream.write_all(args(requested).as_bytes())?;
+                        stream.shutdown(std::net::Shutdown::Write)?;
+                        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                        let mut ack = [0];
+                        stream.read_exact(&mut ack)?;
+                        anyhow::ensure!(ack == [1], "OpenLess did not accept the command");
                         return Ok(None);
                     }
                     Err(e)
@@ -136,7 +150,7 @@ mod platform {
         let events = events.clone();
         let worker = tokio::spawn(async move {
             loop {
-                let Ok((socket, _)) = listener.accept().await else {
+                let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
                 if !socket.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
@@ -145,14 +159,15 @@ mod platform {
                 let mut bytes = Vec::new();
                 if let Ok(Ok(n)) = tokio::time::timeout(
                     Duration::from_secs(1),
-                    socket.take(8193).read_to_end(&mut bytes),
+                    (&mut socket).take(8193).read_to_end(&mut bytes),
                 )
                 .await
                 {
                     if n <= 8192 {
                         if let Some((_, argv)) = String::from_utf8_lossy(&bytes).split_once("\0\0")
                         {
-                            forward(&events, argv.split('\0'))
+                            let accepted = deliver(&events, message(argv.split('\0'))).await;
+                            let _ = socket.write_all(&[u8::from(accepted)]).await;
                         }
                     }
                 }
@@ -227,11 +242,11 @@ mod platform {
         let bytes = std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize);
         let text = String::from_utf8_lossy(bytes);
         EVENTS.with(|events| {
-            if let Some(tx) = events.borrow().as_ref() {
-                forward(tx, text.trim_end_matches('\0').split(separator).skip(1))
-            }
-        });
-        1
+            let events = events.borrow();
+            let Some(tx) = events.as_ref() else { return 0 };
+            let command = super::message(text.trim_end_matches('\0').split(separator).skip(1));
+            LRESULT::from(crate::desktop_host::runtime::handle().block_on(deliver(tx, command)))
+        })
     }
     pub(super) fn connect(
         events: &Sender<HostMessage>,
@@ -265,6 +280,7 @@ mod platform {
                         if pid != 0 {
                             AllowSetForegroundWindow(pid);
                         }
+                        let mut accepted: usize = 0;
                         anyhow::ensure!(
                             SendMessageTimeoutW(
                                 other,
@@ -273,8 +289,9 @@ mod platform {
                                 &packet as *const _ as LPARAM,
                                 SMTO_ABORTIFHUNG,
                                 3000,
-                                null_mut()
-                            ) != 0,
+                                &mut accepted
+                            ) != 0
+                                && accepted != 0,
                             "OpenLess is busy"
                         );
                         return Ok(None);
@@ -309,5 +326,35 @@ mod platform {
             anyhow::ensure!(!endpoint.window.is_null(), "Cannot open launcher window");
             Ok(Some(endpoint))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn full_queue_waits_for_cancel_and_reports_timeout_or_closed_receiver() {
+        let (send, inbox) = async_channel::bounded(1);
+        send.try_send(HostMessage::Quit).unwrap();
+        let cancel = || message(args(Some(CliIntent::CancelDictation)).split('\0'));
+        let pending = deliver(&send, cancel());
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("cancel must wait for queue space"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(matches!(inbox.recv().await, Ok(HostMessage::Quit)));
+        assert!(pending.await);
+        let id = openless_core::SessionId::new();
+        assert!(!deliver(&send, HostMessage::RecordingEscape(id)).await);
+        assert!(matches!(
+            inbox.recv().await,
+            Ok(HostMessage::Command(CliIntent::CancelDictation))
+        ));
+        assert!(inbox.is_empty());
+        drop(inbox);
+        assert!(!deliver(&send, cancel()).await);
     }
 }

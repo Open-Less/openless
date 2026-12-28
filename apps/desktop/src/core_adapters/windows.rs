@@ -2263,6 +2263,9 @@ impl CoreTextInserter for NativeTextInserter {
     ) -> Vec<openless_core::dictation_references::Reference> {
         crate::dictation_references::references(session_id)
     }
+    fn discard_unpublished_references(&self, session_id: SessionId) -> BoxFuture<'static, ()> {
+        crate::dictation_references::discard_unpublished(session_id)
+    }
     fn enrich_dictation_text(
         &self,
         session_id: SessionId,
@@ -3287,11 +3290,7 @@ impl NativeTextInsertionSession {
                     if !initial_check.is_valid() {
                         return Err(Self::target_check_error(initial_check));
                     }
-                    // Initial non-empty selection is verified above; TargetContinuity
-                    // requires a collapsed caret when tracking expected offsets.
-                    let expected_position = active_target
-                        .dictation_position()
-                        .filter(|&(_, len)| len == 0);
+                    let expected_position = active_target.dictation_position();
                     let continuity = crate::insertion::material_delivery::TargetContinuity::new(
                         expected_position,
                         || {
@@ -3305,7 +3304,7 @@ impl NativeTextInsertionSession {
                     );
                     map_insert_status(
                         crate::insertion::TextInserter::new()
-                            .insert_materials(&parts, restore, shortcut, continuity),
+                            .insert_materials(&parts, restore, shortcut, continuity)?,
                     )
                 })
                 .await

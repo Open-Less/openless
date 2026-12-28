@@ -108,25 +108,10 @@ impl TextPolisher for SharedAuxiliaryTextPolisher {
                     omni_usage_purpose(&context),
                 );
             }
-            let result = tokio::select! {
+            tokio::select! {
                 _ = cancellation.cancelled() => Err(cancelled_omni_error()),
                 result = guarded_omni_text(&provider, &context, &raw_text) => result,
-            }?;
-            let cleaned = crate::output_cleaning::clean_polish_output(&result);
-            let text = if context.polish.translation_active {
-                crate::split_polish_translate_output(&cleaned)
-                    .map(|(_, translation)| translation)
-                    .unwrap_or(cleaned)
-            } else {
-                cleaned
-            };
-            if text.trim().is_empty() {
-                return Err(BackendError::new(
-                    BackendErrorCode::Provider,
-                    "Omni provider returned empty polish output",
-                ));
             }
-            Ok(PolishOutput::text(text))
         })
     }
 

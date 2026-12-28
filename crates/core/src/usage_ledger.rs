@@ -553,7 +553,7 @@ pub fn aggregate_usage(records: &[UsageRecord], filter: &UsageFilter) -> UsageSu
 
 pub struct UsageLedger {
     doc: DocHandle,
-    records: Mutex<Option<Vec<UsageRecord>>>,
+    access: Mutex<()>,
     generation: AtomicU64,
 }
 
@@ -699,17 +699,16 @@ impl UsageLedger {
 
     fn at_scope(scope: Scope) -> Result<Self, BackendError> {
         let doc = DocHandle::open(&scope, "service-usage.json");
-        let mut records = doc.load_usage_records()?;
+        let records = doc.load_usage_records()?;
         if records.len() > MAX_RECORDS {
             return Err(persistence_error("invalid service usage"));
         }
         if records.iter().any(|record| !record.valid()) {
             return Err(persistence_error("invalid service usage record"));
         }
-        records.sort_unstable_by_key(retention_key);
         Ok(Self {
             doc,
-            records: Mutex::new(Some(records)),
+            access: Mutex::new(()),
             generation: AtomicU64::new(0),
         })
     }
@@ -731,57 +730,41 @@ impl UsageLedger {
         expected_generation: u64,
         records: impl IntoIterator<Item = UsageRecord>,
     ) -> Result<bool, BackendError> {
-        let mut state = self
-            .records
-            .lock()
-            .map_err(|_| persistence_error("lock service usage"))?;
-        if self.generation.load(Ordering::Acquire) != expected_generation {
+        let _guard = self.lock_access()?;
+        if self.generation() != expected_generation {
             return Ok(false);
         }
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
-        }
         let records: Vec<_> = records.into_iter().collect();
-        let result = self
-            .doc
-            .store(|tx| crate::store::usage_rows::merge_retained(tx, &records));
-        if let Err(error) = &result {
-            if error.code == crate::BackendErrorCode::OutcomeUnknown {
-                *state = None;
-            }
-        }
-        result
+        self.doc
+            .store(|tx| crate::store::usage_rows::merge_retained(tx, &records))
+    }
+
+    fn lock_access(&self) -> Result<std::sync::MutexGuard<'_, ()>, BackendError> {
+        self.access
+            .lock()
+            .map_err(|_| persistence_error("lock service usage"))
     }
 
     pub fn list(&self) -> Result<Vec<UsageRecord>, BackendError> {
-        let mut state = self
-            .records
-            .lock()
-            .map_err(|_| persistence_error("lock service usage"))?;
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
-        }
+        let _guard = self.lock_access()?;
         let mut records = self.doc.load_usage_records()?;
         records.sort_unstable_by_key(retention_key);
-        *state = Some(records.clone());
         Ok(records)
     }
 
     pub fn clear(&self) -> Result<(), BackendError> {
-        let mut state = self
-            .records
-            .lock()
-            .map_err(|_| persistence_error("lock service usage"))?;
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
+        let _guard = self.lock_access()?;
+        let result = self.doc.store(|tx| crate::store::usage_rows::clear(tx));
+        // Only a definite refusal leaves pre-clear writers valid. A later
+        // read or merge always observes SQLite's actual committed state.
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|e| e.code == crate::BackendErrorCode::OutcomeUnknown)
+        {
+            self.generation.fetch_add(1, Ordering::AcqRel);
         }
-        if let Err(error) = self.doc.store(|tx| crate::store::usage_rows::clear(tx)) {
-            *state = None;
-            return Err(error);
-        }
-        *state = Some(Vec::new());
-        Ok(())
+        result
     }
 }
 
@@ -1044,6 +1027,37 @@ mod tests {
         };
         assert!(!a.append(a.generation(), evicted).unwrap());
         assert_eq!(a.list().unwrap(), saved);
+        crate::fs_ops::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_clear_and_uncertain_appends_recover_without_reopening() {
+        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        let path = dir.join("usage.json");
+        let ledger = UsageLedger::open(path.clone()).unwrap();
+        let generation = ledger.generation();
+        let first = record();
+        ledger.append(generation, first.clone()).unwrap();
+        crate::store::fail_next_store_write(&path, false);
+        assert_eq!(
+            ledger.clear().unwrap_err().code,
+            crate::BackendErrorCode::Persistence
+        );
+        assert_eq!(ledger.list().unwrap(), [first]);
+        assert!(ledger.append(generation, record()).unwrap());
+        crate::store::fail_next_store_write(&path, true);
+        assert_eq!(
+            ledger.clear().unwrap_err().code,
+            crate::BackendErrorCode::OutcomeUnknown
+        );
+        assert!(!ledger.append(generation, record()).unwrap());
+        assert!(ledger.list().unwrap().is_empty());
+        let last = record();
+        crate::store::fail_next_store_write(&path, true);
+        assert!(ledger.append(ledger.generation(), last.clone()).is_err());
+        assert_eq!(ledger.list().unwrap(), [last]);
+        ledger.clear().unwrap();
+        drop(ledger);
         crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 

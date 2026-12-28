@@ -6,16 +6,36 @@ fn backend_is_safe_to_share_between_host_and_ui_tasks() {
     assert_send_sync::<LessComputerVoiceSession>();
 }
 
+#[derive(Default)]
+struct Parked(Mutex<Vec<BoxFuture<'static, ()>>>);
+impl TaskSpawner for Parked {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.0.lock().unwrap().push(task);
+    }
+}
+
+#[tokio::test]
+async fn unpolled_stop_does_not_form_a_backend_executor_cycle() {
+    let (mut backend, _) = backend();
+    backend.start().await.unwrap();
+    let id = backend.start_dictation().await.unwrap();
+    let tasks = Arc::new(Parked::default());
+    backend.backend.deps.task_spawner = tasks.clone();
+    let inner = Arc::downgrade(&backend.backend.0);
+    let mut stop = Box::pin(backend.stop_dictation_session(id));
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    drop(stop);
+    assert_eq!(tasks.0.lock().unwrap().len(), 1);
+    drop(backend);
+    assert!(inner.upgrade().is_none());
+    let pending = std::mem::take(&mut *tasks.0.lock().unwrap());
+    for task in pending {
+        task.await;
+    }
+}
+
 #[tokio::test]
 async fn startup_catalog_does_not_pin_the_store_in_a_parked_executor() {
-    #[derive(Default)]
-    struct Parked(Mutex<Vec<BoxFuture<'static, ()>>>);
-    impl TaskSpawner for Parked {
-        fn spawn(&self, task: BoxFuture<'static, ()>) {
-            self.0.lock().unwrap().push(task);
-        }
-    }
-
     let (mut backend, _) = backend();
     let tasks = Arc::new(Parked::default());
     backend.backend.deps.task_spawner = tasks.clone();

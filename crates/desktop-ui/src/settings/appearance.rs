@@ -137,17 +137,23 @@ impl Workspace {
             },
         );
     }
+    pub(crate) fn apply_locale(&mut self, locale: String) {
+        if self.locale != locale {
+            self.ui.clear_all_searches();
+        }
+        self.locale = locale;
+        self.lang = Language::new(&self.locale);
+        gpui_component::set_locale(self.lang.code);
+    }
+
     pub fn set_interface(&mut self, locale: String, scale: String, cx: &mut Context<Self>) {
         if self.locale == locale && self.scale == scale {
             return;
         }
         self.scale = scale;
-        self.locale = locale;
-        self.lang = Language::new(&self.locale);
-        gpui_component::set_locale(self.lang.code);
+        self.apply_locale(locale);
         self.sync_tray();
         self.update_remote(cx);
-        self.reset_input("search");
         self.settings.appearance.generation += 1;
         self.flush_interface(cx);
         cx.notify();

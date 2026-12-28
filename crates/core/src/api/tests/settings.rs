@@ -677,6 +677,7 @@ async fn aborted_startup_removes_orphan_recording_draft() {
         ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
             boxed(async {
                 Ok(EngineResult {
+                    corrections_applied: false,
                     raw_text: String::new(),
                     asr_transcript: None,
                     polished_text: String::new(),
@@ -908,4 +909,83 @@ async fn restore_host_blocked_startup_is_visible_and_never_opens_or_mutates_real
         BackendErrorCode::Persistence
     );
     assert!(!data_dir.path().exists());
+}
+
+#[test]
+fn style_deletion_preserves_assets_and_references_on_preference_failure() {
+    let (backend, _) = backend();
+    let pack = backend
+        .create_style_pack(StylePack {
+            name: "Temporary".into(),
+            prompt: "prompt".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    backend.activate_style_pack(&pack.id).unwrap();
+    let assets = backend.data_dir().join("style-pack-assets").join(&pack.id);
+    crate::fs_ops::create_dir_all(&assets).unwrap();
+    crate::fs_ops::write(assets.join("icon.png"), b"fixture").unwrap();
+    let before = backend.snapshot();
+    for name in ["preferences.json", "style-packs.json"] {
+        crate::store::fail_next_store_write(&backend.data_dir().join(name), false);
+        assert!(backend.remove_style_pack(&pack.id).is_err());
+        assert_eq!(backend.get_preferences().active_style_pack_id, pack.id);
+        assert!(backend.style_packs.get(&pack.id).is_ok());
+        assert!(assets.join("icon.png").exists());
+        assert_eq!(
+            backend.snapshot().preferences_revision,
+            before.preferences_revision
+        );
+        assert_eq!(
+            backend.snapshot().style_pack_revision,
+            before.style_pack_revision
+        );
+    }
+    // Fail inside SQLite after the style rows have been written, before the
+    // preference upsert. Both documents must roll back together.
+    let database = crate::store::Db::shared(&crate::store::Scope::data_dir(
+        backend.data_dir().to_owned(),
+    ))
+    .unwrap();
+    let sql = |statement: &str| {
+        database
+            .read(|conn| {
+                conn.execute_batch(statement).unwrap();
+                Ok(())
+            })
+            .unwrap()
+    };
+    sql(
+        "CREATE TEMP TRIGGER refuse_preferences BEFORE INSERT ON store_document
+         WHEN NEW.name = 'preferences.json' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+    );
+    assert_eq!(
+        backend.remove_style_pack(&pack.id).unwrap_err().code,
+        BackendErrorCode::Persistence
+    );
+    assert_eq!(backend.get_preferences().active_style_pack_id, pack.id);
+    assert!(backend.style_packs.get(&pack.id).is_ok());
+    assert!(assets.join("icon.png").exists());
+    assert_eq!(
+        backend.snapshot().style_pack_revision,
+        before.style_pack_revision
+    );
+    sql("DROP TRIGGER refuse_preferences");
+    backend.remove_style_pack(&pack.id).unwrap();
+    assert!(!assets.exists());
+    assert_ne!(backend.get_preferences().active_style_pack_id, pack.id);
+}
+
+impl OpenLessBackend {
+    pub(crate) fn with_sync_for_shutdown_test(
+        dir: &std::path::Path,
+        service: crate::cloud_sync_e2ee::EncryptedSyncService,
+    ) -> (Self, impl Fn() -> bool) {
+        let engine = Arc::new(FailingEngine(Default::default()));
+        let mut backend = backend_with_dictation_engine(dir.to_owned(), engine.clone());
+        backend.encrypted_sync = Some(service);
+        (backend, move || {
+            engine.0.load(std::sync::atomic::Ordering::Acquire) != 0
+        })
+    }
 }

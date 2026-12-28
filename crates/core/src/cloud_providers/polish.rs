@@ -369,7 +369,7 @@ async fn run_cloud_polish(
                 llm_call_label: None,
             },
             None => {
-                if context.polish.selection_input {
+                if context.polish.selection_input || crate::prompt_compose::contains_translation_marker(&polished) {
                     return Err(BackendError::new(
                         BackendErrorCode::Provider,
                         "llmResponseIncomplete",
@@ -419,6 +419,9 @@ async fn run_cloud_polish(
                     return Err(error);
                 }
                 let text = result.map_err(crate::polish::LLMError::into_backend)?;
+                if crate::prompt_compose::contains_translation_marker(&text) {
+                    return Err(BackendError::new(BackendErrorCode::Provider, "llmResponseIncomplete"));
+                }
                 PolishOutput::text(text.trim().to_owned())
             }
         }

@@ -144,11 +144,8 @@ fn part_text(part: &DeliveryPart) -> &str {
     }
 }
 
-fn has_following_non_empty(parts: &[DeliveryPart], index: usize) -> bool {
-    parts[index + 1..].iter().any(|part| match part {
-        DeliveryPart::Text(text) => !text.is_empty(),
-        DeliveryPart::Image { .. } => true,
-    })
+fn nonempty(part: &DeliveryPart) -> bool {
+    !matches!(part, DeliveryPart::Text(text) if text.is_empty())
 }
 
 fn recover(
@@ -184,250 +181,209 @@ fn recover(
     }
 }
 
+/// A dispatched prefix must never be replayed. An uncertain part is excluded
+/// from both counts until the user checks the destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interrupted {
+    pub dispatched: usize,
+    pub uncertain: bool,
+    pub unsent: usize,
+}
+
+impl From<Interrupted> for openless_core::BackendError {
+    fn from(report: Interrupted) -> Self {
+        Self::new(
+            openless_core::BackendErrorCode::OutcomeUnknown,
+            format!(
+                "Material paste interrupted (dispatched={}, uncertain={}, unsent={}). Check the destination before copying from history.",
+                report.dispatched, report.uncertain, report.unsent
+            ),
+        )
+    }
+}
+
+pub type DeliveryResult = Result<InsertStatus, Interrupted>;
+
 pub fn deliver<C: MaterialClipboard>(
     clipboard: &mut C,
     parts: &[DeliveryPart],
     restore_after_paste: bool,
     mut target: impl MaterialTarget,
-) -> InsertStatus {
+) -> DeliveryResult {
     let _delivery = clipboard_delivery::acquire_settled_lock(clipboard);
     if !target.before() {
-        return InsertStatus::NotRequested;
+        return Ok(InsertStatus::NotRequested);
     }
 
-    let (previous, expected_first_rev) = if restore_after_paste || clipboard.requires_rollback_snapshot() {
-        if let Some((snapshot, lease_rev)) = clipboard.inspect_inherited_backup() {
-            if matches!(snapshot, ClipboardSnapshot::NonText) {
-                log::warn!("[references] refusing temporary overwrite of non-text clipboard");
-                return InsertStatus::Failed;
-            }
-            (Some(snapshot), Some(lease_rev))
-        } else {
-            clipboard.settle_expired_lease_unless(None);
-            let (snapshot, backup_rev) = match clipboard.backup_snapshot() {
-                Ok(pair) => pair,
-                Err(_) => {
-                    log::warn!("[references] clipboard backup failed");
-                    return InsertStatus::Failed;
+    let (previous, expected_first_rev) =
+        if restore_after_paste || clipboard.requires_rollback_snapshot() {
+            if let Some((snapshot, lease_rev)) = clipboard.inspect_inherited_backup() {
+                if matches!(snapshot, ClipboardSnapshot::NonText) {
+                    log::warn!("[references] refusing temporary overwrite of non-text clipboard");
+                    return Ok(InsertStatus::Failed);
                 }
-            };
-            if matches!(snapshot, ClipboardSnapshot::NonText) {
-                log::warn!("[references] refusing temporary overwrite of non-text clipboard");
-                return InsertStatus::Failed;
+                (Some(snapshot), Some(lease_rev))
+            } else {
+                clipboard.settle_expired_lease_unless(None);
+                let (snapshot, backup_rev) = match clipboard.backup_snapshot() {
+                    Ok(pair) => pair,
+                    Err(_) => {
+                        log::warn!("[references] clipboard backup failed");
+                        return Ok(InsertStatus::Failed);
+                    }
+                };
+                if matches!(snapshot, ClipboardSnapshot::NonText) {
+                    log::warn!("[references] refusing temporary overwrite of non-text clipboard");
+                    return Ok(InsertStatus::Failed);
+                }
+                let Some(backup_rev) = backup_rev else {
+                    log::warn!("[references] clipboard revision unavailable; refusing blind write");
+                    return Ok(InsertStatus::Failed);
+                };
+                (Some(snapshot), Some(backup_rev))
             }
-            let Some(backup_rev) = backup_rev else {
-                log::warn!("[references] clipboard revision unavailable; refusing blind write");
-                return InsertStatus::Failed;
-            };
-            (Some(snapshot), Some(backup_rev))
-        }
-    } else {
-        (None, None)
-    };
+        } else {
+            (None, None)
+        };
 
-    let lease_restore = || previous.as_ref().filter(|_| restore_after_paste).cloned();
-    let mut dispatched = false;
-    let mut last_receipt: Option<u64> = None;
-
-    for (index, part) in parts.iter().enumerate() {
-        let prior_dispatch = dispatched;
-        // Sent or uncertain parts must finish their consumption window before recovery.
-        let stop = |clipboard: &mut C, receipt, part_status| {
-            let sent = part_status == InsertStatus::PasteSent;
+    let mut last_receipt = None;
+    let mut remaining = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| nonempty(part))
+        .peekable();
+    let mut dispatched = 0;
+    while let Some((index, part)) = remaining.next() {
+        let last = remaining.peek().is_none();
+        let interrupted = |from, uncertain| Interrupted {
+            dispatched,
+            uncertain,
+            unsent: parts[from..].iter().filter(|part| nonempty(part)).count(),
+        };
+        let stop = |clipboard: &mut C, receipt, status| {
             let copied = recover(
                 clipboard,
                 parts,
-                if sent { index + 1 } else { index },
+                index,
                 receipt,
                 previous.as_ref(),
                 restore_after_paste,
             );
-            if prior_dispatch || sent {
-                InsertStatus::PasteSent
+            if dispatched > 0 {
+                Err(interrupted(index, false))
             } else if copied {
-                InsertStatus::CopiedFallback
+                Ok(InsertStatus::CopiedFallback)
             } else {
-                part_status
+                Ok(status)
             }
         };
-        if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
-            return stop(clipboard, last_receipt, InsertStatus::NotRequested);
-        }
-
-        let is_last = !has_following_non_empty(parts, index);
-        let write_expected = last_receipt.or(expected_first_rev);
-
-        let text_to_paste: Option<&str> = match part {
-            DeliveryPart::Text(text) => Some(text.as_str()),
-            DeliveryPart::Image { path, fallback } => {
-                if !target.can_paste_image() {
-                    Some(fallback.as_str())
-                } else {
-                    let before = clipboard.sequence();
-                    match clipboard.set_image_if_revision(path, write_expected) {
-                        Ok(false) => {
-                            return if dispatched {
-                                InsertStatus::PasteSent
-                            } else {
-                                InsertStatus::NotRequested
-                            };
-                        }
-                        Err(_) => {
-                            log::warn!("[references] clipboard material write failed");
-                            clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
-                            if clipboard.sequence() == before {
-                                Some(fallback.as_str())
-                            } else {
-                                return stop(clipboard, last_receipt, InsertStatus::Failed);
-                            }
-                        }
-                        Ok(true) => {
-                            clipboard.clear_expired_lease();
-                            let receipt = clipboard.owned_sequence();
-                            if receipt.is_none()
-                                || !target.before()
-                                || !clipboard.owns_write(receipt)
-                            {
-                                return stop(clipboard, receipt, InsertStatus::NotRequested);
-                            }
-                            last_receipt = receipt;
-                            match clipboard.paste_part(&mut target, !dispatched) {
-                                Ok(()) => {
-                                    dispatched = true;
-                                    if is_last {
-                                        if let Some(receipt_rev) = receipt {
-                                            if clipboard.handoff_deferred_lease(
-                                                DeferredPasteLease {
-                                                    receipt_revision: receipt_rev,
-                                                    restore: lease_restore(),
-                                                    window: DEFAULT_CONSUMPTION_WINDOW,
-                                                },
-                                            ) {
-                                                return InsertStatus::PasteSent;
-                                            }
-                                        }
-                                    }
-                                    clipboard.wait_for_consumption();
-                                    if !clipboard.owns_write(receipt) || !target.after(part) {
-                                        return stop(clipboard, receipt, InsertStatus::PasteSent);
-                                    }
-                                    None
-                                }
-                                Err(DispatchError::OutcomeUnknown) => {
-                                    if is_last {
-                                        if let Some(receipt_rev) = receipt {
-                                            if clipboard.handoff_deferred_lease(
-                                                DeferredPasteLease {
-                                                    receipt_revision: receipt_rev,
-                                                    restore: lease_restore(),
-                                                    window: DEFAULT_CONSUMPTION_WINDOW,
-                                                },
-                                            ) {
-                                                return InsertStatus::PasteSent;
-                                            }
-                                        }
-                                    }
-                                    clipboard.wait_for_consumption();
-                                    return stop(clipboard, receipt, InsertStatus::PasteSent);
-                                }
-                                Err(DispatchError::NotSent) => Some(fallback.as_str()),
-                            }
-                        }
+        let mut image = matches!(part, DeliveryPart::Image { .. }) && target.can_paste_image();
+        loop {
+            if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
+                return stop(clipboard, last_receipt, InsertStatus::NotRequested);
+            }
+            let expected = last_receipt.or(expected_first_rev);
+            let before = clipboard.sequence();
+            let write = match part {
+                DeliveryPart::Image { path, .. } if image => {
+                    clipboard.set_image_if_revision(path, expected)
+                }
+                _ => {
+                    let intent = if restore_after_paste || !last {
+                        WriteIntent::Transient
+                    } else {
+                        WriteIntent::Explicit
+                    };
+                    clipboard.write_text_with_intent(part_text(part), expected, intent)
+                }
+            };
+            match write {
+                Ok(true) => clipboard.clear_expired_lease(),
+                Ok(false) => return stop(clipboard, None, InsertStatus::NotRequested),
+                Err(_) => {
+                    clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
+                    if image && clipboard.sequence() == before {
+                        image = false;
+                        continue;
                     }
+                    return stop(clipboard, last_receipt, InsertStatus::Failed);
                 }
             }
-        };
 
-        let Some(text) = text_to_paste else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
-            return stop(clipboard, last_receipt, InsertStatus::NotRequested);
-        }
-
-        let write_expected = last_receipt.or(expected_first_rev);
-        let intent = if restore_after_paste || !is_last {
-            WriteIntent::Transient
-        } else {
-            WriteIntent::Explicit
-        };
-        match clipboard.write_text_with_intent(text, write_expected, intent) {
-            Ok(true) => {
-                clipboard.clear_expired_lease();
+            last_receipt = clipboard.owned_sequence();
+            let Some(revision) = last_receipt else {
+                return stop(clipboard, None, InsertStatus::NotRequested);
+            };
+            clipboard.prepare_paste();
+            if !target.before() || !clipboard.owns_write(last_receipt) {
+                return stop(clipboard, last_receipt, InsertStatus::NotRequested);
             }
-            Ok(false) => {
-                return if dispatched {
-                    InsertStatus::PasteSent
+            let uncertain = match clipboard.paste_part(&mut target, dispatched == 0) {
+                Ok(()) => false,
+                Err(DispatchError::OutcomeUnknown) => true,
+                Err(DispatchError::NotSent) if image => {
+                    image = false;
+                    continue;
+                }
+                Err(DispatchError::NotSent) => {
+                    return stop(clipboard, last_receipt, InsertStatus::Failed)
+                }
+            };
+            let deferred = last
+                && clipboard.handoff_deferred_lease(DeferredPasteLease {
+                    receipt_revision: revision,
+                    restore: previous.as_ref().filter(|_| restore_after_paste).cloned(),
+                    window: DEFAULT_CONSUMPTION_WINDOW,
+                });
+            if !deferred {
+                clipboard.wait_for_consumption();
+            }
+            if uncertain {
+                if !deferred {
+                    recover(
+                        clipboard,
+                        parts,
+                        index + 1,
+                        last_receipt,
+                        previous.as_ref(),
+                        restore_after_paste,
+                    );
+                }
+                return Err(interrupted(index + 1, true));
+            }
+            if deferred {
+                return Ok(InsertStatus::PasteSent);
+            }
+            dispatched += 1;
+            let fallback;
+            let sent = match part {
+                DeliveryPart::Image { fallback: text, .. } if !image => {
+                    fallback = DeliveryPart::Text(text.clone());
+                    &fallback
+                }
+                _ => part,
+            };
+            if last || !clipboard.owns_write(last_receipt) || !target.after(sent) {
+                recover(
+                    clipboard,
+                    parts,
+                    index + 1,
+                    last_receipt,
+                    previous.as_ref(),
+                    restore_after_paste,
+                );
+                return if last {
+                    Ok(InsertStatus::PasteSent)
                 } else {
-                    InsertStatus::NotRequested
+                    Err(Interrupted {
+                        dispatched,
+                        uncertain: false,
+                        unsent: remaining.count(),
+                    })
                 };
             }
-            Err(_) => {
-                log::warn!("[references] clipboard material write failed");
-                clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
-                return stop(clipboard, last_receipt, InsertStatus::Failed);
-            }
-        }
-
-        let receipt = clipboard.owned_sequence();
-        if receipt.is_none() || !target.before() || !clipboard.owns_write(receipt) {
-            return stop(clipboard, receipt, InsertStatus::NotRequested);
-        }
-        last_receipt = receipt;
-
-        match clipboard.paste_part(&mut target, !dispatched) {
-            Ok(()) => dispatched = true,
-            Err(DispatchError::OutcomeUnknown) => {
-                if is_last {
-                    if let Some(receipt_rev) = receipt {
-                        if clipboard.handoff_deferred_lease(DeferredPasteLease {
-                            receipt_revision: receipt_rev,
-                            restore: lease_restore(),
-                            window: DEFAULT_CONSUMPTION_WINDOW,
-                        }) {
-                            return InsertStatus::PasteSent;
-                        }
-                    }
-                }
-                clipboard.wait_for_consumption();
-                return stop(clipboard, receipt, InsertStatus::PasteSent);
-            }
-            Err(DispatchError::NotSent) => {
-                return stop(clipboard, receipt, InsertStatus::Failed);
-            }
-        }
-
-        if is_last {
-            if let Some(receipt_rev) = receipt {
-                if clipboard.handoff_deferred_lease(DeferredPasteLease {
-                    receipt_revision: receipt_rev,
-                    restore: lease_restore(),
-                    window: DEFAULT_CONSUMPTION_WINDOW,
-                }) {
-                    return InsertStatus::PasteSent;
-                }
-            }
-        }
-        clipboard.wait_for_consumption();
-        let text_part = DeliveryPart::Text(text.to_owned());
-        if !clipboard.owns_write(receipt) || !target.after(&text_part) {
-            return stop(clipboard, receipt, InsertStatus::PasteSent);
+            break;
         }
     }
-
-    if restore_after_paste {
-        if let (Some(previous), Some(receipt_rev)) = (previous, last_receipt) {
-            if clipboard.owns_write(Some(receipt_rev)) {
-                clipboard_delivery::restore_snapshot(clipboard, &previous, receipt_rev);
-            }
-        }
-    }
-    if dispatched {
-        InsertStatus::PasteSent
-    } else {
-        InsertStatus::Failed
-    }
+    Ok(InsertStatus::Failed)
 }

@@ -25,7 +25,7 @@ fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> (bool, u16)
     let stacked = stacked_pref || viewport_width_dp <= 680.;
     let columns = if stacked {
         1
-    } else if viewport_width_dp <= 1080. {
+    } else if viewport_width_dp <= 1220. {
         2
     } else {
         3
@@ -821,40 +821,30 @@ impl Workspace {
         let export = activate.clone();
         let edit = activate.clone();
         let remove = activate.clone();
-        let activation = self.t(if active {
-            "style.pack.current"
-        } else if selection {
+        let activation = self.t(if selection {
             "style.pack.useForSelection"
         } else {
             "style.pack.activate"
         });
-        let blocked = active || self.packs.activating;
-        let action_fg = if active { p.text } else { white() };
+        let blocked = self.packs.activating;
         let card_btn_radius = radius::inner(radius::XL, 12.);
-        let action_shell = if active {
-            p.control(card_id(pack, "activate"))
-                .rounded(card_btn_radius)
-                .bg(p.ink.opacity(0.08))
-                .border_1()
-                .border_color(p.line)
-        } else {
-            p.solid(card_id(pack, "activate"), p.accent())
-                .rounded(card_btn_radius)
-                .border_1()
-                .border_color(transparent_black())
-        }
-        .named(activation.clone())
-        .when_else(
-            blocked,
-            |d| d.opacity(0.58).cursor_default(),
-            |d| {
-                d.on_press(
-                    self.click(cx, move |s, _, cx| s.activate_style(activate.clone(), cx)),
-                )
-            },
-        );
+        let action_shell = p
+            .solid(card_id(pack, "activate"), p.accent())
+            .rounded(card_btn_radius)
+            .border_1()
+            .border_color(transparent_black())
+            .named(activation.clone())
+            .when_else(
+                blocked,
+                |d| d.opacity(0.58).cursor_default(),
+                |d| {
+                    d.on_press(
+                        self.click(cx, move |s, _, cx| s.activate_style(activate.clone(), cx)),
+                    )
+                },
+            );
         let action = p
-            .morph(card_id(pack, "activate"), action_shell, activation, action_fg)
+            .morph(card_id(pack, "activate"), action_shell, activation, white())
             .height(STYLE_CARD_ACTION_H_DP)
             .pad_x(12.)
             .border_inset(2.)
@@ -864,7 +854,7 @@ impl Workspace {
         let actions = row()
             .flex_wrap()
             .gap(dp(8.))
-            .child(action)
+            .when(!active, |d| d.child(action))
             .child(
                 p.control(card_id(pack, "export"))
                     .named(archive.clone())
@@ -953,15 +943,23 @@ mod tests {
     };
 
     #[test]
-    fn style_grid_reserves_title_origin_and_action_slots_at_1200_110_percent() {
-        let viewport_dp = 1200. / 1.1;
+    fn style_grid_uses_two_columns_at_1200_and_reserves_three_col_slots_above_breakpoint() {
+        let single_row_w = style_action_row_width_dp(78., 86., 70., false);
+        let at_1200 = style_grid_layout(1200., false, true, single_row_w);
+        assert_eq!(at_1200.columns, 2);
+        assert_eq!(at_1200.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
+
+        let at_1200_scaled = style_grid_layout(1200. / 1.1, false, true, single_row_w);
+        assert_eq!(at_1200_scaled.columns, 2);
+        assert_eq!(at_1200_scaled.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
+
+        let viewport_dp = 1224.;
         let inner_w = style_card_inner_width_dp(viewport_dp, 3);
         let title_slot_w = inner_w - STYLE_CARD_ICON_DP - STYLE_CARD_HEADER_GAP_DP;
-        assert!((inner_w - 232.303).abs() < 0.05);
-        assert!(title_slot_w > 180., "dedicated title slot collapsed: {title_slot_w}");
+        assert!(title_slot_w > 200., "dedicated title slot collapsed: {title_slot_w}");
 
-        let action_w = style_action_row_width_dp(78., 86., 70., false);
-        let layout = style_grid_layout(viewport_dp, false, true, action_w);
+        let wide_actions = style_action_row_width_dp(110., 100., 90., true);
+        let layout = style_grid_layout(viewport_dp, false, true, wide_actions);
         assert_eq!(layout.columns, 3);
         assert!(layout.reserve_origin_slot);
         assert_eq!(

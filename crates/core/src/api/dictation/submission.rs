@@ -29,21 +29,10 @@ impl OpenLessBackend {
         session_id: SessionId,
         options: DictationStopOptions,
     ) -> Result<SessionId, BackendError> {
-        let backend = Arc::clone(self);
-        let (send, receive) = tokio::sync::oneshot::channel();
-        self.deps.task_spawner.spawn(Box::pin(async move {
-            let result = backend
-                .stop_dictation_session_with_options(Some(session_id), options, None)
-                .await;
-            if let Err(error) = &result {
-                log::warn!("[dictation] submitted segment {session_id}: {error}");
-            }
-            let _ = send.send(result);
-        }));
+        let result = self.finalize_owned(Some(session_id), options, None, false);
         tokio::select! {
             _ = self.wait_for_dictation_submission(session_id) => Ok(session_id),
-            result = receive => result.map_err(|_| BackendError::new(BackendErrorCode::Cancelled,
-                "dictation finalization task stopped"))?.map(|result| result.session_id),
+            result = result => result.map(|result| result.session_id),
         }
     }
 
@@ -75,11 +64,11 @@ impl OpenLessBackend {
         self: &Arc<Self>,
         session_id: SessionId,
     ) -> Result<DictationResult, BackendError> {
-        self.stop_dictation_session_inner(
+        self.finalize_owned(
             Some(session_id),
             DictationStopOptions::default(),
             None,
-            Some(Arc::clone(self)),
+            true,
         )
         .await
     }
@@ -121,23 +110,60 @@ impl OpenLessBackend {
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
     ) -> Result<DictationResult, BackendError> {
-        self.stop_dictation_session_inner(expected_session_id, options, output_target, None)
+        self.finalize_owned(expected_session_id, options, output_target, false)
             .await
     }
 
-    async fn stop_dictation_session_inner(
+    fn finalize_owned(
         &self,
         expected_session_id: Option<SessionId>,
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
-        defer_persistence_host: Option<Arc<Self>>,
+        defer_persistence: bool,
+    ) -> futures_util::future::BoxFuture<'static, Result<DictationResult, BackendError>> {
+        // Bind implicit stops before scheduling so they cannot follow a successor.
+        let Some(id) = expected_session_id.or_else(|| {
+            self.state
+                .read()
+                .expect("backend state lock poisoned")
+                .dictation
+                .session_id
+        }) else {
+            return Box::pin(async {
+                Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "no active dictation session",
+                ))
+            });
+        };
+        // The backend owns its executor. A queued, never-polled stop must
+        // not own the backend in return. Once running, it owns finalization
+        // even if the caller drops its reply.
+        let owner = Arc::downgrade(&self.0);
+        own_voice_effect(
+            &self.deps.task_spawner,
+            Box::pin(async move {
+                let owner = owner.upgrade().ok_or_else(VoiceCaptureLifecycle::cancelled_error)?;
+                Self(owner)
+                    .stop_dictation_session_inner(id, options, output_target, defer_persistence)
+                    .await
+            }),
+        )
+    }
+
+    async fn stop_dictation_session_inner(
+        self,
+        expected_session_id: SessionId,
+        options: DictationStopOptions,
+        output_target: Option<DictationOutputTarget>,
+        defer_persistence: bool,
     ) -> Result<DictationResult, BackendError> {
         let finalization::FinalizingCapture {
             session_id,
             context,
             context_changed,
         } = self
-            .begin_finalization(expected_session_id, options, output_target)
+            .begin_finalization(Some(expected_session_id), options, output_target)
             .await?;
         // Hold through terminal history settlement, including deferred iOS writes.
         let finalization_resources = self.voice_sessions.hold_resources(session_id)?;
@@ -229,11 +255,7 @@ impl OpenLessBackend {
             },
         );
         let correction_rules = &context.correction_rules;
-        // The pipeline already applied the rules before passing ASR text to the polisher.
-        // A raw passthrough or failure fallback must not expand an identical result twice.
-        let already_corrected = engine_result.asr_transcript.is_some()
-            && engine_result.raw_text == engine_result.polished_text;
-        if !correction_rules.is_empty() && !already_corrected {
+        if !correction_rules.is_empty() && !engine_result.corrections_applied {
             engine_result.polished_text = crate::dictation_references::map_speech(
                 &engine_result.polished_text,
                 &references,
@@ -279,6 +301,17 @@ impl OpenLessBackend {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
                     if !self.mark_dictation_failed(session_id, &error) {
+                        // Cancellation owns the draft, but a partial material paste
+                        // still needs a user-controlled recovery path.
+                        if error.code == BackendErrorCode::OutcomeUnknown && !references.is_empty()
+                        {
+                            self.offer_unsaved_foreground_text(
+                                &context,
+                                session_id,
+                                engine_result.raw_text,
+                                engine_result.polished_text,
+                            );
+                        }
                         return Err(VoiceCaptureLifecycle::cancelled_error());
                     }
                     let archive = self.persist_failed_dictation(
@@ -360,19 +393,18 @@ impl OpenLessBackend {
         // transcript, silence detector or physical-hotkey generation.
         // Register before releasing the session: a new start can flush as soon
         // as it observes Idle, including while async cleanup is still running.
-        let deferred = defer_persistence_host.map(|host| {
+        let deferred = defer_persistence.then(|| {
             self.pending_persistence_count
                 .fetch_add(1, Ordering::AcqRel);
-            let pending = PendingDictationPersistence {
+            PendingDictationPersistence {
                 count: Arc::clone(&self.pending_persistence_count),
                 drained: Arc::clone(&self.persistence_drained),
-            };
-            (host, pending)
+            }
         });
         self.reset_dictation_session(session_id);
         self.cleanup_voice_activation_after_dictation(session_id)
             .await;
-        if let Some((host, pending)) = deferred {
+        if let Some(pending) = deferred {
             let result_clone = result.clone();
             tokio::task::spawn_blocking(move || {
                 let _pending = pending;
@@ -380,14 +412,14 @@ impl OpenLessBackend {
                 // an exclusive restore must wait for this commit and cleanup.
                 let _delivery = delivery_lease;
                 let _resources = finalization_resources;
-                host.persist_completed_dictation(
+                self.persist_completed_dictation(
                     &context,
                     &result_clone,
                     insert_outcome,
                     &engine_result,
                     &references,
                 );
-                let _ = host.cleanup_cloud_note(session_id, true);
+                let _ = self.cleanup_cloud_note(session_id, true);
             });
             host_result?;
             Ok(result)
@@ -409,6 +441,9 @@ impl OpenLessBackend {
     // adapter callback between two locks must not resurrect a terminal session.
     fn begin_insertion(&self, session_id: SessionId) -> bool {
         let mut state = self.state.write().expect("backend state lock poisoned");
+        if !state.running || self.backend_shutdown_requested.load(Ordering::Acquire) {
+            return false;
+        }
         let Some(snapshot) = state.session_mut(session_id) else {
             return false;
         };
@@ -434,6 +469,9 @@ impl OpenLessBackend {
     ) -> bool {
         let session_id = result.session_id;
         let mut state = self.state.write().expect("backend state lock poisoned");
+        if !state.running || self.backend_shutdown_requested.load(Ordering::Acquire) {
+            return false;
+        }
         let Some(snapshot) = state.session_mut(session_id) else {
             return false;
         };

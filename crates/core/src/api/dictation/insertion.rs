@@ -29,6 +29,7 @@ pub(in crate::api) struct ActiveTextInsertion {
     /// A failed native cancellation can create at most one bounded retry
     /// sequence, even when a late starter joins an explicit cancellation.
     cleanup_retry_started: AtomicBool,
+    cancel_requested: AtomicBool,
     // 0: open, 1: native finalization in flight, 2: cancellation owns cleanup,
     // 3: native finalization settled, 4: cancellation cleanup settled.
     // Cancellation must join state 1 or 2 rather
@@ -100,6 +101,7 @@ impl ActiveTextInsertion {
             _resources: Mutex::new(Some(resources)),
             cancel_result: Mutex::new(None),
             cleanup_retry_started: AtomicBool::new(false),
+            cancel_requested: AtomicBool::new(false),
             terminal: AtomicU8::new(0),
         })
     }
@@ -443,10 +445,12 @@ impl ActiveTextInsertion {
         // partial update has landed, or that update would overwrite it.
         self.close_partials();
         self.wait_for_partial_drain().await;
-        if self
-            .terminal
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
+        if self.cancel_requested.load(Ordering::Acquire)
+            || self.cancel_token.is_cancelled()
+            || self
+                .terminal
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
         {
             // Do not release the resource lease while a concurrent terminal
             // path still owns an in-flight physical effect.
@@ -634,13 +638,18 @@ impl ActiveTextInsertion {
         Ok(InsertOutcome::CopiedFallback)
     }
 
-    pub(in crate::api) async fn cancel(self: &Arc<Self>) -> Result<(), BackendError> {
-        self.close_partials();
-        {
+    fn request_cancel(&self) {
+        if !self.cancel_requested.swap(true, Ordering::AcqRel) {
+            self.platform.request_cancel();
+            self.close_partials();
             let mut state = self.state.lock().expect("text insertion lock poisoned");
             state.stream.pending.clear();
             state.stream.failed = Some("text insertion session was cancelled".to_string());
         }
+    }
+
+    pub(in crate::api) async fn cancel(self: &Arc<Self>) -> Result<(), BackendError> {
+        self.request_cancel();
         // A late starter and an explicit cancel can reach this same session.
         // Both must await the single cleanup; treating the second call as an
         // immediate success would admit B while A still restores its source.
@@ -656,7 +665,6 @@ impl ActiveTextInsertion {
                         .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
-                        self.platform.request_cancel();
                         let insertion = Arc::clone(self);
                         self.task_spawner.spawn(Box::pin(async move {
                             insertion.wait_for_stream_drain().await;
@@ -724,52 +732,58 @@ impl OpenLessBackend {
                     "text insertion session is not active",
                 )
             })?;
-        // The caller owns only the reply. Preparation, draining, delivery and
-        // retirement must stay together if an IPC client goes away mid-edit.
-        let registry = Arc::clone(&self.text_insertions);
-        let state = Arc::clone(&self.state);
-        own_voice_effect(
-            &self.deps.task_spawner,
-            Box::pin(async move {
-                let insertion = insertion.await?;
-                let result = insertion
-                    .finish_with_auto_enter(final_text, allow_auto_enter, move || {
-                        let guard = state.read().expect("backend state lock poisoned");
-                        let this_inserting = guard
-                            .session(session_id)
-                            .is_some_and(|snapshot| snapshot.phase == DictationPhase::Inserting);
-                        let no_newer_capture = guard
-                            .dictation
-                            .session_id
-                            .is_none_or(|current| current == session_id);
-                        let no_other_processing = !guard
-                            .processing_dictations
-                            .keys()
-                            .any(|other| *other != session_id);
-                        this_inserting && no_newer_capture && no_other_processing
-                    })
-                    .await;
-                if insertion.needs_cleanup(&result) {
-                    let _ = insertion.cancel_registered(registry).await;
-                } else {
-                    insertion.retire(&registry);
-                }
-                result
-            }),
-        )
-        .await
+        // The finalization owner holds the delivery ticket through retirement.
+        let insertion = insertion.await?;
+        let result = insertion
+            .finish_with_auto_enter(final_text, allow_auto_enter, || {
+                let guard = self.state.read().expect("backend state lock poisoned");
+                guard.running
+                    && !self.backend_shutdown_requested.load(Ordering::Acquire)
+                    && guard
+                        .session(session_id)
+                        .is_some_and(|snapshot| snapshot.phase == DictationPhase::Inserting)
+                    && guard
+                        .dictation
+                        .session_id
+                        .is_none_or(|current| current == session_id)
+                    && guard
+                        .processing_dictations
+                        .keys()
+                        .all(|other| *other == session_id)
+            })
+            .await;
+        if insertion.needs_cleanup(&result) {
+            let _ = insertion
+                .cancel_registered(Arc::clone(&self.text_insertions))
+                .await;
+        } else {
+            insertion.retire(&self.text_insertions);
+        }
+        result
     }
 
-    pub(in crate::api) fn cancel_text_insertion(
+    pub(in crate::api) fn request_insertion_cancel(
         &self,
         session_id: SessionId,
-    ) -> futures_util::future::BoxFuture<'static, Result<(), BackendError>> {
+    ) -> Option<TextInsertionPreparation> {
         let preparation = self
             .text_insertions
             .lock()
             .expect("text insertion registry lock poisoned")
             .get(&session_id)
             .cloned();
+        // Stop unsent parts even when engine cancellation is still waiting on IO.
+        if let Some(Ok(insertion)) = preparation.as_ref().and_then(|entry| entry.peek()) {
+            insertion.request_cancel();
+        }
+        preparation
+    }
+
+    pub(in crate::api) fn cancel_text_insertion(
+        &self,
+        session_id: SessionId,
+    ) -> futures_util::future::BoxFuture<'static, Result<(), BackendError>> {
+        let preparation = self.request_insertion_cancel(session_id);
         let registry = Arc::clone(&self.text_insertions);
         let spawner = Arc::clone(&self.deps.task_spawner);
         Box::pin(async move {

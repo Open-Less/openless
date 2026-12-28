@@ -314,7 +314,13 @@ impl EncryptedSyncService {
         let mut target = Target::new(binding, store);
         let scope = target.scope(self.0.data.device().id.clone());
         documents::validate_scope(&scope).map_err(document_error)?;
-        if runtime.settings.enabled || target.binding.epoch != runtime.settings.local_image_epoch {
+        if target.binding.epoch != runtime.settings.local_image_epoch {
+            // Interrupted repair or an older client left the old image attached.
+            self.retire_external(&target).await?;
+            self.publish_external(runtime, false, None);
+            return Ok(());
+        }
+        if runtime.settings.enabled {
             target.binding.enabled = false;
             target.binding.remember = false;
         }
@@ -521,6 +527,30 @@ impl EncryptedSyncService {
         target.binding = binding;
         target.review = None;
         target.key = None;
+        Ok(())
+    }
+
+    async fn retire_external(&self, target: &Target) -> SyncResult<()> {
+        let owner = target.owner();
+        if target.binding.remember {
+            self.0
+                .local
+                .forget(&owner, &target.binding.vault, &target.binding.key)
+                .await?;
+        }
+        self.0
+            .local
+            .isolate_external(&owner, target.binding.epoch, BINDING)
+            .await
+    }
+
+    pub(super) async fn retire_repaired_external(&self, runtime: &mut Runtime) -> SyncResult<()> {
+        if let Some(target) = runtime.external.as_ref() {
+            self.retire_external(target).await?;
+            runtime.external = None;
+            self.publish_external(runtime, false, None);
+            self.0.external_schedule.notify_one();
+        }
         Ok(())
     }
 

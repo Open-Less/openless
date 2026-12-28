@@ -208,6 +208,63 @@ async fn cancellation_emits_cancelled_state_and_clears_the_session() {
 }
 
 #[tokio::test]
+async fn cancellation_discards_only_unpublished_reference_copies_and_preserves_history_urls() {
+    use crate::dictation_references::{self, ClipboardContent, Collector, Reference, ReferenceStore};
+    struct Materials(Mutex<Collector>);
+    impl TextInserter for Materials {
+        fn begin(&self, id: SessionId, context: Arc<DictationContext>)
+            -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>>
+        {
+            FakeInserter.begin(id, context)
+        }
+        fn dictation_references(&self, _: SessionId) -> Vec<Reference> {
+            self.0.lock().unwrap().references.clone()
+        }
+        fn enrich_dictation_text(&self, _: SessionId, text: String, duration: u64) -> String {
+            dictation_references::enrich(&text, &self.0.lock().unwrap().references, duration)
+        }
+        fn discard_unpublished_references(&self, _: SessionId) -> BoxFuture<'static, ()> {
+            let collector = std::mem::take(&mut *self.0.lock().unwrap());
+            boxed(async move { collector.discard_unpublished(); })
+        }
+    }
+    let materials = Arc::new(Materials(Mutex::new(Collector::default())));
+    let (data, backend, _) = cancellation_test_backend("cancel-copies", Arc::new(FakeEngine), materials.clone());
+    let store = ReferenceStore::for_process(data.path().join("copies")).unwrap();
+    let dir = store.begin("first", 0).unwrap();
+    let source = data.path().join("source.log");
+    crate::fs_ops::write(&source, b"original").unwrap();
+    backend.start().await.unwrap();
+    let first = backend.start_dictation().await.unwrap();
+    let saved = {
+        let mut collector = materials.0.lock().unwrap();
+        collector.capture(&dir, 0, ClipboardContent::Files(vec![source.clone()]));
+        collector.references[0].path.clone()
+    };
+    backend.stop_dictation_session(first).await.unwrap();
+    let history = backend.list_history().unwrap();
+    assert!(history[0].final_text.contains(".copy1.log"));
+    let second = backend.start_dictation().await.unwrap();
+    let copies = {
+        let mut collector = materials.0.lock().unwrap();
+        *collector = Collector::default();
+        collector.capture(&dir, 0, ClipboardContent::Files(vec![source.clone()]));
+        collector.capture(&dir, 1, ClipboardContent::Image(b"image".to_vec(), "png"));
+        collector.capture(&dir, 2, ClipboardContent::Text("temporary".into()));
+        collector.capture(&dir, 3, ClipboardContent::Image(b"another".to_vec(), "png"));
+        collector.references.iter().map(|r| r.path.clone()).collect::<Vec<_>>()
+    };
+    crate::fs_ops::write(&copies[3], b"user edit").unwrap();
+    backend.cancel_dictation(Some(second)).await.unwrap();
+    assert!(copies[..3].iter().all(|path| !path.exists()));
+    assert_eq!(crate::fs_ops::read(&copies[3]).unwrap(), b"user edit");
+    assert_eq!(crate::fs_ops::read(&source).unwrap(), b"original");
+    assert_eq!(crate::fs_ops::read(&saved).unwrap(), b"original");
+    assert_eq!(backend.list_history().unwrap(), history);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn engine_receives_start_finish_and_cancel_lifecycle_calls() {
     use crate::testing::{
         FixtureDictationEngine, FixtureEngineAction, FixtureInsertionAction, FixtureTextInserter,
@@ -498,6 +555,56 @@ fn cancellation_test_backend(
         Arc::new(OpenLessBackend::new(cfg, deps).unwrap()),
         host,
     )
+}
+
+#[tokio::test]
+async fn shutdown_revokes_queued_submissions_before_waiting_for_persistence() {
+    use crate::testing::{FixtureInsertionAction, FixtureTextInserter};
+    use std::time::Duration;
+    let inserter = Arc::new(FixtureTextInserter::with_outcome(InsertOutcome::Inserted));
+    let (_dir, backend, _) = cancellation_test_backend(
+        "shutdown-before-paste", Arc::new(ControlledDictationEngine::releasing()), inserter.clone(),
+    );
+    backend.start().await.unwrap();
+    let (ready, predecessor) = backend.dictation_delivery_queue.claim();
+    assert!(ready.await);
+    let mut pending = Vec::new();
+    for insert_text in [true, false] {
+        let id = backend.start_dictation_with_options(DictationStartOptions {
+            insert_text, ..Default::default()
+        }).await.unwrap();
+        let owner = backend.clone();
+        pending.push(tokio::spawn(async move { owner.stop_dictation_session(id).await }));
+        tokio::time::timeout(Duration::from_secs(2), backend.wait_for_dictation_submission(id))
+            .await.unwrap();
+    }
+    let mut events = backend.subscribe();
+    backend.pending_persistence_count.store(1, Ordering::Release);
+    let shutdown = backend.shutdown();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => panic!("persistence must still be draining"),
+        _ = std::future::ready(()) => {}
+    }
+    let snapshot = backend.snapshot();
+    assert!(!snapshot.running);
+    assert_eq!(snapshot.processing_dictations.len(), 2);
+    assert!(snapshot.processing_dictations.iter().all(|task| task.phase == DictationPhase::Cancelled));
+    drop(predecessor);
+    for task in pending {
+        let result = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        assert_eq!(result.unwrap_err().code, BackendErrorCode::Cancelled);
+    }
+    backend.pending_persistence_count.store(0, Ordering::Release);
+    backend.persistence_drained.notify_waiters();
+    shutdown.await.unwrap();
+    assert!(backend.snapshot().processing_dictations.is_empty());
+    assert!(inserter.actions().iter().all(|action| matches!(action,
+        FixtureInsertionAction::Prepare(_) | FixtureInsertionAction::Cancel(_))));
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event.kind, BackendEventKind::DictationCompleted(_)));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

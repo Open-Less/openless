@@ -71,7 +71,8 @@ pub(crate) fn paste_materials(
     shortcut: PasteShortcut,
     target: &crate::selection::SelectionInsertionTarget,
     epoch: Option<u64>,
-) -> Option<crate::types::InsertStatus> {
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<super::material_delivery::DeliveryResult> {
     let mut clipboard = super::NativeClipboardDelivery::new(shortcut);
     clipboard.destination = Some(DictationDestination {
         target: target.clone(),
@@ -79,7 +80,8 @@ pub(crate) fn paste_materials(
     });
     let continuity = super::material_delivery::TargetContinuity::from_epoch(
         target.initial_position(),
-        || crate::selection::delivery_focus_is_current(target),
+        || !cancelled.load(std::sync::atomic::Ordering::Acquire)
+            && crate::selection::delivery_focus_is_current(target),
         || target.current_position(),
         openless_core::dictation_references::observed_input_epoch,
         epoch,

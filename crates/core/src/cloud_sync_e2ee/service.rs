@@ -175,12 +175,15 @@ struct Shared {
     runtime: tokio::sync::Mutex<Runtime>,
     status: Mutex<EncryptedSyncStatus>,
     cancelled: Arc<AtomicBool>,
-    auto_started: AtomicBool,
+    worker: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    shutdown_signal: tokio::sync::Notify,
     shutdown: AtomicBool,
     auto_suspended: AtomicBool,
     quarantined: AtomicBool,
     #[cfg(test)]
     external_idle: tokio::sync::Notify,
+    #[cfg(test)]
+    before_download: std::sync::OnceLock<(tokio::sync::Notify, tokio::sync::Notify)>,
     #[cfg(test)]
     external_timing: std::sync::OnceLock<(Duration, Duration)>,
     sequence: AtomicU64,
@@ -222,12 +225,15 @@ impl EncryptedSyncService {
             runtime: tokio::sync::Mutex::default(),
             status: Mutex::new(status),
             cancelled: Arc::new(AtomicBool::new(false)),
-            auto_started: AtomicBool::new(false),
+            worker: tokio::sync::Mutex::default(),
+            shutdown_signal: tokio::sync::Notify::new(),
             shutdown: AtomicBool::new(false),
             auto_suspended: AtomicBool::new(false),
             quarantined: AtomicBool::new(false),
             #[cfg(test)]
             external_idle: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            before_download: std::sync::OnceLock::new(),
             #[cfg(test)]
             external_timing: std::sync::OnceLock::new(),
             sequence: AtomicU64::new(0),

@@ -127,6 +127,7 @@ impl DictationEngine for FakeEngine {
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
         boxed(async {
             Ok(EngineResult {
+                corrections_applied: false,
                 raw_text: "raw".to_string(),
                 asr_transcript: None,
                 polished_text: "polished".to_string(),
@@ -363,6 +364,7 @@ impl DictationEngine for BlockingStartEngine {
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
         boxed(async {
             Ok(EngineResult {
+                corrections_applied: false,
                 raw_text: "raw".to_string(),
                 asr_transcript: None,
                 polished_text: "polished".to_string(),

@@ -73,7 +73,7 @@ impl TextInserter {
         restore: bool,
         shortcut: PasteShortcut,
         target: impl material_delivery::MaterialTarget,
-    ) -> InsertStatus {
+    ) -> material_delivery::DeliveryResult {
         let mut clipboard = NativeClipboardDelivery::new(shortcut);
         material_delivery::deliver(&mut clipboard, parts, restore, target)
     }
@@ -221,10 +221,9 @@ impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
         path: &std::path::Path,
         expected: Option<u64>,
     ) -> Result<bool, String> {
-        let own_write = crate::dictation_references::self_write();
+        let _own_write = crate::dictation_references::self_write();
         match self.observe_write(owned_clipboard::write_image(path, expected))? {
             WriteOutcome::Written(receipt) => {
-                own_write.commit_revision(Some(receipt.revision));
                 self.receipt = Some(receipt);
                 Ok(true)
             }
@@ -255,10 +254,9 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         items: &[openless_desktop_host::insertion::lease::ClipboardItem],
         expected: u64,
     ) -> Result<bool, String> {
-        let own_write = crate::dictation_references::self_write();
+        let _own_write = crate::dictation_references::self_write();
         match owned_clipboard::restore_items(items, expected).map_err(|error| error.to_string())? {
             WriteOutcome::Written(receipt) => {
-                own_write.commit_revision(Some(receipt.revision));
                 self.receipt = Some(receipt);
                 Ok(true)
             }
@@ -285,10 +283,9 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         expected: Option<u64>,
         intent: WriteIntent,
     ) -> Result<bool, String> {
-        let own_write = crate::dictation_references::self_write();
+        let _own_write = crate::dictation_references::self_write();
         match self.observe_write(owned_clipboard::write_text(text, expected, intent))? {
             WriteOutcome::Written(receipt) => {
-                own_write.commit_revision(Some(receipt.revision));
                 self.receipt = Some(receipt);
                 Ok(true)
             }
@@ -300,10 +297,9 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         let Some(expected) = expected else {
             return Ok(false);
         };
-        let own_write = crate::dictation_references::self_write();
+        let _own_write = crate::dictation_references::self_write();
         match owned_clipboard::clear_if_revision(expected).map_err(|error| error.to_string())? {
             WriteOutcome::Written(receipt) => {
-                own_write.commit_revision(Some(receipt.revision));
                 self.receipt = Some(receipt);
                 Ok(true)
             }
@@ -335,6 +331,11 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
 
     fn sequence(&self) -> Option<u64> {
         clipboard_sequence()
+    }
+
+    #[cfg(windows)]
+    fn prepare_paste(&mut self) {
+        native::prepare_paste(self.shortcut);
     }
 
     fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
@@ -460,7 +461,7 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture for S
 }
 
 fn restore_snapshot(snapshot: &ClipboardSnapshot, expected: u64) -> Result<Option<u64>, String> {
-    let own_write = crate::dictation_references::self_write();
+    let _own_write = crate::dictation_references::self_write();
     let outcome = match snapshot {
         ClipboardSnapshot::Text(text) => {
             owned_clipboard::write_text(text, Some(expected), WriteIntent::Restore)
@@ -475,7 +476,6 @@ fn restore_snapshot(snapshot: &ClipboardSnapshot, expected: u64) -> Result<Optio
     .map_err(|error| error.to_string())?;
     match outcome {
         WriteOutcome::Written(receipt) => {
-            own_write.commit_revision(Some(receipt.revision));
             Ok(Some(receipt.revision))
         }
         WriteOutcome::CasMismatch => Ok(None),

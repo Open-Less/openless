@@ -258,7 +258,10 @@ impl Workspace {
                     .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
                 self.t("common.add"),
             )
-            .fields(vec![Field::new(self.t("vocab.newWordInputPlaceholder"), "")]),
+            .fields(vec![
+                Field::new(self.t("vocab.newWord"), "")
+                    .placeholder(self.t("vocab.newWordInputPlaceholder")),
+            ]),
             w,
             cx,
             move |s, values, _, cx| {
@@ -274,6 +277,10 @@ impl Workspace {
                 s.append_words(target.clone(), words, 0, cx);
             },
         );
+        self.dialog_submit_when(|s, cx| {
+            !s.dialog_field_value(0, cx).trim().is_empty()
+                || !s.vocabulary.selected_templates.is_empty()
+        });
         self.dialog_content(|s, cx| {
             let p = s.p;
             if s.vocabulary.data.official.is_empty() {
@@ -508,15 +515,22 @@ impl Workspace {
         let p = self.p;
         let learned = word.note.as_deref() == Some(LEARNED_VOCAB_NOTE);
         let selected = v.selected.contains(&id);
-        let hint = SharedString::from(format!(
-            "{} · {}",
-            word.phrase,
-            self.t(if word.enabled {
-                "vocab.tipDisabled"
-            } else {
-                "vocab.tipEnabled"
-            })
-        ));
+        let hint: SharedString = if v.selecting {
+            word.phrase.clone().into()
+        } else if v.data.active.is_some() {
+            format!("{} · {}", word.phrase, self.t("vocab.edit")).into()
+        } else {
+            format!(
+                "{} · {}",
+                word.phrase,
+                self.t(if word.enabled {
+                    "vocab.tipDisabled"
+                } else {
+                    "vocab.tipEnabled"
+                })
+            )
+            .into()
+        };
         let group_name = SharedString::from(format!("vocab-card-{index}"));
         row()
             .id(("term", index))
@@ -611,8 +625,9 @@ impl Workspace {
     }
 
     pub(crate) fn vocab_escape(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.input_focused("search", w, cx) || !self.input_value("search", cx).is_empty() {
-            self.reset_input("search");
+        let search_key = crate::actions::search_key_for_page(crate::shell::Page::Vocab);
+        if self.input_focused(search_key, w, cx) || !self.input_value(search_key, cx).is_empty() {
+            self.reset_input(search_key);
             w.focus(&self.focus);
         } else if self.vocabulary.selecting {
             self.vocabulary.exit_selection();
@@ -624,8 +639,9 @@ impl Workspace {
     }
     pub fn vocabulary_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        let search = self.input_search("search", self.t("vocab.searchPlaceholder"), w, cx);
-        let query = self.input_value("search", cx).trim().to_lowercase();
+        let search_key = crate::actions::search_key_for_page(crate::shell::Page::Vocab);
+        let search = self.input_search(search_key, self.t("vocab.searchPlaceholder"), w, cx);
+        let query = self.input_value(search_key, cx).trim().to_lowercase();
         let v = &mut self.vocabulary;
         let avail = (self.size.width - 274.).max(200.);
         let columns = ((avail + 10.) / 206.).floor().clamp(1., 5.) as usize;
@@ -958,11 +974,14 @@ impl Workspace {
                             "clear-vocab-filter",
                             primary_label,
                             self.click(cx, move |s, _, cx| {
+                                let key = crate::actions::search_key_for_page(
+                                    crate::shell::Page::Vocab,
+                                );
                                 if has_both {
-                                    s.reset_input("search");
+                                    s.reset_input(key);
                                 } else {
                                     s.vocabulary.filter = 0;
-                                    s.reset_input("search");
+                                    s.reset_input(key);
                                 }
                                 cx.notify();
                             }),
@@ -973,7 +992,9 @@ impl Workspace {
                             self.t("emptyStates.showAll"),
                             self.click(cx, |s, _, cx| {
                                 s.vocabulary.filter = 0;
-                                s.reset_input("search");
+                                s.reset_input(crate::actions::search_key_for_page(
+                                    crate::shell::Page::Vocab,
+                                ));
                                 cx.notify();
                             }),
                         ));

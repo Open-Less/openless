@@ -733,23 +733,25 @@ pub fn estimate_prompt_tokens(text: &str) -> PromptTokenEstimate {
 }
 
 pub fn split_polish_translate_output(raw: &str) -> Option<(Option<String>, String)> {
-    let target_index = raw.find(POLISH_TRANSLATE_TGT_MARKER)?;
-    let translation = raw[target_index + POLISH_TRANSLATE_TGT_MARKER.len()..]
-        .trim()
-        .to_string();
-    if translation.is_empty() {
+    let (before, translation) = raw.trim().split_once(POLISH_TRANSLATE_TGT_MARKER)?;
+    let translation = translation.trim();
+    if translation.is_empty() || contains_translation_marker(translation) {
         return None;
     }
-    let before_target = &raw[..target_index];
-    let source = before_target
-        .find(POLISH_TRANSLATE_SRC_MARKER)
-        .map(|index| {
-            before_target[index + POLISH_TRANSLATE_SRC_MARKER.len()..]
-                .trim()
-                .to_string()
-        })
-        .filter(|source| !source.is_empty());
-    Some((source, translation))
+    let source = if before.trim().is_empty() {
+        None
+    } else {
+        let body = before.strip_prefix(POLISH_TRANSLATE_SRC_MARKER)?.trim();
+        if body.is_empty() || contains_translation_marker(body) {
+            return None;
+        }
+        Some(body.to_owned())
+    };
+    Some((source, translation.to_owned()))
+}
+
+pub(crate) fn contains_translation_marker(text: &str) -> bool {
+    text.contains(POLISH_TRANSLATE_SRC_MARKER) || text.contains(POLISH_TRANSLATE_TGT_MARKER)
 }
 
 /// Buffers combined polish/translate stream chunks and emits only the target translation.
@@ -759,6 +761,7 @@ pub(crate) struct PolishTranslationStream {
     in_translation: bool,
     started: bool,
     pending_whitespace: String,
+    invalid: bool,
 }
 
 impl PolishTranslationStream {
@@ -769,28 +772,46 @@ impl PolishTranslationStream {
         }
     }
 
+    fn keep_marker_prefix(&mut self, markers: &[&str]) -> String {
+        let keep = markers.iter().filter_map(|marker| {
+            (1..marker.len()).rev().find(|n| self.marker_tail.ends_with(&marker[..*n]))
+        }).max().unwrap_or(0);
+        let tail = self.marker_tail.split_off(self.marker_tail.len() - keep);
+        std::mem::replace(&mut self.marker_tail, tail)
+    }
+
+    /// A bracket held across packets is literal at EOF. Never flush a
+    /// truncated wrapper, a source-only reply or a rejected second section.
+    pub(crate) fn finish(&mut self) -> String {
+        if self.invalid || !self.in_translation || !matches!(self.marker_tail.as_str(), "[" | "[[") {
+            return String::new();
+        }
+        let mut text = std::mem::take(&mut self.pending_whitespace);
+        text.push_str(&std::mem::take(&mut self.marker_tail));
+        text
+    }
+
     pub(crate) fn push(&mut self, delta: &str) -> String {
-        let target = if self.in_translation {
-            delta.to_owned()
-        } else {
-            self.marker_tail.push_str(delta);
+        if self.invalid {
+            return String::new();
+        }
+        self.marker_tail.push_str(delta);
+        if !self.in_translation {
             let Some(index) = self.marker_tail.find(POLISH_TRANSLATE_TGT_MARKER) else {
-                let keep = (1..POLISH_TRANSLATE_TGT_MARKER.len())
-                    .rev()
-                    .find(|length| {
-                        self.marker_tail
-                            .ends_with(&POLISH_TRANSLATE_TGT_MARKER[..*length])
-                    })
-                    .unwrap_or(0);
-                self.marker_tail.drain(..self.marker_tail.len() - keep);
+                self.keep_marker_prefix(&[POLISH_TRANSLATE_TGT_MARKER]);
                 return String::new();
             };
+            self.marker_tail.drain(..index + POLISH_TRANSLATE_TGT_MARKER.len());
             self.in_translation = true;
-            let target = self
-                .marker_tail
-                .split_off(index + POLISH_TRANSLATE_TGT_MARKER.len());
-            self.marker_tail.clear();
-            target
+        }
+        // Hold incomplete prefixes across packets. Never stream a second wrapper.
+        let markers = [POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER];
+        let target = if let Some(index) = markers.iter().filter_map(|m| self.marker_tail.find(m)).min() {
+            self.invalid = true;
+            self.marker_tail.truncate(index);
+            std::mem::take(&mut self.marker_tail)
+        } else {
+            self.keep_marker_prefix(&markers)
         };
         let target = if self.started {
             target.as_str()
@@ -1024,6 +1045,36 @@ pub fn compose_hotword_block_preview(hotwords: &[String]) -> String {
 #[cfg(test)]
 mod translation_stream_tests {
     use super::*;
+
+    #[test]
+    fn duplicate_translation_wrappers_are_rejected_even_across_stream_boundaries() {
+        let source = POLISH_TRANSLATE_SRC_MARKER;
+        let target = POLISH_TRANSLATE_TGT_MARKER;
+        for malformed in [
+            format!("{source}first{source}again{target}result"),
+            format!("{source}first{target}result{target}second"),
+            format!("{target}result{source}late"),
+            format!("{source}{target}empty source"),
+        ] {
+            assert!(split_polish_translate_output(&malformed).is_none());
+        }
+        for marker in [source, target] {
+            let mut stream = PolishTranslationStream::default();
+            let raw = format!("{source}原文{target}result {marker}second");
+            let output: String = raw.chars().map(|ch| stream.push(&ch.to_string())).collect();
+            assert_eq!(output, "result");
+        }
+    }
+
+    #[test]
+    fn stream_end_preserves_literal_brackets_but_not_truncated_wrappers() {
+        for (tail, expected) in [("[", " ["), ("[[", " [["), ("[[OPENLESS_TRANS", "")] {
+            let mut stream = PolishTranslationStream::default();
+            assert_eq!(stream.push(&format!("{POLISH_TRANSLATE_TGT_MARKER}target {tail}")), "target");
+            assert_eq!(stream.finish(), expected);
+            assert!(stream.finish().is_empty());
+        }
+    }
 
     #[test]
     fn translation_stream_filters_source_and_split_markers() {
