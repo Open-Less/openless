@@ -188,8 +188,15 @@ impl Workspace {
                 {
                     self.check_permissions(cx);
                 }
-                if self.page == Page::Settings && self.settings.sub == "recording" {
+                if self.page == Page::Settings
+                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
+                {
                     self.load_devices(cx)
+                }
+            }
+            SmartMicStatusChanged(_) => {
+                if self.page == Page::Settings && self.settings.sub == "smartMicrophone" {
+                    cx.notify()
                 }
             }
             PermissionChanged(permissions) => {
@@ -206,7 +213,9 @@ impl Workspace {
                 if permissions.accessibility == openless_core::PermissionState::Granted {
                     self.shortcut_access_granted(cx);
                 }
-                if self.page == Page::Settings && self.settings.sub == "recording" {
+                if self.page == Page::Settings
+                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
+                {
                     self.load_devices(cx);
                 }
                 #[cfg(not(target_os = "macos"))]

@@ -1,6 +1,7 @@
 mod diagnostics;
 mod dsp;
 mod search;
+mod smart_mic;
 use crate::{actions::Field, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::Disableable;
@@ -40,6 +41,7 @@ impl Workspace {
         match id {
             "cursorContext" => self.read_expression(cx),
             "webSearch" => self.fetch_search_settings(cx),
+            "smartMicrophone" => self.load_devices(cx),
             _ => {}
         }
     }
@@ -103,6 +105,7 @@ impl Workspace {
             "debug" => self.diagnostics_page(cx),
             "polishStrategy" => self.strategy_settings(cx),
             "voiceEnhancement" => self.audio_settings(w, cx),
+            "smartMicrophone" => self.smart_mic_settings(cx),
             "webSearch" => self.search_settings(w, cx),
             "liveInput" => self
                 .group_card("settings.advancedPages.liveInputTitle")

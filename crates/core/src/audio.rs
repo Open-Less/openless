@@ -1,7 +1,12 @@
 //! Framework-independent audio normalization used by native recorder adapters.
 
 mod echo;
+pub mod smart_mic;
 pub use echo::ReferenceAudioBuffer;
+pub use smart_mic::{
+    select_participating_devices, SmartMicChannelSpec, SmartMicConfig, SmartMicFallbackReason,
+    SmartMicMixer, SmartMicMode, SmartMicOutput, SmartMicStatus,
+};
 
 pub use openless_domain::recording::DICTATION_SAMPLE_RATE;
 const LEVEL_RMS_GAIN: f32 = 4.0;

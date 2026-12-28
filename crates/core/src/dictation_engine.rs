@@ -3603,6 +3603,9 @@ impl RecordingProgressSink for RecordingProgressForwarder {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
             }
+            crate::ports::RecordingEvent::SmartMic(status) => self
+                .progress
+                .publish(self.session_id, EngineProgress::SmartMic(status)),
             crate::ports::RecordingEvent::LimitReached => self
                 .progress
                 .publish(self.session_id, EngineProgress::RecordingLimitReached),

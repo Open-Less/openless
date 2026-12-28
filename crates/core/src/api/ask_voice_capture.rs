@@ -80,6 +80,7 @@ impl RecordingProgressSink for Observer {
     fn publish(&self, event: RecordingEvent) -> Result<(), BackendError> {
         match event {
             RecordingEvent::Level { elapsed_ms, level } => self.publish_level(elapsed_ms, level),
+            RecordingEvent::SmartMic(_) => Ok(()),
             RecordingEvent::LimitReached => {
                 (self.notify)(Progress::Stop);
                 Ok(())

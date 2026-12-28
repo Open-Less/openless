@@ -230,6 +230,13 @@ impl crate::ports::RecordingProgressSink for SelectionVoiceRecordingProgress {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
             }
+            crate::ports::RecordingEvent::SmartMic(status) => {
+                self.events.publish(
+                    Some(self.session_id),
+                    BackendEventKind::SmartMicStatusChanged(status),
+                );
+                Ok(())
+            }
             crate::ports::RecordingEvent::LimitReached => {
                 let session_id = self.session_id;
                 let control = Arc::clone(&self.control);

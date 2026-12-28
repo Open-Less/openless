@@ -194,6 +194,20 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "device_bound",
     },
     PreferenceField {
+        rust_name: "smart_microphone_enabled",
+        key: "smartMicrophoneEnabled",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "local_only_microphone_capture",
+    },
+    PreferenceField {
+        rust_name: "smart_microphone_excluded_devices",
+        key: "smartMicrophoneExcludedDevices",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::TextList,
+        reason: "local_only_microphone_capture",
+    },
+    PreferenceField {
         rust_name: "low_latency_dictation_enabled",
         key: "lowLatencyDictationEnabled",
         class: PreferenceClass::Excluded,

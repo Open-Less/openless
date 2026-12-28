@@ -112,6 +112,7 @@ impl crate::ports::RecordingProgressSink for LessComputerRecordingProgress {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
             }
+            crate::ports::RecordingEvent::SmartMic(_) => Ok(()),
             crate::ports::RecordingEvent::LimitReached => {
                 let session_id = self.session_id;
                 let less_computer = Arc::clone(&self.less_computer);

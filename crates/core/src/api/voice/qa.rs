@@ -134,6 +134,7 @@ impl crate::ports::RecordingProgressSink for QaRecordingProgress {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
             }
+            crate::ports::RecordingEvent::SmartMic(_) => Ok(()),
             crate::ports::RecordingEvent::LimitReached => {
                 self.submit_terminal(QaRecordingTerminal::Stop);
                 Ok(())

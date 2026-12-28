@@ -58,6 +58,22 @@ struct RawAudioFrame {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct LinuxRecordingOptions {
+    preferred_device_name: Option<String>,
+    recordings_dir: Option<std::path::PathBuf>,
+    require_archive: bool,
+    backend: crate::qa::LinuxBackendSlot,
+    audio_processing: openless_core::AudioProcessingConfig,
+    archive_processed: bool,
+    archive_raw: bool,
+    aec_reference_device_name: String,
+}
+
+#[cfg(target_os = "linux")]
+mod smart_mic;
+
+#[cfg(target_os = "linux")]
 struct AudioProcessingWorker {
     join_handle: Option<JoinHandle<()>>,
 }
@@ -191,6 +207,12 @@ impl AudioRecorder for LinuxCpalRecorder {
         &self,
         request: openless_core::CaptureStartRequest,
     ) -> Result<Box<dyn openless_core::PendingAudioCapture>, BackendError> {
+        if request.smart_microphone.enabled {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "early Linux single-mic capture is bypassed when Smart Microphone is enabled",
+            ));
+        }
         if !request.low_latency {
             return Err(BackendError::new(
                 BackendErrorCode::Unsupported,
@@ -642,7 +664,8 @@ impl LinuxCpalRecorder {
         let audio_processing = plan.audio_processing;
         let system_echo = audio_processing.echo_cancellation_enabled;
         if pending.as_ref().is_some_and(|capture| {
-            capture.device != device
+            plan.smart_microphone.enabled
+                || capture.device != device
                 || capture.system_echo != system_echo
                 || !plan.feedback.allows_early_capture(plan.low_latency)
         }) {
@@ -670,6 +693,72 @@ impl LinuxCpalRecorder {
         };
         let backend = self.backend.clone();
         let recordings_dir = self.recordings_dir.clone();
+        let archive_processed = plan.archive_enabled && plan.archive_processed;
+        let archive_raw = plan.archive_enabled && plan.archive_raw;
+        let start_references = || {
+            crate::dictation_references::Lease::start(
+                session_id,
+                context.dictation_references_enabled
+                    && context.insertion.enabled
+                    && context.output_target == openless_core::DictationOutputTarget::ForegroundApp,
+            )
+        };
+        let mut fallback = None;
+        if plan.smart_microphone.enabled {
+            struct SessionCancelProgress {
+                inner: Arc<dyn RecordingProgressSink>,
+                suspended: Arc<std::sync::atomic::AtomicBool>,
+            }
+            impl RecordingProgressSink for SessionCancelProgress {
+                fn startup_cancelled(&self) -> bool {
+                    self.inner.startup_cancelled()
+                        || self.suspended.load(std::sync::atomic::Ordering::Acquire)
+                }
+                fn publish_level(&self, elapsed_ms: u64, level: f32) -> Result<(), BackendError> {
+                    self.inner.publish_level(elapsed_ms, level)
+                }
+                fn publish(
+                    &self,
+                    event: openless_core::RecordingEvent,
+                ) -> Result<(), BackendError> {
+                    self.inner.publish(event)
+                }
+            }
+            let smart_mic_progress: Arc<dyn RecordingProgressSink> =
+                Arc::new(SessionCancelProgress {
+                    inner: progress.clone(),
+                    suspended: Arc::clone(&suspended),
+                });
+            let options = LinuxRecordingOptions {
+                preferred_device_name: device.clone(),
+                recordings_dir: recordings_dir.clone(),
+                require_archive: plan.archive_required,
+                backend: backend.clone(),
+                audio_processing,
+                archive_processed,
+                archive_raw,
+                aec_reference_device_name: plan.aec_reference_device_name.clone(),
+            };
+            match smart_mic::start_linux_smart_mic_recording(
+                session_id,
+                options,
+                plan.smart_microphone.clone(),
+                consumer.clone(),
+                smart_mic_progress,
+            )? {
+                smart_mic::LinuxSmartMicStartOutcome::Started(mut recording) => {
+                    recording.feedback = Some(feedback);
+                    recording.references = start_references();
+                    return Ok(recording);
+                }
+                smart_mic::LinuxSmartMicStartOutcome::FallbackToStandard { total_count } => {
+                    fallback = Some(openless_core::SmartMicStatus::standard_fallback(
+                        device.clone(),
+                        total_count,
+                    ));
+                }
+            }
+        }
         let mut capture = match pending {
             Some(capture) => capture,
             None => LinuxPendingCapture::open(self, device, system_echo, false)?,
@@ -686,55 +775,20 @@ impl LinuxCpalRecorder {
             }
             return Err(error);
         }
-        let archive_processed = plan.archive_enabled && plan.archive_processed;
-        let archive_raw = plan.archive_enabled && plan.archive_raw;
-        let require_archive = plan.archive_required;
-        let wants_archive = archive_processed || archive_raw;
-        let (writer, archive, raw_writer) = match recordings_dir.filter(|_| wants_archive) {
-            Some(directory) => {
-                match LinuxWavWriter::create(directory.join(format!("{session_id}.wav"))) {
-                    Ok((writer, archive)) => {
-                        let raw = if archive_processed && archive_raw {
-                            match LinuxWavWriter::create(
-                                directory.join(format!("{session_id}.raw.wav")),
-                            ) {
-                                Ok((raw_writer, _raw_archive)) => {
-                                    Some(Arc::new(std::sync::Mutex::new(raw_writer)))
-                                }
-                                Err(error) => {
-                                    log::warn!("failed to create raw recording archive: {error}");
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        (
-                            Some(Arc::new(std::sync::Mutex::new(writer))),
-                            Some(archive),
-                            raw,
-                        )
-                    }
-                    Err(error) => {
-                        if require_archive {
-                            return Err(BackendError::new(
-                                BackendErrorCode::Persistence,
-                                format!("quick note recording archive is required: {error}"),
-                            ));
-                        }
-                        log::warn!("failed to create Linux recording archive: {error}");
-                        (None, None, None)
-                    }
-                }
-            }
-            None if require_archive => {
-                return Err(BackendError::new(
-                    BackendErrorCode::Persistence,
-                    "quick note recording archive directory is missing",
-                ))
-            }
-            None => (None, None, None),
-        };
+        let CreatedArchives {
+            writer,
+            archive,
+            raw_writer,
+        } = create_archives(
+            session_id,
+            recordings_dir,
+            plan.archive_required,
+            archive_processed,
+            archive_raw,
+        )?;
+        if let Some(status) = fallback {
+            let _ = progress.publish(openless_core::RecordingEvent::SmartMic(status));
+        }
 
         let aec_device = &plan.aec_reference_device_name;
         let far_end = (!system_echo
@@ -742,12 +796,7 @@ impl LinuxCpalRecorder {
             && audio_processing.dsp.aec_mode != openless_core::AecMode::Off
             && aec_device != "off")
             .then(openless_core::FarEndQueue::default);
-        let references = crate::dictation_references::Lease::start(
-            session_id,
-            context.dictation_references_enabled
-                && context.insertion.enabled
-                && context.output_target == openless_core::DictationOutputTarget::ForegroundApp,
-        );
+        let references = start_references();
         let fault = capture.runtime_error.clone();
         let progress_on_fault = progress.clone();
         let runtime = tokio::runtime::Handle::current();
@@ -883,6 +932,15 @@ fn wait_for_stop(
         .expect("Linux echo reference lock poisoned")
         .take();
     drop(streams.reference);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn is_playback_monitor(device: &cpal::Device) -> bool {
+    match device.as_inner() {
+        cpal::platform::DeviceInner::PulseAudio(d) => d.is_playback_monitor(),
+        cpal::platform::DeviceInner::PipeWire(d) => d.is_playback_monitor(),
+        _ => is_loopback_device_name(&device.to_string()),
+    }
 }
 
 fn is_loopback_device_name(name: &str) -> bool {
@@ -1143,12 +1201,7 @@ fn try_start_audio_stream(
 ) -> Result<LinuxAudioStreams, BackendError> {
     let mut device =
         select_input_device(host, preferred_device_name).map_err(backend_input_error)?;
-    let is_monitor = match device.as_inner() {
-        cpal::platform::DeviceInner::PulseAudio(d) => d.is_playback_monitor(),
-        cpal::platform::DeviceInner::PipeWire(d) => d.is_playback_monitor(),
-        _ => is_loopback_device_name(&device.to_string()),
-    };
-    if is_monitor {
+    if is_playback_monitor(&device) {
         return Err(BackendError::new(
             BackendErrorCode::InvalidState,
             "The selected microphone is unavailable. Choose a microphone instead of a playback monitor.",
@@ -1516,6 +1569,75 @@ fn build_input_stream(
 }
 
 #[cfg(target_os = "linux")]
+struct CreatedArchives {
+    writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
+    archive: Option<Arc<LinuxRecordingArchive>>,
+    raw_writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
+}
+
+#[cfg(target_os = "linux")]
+fn create_archives(
+    session_id: SessionId,
+    recordings_dir: Option<std::path::PathBuf>,
+    require_archive: bool,
+    archive_processed: bool,
+    archive_raw: bool,
+) -> Result<CreatedArchives, BackendError> {
+    let wants_archive = archive_processed || archive_raw;
+    match recordings_dir.filter(|_| wants_archive) {
+        Some(directory) => {
+            match LinuxWavWriter::create(directory.join(format!("{session_id}.wav"))) {
+                Ok((writer, archive)) => {
+                    let raw = if archive_processed && archive_raw {
+                        match LinuxWavWriter::create(
+                            directory.join(format!("{session_id}.raw.wav")),
+                        ) {
+                            Ok((raw_writer, _raw_archive)) => {
+                                Some(Arc::new(std::sync::Mutex::new(raw_writer)))
+                            }
+                            Err(error) => {
+                                log::warn!("failed to create raw recording archive: {error}");
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    Ok(CreatedArchives {
+                        writer: Some(Arc::new(std::sync::Mutex::new(writer))),
+                        archive: Some(archive),
+                        raw_writer: raw,
+                    })
+                }
+                Err(error) => {
+                    if require_archive {
+                        return Err(BackendError::new(
+                            BackendErrorCode::Persistence,
+                            format!("quick note recording archive is required: {error}"),
+                        ));
+                    }
+                    log::warn!("failed to create recording archive: {error}");
+                    Ok(CreatedArchives {
+                        writer: None,
+                        archive: None,
+                        raw_writer: None,
+                    })
+                }
+            }
+        }
+        None if require_archive => Err(BackendError::new(
+            BackendErrorCode::Persistence,
+            "quick note recording archive directory is missing",
+        )),
+        None => Ok(CreatedArchives {
+            writer: None,
+            archive: None,
+            raw_writer: None,
+        }),
+    }
+}
+
+#[cfg(target_os = "linux")]
 struct LinuxWavWriter {
     file: std::fs::File,
     path: std::path::PathBuf,
@@ -1623,7 +1745,7 @@ fn canonical_wav_pcm(wav: &[u8]) -> Result<&[u8], BackendError> {
 }
 
 #[cfg(target_os = "linux")]
-fn classify_audio_error(context: &str, error: cpal::Error) -> BackendError {
+pub(super) fn classify_audio_error(context: &str, error: cpal::Error) -> BackendError {
     backend_input_error(classify_input_error(context, error))
 }
 

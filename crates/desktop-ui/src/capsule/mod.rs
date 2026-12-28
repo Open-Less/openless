@@ -126,7 +126,7 @@ pub struct Overlay {
     selection_pending: Option<SessionId>,
     windows: Vec<ManagedOverlay<Panel>>,
     owner: Option<SessionId>,
-    audio: Option<SessionId>,
+    pub(crate) audio: Option<SessionId>,
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
@@ -1125,6 +1125,13 @@ impl Workspace {
             self.selection_window(snapshot, cx);
         }
         match &event.kind {
+            Event::SmartMicStatusChanged(_)
+                if !self.overlay.preview
+                    && self.overlay.owner.is_some()
+                    && self.overlay.owner == event.session_id =>
+            {
+                self.overlay.refresh(self.lang, cx);
+            }
             Event::DictationStateChanged(state) => {
                 // A later recording owns the capsule but must not swallow an earlier failure.
                 if state.phase == D::Failed {
