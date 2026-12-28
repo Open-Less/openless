@@ -903,6 +903,8 @@ async fn check_delivery_failure(retains_cleanup: bool, interrupt: bool, cancel: 
             selection_polisher: None,
             qa_runtime: None,
             marketplace_config: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
         },
     )
     .unwrap();

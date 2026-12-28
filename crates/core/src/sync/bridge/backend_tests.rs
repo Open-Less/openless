@@ -1,8 +1,13 @@
 //! Exercise the host API and persistent stores across distinct installations, using real HTTP.
+#[cfg(test)]
 mod channels;
+#[cfg(test)]
 mod dav;
+#[cfg(test)]
 mod device;
+#[cfg(test)]
 mod official;
+#[cfg(test)]
 mod recovery;
 
 use crate::{

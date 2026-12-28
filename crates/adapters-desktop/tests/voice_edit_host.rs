@@ -335,6 +335,8 @@ fn fixture_with_transcript(transcript: &str) -> (tempfile::TempDir, Arc<Inner>, 
             selection_polisher: None,
             qa_runtime: None,
             marketplace_config: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
         },
     )
     .unwrap();
