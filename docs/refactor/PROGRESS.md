@@ -1,4 +1,17 @@
-# OpenLess 重构进度 · 2026-12-27
+# OpenLess 重构进度 · 2026-12-28
+
+## Beta.5 · 标准 WebDAV + 后量子混合 E2EE 云同步重构与全端交接（PR #1738）
+
+- **唯一汇总 PR**：[#1738](https://github.com/Open-Less/openless/pull/1738)（分支 `feat/webdav-e2ee-cloud-sync` → `beta`，取代原草稿 [#1712](https://github.com/Open-Less/openless/pull/1712)）。完整包含 Clean Architecture 四端原生重构、多房间智能麦克风合入（`ce16b7deb`）、Epsilon+ 标准 RFC 4918 WebDAV + 后量子混合端到端加密云同步（`4154e5dd3`、`1e4f08f11`，见 [ADR 0014](ADR/0014-webdav-pq-e2ee-sync.md)）及全端过期 GitHub 令牌重登与会话恢复修复（`55a83e8b6`）。
+- **关联服务子模块与配套 PR**：
+  - `services/cloud-sync@8eca62d` → [openless-cloud-sync#22](https://github.com/Open-Less/openless-cloud-sync/pull/22)：标准 RFC 4918 WebDAV（`/dav/{tenant}/...`）+ 解耦 GitHub OAuth/PKCE 代理（`/auth/sync/*`）+ 独立 `STORAGE_KEY_HEX` 落盘加密 + 零明文日志，彻底清除旧 V1/V2 协议（净减 4,387 行）。
+  - `services/marketplace@acc5b42` → [openless-marketplace#20](https://github.com/Open-Less/openless-marketplace/pull/20)：新增 `0008_retire_user_cloud_sync.sql` 退役旧表并移除 `/me/sync` 代理。
+- **生产切换与旧服务退役（`https://apic.openless.top`）**：
+  - 新服务 `openless-cloud-sync-webdav.service`（`127.0.0.1:8790`）与 `openless-cloud-sync-webdav-prune.timer` 已在 `hkg1icfka8ye` 上线并通过 nginx 443 提供服务；公网实测 `OPTIONS/HEAD/GET/PUT/DELETE/MKCOL/PROPFIND` 全部 7 种方法、`/auth/sync/capabilities`（`Ov23liyv3nEucG7oMHNE`）、`/auth/sync/github` 真实 GitHub 校验、`/auth/sync/pkce/start`、`/sync-meta/*` 及商城 `/healthz` `/packs` 均正常。
+  - 原 V1（`:9443`/`:8788`）、V2（`:9444`/`:8789`）及 staging 服务、配置、旧数据库、旧备份目录、旧 nginx 配置、UFW `9443/9444` 规则及商城旧 `user_cloud_sync` 表与 `/me/sync` 路由已彻底清除；`journalctl` 与 nginx 日志复核零明文/零令牌泄漏。
+- **验证与四端发布构建（基于 `55a83e8b6`）**：
+  - PR #1738 全量 CI **15/15 项通过**，Codex 自动代码审查无问题；本地复测覆盖 Core 同步 31/31、桌面 UI 云同步、严格 Clippy `-D warnings`、iOS Swift 宿主/设备类型/双语资源、37/37 契约测试、29 包架构门禁、跨二进制真实对抗 E2E（9/9 场景、DB/WAL/日志零明文命中）及隔离 macOS 桌面升级实跑。
+  - 四端 Release 构建（提交 `55a83e8b6`）：[macOS aarch64 (`52298743447`)](https://github.com/Open-Less/openless/actions/runs/52298743447)（`OpenLess_2.0.5-Beta.5_aarch64.dmg`，SHA-256 `8cbe8d4615205e161d043c621aa5d584f2e8fb825cc67aebfee4614d5ac7ce49`，构建成功且本机已验 DMG 与包内 `arm64` 二进制）、[Windows x64 + Server 2022 TSF (`52298780699`)](https://github.com/Open-Less/openless/actions/runs/52298780699)（成功）、[Linux .deb/.rpm + 3-session 听写 (`52298791297`)](https://github.com/Open-Less/openless/actions/runs/52298791297)（成功）、[iOS Unsigned IPA (`52298803105`)](https://github.com/Open-Less/openless/actions/runs/52298803105)（成功）。
 
 ## Beta.5 听写与桌面交互
 

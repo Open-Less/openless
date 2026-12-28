@@ -1,7 +1,9 @@
-# Beta.5 交付检查表
+# Beta.5 交付检查表（唯一主 PR：#1738）
 
-对照[进度](PROGRESS.md)、[交接](HANDOFF.md)和[同步决策](ADR/0013-portable-sync.md)。当前结果以最终提交的工作流及交付包为准。
+对照 [进度](PROGRESS.md)、[交接](HANDOFF.md) 和 [统一 WebDAV PQ-E2EE 决策](ADR/0014-webdav-pq-e2ee-sync.md)。当前结果以 PR [#1738](https://github.com/Open-Less/openless/pull/1738) 最终提交的工作流及交付包为准。
 
+- **云同步实名真机收尾**：用真实 GitHub 账号在新版桌面与签名 iPhone 上实测首次 GitHub Device Flow 登录、创建保险库、恢复词离线恢复、双端实时增量同步、双向并发冲突人工抉择、单设备撤销换钥，以及自带第三方 HTTPS WebDAV（如 Nextcloud / Apache / 坚果云）互通。
+- **PR 合并收尾**：待上述实机核对通过并获用户明确授权后，按顺序合入 [openless-cloud-sync#22](https://github.com/Open-Less/openless-cloud-sync/pull/22)、[openless-marketplace#20](https://github.com/Open-Less/openless-marketplace/pull/20) 与主仓 [#1738](https://github.com/Open-Less/openless/pull/1738)。
 - 云端检查首次录音准备帧、同一会话音频就绪、停止取消互斥、剪贴板借用后未发送时的恢复、相同内容误判和用户接管。词典在筛选后进入多选、滚动至末行和退出时，核对底部按钮、选中数量和搜索位置。
 - 在 macOS 27.3 实机分别验证新安装、升级、两个副本、只授权指定编辑器和权限撤回。覆盖 T3 原窗口、切换编辑器、已有草稿、中文输入法、长文及自动回车，核对实际落字和可恢复文本。
 - 在独立获准的真实存储账号和签名 iPhone 上复验双端、第三台离线客户端、系统挂起、失锁、弱网、条件写及回滚。云端兼容服务和模拟协议各自注明范围。
