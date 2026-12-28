@@ -123,6 +123,7 @@ fn references_windows_hidden_parent_and_uri_round_trip() {
     let uri = render(&collector.references[0]);
     let file = url::Url::parse(&uri).unwrap().to_file_path().unwrap();
     assert_eq!(file, collector.references[0].path);
+    assert_ne!(file.metadata().unwrap().file_attributes() & 2, 0);
     assert_eq!(std::fs::read(file).unwrap(), png);
     drop(store);
     std::fs::remove_dir_all(local).unwrap();

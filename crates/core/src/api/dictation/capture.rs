@@ -3,16 +3,15 @@
 use super::*;
 
 impl OpenLessBackend {
-    pub(in crate::api) async fn arm_pending_audio_capture(
+    async fn arm_reserved_audio_capture(
         &self,
-        press_id: u64,
-        pressed_at: std::time::Instant,
+        press: Option<(u64, std::time::Instant)>,
         audio_source: DictationAudioSource,
-    ) -> bool {
-        if audio_source != DictationAudioSource::Microphone
-            || !self.voice_sessions.microphone_available()
-        {
-            return false;
+        resources: Arc<crate::voice_session::VoiceResourceHold>,
+    ) -> Option<ReservedCapture> {
+        let (press_id, pressed_at) = press?;
+        if audio_source != DictationAudioSource::Microphone || resources.cancel.is_cancelled() {
+            return None;
         }
         let preferences = self.get_preferences();
         let feedback = crate::CaptureFeedback::microphone(
@@ -20,7 +19,7 @@ impl OpenLessBackend {
             preferences.mute_during_recording,
         );
         if !feedback.allows_early_capture(preferences.low_latency_dictation_enabled) {
-            return false;
+            return None;
         }
         let request = CaptureStartRequest {
             press_id,
@@ -36,32 +35,46 @@ impl OpenLessBackend {
             },
         };
         let engine = Arc::clone(&self.deps.dictation_engine);
-        let armed = tokio::task::spawn_blocking(move || engine.arm_audio_capture(request)).await;
-        match armed {
-            Ok(Ok(capture)) => {
-                let replaced = self
-                    .pending_audio_captures
-                    .lock()
-                    .expect("pending audio capture lock poisoned")
-                    .insert(PendingAudioCaptureKey::Hotkey(press_id), capture);
-                if let Some(replaced) = replaced {
-                    self.deps.task_spawner.spawn(Box::pin(async move {
-                        if let Err(error) = replaced.discard().await {
-                            log::warn!("failed to discard replaced provisional capture: {error}");
-                        }
-                    }));
-                }
-                true
-            }
-            Ok(Err(error)) if error.code == BackendErrorCode::Unsupported => false,
-            Ok(Err(error)) => {
-                log::warn!("provisional dictation capture unavailable: {error}");
-                false
+        // The reservation already owns the microphone. A late native open
+        // must retain that hold even if the caller drops its start future.
+        let armed = crate::api::voice::own_voice_start(
+            &self.deps.task_spawner,
+            Arc::clone(&resources),
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || engine.arm_audio_capture(request))
+                    .await
+                    .map_err(|error| {
+                        BackendError::new(BackendErrorCode::Internal, error.to_string())
+                    })?
+            }),
+            |capture| capture.discard(),
+        );
+        match armed.await {
+            Ok(capture) => Some(self.reserve_capture(capture, resources)),
+            Err(error)
+                if matches!(
+                    error.code,
+                    BackendErrorCode::Unsupported | BackendErrorCode::Cancelled
+                ) =>
+            {
+                None
             }
             Err(error) => {
-                log::warn!("provisional dictation capture task failed: {error}");
-                false
+                log::warn!("provisional dictation capture unavailable: {error}");
+                None
             }
+        }
+    }
+
+    fn reserve_capture(
+        &self,
+        capture: Box<dyn PendingAudioCapture>,
+        resources: Arc<crate::voice_session::VoiceResourceHold>,
+    ) -> ReservedCapture {
+        ReservedCapture {
+            capture: Some(capture),
+            resources,
+            spawner: Arc::clone(&self.deps.task_spawner),
         }
     }
 
@@ -84,20 +97,6 @@ impl OpenLessBackend {
             Some(capture) => capture.discard().await,
             None => Ok(()),
         }
-    }
-
-    pub(in crate::api) fn schedule_pending_audio_capture_discard(
-        &self,
-        capture: Option<Box<dyn PendingAudioCapture>>,
-    ) {
-        let Some(capture) = capture else {
-            return;
-        };
-        self.deps.task_spawner.spawn(Box::pin(async move {
-            if let Err(error) = capture.discard().await {
-                log::warn!("failed to discard provisional dictation capture: {error}");
-            }
-        }));
     }
 
     pub async fn start_dictation(&self) -> Result<SessionId, BackendError> {
@@ -235,7 +234,9 @@ impl OpenLessBackend {
             PendingAudioCaptureKey::Hotkey(generation)
             | PendingAudioCaptureKey::VoiceActivation(generation) => generation,
         });
-        let pending_capture = capture_key.and_then(|key| self.take_pending_audio_capture(key));
+        let pending_capture = capture_key
+            .and_then(|key| self.take_pending_audio_capture(key))
+            .map(|capture| self.reserve_capture(capture, Arc::clone(&starting_resources)));
         let capture_generation = pending_capture
             .as_ref()
             .map(|_| capture_generation.expect("capture key was checked"));
@@ -244,6 +245,7 @@ impl OpenLessBackend {
             resources: starting_resources,
             destination,
             capture_generation,
+            hotkey_press: None,
             pending_capture,
         })
     }
@@ -278,7 +280,7 @@ impl OpenLessBackend {
         target_language: Option<String>,
         on_reserved: impl FnOnce(SessionId) -> Result<(), BackendError> + Send,
     ) -> Result<SessionId, BackendError> {
-        let mut reservation = self.reserve_dictation_session(&options, None)?;
+        let reservation = self.reserve_dictation_session(&options, None)?;
         let session_id = reservation.session_id;
         let admission =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_reserved(session_id)))
@@ -289,7 +291,6 @@ impl OpenLessBackend {
                     ))
                 });
         if let Err(error) = admission {
-            self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
             let _ = self.cancel_dictation(Some(session_id)).await;
             return Err(error);
         }
@@ -310,7 +311,7 @@ impl OpenLessBackend {
         options: DictationStartOptions,
         on_reserved: impl FnOnce(SessionId) -> Result<(), BackendError> + Send,
     ) -> Result<SessionId, BackendError> {
-        let mut reservation = self.reserve_dictation_session(&options, None)?;
+        let reservation = self.reserve_dictation_session(&options, None)?;
         let session_id = reservation.session_id;
         let admission =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_reserved(session_id)))
@@ -321,7 +322,6 @@ impl OpenLessBackend {
                     ))
                 });
         if let Err(error) = admission {
-            self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
             // Core owns cleanup/lease retirement. If another path already
             // cancelled this identity, the session-bound request cannot touch it.
             let _ = self.cancel_dictation(Some(session_id)).await;
@@ -405,12 +405,12 @@ impl OpenLessBackend {
                         },
                     preferences: insertion_preferences,
                 },
-            capture_generation,
+            mut capture_generation,
+            hotkey_press,
             mut pending_capture,
         } = reservation;
         if options.output_target == DictationOutputTarget::CloudNote {
             if let Err(error) = self.set_dictation_cloud_note(session_id, true) {
-                self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.reset_dictation_session(session_id);
                 return Err(error);
             }
@@ -420,25 +420,40 @@ impl OpenLessBackend {
             .host_actions
             .request(HostAction::ShowDictationFeedback)
         {
-            self.schedule_pending_audio_capture_discard(pending_capture.take());
             self.mark_dictation_failed(session_id, &error);
             self.reset_dictation_session(session_id);
             return Err(error);
         }
-        let context = match self
-            .capture_dictation_context_with_host(
-                &options,
-                DictationContextPurpose::Dictation,
-                if options.output_target == DictationOutputTarget::AskComposer {
-                    &crate::ports::NoopHostContextAdapter
-                } else {
-                    host_context.as_ref()
-                },
-                inserter.as_ref(),
-                insertion_preferences.as_deref(),
-            )
-            .await
-        {
+        // Publish Starting and request the pill before opening a device.
+        // Fixed destinations have already been bound on the foreground worker.
+        let arm = self.arm_reserved_audio_capture(
+            hotkey_press,
+            options.audio_source,
+            Arc::clone(&starting_resources),
+        );
+        let context = self.capture_dictation_context_with_host(
+            &options,
+            DictationContextPurpose::Dictation,
+            if options.output_target == DictationOutputTarget::AskComposer {
+                &crate::ports::NoopHostContextAdapter
+            } else {
+                host_context.as_ref()
+            },
+            inserter.as_ref(),
+            insertion_preferences.as_deref(),
+        );
+        // Dropping the join discards even an already-ready arm while context
+        // is pending. An in-flight native open is owned by own_voice_start.
+        let (armed, captured) = tokio::select! {
+            biased;
+            _ = starting_resources.cancel.cancelled() => return Err(VoiceCaptureLifecycle::cancelled_error()),
+            pair = async { tokio::join!(arm, context) } => pair,
+        };
+        if let Some(capture) = armed {
+            capture_generation = hotkey_press.map(|(press_id, _)| press_id);
+            pending_capture = Some(capture);
+        }
+        let context = match captured {
             Ok(mut context) => {
                 if let Some(cue) = terminal_cue {
                     context.recording.silence_after_ms = Some(15_000);
@@ -456,7 +471,6 @@ impl OpenLessBackend {
                 Arc::new(context)
             }
             Err(error) => {
-                self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.mark_dictation_failed(session_id, &error);
                 let _ = self.hide_dictation_feedback(session_id);
                 self.reset_dictation_session(session_id);
@@ -491,14 +505,12 @@ impl OpenLessBackend {
         let context = {
             let mut state = self.state.write().expect("backend state lock poisoned");
             if let Err(error) = ensure_running(&state) {
-                self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.voice_sessions.release(session_id);
                 return Err(error);
             }
             if state.dictation.session_id != Some(session_id)
                 || state.dictation.phase != DictationPhase::Starting
             {
-                self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.voice_sessions.release(session_id);
                 return Err(BackendError::new(
                     BackendErrorCode::Cancelled,
@@ -608,7 +620,6 @@ impl OpenLessBackend {
                 let state = self.state.read().expect("backend state lock poisoned");
                 if let Err(error) = ensure_active_session(&state, session_id) {
                     drop(state);
-                    self.schedule_pending_audio_capture_discard(pending_capture.take());
                     return Err(error);
                 }
                 self.text_insertions
@@ -627,7 +638,6 @@ impl OpenLessBackend {
                     == Some(session_id);
                 if !still_active {
                     let cleanup_result = self.cancel_text_insertion(session_id).await;
-                    self.schedule_pending_audio_capture_discard(pending_capture.take());
                     return match cleanup_result {
                         Ok(()) => Err(BackendError::new(
                             BackendErrorCode::Cancelled,
@@ -644,7 +654,6 @@ impl OpenLessBackend {
                             .expect("text insertion registry lock poisoned")
                             .remove(&session_id);
                         if !self.mark_dictation_failed(session_id, &error) {
-                            self.schedule_pending_audio_capture_discard(pending_capture.take());
                             return Err(VoiceCaptureLifecycle::cancelled_error());
                         }
                         self.persist_failed_dictation(
@@ -657,7 +666,6 @@ impl OpenLessBackend {
                             },
                         );
                         let _ = self.hide_dictation_feedback(session_id);
-                        self.schedule_pending_audio_capture_discard(pending_capture.take());
                         self.reset_dictation_session(session_id);
                         return Err(error);
                     }
@@ -665,17 +673,12 @@ impl OpenLessBackend {
             }
         }
         if context.output_target != DictationOutputTarget::ForegroundApp {
-            if let Err(error) = self
-                .persist_recording_started_if_starting(
-                    Arc::clone(&context),
-                    session_id,
-                    Arc::clone(&starting_resources),
-                )
-                .await
-            {
-                self.schedule_pending_audio_capture_discard(pending_capture.take());
-                return Err(error);
-            }
+            self.persist_recording_started_if_starting(
+                Arc::clone(&context),
+                session_id,
+                Arc::clone(&starting_resources),
+            )
+            .await?;
         }
         let engine = Arc::clone(&self.deps.dictation_engine);
         let engine_context = Arc::clone(&context);
@@ -689,15 +692,17 @@ impl OpenLessBackend {
             Box::pin(async move {
                 let _resources = resources;
                 if _resources.cancel.is_cancelled() {
-                    if let Some(capture) = pending_capture.take() {
-                        let _ = capture.discard().await;
-                    }
                     return Err(VoiceCaptureLifecycle::cancelled_error());
                 }
                 let result = match pending_capture.take() {
                     Some(capture) => {
                         engine
-                            .start_with_audio_capture(session_id, engine_context, progress, capture)
+                            .start_with_audio_capture(
+                                session_id,
+                                engine_context,
+                                progress,
+                                capture.claim(),
+                            )
                             .await
                     }
                     None => engine.start(session_id, engine_context, progress).await,

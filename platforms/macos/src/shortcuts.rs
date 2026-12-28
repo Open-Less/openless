@@ -11,6 +11,58 @@ use std::{
     thread::{self, ThreadId},
 };
 
+/// Keeps a workspace observer alive for exactly one shortcut recovery task.
+pub struct WakeObserver {
+    center: objc2::rc::Retained<objc2::runtime::AnyObject>,
+    token: objc2::rc::Retained<objc2::runtime::AnyObject>,
+}
+
+// SAFETY: NSNotificationCenter allows registration removal on any thread.
+// The opaque token is only used to unregister and the callback is Send + Sync.
+unsafe impl Send for WakeObserver {}
+
+impl WakeObserver {
+    pub fn install(wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+        use objc2::{
+            msg_send,
+            rc::Retained,
+            runtime::{AnyClass, AnyObject},
+        };
+        extern "C" {
+            static NSWorkspaceDidWakeNotification: *mut AnyObject;
+        }
+        let block = block2::RcBlock::new(move |_: *mut AnyObject| wake());
+        unsafe {
+            let cls = AnyClass::get("NSWorkspace")?;
+            let workspace: *mut AnyObject = msg_send![cls, sharedWorkspace];
+            if workspace.is_null() {
+                return None;
+            }
+            let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+            let center = Retained::retain(center)?;
+            let nil = std::ptr::null_mut::<AnyObject>();
+            let token: *mut AnyObject = msg_send![&*center,
+                addObserverForName: NSWorkspaceDidWakeNotification
+                object: nil
+                queue: nil
+                usingBlock: &*block
+            ];
+            Some(Self {
+                center,
+                token: Retained::retain(token)?,
+            })
+        }
+    }
+}
+
+impl Drop for WakeObserver {
+    fn drop(&mut self) {
+        unsafe {
+            let _: () = objc2::msg_send![&*self.center, removeObserver: &*self.token];
+        }
+    }
+}
+
 type Route = Arc<Mutex<Box<dyn FnMut(HotKeyState) + Send>>>;
 static ROUTES: LazyLock<Mutex<HashMap<u32, Route>>> = LazyLock::new(Default::default);
 static HANDLER: Once = Once::new();

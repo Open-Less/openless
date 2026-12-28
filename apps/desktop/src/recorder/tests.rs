@@ -440,6 +440,20 @@ fn only_live_microphone_errors_reach_the_recorder() {
         receiver.try_recv(),
         Ok(RecorderError::PermissionDenied)
     ));
+    handle_microphone_stream_error(
+        &first,
+        first.current_stream_generation.load(Ordering::Acquire),
+        None,
+        cpal::Error::with_message(
+            cpal::ErrorKind::BackendError,
+            "device denied the requested format",
+        ),
+        &sender,
+    );
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(RecorderError::EngineFailed(_))
+    ));
 }
 
 #[test]

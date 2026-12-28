@@ -32,7 +32,15 @@ mod updates;
 #[cfg(windows)]
 mod vocabulary_position;
 
-use openless_adapters_storage::filesystem;
+mod filesystem {
+    pub(super) fn install() {
+        use openless_adapters_storage::filesystem;
+        filesystem::install();
+        openless_core::dictation_references::install_hidden_file_creator(
+            filesystem::create_hidden_private_file,
+        );
+    }
+}
 
 #[cfg_attr(target_os = "macos", path = "activity_app_icons/macos.rs")]
 #[cfg_attr(windows, path = "activity_app_icons/windows.rs")]

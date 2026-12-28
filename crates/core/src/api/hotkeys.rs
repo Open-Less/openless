@@ -80,7 +80,7 @@ impl OpenLessBackend {
             return Ok(CliDispatchOutcome::Noop);
         }
 
-        // Hold key-up and companion interrupts can revoke provisional capture
+        // Hold key-up and companion interrupts can revoke a pending press
         // during the grace period. Other edges enter the same FIFO as key-down.
         let preferences = self.get_preferences();
         let mode = preferences.hotkey.mode;
@@ -147,31 +147,6 @@ impl OpenLessBackend {
             let intent = hotkey.interpret(edge, mode, &snapshot, modifier_only, &mut options);
             (intent, snapshot.session_id)
         };
-        let _pending_capture_guard = if let DictationHotkeyEdge::Pressed { press_id, at } = edge {
-            if matches!(
-                intent,
-                HotkeyIntent::Start { .. } | HotkeyIntent::WaitForModifierGrace { .. }
-            ) && options.start.audio_source == DictationAudioSource::Microphone
-                && self
-                    .arm_pending_audio_capture(press_id, at, options.start.audio_source)
-                    .await
-            {
-                Some(PendingAudioCaptureAbortGuard {
-                    captures: Arc::clone(&self.pending_audio_captures),
-                    task_spawner: Arc::clone(&self.deps.task_spawner),
-                    key: PendingAudioCaptureKey::Hotkey(press_id),
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let DictationHotkeyEdge::Combined { press_id, .. } = edge {
-            let _ = self
-                .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
-                .await;
-        }
         if let HotkeyIntent::WaitForModifierGrace { .. } = intent {
             if let DictationHotkeyEdge::Pressed { at, .. } = edge {
                 let grace =
@@ -216,8 +191,9 @@ impl OpenLessBackend {
                 };
                 drop(_dispatch_guard);
                 match reservation {
-                    Some(Ok(session)) => {
+                    Some(Ok(mut session)) => {
                         if let DictationHotkeyEdge::Pressed { at, .. } = edge {
+                            session.hotkey_press = Some((press_id, at));
                             self.main_dictation_trace.record(
                                 session.session_id,
                                 format_args!(
@@ -230,12 +206,7 @@ impl OpenLessBackend {
                             .await
                             .map(CliDispatchOutcome::DictationStarted)
                     }
-                    failed => {
-                        let _ = self
-                            .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
-                            .await;
-                        failed.transpose().map(|_| CliDispatchOutcome::Noop)
-                    }
+                    failed => failed.transpose().map(|_| CliDispatchOutcome::Noop),
                 }
             }
             HotkeyIntent::Stop => {
@@ -281,13 +252,11 @@ impl OpenLessBackend {
             reservation.destination = tokio::select! {
                 biased;
                 _ = reservation.resources.cancel.cancelled() => {
-                    self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
                     return Err(BackendError::new(BackendErrorCode::Cancelled, "cancelled during foreground capture"));
                 }
                 result = capture => match result {
                     Ok(frozen) => frozen,
                     Err(_) => {
-                        self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
                         let error = BackendError::new(BackendErrorCode::Internal, "foreground capture failed");
                         self.mark_dictation_failed(id, &error);
                         self.reset_dictation_session(id);
@@ -297,7 +266,6 @@ impl OpenLessBackend {
             };
         }
         if !still_starting() {
-            self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "dictation cancelled before feedback",

@@ -333,7 +333,7 @@ pub use polish_strategy::{
 };
 pub use ports::PreparedTranscription;
 pub use ports::{
-    ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, CapturedTextTarget,
+    ActiveRecording, AudioConsumer, AudioRecorder, BackgroundInputContext, CaptureStartRequest, CapturedTextTarget,
     DictationEngine, DirectoryResourceResolver, EditObservationAdapter, EditObservationSink,
     EngineFailure, EngineFailureStage, EngineProgress, EngineProgressSink, EngineResult,
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,

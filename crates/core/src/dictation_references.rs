@@ -48,6 +48,19 @@ const OWNER: &str = "openless.dictation-references.v1";
 const COPY_MANIFEST: &str = ".openless-copy.json";
 const COPY_LEASES_DIR: &str = ".leases";
 
+type CreateHiddenFile = fn(&Path) -> io::Result<fs::File>;
+static HIDDEN_FILE: std::sync::OnceLock<CreateHiddenFile> = std::sync::OnceLock::new();
+
+/// Hosts with a native hidden attribute supply their exclusive-create operation
+/// at composition. On dotfile hosts the ordinary private-file port suffices.
+pub fn install_hidden_file_creator(create: CreateHiddenFile) {
+    HIDDEN_FILE.get_or_init(|| create);
+}
+
+fn create_hidden_copy(path: &Path) -> io::Result<fs::File> {
+    HIDDEN_FILE.get().copied().unwrap_or(fs::create_private_file)(path)
+}
+
 pub const CUES: &[&str] = &["这张图", "看这张", "报错是这个", "这个报错", "this error", "this screenshot", "this image"];
 
 fn now_epoch_ms() -> u64 {
@@ -388,7 +401,7 @@ impl ReferenceStore {
                     Err(err) => return Err(err),
                 };
                 let path = dir.join(&filename);
-                match fs::create_private_file(&path) {
+                match create_hidden_copy(&path) {
                     Ok(mut file) => {
                         manifest.next_sequence = n.saturating_add(1);
                         // Images and file attachments can outlive OpenLess as editor URLs.
@@ -422,7 +435,7 @@ impl ReferenceStore {
         }
         if !is_regular_small_file(&dir.join(MARKER), 4096) { return Err(invalid_store()); }
         let path = dir.join(available_copy_name(dir, sequence, extension)?);
-        let mut file = fs::create_private_file(&path)?;
+        let mut file = create_hidden_copy(&path)?;
         file.write_all(bytes)?;
         Ok(path)
     }

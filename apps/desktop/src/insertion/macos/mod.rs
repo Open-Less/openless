@@ -79,7 +79,7 @@ pub(crate) fn paste_materials(
     });
     let continuity = super::material_delivery::TargetContinuity::from_epoch(
         target.initial_position(),
-        || crate::selection::post_insert_target_is_current(target),
+        || crate::selection::delivery_focus_is_current(target),
         || target.current_position(),
         openless_core::dictation_references::observed_input_epoch,
         epoch,

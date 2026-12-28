@@ -26,6 +26,30 @@ pub fn symlink(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     }
 }
 
+fn private_file_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+/// Create an exclusive private file with the host's hidden attribute.
+/// On Unix the caller supplies the dot-prefixed leaf.
+pub fn create_hidden_private_file(path: &Path) -> io::Result<port::File> {
+    let options = &mut private_file_options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        options.attributes(FILE_ATTRIBUTE_HIDDEN);
+    }
+    options.open(path).map(handle)
+}
+
 fn private_permissions(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -233,14 +257,7 @@ impl FileSystemPort for LocalFileSystem {
         fs::write(path, bytes)
     }
     fn create_private_file(&self, path: &Path) -> io::Result<port::File> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(path).map(handle)
+        private_file_options().open(path).map(handle)
     }
     fn open_file_for_sync(&self, path: &Path) -> io::Result<port::File> {
         let mut options = OpenOptions::new();
@@ -300,6 +317,33 @@ fn only_the_system_var_alias_is_trusted() {
     assert!(fs.is_system_directory_alias(Path::new("/var")).unwrap());
     assert!(!fs.is_system_directory_alias(Path::new("/var/folders")).unwrap());
     assert!(!fs.is_system_directory_alias(Path::new("/tmp/var")).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn hidden_creation_is_explicit_and_never_overwrites_an_existing_file() {
+    let dir = std::env::temp_dir().join(format!("openless-hidden-file-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let hidden = dir.join(".attachment");
+    let ordinary = dir.join(".copy2.png");
+    drop(create_hidden_private_file(&hidden).unwrap());
+    drop(LocalFileSystem.create_private_file(&ordinary).unwrap());
+    assert!(create_hidden_private_file(&ordinary).is_err());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(fs::metadata(&hidden).unwrap().file_attributes() & 2, 0);
+        assert_eq!(fs::metadata(&ordinary).unwrap().file_attributes() & 2, 0);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&hidden).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(all(test, unix))]

@@ -235,6 +235,7 @@ async fn a_blocked_foreground_query_does_not_hold_the_receiver_or_allow_late_fee
     tokio::time::timeout(Duration::from_secs(2), entered.notified())
         .await
         .unwrap();
+    assert_eq!(core.snapshot().dictation.phase, DictationPhase::Starting);
     assert!(core.hotkey.try_lock().is_ok());
     assert!(core.hotkey_dispatch_gate.try_lock().is_ok());
     let cancel =
@@ -789,8 +790,8 @@ async fn auto_enter_after_insert_runs_once_for_clean_foreground_whole_text_and_r
 }
 
 #[tokio::test]
-async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_materials_and_non_foreground()
-{
+async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_materials_and_non_foreground(
+) {
     use crate::testing::{FixtureDictationEngine, FixtureInsertionAction, FixtureTextInserter};
 
     let assert_no_return = |actions: &[FixtureInsertionAction], label: &str| {
@@ -850,7 +851,10 @@ async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_ma
         core.set_preferences(prefs).unwrap();
         let _id = core.start_dictation().await.unwrap();
         let _ = core.stop_dictation().await;
-        assert_no_return(&inserter.actions(), &format!("insertion error {error_code:?}"));
+        assert_no_return(
+            &inserter.actions(),
+            &format!("insertion error {error_code:?}"),
+        );
     }
 
     // 4. Real streaming session (LLM polisher configured + streaming_insert=true):
@@ -948,7 +952,8 @@ async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_ma
                 &self,
                 id: SessionId,
                 context: Arc<DictationContext>,
-            ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+            ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>>
+            {
                 self.inner.begin(id, context)
             }
         }
@@ -989,7 +994,8 @@ async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_ma
                 &self,
                 id: SessionId,
                 context: Arc<DictationContext>,
-            ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+            ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>>
+            {
                 self.inner.begin(id, context)
             }
         }
@@ -1056,7 +1062,10 @@ async fn auto_enter_after_insert_is_cancelled_when_cancelled_or_new_session_star
             ) -> BoxFuture<'static, Result<(), BackendError>> {
                 self.0.start(session_id, context, progress)
             }
-            fn stop_recording(&self, _: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
+            fn stop_recording(
+                &self,
+                _: SessionId,
+            ) -> BoxFuture<'static, Result<bool, BackendError>> {
                 Box::pin(async { Ok(true) })
             }
             fn finish(
@@ -1070,7 +1079,10 @@ async fn auto_enter_after_insert_is_cancelled_when_cancelled_or_new_session_star
             fn feed_audio(&self, session_id: SessionId, pcm: &[u8]) -> Result<(), BackendError> {
                 self.0.feed_audio(session_id, pcm)
             }
-            fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            fn cancel(
+                &self,
+                session_id: SessionId,
+            ) -> BoxFuture<'static, Result<(), BackendError>> {
                 self.0.cancel(session_id)
             }
         }
@@ -1095,11 +1107,300 @@ async fn auto_enter_after_insert_is_cancelled_when_cancelled_or_new_session_star
         let _ = finish_task.await.unwrap();
         core.cancel_dictation(Some(second)).await.unwrap();
         assert!(
-            !inserter
-                .actions()
-                .iter()
-                .any(|action| matches!(action, FixtureInsertionAction::SendReturn(id) if *id == first)),
+            !inserter.actions().iter().any(
+                |action| matches!(action, FixtureInsertionAction::SendReturn(id) if *id == first)
+            ),
             "starting a newer session during delay must abort SendReturn for the prior session"
         );
     }
+}
+
+#[tokio::test]
+async fn starting_and_feedback_precede_blocking_pre_record() {
+    struct SlowArm {
+        entered: Arc<tokio::sync::Notify>,
+        resume: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl DictationEngine for SlowArm {
+        fn arm_audio_capture(
+            &self,
+            request: CaptureStartRequest,
+        ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
+            assert_eq!(request.press_id, 42);
+            self.entered.notify_one();
+            self.resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+            Err(BackendError::new(BackendErrorCode::Unsupported, "fixture"))
+        }
+        fn start(
+            &self,
+            id: SessionId,
+            ctx: Arc<DictationContext>,
+            progress: Arc<dyn EngineProgressSink>,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            FakeEngine.start(id, ctx, progress)
+        }
+        fn finish(
+            &self,
+            id: SessionId,
+            progress: Arc<dyn EngineProgressSink>,
+        ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+            FakeEngine.finish(id, progress)
+        }
+        fn cancel(&self, id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            FakeEngine.cancel(id)
+        }
+    }
+    let (mut test, host) = backend();
+    let (resume, rx) = std::sync::mpsc::channel();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    test.backend.deps.dictation_engine = Arc::new(SlowArm {
+        entered: entered.clone(),
+        resume: Mutex::new(rx),
+    });
+    let core = Arc::new(test.backend);
+    configure(&core, HotkeyMode::Hold);
+    let mut prefs = core.get_preferences();
+    prefs.low_latency_dictation_enabled = true;
+    prefs.audio_cue_on_record = false;
+    prefs.mute_during_recording = false;
+    core.set_preferences(prefs).unwrap();
+    core.start().await.unwrap();
+    let start = tokio::spawn(core.submit_dictation_hotkey_edge(
+        Pressed {
+            press_id: 42,
+            at: Instant::now(),
+        },
+        Default::default(),
+    ));
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    let snapshot = core.snapshot().dictation;
+    assert_eq!(snapshot.phase, DictationPhase::Starting);
+    assert!(!snapshot.recording_ready);
+    assert!(host
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|a| matches!(a, HostAction::ShowDictationFeedback)));
+    assert!(core.hotkey_dispatch_gate.try_lock().is_ok());
+    resume.send(()).unwrap();
+    assert!(matches!(
+        start.await.unwrap().unwrap(),
+        CliDispatchOutcome::DictationStarted(_)
+    ));
+    core.cancel_dictation(snapshot.session_id).await.unwrap();
+}
+
+#[tokio::test]
+async fn follow_caret_audio_does_not_wait_for_optional_document_or_revive_revoked_content() {
+    struct LateInput(Arc<tokio::sync::Notify>);
+    impl HostContextAdapter for LateInput {
+        fn background_input_context(
+            &self,
+            _: Instant,
+        ) -> Option<BoxFuture<'static, crate::BackgroundInputContext>> {
+            let gate = self.0.clone();
+            Some(boxed(async move {
+                gate.notified().await;
+                (
+                    Some(crate::host_document::CursorContext {
+                        before: "fixture text".into(),
+                        after: String::new(),
+                        selection: String::new(),
+                    }),
+                    Some("editor".into()),
+                )
+            }))
+        }
+        fn capture_document_context(
+            &self,
+        ) -> BoxFuture<'static, Option<crate::host_document::CursorContext>> {
+            panic!("the optional context must not be read twice")
+        }
+        fn capture(&self, _: bool) -> BoxFuture<'static, Result<HostContextCapture, BackendError>> {
+            boxed(async { Ok(HostContextCapture::default()) })
+        }
+    }
+    for expired in [false, true] {
+        let (mut test, _) = backend();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        test.backend.deps.services.host_context = Arc::new(LateInput(gate.clone()));
+        let core = Arc::new(test.backend);
+        configure(&core, HotkeyMode::Hold);
+        let mut prefs = core.get_preferences();
+        prefs.insert_at_current_cursor = true;
+        prefs.cursor_context_enabled = true;
+        core.set_preferences(prefs.clone()).unwrap();
+        core.start().await.unwrap();
+        tokio::time::pause();
+        let start = core.submit_dictation_hotkey_edge(
+            Pressed {
+                press_id: 1,
+                at: Instant::now(),
+            },
+            Default::default(),
+        );
+        let CliDispatchOutcome::DictationStarted(id) = start.await.unwrap() else {
+            panic!()
+        };
+        let context = core
+            .state
+            .read()
+            .unwrap()
+            .dictation_context
+            .clone()
+            .unwrap();
+        assert_eq!(core.snapshot().dictation.phase, DictationPhase::Recording);
+        assert!(context.request_cursor_context().is_none());
+        if expired {
+            tokio::time::advance(Duration::from_millis(251)).await;
+        }
+        gate.notify_one();
+        tokio::task::yield_now().await;
+        assert_eq!(context.request_cursor_context().is_some(), !expired);
+        tokio::time::resume();
+        prefs.cursor_context_enabled = false;
+        core.set_preferences(prefs.clone()).unwrap();
+        prefs.cursor_context_enabled = true;
+        core.set_preferences(prefs).unwrap();
+        assert!(context.request_cursor_context().is_none());
+        core.cancel_dictation(Some(id)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancellation_discards_claimed_pre_record_before_context_and_holds_mic_until_closed() {
+    use tokio::sync::Notify;
+    use tokio::time::timeout;
+
+    #[derive(Default)]
+    struct Gates {
+        handoff: Notify,
+        reading: Notify,
+        closing: Notify,
+        release: Notify,
+    }
+    struct Staged(Arc<Gates>);
+    impl PendingAudioCapture for Staged {
+        fn commit(
+            self: Box<Self>,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            _: Arc<dyn AudioConsumer>,
+            _: Arc<dyn crate::RecordingProgressSink>,
+        ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+            panic!("cancelled pre-record must never commit")
+        }
+        fn discard(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+            boxed(async move {
+                self.0.closing.notify_one();
+                self.0.release.notified().await;
+                Ok(())
+            })
+        }
+    }
+    struct Fixture(Arc<Gates>);
+    impl DictationEngine for Fixture {
+        fn arm_audio_capture(
+            &self,
+            _: CaptureStartRequest,
+        ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
+            Ok(Box::new(Staged(self.0.clone())))
+        }
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            _: Arc<dyn EngineProgressSink>,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            panic!("context never resolves")
+        }
+        fn finish(
+            &self,
+            _: SessionId,
+            _: Arc<dyn EngineProgressSink>,
+        ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+            panic!("nothing to finish")
+        }
+        fn cancel(&self, id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            FakeEngine.cancel(id)
+        }
+    }
+    impl HostContextAdapter for Fixture {
+        fn capture(&self, _: bool) -> BoxFuture<'static, Result<HostContextCapture, BackendError>> {
+            self.0.reading.notify_one();
+            boxed(std::future::pending())
+        }
+    }
+    impl TaskSpawner for Fixture {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            let gates = self.0.clone();
+            tokio::spawn(async move {
+                task.await;
+                // own_voice_start completes only after the caller claims the handle.
+                gates.handoff.notify_one();
+            });
+        }
+    }
+    let (mut test, _) = backend();
+    configure(&test, HotkeyMode::Hold);
+    let mut prefs = test.get_preferences();
+    prefs.low_latency_dictation_enabled = true;
+    prefs.audio_cue_on_record = false;
+    prefs.mute_during_recording = false;
+    test.set_preferences(prefs).unwrap();
+    test.start().await.unwrap();
+    let gates = Arc::new(Gates::default());
+    let fixture = Arc::new(Fixture(gates.clone()));
+    test.backend.deps.task_spawner = fixture.clone();
+    test.backend.deps.services.host_context = fixture.clone();
+    test.backend.deps.dictation_engine = fixture;
+    let core = Arc::new(test.backend);
+    let start = tokio::spawn(core.submit_dictation_hotkey_edge(
+        Pressed {
+            press_id: 99,
+            at: Instant::now(),
+        },
+        Default::default(),
+    ));
+    let bound = Duration::from_secs(3);
+    timeout(bound, gates.reading.notified()).await.unwrap();
+    timeout(bound, gates.handoff.notified()).await.unwrap();
+    core.cancel_dictation(None).await.unwrap();
+    timeout(bound, gates.closing.notified()).await.unwrap();
+    assert_eq!(
+        timeout(bound, start)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Cancelled
+    );
+    let reserve = || {
+        core.reserve_dictation_session(
+            &DictationStartOptions {
+                insert_text: false,
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    assert!(matches!(reserve(), Err(e) if e.code == BackendErrorCode::Busy));
+    gates.release.notify_one();
+    timeout(bound, async {
+        while !core.voice_sessions.microphone_available() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let next = reserve().unwrap();
+    core.reset_dictation_session(next.session_id);
 }

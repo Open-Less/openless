@@ -53,6 +53,9 @@ mod tests {
                 recording_active: AtomicBool::new(false),
                 recording_fn_held: AtomicBool::new(false),
                 recording_fn_combined: AtomicBool::new(false),
+                routing: parking_lot::Mutex::new(()),
+                failed: AtomicBool::new(false),
+                cancel_tx: parking_lot::Mutex::new(mpsc::channel().0),
                 tx: parking_lot::Mutex::new(tx),
             },
             rx,
@@ -213,8 +216,9 @@ mod tests {
             HotkeyBinding::default_for_profile(&crate::build_identity::platform_profile()),
             tx,
             cancel_tx,
+            Arc::new(platform::StopSignal::new()),
             Duration::from_millis(20),
-            move |_shared, stop, _cancel_tx, _status_tx| {
+            move |_shared, stop, _status_tx| {
                 let waited = stop.wait_backoff(Duration::from_secs(5));
                 let _ = timeout_exit_tx.send((waited, stop.is_stopped()));
             },
@@ -236,8 +240,9 @@ mod tests {
             HotkeyBinding::default_for_profile(&crate::build_identity::platform_profile()),
             tx,
             cancel_tx,
+            Arc::new(platform::StopSignal::new()),
             Duration::from_secs(1),
-            move |_shared, stop, _cancel_tx, status_tx| {
+            move |_shared, stop, status_tx| {
                 let _ = status_tx.send(Err(install_error("event_tap_unavailable", "failed")));
                 let _ = stop.wait_backoff(Duration::from_secs(5));
                 exited_flag.store(true, Ordering::SeqCst);
@@ -253,8 +258,13 @@ mod tests {
 
 pub trait HotkeyAdapter: Send + Sync {
     fn kind(&self) -> HotkeyAdapterKind;
-    #[allow(dead_code)]
-    fn update_binding(&self, binding: HotkeyBinding);
+    fn check_after_resume(&self);
+    fn rebind(
+        &self,
+        binding: HotkeyBinding,
+        keys: Sender<HotkeyEvent>,
+        cancel: Sender<()>,
+    ) -> Result<(), HotkeyInstallError>;
     fn update_modifier_shortcuts(
         &self,
         qa_trigger: Option<HotkeyTrigger>,
@@ -295,6 +305,11 @@ struct Shared {
     recording_active: AtomicBool,
     recording_fn_held: AtomicBool,
     recording_fn_combined: AtomicBool,
+    // Serialize channel replacement with one physical callback. A queued
+    // edge keeps its original destination even when the tap is reused.
+    routing: parking_lot::Mutex<()>,
+    failed: AtomicBool,
+    cancel_tx: parking_lot::Mutex<Sender<()>>,
     tx: parking_lot::Mutex<Sender<HotkeyEvent>>,
 }
 
@@ -307,15 +322,24 @@ impl HotkeyMonitor {
         binding: HotkeyBinding,
         tx: Sender<HotkeyEvent>,
         cancel_tx: Sender<()>,
+        stop: Arc<platform::StopSignal>,
     ) -> Result<Self, HotkeyInstallError> {
         Ok(Self {
-            adapter: platform::start_adapter(binding, tx, cancel_tx)?,
+            adapter: platform::start_adapter(binding, tx, cancel_tx, stop)?,
         })
     }
 
-    #[allow(dead_code)]
-    pub fn update_binding(&self, binding: HotkeyBinding) {
-        self.adapter.update_binding(binding);
+    pub fn rebind(
+        &self,
+        binding: HotkeyBinding,
+        keys: Sender<HotkeyEvent>,
+        cancel: Sender<()>,
+    ) -> Result<(), HotkeyInstallError> {
+        self.adapter.rebind(binding, keys, cancel)
+    }
+
+    pub fn check_after_resume(&self) {
+        self.adapter.check_after_resume();
     }
 
     pub fn update_modifier_shortcuts(
@@ -439,11 +463,12 @@ fn start_listener_thread<F>(
     binding: HotkeyBinding,
     tx: Sender<HotkeyEvent>,
     cancel_tx: Sender<()>,
+    stop: Arc<platform::StopSignal>,
     timeout: Duration,
     run_listen_loop: F,
 ) -> Result<ListenerThread, HotkeyInstallError>
 where
-    F: FnOnce(Arc<Shared>, Arc<platform::StopSignal>, Sender<()>, StartupTx) + Send + 'static,
+    F: FnOnce(Arc<Shared>, Arc<platform::StopSignal>, StartupTx) + Send + 'static,
 {
     let shared = Arc::new(Shared {
         binding: RwLock::new(binding),
@@ -471,16 +496,18 @@ where
         recording_active: AtomicBool::new(false),
         recording_fn_held: AtomicBool::new(false),
         recording_fn_combined: AtomicBool::new(false),
+        routing: parking_lot::Mutex::new(()),
+        failed: AtomicBool::new(false),
+        cancel_tx: parking_lot::Mutex::new(cancel_tx),
         tx: parking_lot::Mutex::new(tx),
     });
-    let stop = Arc::new(platform::StopSignal::new());
 
     let thread_shared = Arc::clone(&shared);
     let thread_stop = Arc::clone(&stop);
     let (status_tx, status_rx) = mpsc::channel::<Result<(), HotkeyInstallError>>();
     let thread = std::thread::Builder::new()
         .name("openless-hotkey-mac-event-tap".into())
-        .spawn(move || run_listen_loop(thread_shared, thread_stop, cancel_tx, status_tx))
+        .spawn(move || run_listen_loop(thread_shared, thread_stop, status_tx))
         .map_err(|e| install_error("spawn_failed", format!("hotkey 线程启动失败: {e}")))?;
 
     let thread = finish_listener_startup(
@@ -685,11 +712,13 @@ pub(crate) mod platform {
         binding: HotkeyBinding,
         tx: Sender<HotkeyEvent>,
         cancel_tx: Sender<()>,
+        stop: Arc<StopSignal>,
     ) -> Result<Box<dyn HotkeyAdapter>, HotkeyInstallError> {
         let listener = start_listener_thread(
             binding,
             tx,
             cancel_tx,
+            stop,
             super::LISTENER_STARTUP_TIMEOUT,
             run_listen_loop,
         )?;
@@ -708,6 +737,7 @@ pub(crate) mod platform {
 
     pub(crate) struct StopSignal {
         stop: AtomicBool,
+        probe: AtomicBool,
         runloop: parking_lot::Mutex<Option<CfRunLoopRef>>,
         backoff_lock: std::sync::Mutex<bool>,
         backoff_cv: std::sync::Condvar,
@@ -722,6 +752,7 @@ pub(crate) mod platform {
         pub(crate) fn new() -> Self {
             Self {
                 stop: AtomicBool::new(false),
+                probe: AtomicBool::new(false),
                 runloop: parking_lot::Mutex::new(None),
                 backoff_lock: std::sync::Mutex::new(false),
                 backoff_cv: std::sync::Condvar::new(),
@@ -734,6 +765,17 @@ pub(crate) mod platform {
 
         pub(crate) fn set_runloop(&self, runloop: Option<CfRunLoopRef>) {
             *self.runloop.lock() = runloop;
+        }
+
+        fn request_probe(&self) {
+            self.probe.store(true, Ordering::Release);
+            if let Some(rl) = *self.runloop.lock() {
+                unsafe { CFRunLoopStop(rl) };
+            }
+        }
+
+        fn take_probe(&self) -> bool {
+            self.probe.swap(false, Ordering::AcqRel)
         }
 
         pub(crate) fn request_stop(&self) {
@@ -920,13 +962,47 @@ pub(crate) mod platform {
         thread: parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>,
     }
 
+    fn rebind_routes(
+        shared: &Shared,
+        binding: HotkeyBinding,
+        keys: Sender<HotkeyEvent>,
+        cancel: Sender<()>,
+    ) -> Result<(), HotkeyInstallError> {
+        let _route = shared.routing.lock();
+        if shared.failed.load(Ordering::Acquire) {
+            return Err(install_error(
+                "event_tap_unavailable",
+                "Physical shortcut listener stopped",
+            ));
+        }
+        // Release the previous generation through its original FIFO.
+        reset_shared_held_state(shared);
+        *shared.shift_source.write() = None;
+        *shared.skip_style_source.write() = None;
+        *shared.enter_finish_source.write() = None;
+        update_shared_binding(shared, binding);
+        update_shared_modifier_shortcuts(shared, None, None, None);
+        *shared.tx.lock() = keys;
+        *shared.cancel_tx.lock() = cancel;
+        Ok(())
+    }
+
     impl HotkeyAdapter for MacHotkeyAdapter {
+        fn check_after_resume(&self) {
+            self.stop.request_probe();
+        }
+
         fn kind(&self) -> HotkeyAdapterKind {
             HotkeyAdapterKind::MacEventTap
         }
 
-        fn update_binding(&self, binding: HotkeyBinding) {
-            update_shared_binding(&self.shared, binding);
+        fn rebind(
+            &self,
+            binding: HotkeyBinding,
+            keys: Sender<HotkeyEvent>,
+            cancel: Sender<()>,
+        ) -> Result<(), HotkeyInstallError> {
+            rebind_routes(&self.shared, binding, keys, cancel)
         }
 
         fn update_modifier_shortcuts(
@@ -977,7 +1053,9 @@ pub(crate) mod platform {
             reset_shared_held_state(&self.shared);
             self.stop.request_stop();
             if let Some(thread) = self.thread.lock().take() {
-                if thread.thread().id() != std::thread::current().id() {
+                // The native owner gate serializes teardown with a successor.
+                // Never wait on the UI thread for an in-flight OS call.
+                if thread.is_finished() {
                     let _ = thread.join();
                 }
             }
@@ -1058,7 +1136,6 @@ pub(crate) mod platform {
 
     struct CallbackContext {
         shared: Arc<Shared>,
-        cancel_tx: Sender<()>,
         active_tap: AtomicPtr<OpaqueCfMachPort>,
         healthy_event_seen: AtomicBool,
         rebuild_requested: AtomicBool,
@@ -1115,6 +1192,8 @@ pub(crate) mod platform {
     }
 
     fn notify_listener_failed(shared: &Shared, code: String, message: String) {
+        let _route = shared.routing.lock();
+        shared.failed.store(true, Ordering::Release);
         log::error!("[hotkey] CGEventTap 恢复失败，监听已停止 ({code}): {message}");
         send_or_log(
             &shared.tx.lock(),
@@ -1175,9 +1254,15 @@ pub(crate) mod platform {
     fn run_listen_loop(
         shared: Arc<Shared>,
         stop: Arc<StopSignal>,
-        cancel_tx: Sender<()>,
         status_tx: StartupTx,
     ) {
+        // A timed-out startup may still be returning from CGEventTapCreate.
+        // Serialize native ownership until that worker has detached its port.
+        static OWNER: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _owner = OWNER.lock();
+        if stop.is_stopped() {
+            return;
+        }
         let mask: CgEventMask = (1u64 << FLAGS_CHANGED)
             | (1u64 << KEY_DOWN)
             | (1u64 << KEY_UP)
@@ -1194,7 +1279,6 @@ pub(crate) mod platform {
             | (1u64 << 27);
         let context = Box::into_raw(Box::new(CallbackContext {
             shared: Arc::clone(&shared),
-            cancel_tx,
             active_tap: AtomicPtr::new(std::ptr::null_mut()),
             healthy_event_seen: AtomicBool::new(false),
             rebuild_requested: AtomicBool::new(false),
@@ -1219,6 +1303,11 @@ pub(crate) mod platform {
                 while !stop.is_stopped() {
                     CFRunLoopRunInMode(kCFRunLoopDefaultMode, HEALTH_CHECK_INTERVAL_SECS, false);
                     if stop.is_stopped() {
+                        break;
+                    }
+                    if stop.take_probe() && !crate::shortcuts::listener_access_allowed() {
+                        let (code, message) = listener_failure_details();
+                        notify_listener_failed(&shared, code.into(), message.into());
                         break;
                     }
                     let healthy_seen = (*context)
@@ -1283,6 +1372,7 @@ pub(crate) mod platform {
             return event;
         }
         let ctx = unsafe { &*(user_info as *const CallbackContext) };
+        let _route = ctx.shared.routing.lock();
 
         match event_type {
             TAP_DISABLED_BY_TIMEOUT | TAP_DISABLED_BY_USER_INPUT => {
@@ -1891,7 +1981,7 @@ pub(crate) mod platform {
         crate::side_aware_combo::handle_companion_key_down();
         if keycode == ESC_KEYCODE {
             note_companion_key_down(ctx);
-            send_cancel_or_log(&ctx.cancel_tx);
+            send_cancel_or_log(&ctx.shared.cancel_tx.lock());
             return;
         }
         note_companion_key_down(ctx);
@@ -2043,6 +2133,9 @@ pub(crate) mod platform {
                 recording_active: AtomicBool::new(false),
                 recording_fn_held: AtomicBool::new(false),
                 recording_fn_combined: AtomicBool::new(false),
+                routing: parking_lot::Mutex::new(()),
+                failed: AtomicBool::new(false),
+                cancel_tx: parking_lot::Mutex::new(mpsc::channel().0),
                 tx: parking_lot::Mutex::new(tx),
             })
         }
@@ -2488,12 +2581,10 @@ pub(crate) mod platform {
 
         fn callback_context(shared: Arc<Shared>) -> (CallbackContext, mpsc::Receiver<HotkeyEvent>) {
             let (tx, rx) = mpsc::channel();
-            let (cancel_tx, _cancel_rx) = mpsc::channel();
             *shared.tx.lock() = tx;
             (
                 CallbackContext {
                     shared,
-                    cancel_tx,
                     active_tap: AtomicPtr::new(std::ptr::null_mut()),
                     healthy_event_seen: AtomicBool::new(false),
                     rebuild_requested: AtomicBool::new(false),
@@ -3049,9 +3140,9 @@ pub(crate) mod platform {
             let (tx, rx) = mpsc::channel();
             let (cancel_tx, cancel_rx) = mpsc::channel();
             *shared.tx.lock() = tx;
+            *shared.cancel_tx.lock() = cancel_tx;
             let ctx = CallbackContext {
                 shared: Arc::clone(&shared),
-                cancel_tx,
                 active_tap: AtomicPtr::new(std::ptr::null_mut()),
                 healthy_event_seen: AtomicBool::new(false),
                 rebuild_requested: AtomicBool::new(false),
@@ -3243,9 +3334,9 @@ pub(crate) mod platform {
             let (tx, rx) = mpsc::channel();
             let (cancel_tx, cancel_rx) = mpsc::channel();
             *shared.tx.lock() = tx;
+            *shared.cancel_tx.lock() = cancel_tx;
             let ctx = CallbackContext {
                 shared: Arc::clone(&shared),
-                cancel_tx,
                 active_tap: AtomicPtr::new(std::ptr::null_mut()),
                 healthy_event_seen: AtomicBool::new(false),
                 rebuild_requested: AtomicBool::new(false),
@@ -3361,6 +3452,59 @@ pub(crate) mod platform {
             );
             assert_eq!(stop_calls, 2);
             assert!(ctx.rebuild_requested.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn reused_tap_routes_each_binding_to_its_own_fifo() {
+            let shared = shared(HotkeyTrigger::Fn);
+            let (_ctx, old) = callback_context(shared.clone());
+            let press = HotkeyEvent::Pressed {
+                press_id: 7,
+                at: Instant::now(),
+            };
+            shared.tx.lock().send(press.clone()).unwrap();
+            let (keys, new) = mpsc::channel();
+            let (cancel, esc) = mpsc::channel();
+            let binding = shared.binding.read().clone();
+            rebind_routes(&shared, binding.clone(), keys, cancel).unwrap();
+            assert_eq!(old.try_recv().unwrap(), press);
+            assert!(new.try_recv().is_err());
+            shared.cancel_tx.lock().send(()).unwrap();
+            assert_eq!(esc.try_recv(), Ok(()));
+            notify_listener_failed(&shared, "failed".into(), "stopped".into());
+            assert!(matches!(
+                new.try_recv(),
+                Ok(HotkeyEvent::ListenerFailed { .. })
+            ));
+            assert!(rebind_routes(&shared, binding, mpsc::channel().0, mpsc::channel().0).is_err());
+        }
+
+        #[test]
+        fn wake_checks_health_without_replacing_an_idle_enabled_tap() {
+            let stop = StopSignal::new();
+            stop.request_probe();
+            stop.request_probe();
+            assert!(stop.take_probe());
+            assert!(!stop.take_probe());
+            assert!(!stop.is_stopped());
+            let mut tracker = TapRecoveryTracker::default();
+            let mut tap = Some(42);
+            let outcome = tracker.check_and_recover(
+                &mut tap,
+                false,
+                false,
+                || stop.is_stopped(),
+                |_| panic!(),
+                |_| true,
+                |_| panic!(),
+                || panic!(),
+                |_| panic!(),
+                || panic!(),
+                || panic!(),
+                || panic!(),
+            );
+            assert_eq!(outcome, RecoveryOutcome::Healthy);
+            assert_eq!(tap, Some(42));
         }
 
         #[test]

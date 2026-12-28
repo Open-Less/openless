@@ -184,7 +184,36 @@ struct DictationReservation {
     resources: Arc<crate::voice_session::VoiceResourceHold>,
     destination: DictationDestination,
     capture_generation: Option<u64>,
-    pending_capture: Option<Box<dyn PendingAudioCapture>>,
+    hotkey_press: Option<(u64, std::time::Instant)>,
+    pending_capture: Option<ReservedCapture>,
+}
+
+/// Unclaimed staged audio must outlive neither cancellation nor the caller.
+/// Keep microphone ownership through the host's asynchronous close.
+struct ReservedCapture {
+    capture: Option<Box<dyn PendingAudioCapture>>,
+    resources: Arc<crate::voice_session::VoiceResourceHold>,
+    spawner: Arc<dyn TaskSpawner>,
+}
+
+impl ReservedCapture {
+    fn claim(mut self) -> Box<dyn PendingAudioCapture> {
+        self.capture.take().expect("capture is claimed once")
+    }
+}
+
+impl Drop for ReservedCapture {
+    fn drop(&mut self) {
+        if let Some(capture) = self.capture.take() {
+            let resources = Arc::clone(&self.resources);
+            self.spawner.spawn(Box::pin(async move {
+                let _hold = resources;
+                if let Err(error) = capture.discard().await {
+                    log::warn!("failed to discard provisional dictation capture: {error}");
+                }
+            }));
+        }
+    }
 }
 
 /// The target and its matching context reader always travel as a pair.
@@ -228,30 +257,6 @@ const DICTATION_PROVIDER_WARMTH: std::time::Duration = std::time::Duration::from
 enum PendingAudioCaptureKey {
     Hotkey(u64),
     VoiceActivation(u64),
-}
-
-/// Removes a provisional capture if the async hotkey dispatch is aborted before
-/// it transfers ownership to a session reservation.
-struct PendingAudioCaptureAbortGuard {
-    captures: Arc<Mutex<HashMap<PendingAudioCaptureKey, Box<dyn PendingAudioCapture>>>>,
-    task_spawner: Arc<dyn TaskSpawner>,
-    key: PendingAudioCaptureKey,
-}
-
-impl Drop for PendingAudioCaptureAbortGuard {
-    fn drop(&mut self) {
-        let capture = self
-            .captures
-            .lock()
-            .expect("pending audio capture lock poisoned")
-            .remove(&self.key);
-        let Some(capture) = capture else {
-            return;
-        };
-        self.task_spawner.spawn(Box::pin(async move {
-            let _ = capture.discard().await;
-        }));
-    }
 }
 
 struct MutableState {

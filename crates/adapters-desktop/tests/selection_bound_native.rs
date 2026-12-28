@@ -18,6 +18,8 @@ struct Desktop {
     focus: Cell<u32>,
     permission: Cell<bool>,
     no_length: Cell<bool>,
+    missing_ranges: Cell<usize>,
+    unavailable_guards: Cell<usize>,
     switch_during_gate: Cell<bool>,
     switch_after_submit: Cell<bool>,
     submit_error_after_write: Cell<bool>,
@@ -48,6 +50,8 @@ impl Desktop {
                 focus: Cell::new(1),
                 permission: Cell::new(true),
                 no_length: Cell::new(false),
+                missing_ranges: Cell::new(0),
+                unavailable_guards: Cell::new(0),
                 switch_during_gate: Cell::new(false),
                 switch_after_submit: Cell::new(false),
                 submit_error_after_write: Cell::new(false),
@@ -70,6 +74,11 @@ impl Native for Desktop {
     type Control = u32;
     type Window = u32;
     fn guard(&self, control: &u32, window: &u32) -> Result<(), Failure> {
+        if self.unavailable_guards.get() > 0 {
+            self.unavailable_guards
+                .set(self.unavailable_guards.get() - 1);
+            return Err(Failure::Unavailable);
+        }
         if !self.permission.get() {
             return Err(Failure::Unavailable);
         }
@@ -86,6 +95,10 @@ impl Native for Desktop {
     }
     fn selected_range(&self, control: &u32) -> Result<TextRange, Failure> {
         self.reads.borrow_mut().push(*control);
+        if self.missing_ranges.get() > 0 {
+            self.missing_ranges.set(self.missing_ranges.get() - 1);
+            return Err(Failure::Unavailable);
+        }
         Ok(self.fields.borrow()[control].range)
     }
     fn text_length(&self, control: &u32) -> Option<u64> {
@@ -606,4 +619,50 @@ fn recovery_respects_a_newer_user_clipboard_revision() {
     assert_eq!(clipboard.borrow().text, "user copy");
     assert_eq!(clipboard.borrow().pastes, 0);
     assert!(clipboard.borrow().writes.is_empty());
+}
+
+#[test]
+fn transient_focus_and_range_reads_retry_but_a_real_move_is_terminal() {
+    let (desktop, binding, _) = Desktop::fixture();
+    let baseline = PasteBaseline::capture(&desktop, &1, &10, Some(binding.range), "文").unwrap();
+    desktop.submit(&1, "文").unwrap();
+    desktop.unavailable_guards.set(1);
+    desktop.missing_ranges.set(1);
+    let mut remaining = 2;
+    assert!(baseline.confirm(&desktop, &1, &10, "文", || {
+        remaining -= 1;
+        remaining >= 0
+    }));
+    assert_eq!(remaining, 0);
+    desktop.fields.borrow_mut().get_mut(&1).unwrap().range.start += 1;
+    assert!(!baseline.confirm(&desktop, &1, &10, "文", || panic!("caret moved")));
+    desktop.focus.set(2);
+    assert!(!baseline.confirm(&desktop, &1, &10, "文", || panic!("focus changed")));
+    assert_eq!(&*desktop.writes.borrow(), &[1]);
+}
+
+#[test]
+fn short_range_less_editors_need_one_exact_insertion_and_never_authorize_return() {
+    for (before, pasted, after, expected) in [
+        ("前😀后", "你好", "前😀你好后", true),
+        ("前😀后", "你好", "前你好后", false),
+        ("前😀后", "你好", "前😀你好尾", false),
+        ("前😀后", "你好", "前😀你好你好后", false),
+        ("aaa", "aa", "aaaaa", false),
+        ("aba", "aba", "abaaba", false),
+    ] {
+        let (desktop, _, _) = Desktop::fixture();
+        desktop.missing_ranges.set(10);
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().text = before.encode_utf16().collect();
+        let baseline = PasteBaseline::capture(&desktop, &1, &10, None, pasted).unwrap();
+        assert!(!baseline.permits_return());
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().text = after.encode_utf16().collect();
+        assert_eq!(
+            baseline.confirm(&desktop, &1, &10, pasted, || false),
+            expected
+        );
+        desktop.focus.set(2);
+        assert!(!baseline.confirm(&desktop, &1, &10, pasted, || panic!("focus changed")));
+        assert!(desktop.writes.borrow().is_empty());
+    }
 }

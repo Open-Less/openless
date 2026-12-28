@@ -876,7 +876,7 @@ impl OpenLessBackend {
             let _configure_gate = self.voice_activation_configure_gate.lock().await;
             if self.voice_activation_generation.load(Ordering::Acquire) != generation {
                 if let Some(capture) = reservation.pending_capture.take() {
-                    if let Err(error) = capture.discard().await {
+                    if let Err(error) = capture.claim().discard().await {
                         log::warn!("discard stale voice capture failed: {error}");
                     }
                 }

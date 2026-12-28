@@ -610,7 +610,7 @@ fn observe_mac_paste(
     outcome: InsertOutcome,
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-    baseline: Option<crate::selection::bound_native::PasteBaseline>,
+    baseline: Option<&crate::selection::bound_native::PasteBaseline>,
     epoch: Option<u64>,
     allow_return: bool,
 ) -> (InsertOutcome, Option<u64>) {
@@ -619,21 +619,28 @@ fn observe_mac_paste(
         return (outcome, None);
     };
     let allow_return = allow_return && baseline.permits_return();
+    let deadline = Instant::now() + Duration::from_millis(if allow_return { 1000 } else { 360 });
     let current = || {
-        !crate::selection::selection_insertion_target_is_cancelled(target)
+        Instant::now() < deadline
+            && !crate::selection::selection_insertion_target_is_cancelled(target)
             && openless_core::dictation_references::observed_input_epoch() == epoch
     };
-    let deadline = Instant::now() + Duration::from_millis(if allow_return { 1000 } else { 360 });
     let mut pause = Duration::from_millis(12);
+    let next = || {
+        if !current() {
+            return false;
+        }
+        std::thread::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(pause),
+        );
+        pause = (pause * 2).min(Duration::from_millis(60));
+        current()
+    };
     settle_mac_paste(outcome, epoch, allow_return, current, || {
-        crate::host_document::macos::dictation_paste_confirmed(target, text, baseline, || {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || !current() {
-                return false;
-            }
-            std::thread::sleep(remaining.min(pause));
-            pause = (pause * 2).min(Duration::from_millis(60));
-            Instant::now() < deadline && current()
+        crate::selection::with_ax_deadline(deadline, || {
+            crate::host_document::macos::dictation_paste_confirmed(target, text, baseline, next)
         })
     })
 }
@@ -767,10 +774,11 @@ impl NativeTextInserter {
     ) -> Option<CapturedTextTarget> {
         // An optional document context belongs to the recording. It must not
         // become an input-field requirement when following the current caret.
-        let insertion_target = crate::selection::capture_dictation_origin(
-            preferences.is_some_and(|prefs| prefs.insert_at_current_cursor),
-            preferences.is_none_or(|prefs| prefs.cursor_context_enabled),
-        );
+        let follow = preferences.is_some_and(|prefs| prefs.insert_at_current_cursor);
+        let follow_epoch = follow
+            .then(openless_core::dictation_references::observed_input_epoch)
+            .flatten();
+        let insertion_target = crate::selection::capture_dictation_origin(follow);
         let front_app = crate::selection::front_app_for_target(&insertion_target);
         let freeze = |prefs: &crate::types::UserPreferences| {
             FrozenNativeInsertionParams::from_preferences(prefs, front_app.as_deref())
@@ -793,10 +801,10 @@ impl NativeTextInserter {
 
                 ..self.clone()
             }),
-            host_context: Arc::new(NativeHostContextAdapter::for_target(
-                insertion_target,
-                self.backend.clone(),
-            )),
+            host_context: Arc::new(NativeHostContextAdapter {
+                follow_epoch,
+                ..NativeHostContextAdapter::for_target(insertion_target, self.backend.clone())
+            }),
         })
     }
 }
@@ -1079,7 +1087,7 @@ fn insert_without_clipboard(
                 InsertOutcome::PasteSent,
                 target,
                 text,
-                baseline,
+                baseline.as_ref(),
                 epoch,
                 false,
             );
@@ -1260,8 +1268,14 @@ impl NativeTextInsertionSession {
                     && delivery.dispatch_confirmed
                     && epoch.is_some()
                     && crate::selection::has_frozen_ax_binding(&bound);
-                let (outcome, return_epoch) =
-                    observe_mac_paste(outcome, &bound, &text, baseline, epoch, allow_return);
+                let (outcome, return_epoch) = observe_mac_paste(
+                    outcome,
+                    &bound,
+                    &text,
+                    baseline.as_ref(),
+                    epoch,
+                    allow_return,
+                );
                 let receipt = return_epoch.map(|epoch| PendingReturn {
                     epoch,
                     target: bound,
@@ -1476,7 +1490,7 @@ impl TextInsertionSession for NativeTextInsertionSession {
                     || !crate::host_document::macos::dictation_paste_confirmed(
                         &receipt.target,
                         &receipt.text,
-                        baseline,
+                        &baseline,
                         || false,
                     )
                     || cancelled()
@@ -1519,6 +1533,32 @@ impl TextInsertionSession for NativeTextInsertionSession {
 #[cfg(test)]
 mod mac_insertion_lifecycle_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn optional_context_requires_continuous_input_monitoring_even_in_the_same_app() {
+        use openless_core::HostContextAdapter;
+        for (at_press, at_read) in [
+            (None, None),
+            (Some(4), None),
+            (None, Some(4)),
+            (Some(4), Some(5)),
+        ] {
+            assert!(!NativeHostContextAdapter::same_input_epoch(
+                at_press, at_read
+            ));
+        }
+        assert!(NativeHostContextAdapter::same_input_epoch(Some(4), Some(4)));
+        let host = NativeHostContextAdapter {
+            target: Some(Default::default()),
+            ..Default::default()
+        };
+        // No native runtime is installed by this test. A missing epoch must
+        // finish without even scheduling the worker that can read a field.
+        let read = host
+            .background_input_context(Instant::now() + std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(read.await, (None, None));
+    }
 
     #[test]
     fn ordinary_paste_acknowledgement_is_independent_of_automatic_return() {
@@ -2103,6 +2143,7 @@ mod mac_insertion_lifecycle_tests {
 
 #[derive(Default)]
 struct NativeHostContextAdapter {
+    follow_epoch: Option<u64>,
     target: Option<crate::selection::SelectionInsertionTarget>,
 
     document_range: Option<(u64, u64)>,
@@ -2111,6 +2152,10 @@ struct NativeHostContextAdapter {
 }
 
 impl NativeHostContextAdapter {
+    fn same_input_epoch(expected: Option<u64>, current: Option<u64>) -> bool {
+        expected.is_some() && expected == current
+    }
+
     fn for_target(
         target: crate::selection::SelectionInsertionTarget,
         backend: BackendSlot,
@@ -2121,7 +2166,7 @@ impl NativeHostContextAdapter {
             .map(|range| (range.start, range.length));
         Self {
             target: Some(target),
-
+            follow_epoch: None,
             document_range,
 
             backend,
@@ -2130,6 +2175,67 @@ impl NativeHostContextAdapter {
 }
 
 impl openless_core::HostContextAdapter for NativeHostContextAdapter {
+    fn background_input_context(
+        &self,
+        deadline: Instant,
+    ) -> Option<BoxFuture<'static, openless_core::BackgroundInputContext>> {
+        let origin = self.target.clone()?;
+        let epoch = self.follow_epoch;
+        let backend = self.backend.clone();
+        Some(Box::pin(async move {
+            // Never fall through to a fresh AX query on a missing monitor.
+            if !Self::same_input_epoch(
+                epoch,
+                openless_core::dictation_references::observed_input_epoch(),
+            ) {
+                return (None, None);
+            }
+            runtime::spawn_blocking(move || {
+                crate::selection::with_ax_deadline(deadline, || {
+                    let allowed = || {
+                        crate::selection::ax_read_allowed()
+                            && !crate::selection::selection_insertion_target_is_cancelled(&origin)
+                            && Self::same_input_epoch(
+                                epoch,
+                                openless_core::dictation_references::observed_input_epoch(),
+                            )
+                            && backend
+                                .lock()
+                                .as_ref()
+                                .and_then(std::sync::Weak::upgrade)
+                                .is_some_and(|backend| {
+                                    backend.get_preferences().cursor_context_enabled
+                                })
+                    };
+                    if !allowed() {
+                        return None;
+                    }
+                    let target = crate::selection::capture_optional_context(&origin)?;
+                    if !allowed() {
+                        return None;
+                    }
+                    let document = target.initial_position().and_then(|range| {
+                        crate::host_document::macos::capture_document_context(
+                            &target,
+                            range,
+                            crate::host_document::DEFAULT_BUDGET_CHARS,
+                        )
+                    });
+                    if !allowed() {
+                        return None;
+                    }
+                    let location = crate::browser_scene::input_kind(&target)
+                        .and_then(|kind| kind.location().map(str::to_owned));
+                    allowed().then_some((document, location))
+                })
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        }))
+    }
+
     fn capture_document_context(
         &self,
     ) -> BoxFuture<'static, Option<openless_core::host_document::CursorContext>> {

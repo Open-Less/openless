@@ -246,6 +246,7 @@ pub struct DictationContext {
     /// Owned start-time alternatives. Later preference, routing and pack edits
     /// cannot change either side of the toggle or a submitted parallel segment.
     pub(crate) style_choices: DictationStyleChoices,
+    pub(crate) background_input: Option<Arc<std::sync::OnceLock<crate::BackgroundInputContext>>>,
     pub(crate) document_permission: Option<crate::host_document::permission::DocumentPermit>,
     pub(crate) usage_recorder: Option<UsageRecorderHandle>,
     pub(crate) input_app: Option<crate::app_style_routing::InputApp>,
@@ -494,6 +495,7 @@ impl DictationContext {
             unconfigured_llm_raw: None,
             raw_passthrough_prompt: None,
             expression_instructions: None,
+            background_input: None,
             document_permission: None,
             usage_recorder: None,
             omni,
@@ -726,11 +728,8 @@ impl DictationContext {
         };
         let foreground_scene = self.output_target == DictationOutputTarget::ForegroundApp
             && !self.polish.selection_input;
-        let input_scene = if foreground_scene {
-            self.polish.input_scene_prefix.as_deref()
-        } else {
-            None
-        };
+        let scene = foreground_scene.then(|| self.input_scene()).flatten();
+        let input_scene = scene.as_deref();
         let front_app = if foreground_scene && input_scene.is_none() {
             self.polish.front_app.as_deref()
         } else {
@@ -772,11 +771,8 @@ impl DictationContext {
         let cursor_context = self.request_cursor_context();
         let foreground_scene = self.output_target == DictationOutputTarget::ForegroundApp
             && !self.polish.selection_input;
-        let input_scene = if foreground_scene {
-            self.polish.input_scene_prefix.as_deref()
-        } else {
-            None
-        };
+        let scene = foreground_scene.then(|| self.input_scene()).flatten();
+        let input_scene = scene.as_deref();
         let front_app = if foreground_scene && input_scene.is_none() {
             self.polish.front_app.as_deref()
         } else {
@@ -807,11 +803,43 @@ impl DictationContext {
         (compiled.system, compiled.user)
     }
 
+    fn input_scene(&self) -> Option<std::borrow::Cow<'_, str>> {
+        let prefix = self.polish.input_scene_prefix.as_deref()?;
+        if self
+            .document_permission
+            .as_ref()
+            .is_some_and(|permit| permit.is_valid())
+        {
+            if let Some((_, Some(location))) =
+                self.background_input.as_ref().and_then(|slot| slot.get())
+            {
+                let suffix = crate::app_style_routing::input_scene_prefix(
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(location),
+                );
+                if !suffix.is_empty() {
+                    return Some(
+                        format!(
+                            "{prefix}{}{suffix}",
+                            if prefix.is_empty() { "" } else { "｜" }
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        Some(prefix.into())
+    }
+
     pub(crate) fn request_cursor_context(&self) -> Option<String> {
         if self.document_permission.as_ref().is_some_and(|permit| !permit.is_valid()) {
             return None;
         }
         self.polish.document_context.as_ref()
+            .or_else(|| self.background_input.as_ref()?.get()?.0.as_ref())
             .filter(|context| !context.is_empty())
             .map(crate::host_document::CursorContext::request_input)
             .or_else(|| self.polish.cursor_context.clone())
@@ -850,6 +878,7 @@ impl DictationContext {
 
     pub(crate) fn discard_invalid_document_context(&mut self) {
         if self.document_permission.as_ref().is_some_and(|permit| !permit.is_valid()) {
+            self.background_input = None;
             self.polish.document_context = None;
             self.polish.cursor_context = None;
         }
@@ -858,10 +887,23 @@ impl DictationContext {
     pub(crate) fn document_request_permit(
         &self,
     ) -> Option<crate::host_document::permission::DocumentPermit> {
-        let has_data = self.polish.document_context.as_ref().is_some_and(|context| !context.is_empty())
-            || self.polish.cursor_context.as_ref().is_some_and(|text| !text.trim().is_empty());
-        self.document_permission.as_ref()
-            .filter(|permit| has_data && permit.is_valid()).cloned()
+        // The optional snapshot can become ready between permit acquisition
+        // and prompt construction. Guard the request from the outset.
+        let has_data = self.background_input.is_some()
+            || self
+                .polish
+                .document_context
+                .as_ref()
+                .is_some_and(|context| !context.is_empty())
+            || self
+                .polish
+                .cursor_context
+                .as_ref()
+                .is_some_and(|text| !text.trim().is_empty());
+        self.document_permission
+            .as_ref()
+            .filter(|permit| has_data && permit.is_valid())
+            .cloned()
     }
 
     /// Build the exact static system prompt captured for this session.

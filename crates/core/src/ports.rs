@@ -85,7 +85,18 @@ pub struct CapturedTextTarget {
     pub host_context: Arc<dyn HostContextAdapter>,
 }
 
+pub type BackgroundInputContext = (Option<crate::host_document::CursorContext>, Option<String>);
+
 pub trait HostContextAdapter: Send + Sync {
+    /// An optional recording-time document and semantic location that can
+    /// arrive after microphone admission. Only for delivery-time destinations.
+    fn background_input_context(
+        &self,
+        _deadline: std::time::Instant,
+    ) -> Option<BoxFuture<'static, BackgroundInputContext>> {
+        None
+    }
+
     /// Optional structured text from this session's frozen original control.
     /// Called only with cursor-context consent. No native identity or scene
     /// metadata belongs in this value. Legacy hosts keep the existing capture.
@@ -767,9 +778,9 @@ pub struct CaptureStartRequest {
     pub audio_processing: AudioProcessingConfig,
 }
 
-/// An optional host-owned capture that starts before a dictation session is
-/// public. The host keeps PCM in memory until Core promotes or discards this
-/// generation; no archive or provider may observe it before promotion.
+/// An optional host-owned capture that starts before the engine is ready.
+/// The host keeps PCM in memory until Core promotes or discards this generation.
+/// No archive or provider may observe it before promotion.
 pub trait PendingAudioCapture: Send {
     fn commit(
         self: Box<Self>,

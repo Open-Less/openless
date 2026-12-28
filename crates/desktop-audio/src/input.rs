@@ -189,16 +189,29 @@ pub fn classify_input_error(operation: &str, error: cpal::Error) -> InputError {
             if is_no_device_error(&message) {
                 return InputError::NoInputDevice;
             }
-            if ["permission", "denied", "authoriz"]
-                .iter()
-                .any(|word| message.contains(word))
-            {
+            if is_microphone_denial(&message) {
                 return InputError::PermissionDenied;
             }
         }
         _ => {}
     }
     InputError::EngineFailed(format!("{operation}: {error}"))
+}
+
+fn is_microphone_denial(lower: &str) -> bool {
+    let reason = lower.trim().trim_end_matches('.');
+    let detail = reason.rsplit(':').next().unwrap_or(reason).trim();
+    matches!(reason, "permission denied" | "access denied" | "not authorized")
+        || matches!(
+            detail,
+            "microphone permission denied"
+                | "microphone access denied"
+                | "microphone access was denied"
+                | "not authorized to access the microphone"
+                | "not authorized to access audio input"
+                | "audio input permission denied"
+                | "recording permission denied"
+        )
 }
 
 fn is_no_device_error(lower: &str) -> bool {
@@ -299,6 +312,39 @@ mod tests {
                 super::is_no_device_error(&message.to_lowercase()),
                 "should classify as no-device: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn only_explicit_denials_stop_device_fallback() {
+        use cpal::ErrorKind::{BackendError, Other};
+        for kind in [BackendError, Other] {
+            let classify =
+                |text| classify_input_error("start", cpal::Error::with_message(kind, text));
+            for message in [
+                "Permission denied",
+                "CoreAudio: microphone access denied.",
+                "not authorized to access audio input",
+            ] {
+                assert!(
+                    matches!(classify(message), InputError::PermissionDenied),
+                    "{message}"
+                );
+            }
+            for message in [
+                "access denied by another stream",
+                "microphone access denied by another stream",
+                "system audio recording permission denied",
+                "realtime scheduling permission denied",
+                "authorization timed out",
+                "device denied the requested sample rate",
+                "permission granted but format unavailable",
+            ] {
+                assert!(
+                    matches!(classify(message), InputError::EngineFailed(_)),
+                    "{message}"
+                );
+            }
         }
     }
 

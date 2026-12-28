@@ -451,40 +451,35 @@ impl FrozenSelectionNative<'_, '_> {
         require_not_cancelled: bool,
     ) -> Result<(), crate::selection::bound_native::Failure> {
         use crate::selection::bound_native::Failure;
-        let current = || {
-            if require_not_cancelled {
-                self.lease.is_current()
-            } else {
-                self.lease.is_os_target_current()
-            }
-        };
+        let current = || self.lease.check_focus(require_not_cancelled);
         unsafe {
             if crate::permissions::check_accessibility()
                 != crate::permissions::PermissionStatus::Granted
                 || crate::insertion::unicode_keystroke::is_secure_input_enabled()
             {
-                return Err(Failure::Unavailable);
+                return Err(Failure::TargetChanged);
             }
             let (owned_control, owned_window) = self.lease.ax_objects();
             if CFGetTypeID((*control).cast()) != AXUIElementGetTypeID()
                 || CFGetTypeID((*window).cast()) != AXUIElementGetTypeID()
             {
-                return Err(Failure::Unavailable);
+                return Err(Failure::TargetChanged);
             }
             if CFEqual((*control).cast(), owned_control.cast()) == 0
                 || CFEqual((*window).cast(), owned_window.cast()) == 0
-                || !current()
             {
                 return Err(Failure::TargetChanged);
             }
+            current()?;
             let element = (*control).cast::<OpaqueAxRef>();
             let window = (*window).cast::<OpaqueAxRef>();
             for object in [element, window] {
                 AXUIElementSetMessagingTimeout(object, AX_MESSAGING_TIMEOUT_SECS);
                 let mut pid = 0;
-                if AXUIElementGetPid(object, &mut pid) != AX_ERROR_SUCCESS
-                    || pid != self.lease.process_id()
-                {
+                if AXUIElementGetPid(object, &mut pid) != AX_ERROR_SUCCESS {
+                    return Err(Failure::Unavailable);
+                }
+                if pid != self.lease.process_id() {
                     return Err(Failure::TargetChanged);
                 }
             }
@@ -500,7 +495,7 @@ impl FrozenSelectionNative<'_, '_> {
             let bundle_id = crate::selection::bundle_id_for_pid(self.lease.process_id())
                 .ok_or(Failure::Unavailable)?;
             if !crate::permissions::accessibility_allows(Some(&bundle_id)) {
-                return Err(Failure::Unavailable);
+                return Err(Failure::TargetChanged);
             }
             let role = copy_string_attr(element, b"AXRole\0").ok_or(Failure::Unavailable)?;
             let gate = GateInputs {
@@ -510,12 +505,9 @@ impl FrozenSelectionNative<'_, '_> {
                 subrole: copy_string_attr(element, b"AXSubrole\0"),
             };
             if evaluate_gate(&gate).is_some() {
-                return Err(Failure::Unavailable);
-            }
-            if !current() {
                 return Err(Failure::TargetChanged);
             }
-            Ok(())
+            current()
         }
     }
 }
@@ -809,7 +801,7 @@ pub(crate) fn dictation_paste_baseline(
 pub(crate) fn dictation_paste_confirmed(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-    baseline: crate::selection::bound_native::PasteBaseline,
+    baseline: &crate::selection::bound_native::PasteBaseline,
     mut next_observation: impl FnMut() -> bool,
 ) -> bool {
     crate::selection::borrow_frozen_macos_target(target, |lease| {
@@ -849,6 +841,9 @@ unsafe fn copy_string_for_range(
     start: usize,
     len: usize,
 ) -> Option<String> {
+    if !crate::selection::ax_read_allowed() {
+        return None;
+    }
     let attr = cfstring_from_static(b"AXStringForRange\0")?;
     let range = CFRange {
         location: start as isize,
@@ -965,6 +960,9 @@ unsafe fn copy_element_attr(element: AxUiElementRef, attribute: &[u8]) -> Option
 }
 
 unsafe fn copy_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<CFTypeRef> {
+    if !crate::selection::ax_read_allowed() {
+        return None;
+    }
     let attr = cfstring_from_static(attribute)?;
     let mut value: CFTypeRef = std::ptr::null();
     let err = AXUIElementCopyAttributeValue(element, attr, &mut value);

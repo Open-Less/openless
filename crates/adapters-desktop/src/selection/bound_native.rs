@@ -165,13 +165,42 @@ pub fn confirm_replacement<N: Native>(
         .map_err(|_| Failure::WriteUnconfirmed)
 }
 
-/// Pre-dispatch evidence contains only offsets and lengths. When inserting
-/// cannot change the length, first rule out an identical existing range.
-#[derive(Debug, Clone, Copy)]
+/// A range-less editor can only prove a pure insertion by an exact,
+/// unambiguous change to its entire value. Never log or persist this snapshot.
+const SHORT_FIELD_UNITS: u64 = 4096;
+
+fn unique_insertion(before: &str, after: &str, text: &str) -> Option<u64> {
+    if text.is_empty() || after.len().checked_sub(before.len())? != text.len() {
+        return None;
+    }
+    let prefix = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = before
+        .bytes()
+        .rev()
+        .zip(after.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut candidates = before
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(before.len()))
+        .filter(|&i| i >= before.len() - suffix && i <= prefix && after[i..].starts_with(text));
+    let start = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    Some((before[..start].encode_utf16().count() + text.encode_utf16().count()) as u64)
+}
+
 pub struct PasteBaseline {
     initial: Option<TextRange>,
     inserted: TextRange,
     expected_units: Option<u64>,
+    short_value: Option<String>,
 }
 
 impl PasteBaseline {
@@ -186,13 +215,31 @@ impl PasteBaseline {
             return None;
         }
         let before = native.text_length(control);
+        let mut short_value = None;
         let original = match initial {
             Some(range) if native.selected_range(control) == Ok(range) => range,
-            // A caretless editor can prove an empty-to-exact transition only.
-            None if before == Some(0) => TextRange {
-                start: 0,
-                length: 0,
-            },
+            None => {
+                let length = before?;
+                if length != 0 {
+                    if length.checked_add(text.encode_utf16().count() as u64)? > SHORT_FIELD_UNITS
+                        || native.selected_range(control) != Err(Failure::Unavailable)
+                    {
+                        return None;
+                    }
+                    let value = native.text(control, TextRange { start: 0, length }).ok()?;
+                    if value.encode_utf16().count() as u64 != length
+                        || native.text_length(control) != before
+                        || native.guard(control, window).is_err()
+                    {
+                        return None;
+                    }
+                    short_value = Some(value);
+                }
+                TextRange {
+                    start: 0,
+                    length: 0,
+                }
+            }
             _ => return None,
         };
         let (inserted, _) = replacement_range(original, text)?;
@@ -216,6 +263,7 @@ impl PasteBaseline {
             initial,
             inserted,
             expected_units,
+            short_value,
         })
     }
 
@@ -243,24 +291,50 @@ impl PasteBaseline {
         };
         let mut advanced = false;
         loop {
-            if native.guard(control, window).is_err() {
-                return false;
-            }
-            let ready = if let Some(initial) = self.initial {
-                match native.selected_range(control) {
-                    Ok(current) if current == caret => {
+            let mut observe = || -> Result<bool, Failure> {
+                native.guard(control, window)?;
+                if let Some(initial) = self.initial {
+                    let current = native.selected_range(control)?;
+                    if current == caret {
                         advanced = true;
-                        true
+                    } else if !advanced && current == initial {
+                        return Ok(false);
+                    } else {
+                        return Err(Failure::SelectionChanged);
                     }
-                    Ok(current) if !advanced && current == initial => false,
-                    _ => return false,
                 }
-            } else {
-                true
+                if let Some(before) = self.short_value.as_deref() {
+                    let length = self.expected_units.ok_or(Failure::Unavailable)?;
+                    if native.text_length(control) != Some(length) {
+                        return Ok(false);
+                    }
+                    let after = native.text(control, TextRange { start: 0, length })?;
+                    if after.encode_utf16().count() as u64 != length
+                        || native.text_length(control) != Some(length)
+                    {
+                        return Ok(false);
+                    }
+                    let Some(start) = unique_insertion(before, &after, text) else {
+                        return Ok(false);
+                    };
+                    match native.selected_range(control) {
+                        Err(Failure::Unavailable) => {}
+                        Ok(current) if current == (TextRange { start, length: 0 }) => {}
+                        _ => return Err(Failure::SelectionChanged),
+                    }
+                } else if !native.matches_edit(control, self.inserted, text, self.expected_units) {
+                    return Ok(false);
+                }
+                if self.initial.is_some() && native.selected_range(control)? != caret {
+                    return Err(Failure::SelectionChanged);
+                }
+                native.guard(control, window)?;
+                Ok(true)
             };
-            if ready && native.matches_edit(control, self.inserted, text, self.expected_units) {
-                return (self.initial.is_none() || native.selected_range(control) == Ok(caret))
-                    && native.guard(control, window).is_ok();
+            match observe() {
+                Ok(true) => return true,
+                Ok(false) | Err(Failure::Unavailable) => {}
+                Err(_) => return false,
             }
             if !next_observation() {
                 return false;

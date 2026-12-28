@@ -30,6 +30,71 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "macos")]
+use hotkey::platform::StopSignal;
+
+#[cfg(target_os = "macos")]
+struct PendingInstall {
+    stop: Arc<StopSignal>,
+    listener: Option<ModifierListener>,
+}
+
+struct ModifierListener {
+    keys: mpsc::Sender<HotkeyEvent>,
+    events: mpsc::Receiver<HotkeyEvent>,
+    esc: mpsc::Receiver<()>,
+    result: Result<HotkeyMonitor, HotkeyInstallError>,
+}
+
+impl ModifierListener {
+    #[cfg(not(target_os = "macos"))]
+    fn start(target: &Target) -> Self {
+        Self::connect(|keys, cancel| HotkeyMonitor::start(modifier_binding(target), keys, cancel))
+    }
+
+    fn connect(
+        install: impl FnOnce(
+            mpsc::Sender<HotkeyEvent>,
+            mpsc::Sender<()>,
+        ) -> Result<HotkeyMonitor, HotkeyInstallError>,
+    ) -> Self {
+        let (keys, events) = mpsc::channel();
+        let (cancel, esc) = mpsc::channel();
+        let result = install(keys.clone(), cancel);
+        Self {
+            keys,
+            events,
+            esc,
+            result,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn prepare_listener<T: Send + 'static, L: Send + 'static>(
+    target: T,
+    start: impl FnOnce(&T) -> L + Send + 'static,
+) -> Result<(T, L), tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || {
+        let listener = start(&target);
+        (target, listener)
+    })
+    .await
+}
+
+fn binding_event_allowed(generation: &Weak<()>, event: &HotkeyEvent) -> bool {
+    // A held press still needs its terminal release after replacement.
+    generation.strong_count() != 0 || matches!(event, HotkeyEvent::Released { .. })
+}
+
+fn modifier_binding(target: &Target) -> HotkeyBinding {
+    HotkeyBinding {
+        trigger: legacy_modifier_trigger(&target.dictation).unwrap_or(HotkeyTrigger::Custom),
+        mode: target.dictation_mode,
+        keys: None,
+    }
+}
+
 #[derive(Default)]
 struct Registration {
     // The only strong reference. Dropped before any native monitor emits its
@@ -127,6 +192,8 @@ enum Shortcut {
 
 #[cfg(any(target_os = "macos", test))]
 struct ShortcutRecovery {
+    #[cfg(target_os = "macos")]
+    pending: Mutex<Option<PendingInstall>>,
     stopped: AtomicBool,
     first_failure: AtomicBool,
     permission_change: tokio::sync::Notify,
@@ -139,6 +206,8 @@ impl Default for ShortcutRecovery {
     fn default() -> Self {
         let (wake, receiver) = async_channel::bounded(1);
         Self {
+            #[cfg(target_os = "macos")]
+            pending: Mutex::new(None),
             stopped: AtomicBool::new(false),
             first_failure: AtomicBool::new(false),
             permission_change: tokio::sync::Notify::new(),
@@ -164,6 +233,7 @@ impl ShortcutRecovery {
     fn permissions_changed(&self) {
         if self.running() {
             self.permission_change.notify_one();
+            let _ = self.wake.try_send(());
         }
     }
 
@@ -176,8 +246,59 @@ impl ShortcutRecovery {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn begin_install(&self) -> Option<Arc<StopSignal>> {
+        let mut pending = self.pending.lock();
+        if pending.is_some() || self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        let stop = Arc::new(StopSignal::new());
+        *pending = Some(PendingInstall {
+            stop: stop.clone(),
+            listener: None,
+        });
+        Some(stop)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stage(&self, stop: &Arc<StopSignal>, listener: ModifierListener) -> bool {
+        let mut pending = self.pending.lock();
+        let Some(slot) = pending
+            .as_mut()
+            .filter(|slot| Arc::ptr_eq(&slot.stop, stop))
+        else {
+            return false;
+        };
+        if self.stopped.load(Ordering::Acquire) || slot.listener.is_some() {
+            return false;
+        }
+        slot.listener = Some(listener);
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn claim(&self, stop: &Arc<StopSignal>) -> Option<ModifierListener> {
+        let mut pending = self.pending.lock();
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        pending
+            .take_if(|slot| Arc::ptr_eq(&slot.stop, stop))?
+            .listener
+    }
+
+    #[cfg(target_os = "macos")]
+    fn abandon_install(&self) {
+        let pending = self.pending.lock().take();
+        if let Some(slot) = pending {
+            slot.stop.request_stop();
+        }
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        #[cfg(target_os = "macos")]
+        self.abandon_install();
         self.wake.close();
     }
 
@@ -237,6 +358,15 @@ pub(crate) struct Platform {
     capturing: Arc<AtomicBool>,
     main: thread::ThreadId,
     settings: async_channel::Sender<()>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn listener_access_allowed() -> bool {
+    use openless_macos::permissions;
+    ShortcutRecovery::allowed(
+        permissions::check_accessibility(),
+        permissions::input_monitoring,
+    )
 }
 
 fn invalid(message: impl ToString) -> BackendError {
@@ -482,7 +612,7 @@ impl Platform {
         }
     }
 
-    fn monitors(&self, target: Target) -> anyhow::Result<Registration> {
+    fn monitors(&self, target: Target, listener: ModifierListener) -> anyhow::Result<Registration> {
         let Some(core) = desktop_host::backend(&self.host) else {
             anyhow::bail!("Core is shutting down");
         };
@@ -492,13 +622,12 @@ impl Platform {
             ..Default::default()
         };
         let modifier = legacy_modifier_trigger(&target.dictation);
-        let binding = HotkeyBinding {
-            trigger: modifier.unwrap_or(HotkeyTrigger::Custom),
-            mode: target.dictation_mode,
-            keys: None,
-        };
-        let (tx, events) = mpsc::channel();
-        let (cancel, esc) = mpsc::channel();
+        let ModifierListener {
+            keys: tx,
+            events,
+            esc,
+            result,
+        } = listener;
         let shift = target.translation.modifiers.is_empty()
             && target.translation.primary.eq_ignore_ascii_case("shift");
         let translation = (!shift)
@@ -509,7 +638,6 @@ impl Platform {
             .as_ref()
             .and_then(legacy_modifier_trigger);
         let skip = legacy_modifier_trigger(&target.skip_auto_style);
-        let result = HotkeyMonitor::start(binding, tx.clone(), cancel);
         let mut status = HotkeyStatus::for_profile(core.platform_profile());
         match result {
             Ok(monitor) => {
@@ -567,139 +695,7 @@ impl Platform {
                 status.last_error = Some(err);
             }
         }
-        let muted = self.capturing.clone();
-        let weak = Arc::downgrade(&core);
-        let send = self.host.messages.clone();
-        let activation = self.activation.clone();
-        let registration = Arc::downgrade(&bindings.lifetime);
-        #[cfg(target_os = "macos")]
-        let recovery = self.recovery.clone();
-        #[cfg(target_os = "macos")]
-        let (owner, status_slot) = (Arc::downgrade(&self.registered), self.status.clone());
-        let mut held = None;
-        relay("dictation-edges", events, move |event| {
-            let current = registration.strong_count() != 0;
-            let recording = muted.load(Ordering::Acquire);
-            #[cfg(target_os = "macos")]
-            if let HotkeyEvent::ListenerFailed { code, message } = event {
-                if !current {
-                    return;
-                }
-                // Carbon registrations must be unregistered on their owner thread.
-                let recovery = recovery.clone();
-                let (owner, weak, registration, status) = (
-                    owner.clone(),
-                    weak.clone(),
-                    registration.clone(),
-                    status_slot.clone(),
-                );
-                let _ = send.send_blocking(HostMessage::OnMain(Box::new(move || {
-                    let (Some(owner), Some(core)) = (owner.upgrade(), weak.upgrade()) else {
-                        return;
-                    };
-                    let mut installed = owner.lock();
-                    if recovery.stopped.load(Ordering::Acquire)
-                        || !registration.ptr_eq(&Arc::downgrade(&installed.lifetime))
-                    {
-                        return;
-                    }
-                    *installed = Registration::default();
-                    drop(installed);
-                    let failed = HotkeyStatus {
-                        adapter: crate::types::HotkeyAdapterKind::MacEventTap,
-                        state: HotkeyStatusState::Failed,
-                        message: Some(message.clone()),
-                        last_error: Some(HotkeyInstallError { code, message }),
-                    };
-                    *status.lock() = failed.clone();
-                    recovery.missing(false, failed.last_error.as_ref().map(|e| e.code.as_str()));
-                    core.event_publisher().publish(
-                        None,
-                        openless_core::BackendEventKind::HotkeyStatusChanged(failed),
-                    );
-                })));
-                return;
-            }
-            if (!current || recording) && !matches!(event, HotkeyEvent::Released { .. }) {
-                #[cfg(target_os = "macos")]
-                if current && matches!(event, HotkeyEvent::FnRecordingPressed) {
-                    let _ = send.try_send(HostMessage::FnPressed);
-                }
-                return;
-            }
-            let Some(core) = weak.upgrade() else { return };
-            match event {
-                HotkeyEvent::Pressed { press_id, at } => {
-                    held = Some((press_id, false));
-                    submit_edge(core, Edge::Pressed { press_id, at }, activation.clone())
-                }
-                HotkeyEvent::Combined { press_id, at } => {
-                    if held == Some((press_id, false)) {
-                        held = Some((press_id, true));
-                        submit_edge(core, Edge::Combined { press_id, at }, activation.clone());
-                    }
-                }
-                HotkeyEvent::Released {
-                    press_id,
-                    at,
-                    combined,
-                } => {
-                    let Some((_, interrupted)) = held.take_if(|(id, _)| *id == press_id) else {
-                        return;
-                    };
-                    if !interrupted && (combined || recording || !current) {
-                        submit_edge(
-                            core.clone(),
-                            Edge::Combined { press_id, at },
-                            activation.clone(),
-                        );
-                    }
-                    submit_edge(core, Edge::Released { press_id, at }, activation.clone());
-                }
-                HotkeyEvent::TranslationShiftTapped(c) => report(
-                    &core,
-                    core.toggle_dictation_translation_for_session(c.session_id),
-                ),
-                HotkeyEvent::SkipAutoStyleTapped(c) => {
-                    report(&core, crate::capsule_picker::toggle(&core, c.session_id))
-                }
-                HotkeyEvent::RecordingEnterFinish(session_id) => {
-                    runtime::spawn(async move {
-                        report(&core, core.finish_dictation_by_enter(session_id).await);
-                    });
-                }
-                HotkeyEvent::TranslationModifierPressed => {
-                    runtime::spawn(action(core, Shortcut::Translate, None));
-                }
-                HotkeyEvent::SelectionPolishShortcutPressed => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed {
-                        at: std::time::Instant::now(),
-                    }));
-                }
-                HotkeyEvent::QaShortcutPressed => {}
-                HotkeyEvent::SelectionPolishShortcutReleased => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released {
-                        at: std::time::Instant::now(),
-                    }));
-                }
-                #[cfg(target_os = "macos")]
-                HotkeyEvent::FnRecordingPressed | HotkeyEvent::ListenerFailed { .. } => {}
-            }
-        })?;
-        let weak = Arc::downgrade(&core);
-        let send = self.host.messages.clone();
-        let registration = Arc::downgrade(&bindings.lifetime);
-        let muted = self.capturing.clone();
-        relay("cancel", esc, move |()| {
-            if registration.strong_count() == 0 || muted.load(Ordering::Acquire) {
-                return;
-            }
-            if let Some(core) = weak.upgrade() {
-                if let Some(id) = core.dictation_cancel_target() {
-                    let _ = send.try_send(HostMessage::RecordingEscape(id));
-                }
-            }
-        })?;
+        self.listen(&core, &bindings, events, esc)?;
         let mut combos = vec![];
         if !target.dictation.is_unassigned() && modifier.is_none() {
             if binding_requires_side_aware_hook(&target.dictation) {
@@ -835,6 +831,152 @@ impl Platform {
         Ok(bindings)
     }
 
+    fn listen(
+        &self,
+        core: &Arc<OpenLessBackend>,
+        bindings: &Registration,
+        events: mpsc::Receiver<HotkeyEvent>,
+        esc: mpsc::Receiver<()>,
+    ) -> anyhow::Result<()> {
+        let muted = self.capturing.clone();
+        let weak = Arc::downgrade(core);
+        let send = self.host.messages.clone();
+        let activation = self.activation.clone();
+        let registration = Arc::downgrade(&bindings.lifetime);
+        #[cfg(target_os = "macos")]
+        let recovery = self.recovery.clone();
+        #[cfg(target_os = "macos")]
+        let (owner, status_slot) = (Arc::downgrade(&self.registered), self.status.clone());
+        let mut held = None;
+        relay("dictation-edges", events, move |event| {
+            if !binding_event_allowed(&registration, &event) {
+                return;
+            }
+            let current = registration.strong_count() != 0;
+            let recording = muted.load(Ordering::Acquire);
+            #[cfg(target_os = "macos")]
+            if let HotkeyEvent::ListenerFailed { code, message } = event {
+                if !current {
+                    return;
+                }
+                // Carbon registrations must be unregistered on their owner thread.
+                let recovery = recovery.clone();
+                let (owner, weak, registration, status) = (
+                    owner.clone(),
+                    weak.clone(),
+                    registration.clone(),
+                    status_slot.clone(),
+                );
+                let _ = send.send_blocking(HostMessage::OnMain(Box::new(move || {
+                    let (Some(owner), Some(core)) = (owner.upgrade(), weak.upgrade()) else {
+                        return;
+                    };
+                    let mut installed = owner.lock();
+                    if recovery.stopped.load(Ordering::Acquire)
+                        || !registration.ptr_eq(&Arc::downgrade(&installed.lifetime))
+                    {
+                        return;
+                    }
+                    *installed = Registration::default();
+                    drop(installed);
+                    let failed = HotkeyStatus {
+                        adapter: crate::types::HotkeyAdapterKind::MacEventTap,
+                        state: HotkeyStatusState::Failed,
+                        message: Some(message.clone()),
+                        last_error: Some(HotkeyInstallError { code, message }),
+                    };
+                    *status.lock() = failed.clone();
+                    recovery.missing(false, failed.last_error.as_ref().map(|e| e.code.as_str()));
+                    core.event_publisher().publish(
+                        None,
+                        openless_core::BackendEventKind::HotkeyStatusChanged(failed),
+                    );
+                })));
+                return;
+            }
+            if (!current || recording) && !matches!(event, HotkeyEvent::Released { .. }) {
+                #[cfg(target_os = "macos")]
+                if current && matches!(event, HotkeyEvent::FnRecordingPressed) {
+                    let _ = send.try_send(HostMessage::FnPressed);
+                }
+                return;
+            }
+            let Some(core) = weak.upgrade() else { return };
+            match event {
+                HotkeyEvent::Pressed { press_id, at } => {
+                    held = Some((press_id, false));
+                    submit_edge(core, Edge::Pressed { press_id, at }, activation.clone())
+                }
+                HotkeyEvent::Combined { press_id, at } => {
+                    if held == Some((press_id, false)) {
+                        held = Some((press_id, true));
+                        submit_edge(core, Edge::Combined { press_id, at }, activation.clone());
+                    }
+                }
+                HotkeyEvent::Released {
+                    press_id,
+                    at,
+                    combined,
+                } => {
+                    let Some((_, interrupted)) = held.take_if(|(id, _)| *id == press_id) else {
+                        return;
+                    };
+                    if !interrupted && (combined || recording || !current) {
+                        submit_edge(
+                            core.clone(),
+                            Edge::Combined { press_id, at },
+                            activation.clone(),
+                        );
+                    }
+                    submit_edge(core, Edge::Released { press_id, at }, activation.clone());
+                }
+                HotkeyEvent::TranslationShiftTapped(c) => report(
+                    &core,
+                    core.toggle_dictation_translation_for_session(c.session_id),
+                ),
+                HotkeyEvent::SkipAutoStyleTapped(c) => {
+                    report(&core, crate::capsule_picker::toggle(&core, c.session_id))
+                }
+                HotkeyEvent::RecordingEnterFinish(session_id) => {
+                    runtime::spawn(async move {
+                        report(&core, core.finish_dictation_by_enter(session_id).await);
+                    });
+                }
+                HotkeyEvent::TranslationModifierPressed => {
+                    runtime::spawn(action(core, Shortcut::Translate, None));
+                }
+                HotkeyEvent::SelectionPolishShortcutPressed => {
+                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed {
+                        at: std::time::Instant::now(),
+                    }));
+                }
+                HotkeyEvent::QaShortcutPressed => {}
+                HotkeyEvent::SelectionPolishShortcutReleased => {
+                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released {
+                        at: std::time::Instant::now(),
+                    }));
+                }
+                #[cfg(target_os = "macos")]
+                HotkeyEvent::FnRecordingPressed | HotkeyEvent::ListenerFailed { .. } => {}
+            }
+        })?;
+        let weak = Arc::downgrade(core);
+        let send = self.host.messages.clone();
+        let registration = Arc::downgrade(&bindings.lifetime);
+        let muted = self.capturing.clone();
+        relay("cancel", esc, move |()| {
+            if registration.strong_count() == 0 || muted.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(core) = weak.upgrade() {
+                if let Some(id) = core.dictation_cancel_target() {
+                    let _ = send.try_send(HostMessage::RecordingEscape(id));
+                }
+            }
+        })?;
+        Ok(())
+    }
+
     fn replace(&self, target: Target, editing: bool) -> Result<(), BackendError> {
         #[cfg(debug_assertions)]
         if std::env::var_os("OPENLESS_NO_GLOBAL_HOTKEYS").is_some() {
@@ -872,9 +1014,37 @@ impl Platform {
             return Ok(());
         }
         let mut current = self.registered.lock();
+        #[cfg(target_os = "macos")]
+        let existing = current.modifier.take();
         let previous = std::mem::take(&mut current.conflicts);
+        // Expire the previous generation before a reused tap can enqueue
+        // events for the replacement. Each binding has its own FIFO and relay.
         *current = Registration::default();
-        *current = self.monitors(target).map_err(invalid)?;
+        #[cfg(target_os = "macos")]
+        let listener = match existing {
+            Some(monitor) => ModifierListener::connect(|keys, cancel| {
+                monitor.rebind(modifier_binding(&target), keys, cancel)?;
+                Ok(monitor)
+            }),
+            None => {
+                // Keep Carbon-only edits and rollback available while a tap
+                // is missing. The recovery worker owns all native starts.
+                let error = self
+                    .status
+                    .lock()
+                    .last_error
+                    .clone()
+                    .filter(|error| error.code != "registration_failed")
+                    .unwrap_or_else(|| HotkeyInstallError {
+                        code: "event_tap_unavailable".into(),
+                        message: "Physical shortcut listener is unavailable".into(),
+                    });
+                ModifierListener::connect(|_, _| Err(error))
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let listener = ModifierListener::start(&target);
+        *current = self.monitors(target, listener).map_err(invalid)?;
         if editing {
             current.check_edits(&previous)?;
         }
@@ -882,7 +1052,12 @@ impl Platform {
     }
 
     #[cfg(target_os = "macos")]
-    fn try_recover(&self, generation: &Weak<()>) -> bool {
+    fn try_recover(
+        &self,
+        generation: &Weak<()>,
+        target: Target,
+        listener: ModifierListener,
+    ) -> bool {
         let slot = self.registered.lock();
         let capturing = self.capturing.load(Ordering::Acquire);
         if !self.recovery.current(generation, &slot, capturing) {
@@ -898,11 +1073,22 @@ impl Platform {
         let Some(core) = desktop_host::backend(&self.host) else {
             return true;
         };
-        let target = Target::from_preferences(&core.get_preferences(), core.platform_profile());
-        if self.replace(target, false).is_err() {
+        if target != Target::from_preferences(&core.get_preferences(), core.platform_profile()) {
             return false;
         }
-        self.registered.lock().modifier.is_some()
+        let mut slot = self.registered.lock();
+        if !self
+            .recovery
+            .current(generation, &slot, self.capturing.load(Ordering::Acquire))
+        {
+            return false;
+        }
+        *slot = Registration::default();
+        let Ok(installed) = self.monitors(target, listener) else {
+            return false;
+        };
+        *slot = installed;
+        slot.modifier.is_some()
             || self
                 .status
                 .lock()
@@ -922,8 +1108,15 @@ impl Platform {
         };
         self.recovery
             .missing(self.registered.lock().modifier.is_some(), None);
+        let recovery = Arc::downgrade(&self.recovery);
+        let observer = openless_macos::shortcuts::WakeObserver::install(move || {
+            if let Some(recovery) = recovery.upgrade() {
+                recovery.permissions_changed();
+            }
+        });
         let this = self.clone();
         runtime::spawn(async move {
+            let _observer = observer;
             let mut attempt = 0usize;
             while wake.recv().await.is_ok() {
                 if this.recovery.stopped.load(Ordering::Acquire) {
@@ -931,7 +1124,8 @@ impl Platform {
                 }
                 let generation = {
                     let slot = this.registered.lock();
-                    if slot.modifier.is_some() {
+                    if let Some(listener) = &slot.modifier {
+                        listener.check_after_resume();
                         attempt = 0;
                         continue;
                     }
@@ -944,35 +1138,56 @@ impl Platform {
                     Some(false) => {}
                 }
                 attempt = attempt.saturating_add(1);
-                let access = tokio::task::spawn_blocking(|| {
-                    use openless_macos::permissions;
-                    ShortcutRecovery::allowed(
-                        permissions::check_accessibility(),
-                        permissions::input_monitoring,
-                    )
-                })
-                .await
-                .unwrap_or(false);
+                let access = tokio::task::spawn_blocking(listener_access_allowed)
+                    .await
+                    .unwrap_or(false);
                 if !access {
-                    // No main-thread callback or registration while denied. A
-                    // foreground/grant signal interrupts this sparse fallback
-                    // for changes made while the app remains in the tray.
-                    if this
-                        .recovery
-                        .wait_for_probe(Duration::from_secs(30))
-                        .await
-                        .is_none()
-                    {
-                        break;
-                    }
-                    attempt = 0;
+                    // Cold-launch preflight can lag behind the OS grant. Use
+                    // the same bounded backoff as a failed tap installation.
                     this.recovery.missing(false, None);
                     continue;
                 }
+                let Some(core) = desktop_host::backend(&this.host) else {
+                    break;
+                };
+                let target =
+                    Target::from_preferences(&core.get_preferences(), core.platform_profile());
+                drop(core);
+                if !this.recovery.current(
+                    &generation,
+                    &this.registered.lock(),
+                    this.capturing.load(Ordering::Acquire),
+                ) {
+                    this.recovery.missing(false, None);
+                    continue;
+                }
+                let Some(stop) = this.recovery.begin_install() else {
+                    break;
+                };
+                let worker_stop = stop.clone();
+                let prepared = prepare_listener(target, move |target| {
+                    ModifierListener::connect(|keys, cancel| {
+                        HotkeyMonitor::start(modifier_binding(target), keys, cancel, worker_stop)
+                    })
+                })
+                .await;
+                let Ok((target, listener)) = prepared else {
+                    this.recovery.abandon_install();
+                    this.recovery.missing(false, None);
+                    continue;
+                };
+                if !this.recovery.stage(&stop, listener) {
+                    break;
+                }
                 let owner = this.clone();
                 let (done, result) = tokio::sync::oneshot::channel();
+                // Queue only the claim token. stop() can tear the tap down
+                // even if the UI queue never drains.
                 let message = HostMessage::OnMain(Box::new(move || {
-                    let _ = done.send(owner.try_recover(&generation));
+                    let Some(listener) = owner.recovery.claim(&stop) else {
+                        return;
+                    };
+                    let _ = done.send(owner.try_recover(&generation, target, listener));
                 }));
                 let dispatch = async {
                     this.host.messages.send(message).await.ok()?;
@@ -985,7 +1200,10 @@ impl Platform {
                 match completed {
                     Some(true) => attempt = 0,
                     Some(false) => this.recovery.missing(false, None),
-                    None => break,
+                    None => {
+                        this.recovery.abandon_install();
+                        break;
+                    }
                 }
             }
         });
@@ -1181,9 +1399,7 @@ impl openless_ui::Platform for Platform {
 
     #[cfg(target_os = "macos")]
     fn shortcut_permissions_changed(&self) {
-        if self.registered.lock().modifier.is_none() {
-            self.recovery.permissions_changed();
-        }
+        self.recovery.permissions_changed();
     }
 
     fn silent_start(&self, _: &UserPreferences) -> bool {
@@ -1360,6 +1576,87 @@ impl openless_ui::Platform for Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_retires_inflight_and_queued_taps_without_draining_main() {
+        for queued in [false, true] {
+            let recovery = ShortcutRecovery::default();
+            let stop = recovery.begin_install().unwrap();
+            assert!(recovery.begin_install().is_none());
+            let listener = ModifierListener::connect(|_, _| {
+                Err(HotkeyInstallError {
+                    code: "fixture".into(),
+                    message: String::new(),
+                })
+            });
+            let tx = listener.keys.clone();
+            if queued {
+                assert!(recovery.stage(&stop, listener));
+            } else {
+                recovery.stop();
+                assert!(!recovery.stage(&stop, listener));
+            }
+            recovery.stop();
+            assert!(stop.is_stopped());
+            assert!(tx.send(HotkeyEvent::FnRecordingPressed).is_err());
+            assert!(recovery.claim(&stop).is_none());
+            assert!(recovery.begin_install().is_none());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn queued_press_and_failure_lose_their_binding_generation_on_replacement() {
+        let mut installed = Registration::default();
+        let queued = Arc::downgrade(&installed.lifetime);
+        let (tx, events) = mpsc::channel();
+        tx.send(HotkeyEvent::Pressed {
+            press_id: 1,
+            at: std::time::Instant::now(),
+        })
+        .unwrap();
+        tx.send(HotkeyEvent::ListenerFailed {
+            code: "old".into(),
+            message: String::new(),
+        })
+        .unwrap();
+        installed = Registration::default();
+        for event in events.try_iter() {
+            assert!(!binding_event_allowed(&queued, &event));
+        }
+        assert!(!queued.ptr_eq(&Arc::downgrade(&installed.lifetime)));
+    }
+
+    #[tokio::test]
+    async fn slow_listener_handshake_runs_off_the_owner_thread() {
+        let ui = thread::current().id();
+        let (entered, wait) = tokio::sync::oneshot::channel();
+        let (release, paused) = mpsc::channel();
+        let job = tokio::spawn(prepare_listener(42, move |target| {
+            assert_ne!(thread::current().id(), ui);
+            entered.send(()).unwrap();
+            paused.recv_timeout(Duration::from_secs(2)).unwrap();
+            *target
+        }));
+        wait.await.unwrap();
+        assert!(!job.is_finished());
+        release.send(()).unwrap();
+        assert_eq!(job.await.unwrap().unwrap(), (42, 42));
+    }
+
+    #[test]
+    fn repeated_resume_signals_wake_one_owner_even_if_already_installed() {
+        let recovery = ShortcutRecovery::default();
+        let wake = recovery.begin().unwrap();
+        recovery.permissions_changed();
+        recovery.permissions_changed();
+        assert_eq!(wake.try_recv(), Ok(()));
+        assert!(wake.try_recv().is_err());
+        recovery.stop();
+        recovery.permissions_changed();
+        assert!(wake.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn only_platform_start_can_arm_recovery_and_grants_interrupt_backoff() {

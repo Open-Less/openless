@@ -114,19 +114,51 @@ enum CapturePurpose {
     Delivery,
 }
 
-pub(crate) fn capture_dictation_origin(
-    follow_cursor: bool,
-    read_context: bool,
-) -> SelectionInsertionTarget {
-    let mut target = capture_insertion_target(match (follow_cursor, read_context) {
-        (false, _) => CapturePurpose::Frozen,
-        (true, true) => CapturePurpose::OptionalContext,
-        (true, false) => CapturePurpose::AppOnly,
-    });
-    if !follow_cursor {
-        target.bind_replacement(selected_fingerprint);
+pub(crate) fn capture_dictation_origin(follow_cursor: bool) -> SelectionInsertionTarget {
+    if follow_cursor {
+        return capture_insertion_target(CapturePurpose::AppOnly);
     }
+    let mut target = capture_insertion_target(CapturePurpose::Frozen);
+    target.bind_replacement(selected_fingerprint);
     target
+}
+
+thread_local! {
+    static AX_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+// A timeout on the awaiting task alone cannot stop a blocking AX worker.
+// Scope the deadline to this synchronous traversal, including parent reads.
+pub(crate) fn with_ax_deadline<T>(deadline: std::time::Instant, read: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::time::Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AX_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(AX_DEADLINE.replace(Some(deadline)));
+    read()
+}
+
+pub(crate) fn ax_read_allowed() -> bool {
+    AX_DEADLINE
+        .get()
+        .is_none_or(|deadline| std::time::Instant::now() < deadline)
+}
+
+pub(crate) fn capture_optional_context(
+    origin: &SelectionInsertionTarget,
+) -> Option<SelectionInsertionTarget> {
+    let pid = process_for_target(origin)?;
+    if !ax_read_allowed() || current_front_app_pid() != Some(pid) {
+        return None;
+    }
+    let target = capture_insertion_target(CapturePurpose::OptionalContext);
+    (ax_read_allowed()
+        && process_for_target(&target) == Some(pid)
+        && bundle_id_for_target(origin) == bundle_id_for_target(&target)
+        && current_front_app_pid() == Some(pid))
+    .then_some(target)
 }
 
 fn selected_fingerprint(target: &SelectionInsertionTarget) -> Option<u64> {
@@ -161,26 +193,26 @@ fn capture_insertion_target(purpose: CapturePurpose) -> SelectionInsertionTarget
             (None, Some(bundle)) => Some(bundle.to_string()),
             (None, None) => None,
         };
-        let mut newly_enabled_ax = false;
-        if let Some(pid) = front_app_pid.filter(|_| inspect_field) {
-            if pid as u32 != std::process::id()
+
+        let field_pid = front_app_pid.filter(|_| {
+            inspect_field
+                && ax_read_allowed()
                 && crate::permissions::accessibility_allows(bundle_id.as_deref())
-            {
-                newly_enabled_ax = macos_ax::ensure_app_accessibility(pid);
-            }
+        });
+        if let Some(pid) = field_pid.filter(|pid| *pid as u32 != std::process::id()) {
+            macos_ax::ensure_app_accessibility(pid);
         }
-        let mut element = front_app_pid
-            .filter(|_| inspect_field)
-            .and_then(macos_ax::capture_app_focus);
-        if newly_enabled_ax
-            && purpose != CapturePurpose::OptionalContext
-            && (element.is_none()
-                || element
-                    .as_ref()
-                    .is_some_and(|el| el.role().as_deref() == Some("AXWindow")))
+        let mut element = field_pid.and_then(macos_ax::capture_app_focus);
+        if field_pid.is_some()
+            && ax_read_allowed()
+            && element
+                .as_ref()
+                .is_none_or(|el| matches!(el.role().as_deref(), None | Some("AXWindow")))
         {
             std::thread::sleep(Duration::from_millis(40));
-            element = front_app_pid.and_then(macos_ax::capture_app_focus);
+            element = field_pid
+                .filter(|_| ax_read_allowed())
+                .and_then(macos_ax::capture_app_focus);
         }
         let ax_window = element.as_ref().and_then(|element| element.window());
         let (secure, read_only_target) = element
@@ -205,7 +237,7 @@ fn capture_insertion_target(purpose: CapturePurpose) -> SelectionInsertionTarget
                 bundle_id,
                 front_app_pid,
                 dictation_window: front_app_pid
-                    .filter(|_| inspect_field)
+                    .filter(|_| inspect_field && ax_read_allowed())
                     .and_then(macos_front_window_id),
                 bound_at_delivery: purpose == CapturePurpose::Delivery,
                 dictation_element: element,
@@ -517,17 +549,42 @@ pub(crate) fn macos_front_window_id(pid: i32) -> Option<u32> {
 }
 
 fn macos_target_is_current(target: &MacosSelectionTarget, pid: i32) -> bool {
-    current_front_app_pid() == Some(pid)
-        && window_number_matches(target.dictation_window, target.bound_at_delivery, || {
-            macos_front_window_id(pid)
-        })
-        && target.dictation_element.as_ref().is_some_and(|element| {
-            element.is_current()
-                && target.dictation_ax_window.as_ref().is_some_and(|window| {
-                    element.belongs_to_window(window) && window.is_focused_window(pid)
-                })
-        })
-        && current_front_app_pid() == Some(pid)
+    check_macos_target(target, pid).is_ok()
+}
+
+fn check_macos_target(
+    target: &MacosSelectionTarget,
+    pid: i32,
+) -> Result<(), bound_native::Failure> {
+    use bound_native::Failure::{TargetChanged, Unavailable};
+    if !ax_read_allowed() {
+        return Err(Unavailable);
+    }
+    let check_process = || match current_front_app_pid() {
+        Some(front) if front == pid => Ok(()),
+        Some(_) => Err(TargetChanged),
+        None => Err(Unavailable),
+    };
+    check_process()?;
+    let current_window = match target.dictation_window {
+        Some(_) => Some(macos_front_window_id(pid).ok_or(Unavailable)?),
+        None => None,
+    };
+    if !window_number_matches(target.dictation_window, target.bound_at_delivery, || {
+        current_window
+    }) {
+        return Err(TargetChanged);
+    }
+    let control = target.dictation_element.as_ref().ok_or(Unavailable)?;
+    let window = target.dictation_ax_window.as_ref().ok_or(Unavailable)?;
+    let focused = macos_ax::checked_app_focus(pid)?;
+    if !control.same_as(&focused)
+        || !control.window().ok_or(Unavailable)?.same_as(window)
+        || !window.focused_window_matches(pid).ok_or(Unavailable)?
+    {
+        return Err(TargetChanged);
+    }
+    check_process()
 }
 
 // A fresh delivery may have an AX window but no Window Server number. In
@@ -578,12 +635,20 @@ impl FrozenMacosTarget<'_> {
             && current_front_app_pid() == Some(self.pid)
     }
 
-    pub(crate) fn is_os_target_current(&self) -> bool {
-        self.owner.macos.as_ref().is_some_and(|captured| {
-            captured
-                .front_app_pid
-                .is_some_and(|pid| macos_target_is_current(captured, pid))
-        })
+    pub(crate) fn check_focus(
+        &self,
+        require_not_cancelled: bool,
+    ) -> Result<(), bound_native::Failure> {
+        if require_not_cancelled && selection_insertion_target_is_cancelled(self.owner) {
+            return Err(bound_native::Failure::TargetChanged);
+        }
+        check_macos_target(
+            self.owner
+                .macos
+                .as_ref()
+                .ok_or(bound_native::Failure::Unavailable)?,
+            self.pid,
+        )
     }
 }
 
@@ -640,7 +705,7 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     }) {
         return false;
     }
-    if !post_insert_target_is_current(target) {
+    if !delivery_focus_is_current(target) {
         return false;
     }
     target.replacement_unchanged(selected_fingerprint)
@@ -650,6 +715,10 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
 /// bound) AX control remain focused after whole-text insertion, without
 /// requiring the pre-insert caret offset to stay unchanged.
 pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    has_frozen_ax_binding(target) && native_input_target_is_current(target)
+}
+
+pub(crate) fn delivery_focus_is_current(target: &SelectionInsertionTarget) -> bool {
     if selection_insertion_target_is_cancelled(target) {
         return false;
     }
@@ -659,7 +728,12 @@ pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget) -
     if app.dictation_element.is_some() && app.dictation_ax_window.is_some() {
         native_input_target_is_current(target)
     } else {
-        material_insertion_target_is_current(target)
+        app.dictation_window.is_some()
+            && app
+                .dictation_element
+                .as_ref()
+                .is_none_or(|element| element.is_current())
+            && material_insertion_target_is_current(target)
     }
 }
 
@@ -978,15 +1052,28 @@ fn resolve_front_focus<T>(
     read: impl Fn(bool) -> Option<(i32, T)>,
     global_allowed: impl FnOnce() -> bool,
     front: impl Fn() -> Option<i32>,
-) -> Option<T> {
-    let (owner, element) = read(false).or_else(|| {
-        if front() == Some(pid) && global_allowed() {
-            read(true)
-        } else {
-            None
+) -> Result<T, bound_native::Failure> {
+    use bound_native::Failure::{TargetChanged, Unavailable};
+    let check_front = || match front() {
+        Some(current) if current == pid => Ok(()),
+        Some(_) => Err(TargetChanged),
+        None => Err(Unavailable),
+    };
+    let (owner, element) = match read(false) {
+        Some(pair) => pair,
+        None => {
+            check_front()?;
+            if !global_allowed() {
+                return Err(Unavailable);
+            }
+            read(true).ok_or(Unavailable)?
         }
-    })?;
-    (owner == pid && front() == Some(pid)).then_some(element)
+    };
+    if owner != pid {
+        return Err(TargetChanged);
+    }
+    check_front()?;
+    Ok(element)
 }
 
 mod macos_ax {
@@ -1041,45 +1128,119 @@ mod macos_ax {
         unsafe { AXIsProcessTrusted() }
     }
 
-    pub(super) fn ensure_app_accessibility(pid: i32) -> bool {
-        use parking_lot::Mutex;
-        use std::collections::HashSet;
-        use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
 
-        static ENABLED_PIDS: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
-        let set = ENABLED_PIDS.get_or_init(|| Mutex::new(HashSet::new()));
-        {
-            let mut guard = set.lock();
-            if guard.contains(&pid) {
-                return false;
-            }
-            if guard.len() >= 128 {
-                guard.clear();
-            }
-            guard.insert(pid);
-        }
+    enum Attempt {
+        InFlight,
+        RetryAt {
+            launch: Option<u64>,
+            deadline: Instant,
+        },
+    }
 
-        unsafe {
-            let application = AXUIElementCreateApplication(pid);
-            if application.is_null() {
-                return false;
-            }
-            let _ = AXUIElementSetMessagingTimeout(application, 0.15);
-            for attr_name in [
-                b"AXManualAccessibility\0".as_slice(),
-                b"AXEnhancedUserInterface\0".as_slice(),
-            ] {
-                if let Some(attr) = cfstring_from_static(attr_name) {
-                    let _ = AXUIElementSetAttributeValue(application, attr, kCFBooleanTrue);
-                    CFRelease(attr);
+    #[derive(Default)]
+    pub(super) struct Enablement {
+        attempts: parking_lot::Mutex<std::collections::HashMap<i32, Attempt>>,
+    }
+
+    impl Enablement {
+        pub(super) fn ensure(
+            &self,
+            (pid, launch): (i32, Option<u64>),
+            now: impl Fn() -> Instant,
+            enable: impl FnOnce() -> bool,
+        ) {
+            {
+                let mut attempts = self.attempts.lock();
+                let at = now();
+                match attempts.get(&pid) {
+                    Some(Attempt::InFlight) => return,
+                    Some(Attempt::RetryAt {
+                        launch: previous,
+                        deadline,
+                    }) if *previous == launch && at < *deadline => return,
+                    _ => {}
                 }
+                if attempts.len() >= 128 {
+                    attempts.retain(|_, entry| matches!(entry, Attempt::InFlight));
+                }
+                attempts.insert(pid, Attempt::InFlight);
             }
-            CFRelease(application as CFTypeRef);
+            // AX calls can outlast the entire failure backoff. Do not hold
+            // the lock during IPC or cache a PID-only success across launches.
+            let verified = enable() && launch.is_some();
+            let delay = if verified {
+                Duration::from_secs(60)
+            } else {
+                Duration::from_millis(200)
+            };
+            self.attempts.lock().insert(
+                pid,
+                Attempt::RetryAt {
+                    launch,
+                    deadline: now() + delay,
+                },
+            );
         }
-        true
+    }
+
+    fn launch_date(pid: i32) -> Option<u64> {
+        use objc2::{
+            msg_send,
+            runtime::{AnyClass, AnyObject},
+        };
+        unsafe {
+            let cls = AnyClass::get("NSRunningApplication")?;
+            let app: *mut AnyObject = msg_send![cls, runningApplicationWithProcessIdentifier: pid];
+            if app.is_null() {
+                return None;
+            }
+            let date: *mut AnyObject = msg_send![app, launchDate];
+            if date.is_null() {
+                return None;
+            }
+            let launch: f64 = msg_send![date, timeIntervalSinceReferenceDate];
+            Some(launch.to_bits())
+        }
+    }
+
+    pub(super) fn ensure_app_accessibility(pid: i32) {
+        static CACHE: std::sync::OnceLock<Enablement> = std::sync::OnceLock::new();
+        CACHE.get_or_init(Enablement::default).ensure(
+            (pid, launch_date(pid)),
+            Instant::now,
+            || unsafe {
+                let application = AXUIElementCreateApplication(pid);
+                if application.is_null() {
+                    return false;
+                }
+                if AXUIElementSetMessagingTimeout(application, 0.15) != AX_ERROR_SUCCESS {
+                    CFRelease(application as CFTypeRef);
+                    return false;
+                }
+                let mut complete = true;
+                for attr_name in [
+                    b"AXManualAccessibility\0".as_slice(),
+                    b"AXEnhancedUserInterface\0".as_slice(),
+                ] {
+                    complete &= super::ax_read_allowed()
+                        && cfstring_from_static(attr_name).is_some_and(|attr| {
+                            let result =
+                                AXUIElementSetAttributeValue(application, attr, kCFBooleanTrue);
+                            CFRelease(attr);
+                            result == AX_ERROR_SUCCESS
+                        });
+                }
+                CFRelease(application as CFTypeRef);
+                complete
+            },
+        );
     }
 
     unsafe fn is_attribute_settable(element: AxUiElementRef, name: &'static [u8]) -> bool {
+        if !super::ax_read_allowed() {
+            return false;
+        }
         let Some(key) = cfstring_from_static(name) else {
             return false;
         };
@@ -1172,15 +1333,18 @@ mod macos_ax {
             self.window().is_some_and(|current| current.same_as(window))
         }
         pub(super) fn is_focused_window(&self, pid: i32) -> bool {
+            self.focused_window_matches(pid) == Some(true)
+        }
+        pub(super) fn focused_window_matches(&self, pid: i32) -> Option<bool> {
             unsafe {
                 let application = AXUIElementCreateApplication(pid);
                 if application.is_null() {
-                    return false;
+                    return None;
                 }
                 AXUIElementSetMessagingTimeout(application, 0.2);
                 let focused = element_attribute(application, b"AXFocusedWindow\0");
                 CFRelease(application as CFTypeRef);
-                focused.is_some_and(|focused| {
+                focused.map(|focused| {
                     let same = CFEqual(self.0 as CFTypeRef, focused) != 0;
                     CFRelease(focused);
                     same
@@ -1232,9 +1396,16 @@ mod macos_ax {
     }
 
     pub(super) fn capture_app_focus(pid: i32) -> Option<std::sync::Arc<FocusedElement>> {
+        checked_app_focus(pid).ok()
+    }
+
+    pub(super) fn checked_app_focus(
+        pid: i32,
+    ) -> Result<std::sync::Arc<FocusedElement>, super::bound_native::Failure> {
+        use super::bound_native::Failure::TargetChanged;
         let bundle = super::bundle_id_for_pid(pid);
         if !crate::permissions::accessibility_allows(bundle.as_deref()) {
-            return None;
+            return Err(TargetChanged);
         }
         let read = |global| unsafe {
             let root = if global {
@@ -1245,11 +1416,17 @@ mod macos_ax {
             if root.is_null() {
                 return None;
             }
-            AXUIElementSetMessagingTimeout(root, 0.2);
+            if AXUIElementSetMessagingTimeout(root, 0.2) != AX_ERROR_SUCCESS {
+                CFRelease(root as CFTypeRef);
+                return None;
+            }
             let focused = element_attribute(root, b"AXFocusedUIElement\0");
             CFRelease(root as CFTypeRef);
             let elem = FocusedElement(focused? as usize);
-            AXUIElementSetMessagingTimeout(elem.raw() as AxUiElementRef, 0.2);
+            if AXUIElementSetMessagingTimeout(elem.raw() as AxUiElementRef, 0.2) != AX_ERROR_SUCCESS
+            {
+                return None;
+            }
             let mut owner = 0;
             if AXUIElementGetPid(elem.raw() as AxUiElementRef, &mut owner) != AX_ERROR_SUCCESS {
                 return None;
@@ -1335,6 +1512,9 @@ mod macos_ax {
     }
 
     unsafe fn attribute(element: AxUiElementRef, name: &'static [u8]) -> Option<CFTypeRef> {
+        if !super::ax_read_allowed() {
+            return None;
+        }
         let key = cfstring_from_static(name)?;
         let mut value = std::ptr::null();
         let result = AXUIElementCopyAttributeValue(element, key, &mut value);
@@ -1664,6 +1844,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exhausted_ax_budget_stops_traversal_and_does_not_leak_into_delivery() {
+        assert!(ax_read_allowed());
+        with_ax_deadline(std::time::Instant::now(), || assert!(!ax_read_allowed()));
+        assert!(ax_read_allowed());
+    }
+
+    #[test]
+    fn failed_or_incomplete_enablement_backs_off_without_poisoning_reused_pids() {
+        use std::time::Instant;
+        let cache = macos_ax::Enablement::default();
+        let at = Instant::now();
+        for key in [(42, Some(1)), (42, None)] {
+            let clock = std::cell::Cell::new(at);
+            let calls = std::cell::Cell::new(0);
+            let attempt = || {
+                calls.set(calls.get() + 1);
+                calls.get() >= 2
+            };
+            cache.ensure(
+                key,
+                || clock.get(),
+                || {
+                    clock.set(at + Duration::from_secs(1));
+                    cache.ensure(key, || clock.get(), || panic!("concurrent AX call"));
+                    cache.ensure(
+                        (42, None),
+                        || clock.get(),
+                        || panic!("missing launch date during active call"),
+                    );
+                    attempt()
+                },
+            );
+            cache.ensure(
+                key,
+                || at + Duration::from_millis(1199),
+                || panic!("early retry"),
+            );
+            cache.ensure(key, || at + Duration::from_millis(1200), attempt);
+            cache.ensure(key, || at + Duration::from_secs(2), attempt);
+            assert_eq!(calls.get(), if key.1.is_some() { 2 } else { 3 });
+        }
+        let reused = std::cell::Cell::new(false);
+        cache.ensure(
+            (42, Some(2)),
+            || at + Duration::from_secs(2),
+            || {
+                reused.set(true);
+                true
+            },
+        );
+        assert!(reused.get());
+    }
+
+    #[test]
+    fn shallow_delivery_can_never_authorize_return() {
+        for window in [None, Some(1)] {
+            let target = SelectionInsertionTarget {
+                macos: Some(MacosSelectionTarget {
+                    front_app_pid: Some(42),
+                    bound_at_delivery: true,
+                    dictation_window: window,
+                    front_app: None,
+                    name: None,
+                    bundle_id: None,
+                    dictation_element: None,
+                    dictation_ax_window: None,
+                }),
+                ..Default::default()
+            };
+            assert!(!post_insert_target_is_current(&target));
+            if window.is_none() {
+                assert!(!delivery_focus_is_current(&target));
+            }
+        }
+    }
+
+    #[test]
     fn same_range_replacements_require_the_text_bound_at_delivery() {
         let mut target = SelectionInsertionTarget {
             dictation_position: Some((12, 5)),
@@ -1703,7 +1960,7 @@ mod tests {
             || panic!("global access is unnecessary"),
             || Some(42),
         );
-        assert_eq!(scoped, Some("app"));
+        assert_eq!(scoped, Ok("app"));
         for (global, foreground, owner, expected) in [
             (false, 42, 42, None),
             (true, 42, 42, Some("global")),
@@ -1721,7 +1978,8 @@ mod tests {
                     },
                     || global,
                     || Some(foreground),
-                ),
+                )
+                .ok(),
                 expected,
             );
         }
@@ -1733,7 +1991,11 @@ mod tests {
                     || panic!("a mismatched app must stop the query"),
                     || front,
                 ),
-                None,
+                Err(if front.is_none() {
+                    bound_native::Failure::Unavailable
+                } else {
+                    bound_native::Failure::TargetChanged
+                }),
             );
         }
     }

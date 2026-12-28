@@ -51,11 +51,38 @@ impl OpenLessBackend {
         let allow_document_context = document_permission
             .as_ref()
             .is_some_and(|permit| permit.is_valid());
+        let background = if foreground_output
+            && allow_document_context
+            && reservation_insertion_preferences
+                .is_some_and(|prefs| prefs.insert_at_current_cursor && prefs.cursor_context_enabled)
+        {
+            let deadline = tokio::time::Instant::now() + INPUT_LOCATION_BUDGET;
+            host_context
+                .background_input_context(deadline.into_std())
+                .map(|capture| {
+                    let slot = Arc::new(std::sync::OnceLock::new());
+                    let result = Arc::downgrade(&slot);
+                    let permit = document_permission.clone();
+                    self.deps.task_spawner.spawn(Box::pin(async move {
+                        let capture = crate::host_document::permission::dispatch(permit, capture);
+                        if let Ok(Ok(value)) = tokio::time::timeout_at(deadline, capture).await {
+                            if tokio::time::Instant::now() < deadline {
+                                if let Some(slot) = result.upgrade() {
+                                    let _ = slot.set(value);
+                                }
+                            }
+                        }
+                    }));
+                    slot
+                })
+        } else {
+            None
+        };
         let need_host_capture = options.front_app.is_none()
             || (preferences.cursor_context_enabled && options.cursor_context.is_none());
         let (input_location, document_context, host_capture) = tokio::join!(
             async {
-                if foreground_output && preferences.cursor_context_enabled {
+                if background.is_none() && foreground_output && preferences.cursor_context_enabled {
                     tokio::time::timeout(
                         INPUT_LOCATION_BUDGET,
                         host_context.capture_input_location(),
@@ -68,7 +95,7 @@ impl OpenLessBackend {
                 }
             },
             async {
-                if foreground_output && allow_document_context {
+                if background.is_none() && foreground_output && allow_document_context {
                     host_context.capture_document_context().await
                 } else {
                     None
@@ -197,6 +224,7 @@ impl OpenLessBackend {
         }
         context.polish.document_context = document_context;
         context.document_permission = document_permission;
+        context.background_input = background;
         if foreground_output {
             context.polish.input_scene_prefix = Some(input_scene_prefix);
         }
