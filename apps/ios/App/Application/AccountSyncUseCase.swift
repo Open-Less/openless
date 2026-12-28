@@ -145,6 +145,9 @@ final class AccountSyncUseCase: ObservableObject {
             let auth = AccountStatus(signedIn: true, login: response.login)
             self.status = auth
             if auth.profileLogin != nil { self.cache.save(auth) }
+            if self.sync.mode == .official && self.sync.errorCode == "sign_in_required" {
+              Task { [weak self] in try? await self?.perform(.official) }
+            }
             return
           case .error:
             self.error = AccountSyncErrorCatalog.message(for: "sign_in_required")
@@ -198,6 +201,11 @@ final class AccountSyncUseCase: ObservableObject {
       let custom = action == "sync_probe_webdav" || action == "sync_configure_custom_webdav"
         || (sync.mode == .custom && action.hasPrefix("sync_"))
       let reason = custom && code == "sign_in_required" ? "dav_auth_required" : code
+      if !custom && code == "sign_in_required" {
+        authRevision &+= 1
+        cache.clear()
+        status = AccountStatus(signedIn: false)
+      }
       self.error = AccountSyncErrorCatalog.message(for: reason)
       if action.hasPrefix("sync_") { await refreshSync() }
       throw CoreBridgeError(code: code, message: self.error ?? "")

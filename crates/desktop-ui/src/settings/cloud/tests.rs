@@ -18,6 +18,12 @@ fn official_login_is_required_and_disconnect_preserves_it() {
     assert!(state.official().is_none());
     state.marketplace = Some(true);
     assert!(matches!(state.official(), Some(Command::Official)));
+    state.clear_stale_official_sign_in("sign_in_required", false);
+    assert_eq!(state.marketplace, Some(true));
+    state.clear_stale_official_sign_in("sign_in_required", true);
+    assert_eq!(state.marketplace, Some(false));
+    assert!(state.official().is_none());
+    state.marketplace = Some(true);
     state.apply(Outcome::Devices(vec!["one".into()]));
     state.apply(Outcome::Clear);
     assert_eq!(state.marketplace, Some(true));

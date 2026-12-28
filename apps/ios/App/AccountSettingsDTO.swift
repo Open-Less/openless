@@ -156,7 +156,7 @@ nonisolated struct SyncConflict: Codable, Sendable, Identifiable, Equatable {
 nonisolated enum AccountSyncErrorCatalog {
   static func message(for code: String) -> String {
     switch code {
-    case "dav_auth_required": NSLocalizedString("请检查 WebDAV 用户名、密码或令牌及目录权限。", comment: "")
+    case "dav_auth_required", "dav_access_denied": NSLocalizedString("请检查 WebDAV 用户名、密码或令牌及目录权限。", comment: "")
     case "sign_in_required": NSLocalizedString("请先登录 GitHub。", comment: "")
     case "unlock_required", "wrong_passphrase": NSLocalizedString("请检查本机口令并解锁。", comment: "")
     case "invalid_passphrase": NSLocalizedString("本机口令需为 12–512 个 UTF-8 字节。", comment: "")

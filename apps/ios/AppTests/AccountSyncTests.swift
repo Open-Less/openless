@@ -248,4 +248,24 @@ nonisolated final class AccountSyncTests: XCTestCase {
       XCTAssertFalse(account.error?.contains("private server response") == true)
     }
   }
+
+  @MainActor
+  func testRejectedOfficialTokenClearsStaleSignedInState() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    cache.save(AccountStatus(signedIn: true, login: "octocat"))
+    let account = AccountSyncUseCase(core: core, cache: cache)
+    core.handlers["sync_configure_official"] = { _ in
+      throw CoreBridgeError(code: "sign_in_required", message: "revoked")
+    }
+    core.handlers["sync_status"] = { _ in try JSONEncoder().encode(SyncStatus()) }
+    do {
+      try await account.perform(.official)
+      XCTFail("Rejected GitHub token must fail")
+    } catch {
+      XCTAssertEqual(account.status?.signedIn, false)
+      XCTAssertNil(cache.load())
+      XCTAssertEqual(account.error, AccountSyncErrorCatalog.message(for: "sign_in_required"))
+    }
+  }
 }

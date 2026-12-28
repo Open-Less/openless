@@ -32,6 +32,7 @@ class OpenLessCloudSyncActivity : ComponentActivity(), NativeCoreEvents.Listener
     private lateinit var secrets: CheckBox
     private var scopesLoaded = false
     private var busy = false
+    private var reauthNeeded = false
     private var flow: String? = null
     private var epoch = 0
     private var phraseDialog: AlertDialog? = null
@@ -75,6 +76,8 @@ class OpenLessCloudSyncActivity : ComponentActivity(), NativeCoreEvents.Listener
         "invalid_passphrase" -> "本机口令应为 12–512 字节。"
         "invalid_recovery_phrase" -> "请核对恢复词。"
         "sign_in_required" -> "请先用 GitHub 登录。"
+        "account_changed" -> "当前 GitHub 账号与原同步库不一致，请切回原账号或先断开。"
+        "dav_access_denied" -> "请检查 WebDAV 用户名、密码或令牌权限。"
         "strong_etag_required" -> "服务器需要支持强 ETag。"
         "integrity_failed", "rollback_detected", "vault_missing", "recovery_required" -> "请暂停写入，用可信设备核对资料库。"
         "secure_storage_denied", "local_storage_unavailable" -> "请检查系统密钥和本地存储。"
@@ -97,6 +100,7 @@ class OpenLessCloudSyncActivity : ComponentActivity(), NativeCoreEvents.Listener
             }.onFailure {
                 if (command == "syncCreateVault") guard.isEnabled = false
                 if (command == "githubPollDeviceFlow") cancelLogin()
+                if (it.message == "sign_in_required") reauthNeeded = true
                 notice.text = hint(it.message)
                 if (command == "syncResolveConflict") conflicts()
             }
@@ -138,42 +142,50 @@ class OpenLessCloudSyncActivity : ComponentActivity(), NativeCoreEvents.Listener
         flow?.let { runCommand("githubCancelDeviceFlow", JSONObject().put("flowId", it)) }
         flow = null
     }
+    private fun startDeviceFlow(current: Int) {
+        runCommand("githubStartDeviceFlow") next@{ raw ->
+            val f = raw as JSONObject
+            flow = f.getString("flowId")
+            if (current != epoch) { cancelLogin(); return@next }
+            val uri = Uri.parse(f.getString("verificationUri"))
+            val code = f.getString("userCode")
+            val expires = SystemClock.elapsedRealtime() + 1000L * f.getLong("expiresInSecs")
+            var interval = f.getLong("intervalSecs").coerceAtLeast(1) * 1000L
+            val prompt = "GitHub 验证码 $code"
+            notice.text = prompt
+            if (uri.scheme == "https") runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            fun poll() {
+                if (current != epoch) return
+                if (SystemClock.elapsedRealtime() >= expires) { cancelLogin(); notice.text = "验证码已过期"; return }
+                if (busy) { timer.postDelayed({ poll() }, interval); return }
+                runCommand("githubPollDeviceFlow", JSONObject().put("flowId", flow)) check@{ value ->
+                    if (epoch != current) return@check
+                    when ((value as JSONObject).getString("kind")) {
+                        "authorized" -> { flow = null; reauthNeeded = false; notice.text = "已登录，可选择官方 WebDAV" }
+                        "pending", "slowDown" -> {
+                            if (value.getString("kind") == "slowDown") interval += 5000L
+                            notice.text = prompt
+                            timer.postDelayed({ poll() }, interval)
+                        }
+                        else -> { cancelLogin(); notice.text = "登录未完成" }
+                    }
+                }
+            }
+            timer.postDelayed({ poll() }, interval)
+        }
+    }
+
     private fun login() {
         cancelLogin()
         val current = epoch
+        if (reauthNeeded) {
+            startDeviceFlow(current)
+            return
+        }
         runCommand("githubAuthStatus") { auth ->
             if (current != epoch) return@runCommand
             if ((auth as JSONObject).getBoolean("signedIn")) { notice.text = "已登录，可选择官方 WebDAV"; return@runCommand }
-            runCommand("githubStartDeviceFlow") next@{ raw ->
-                val f = raw as JSONObject
-                flow = f.getString("flowId")
-                if (current != epoch) { cancelLogin(); return@next }
-                val uri = Uri.parse(f.getString("verificationUri"))
-                val code = f.getString("userCode")
-                val expires = SystemClock.elapsedRealtime() + 1000L * f.getLong("expiresInSecs")
-                var interval = f.getLong("intervalSecs").coerceAtLeast(1) * 1000L
-                val prompt = "GitHub 验证码 $code"
-                notice.text = prompt
-                if (uri.scheme == "https") runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                fun poll() {
-                    if (current != epoch) return
-                    if (SystemClock.elapsedRealtime() >= expires) { cancelLogin(); notice.text = "验证码已过期"; return }
-                    if (busy) { timer.postDelayed({ poll() }, interval); return }
-                    runCommand("githubPollDeviceFlow", JSONObject().put("flowId", flow)) check@{ value ->
-                        if (epoch != current) return@check
-                        when ((value as JSONObject).getString("kind")) {
-                            "authorized" -> { flow = null; notice.text = "已登录，可选择官方 WebDAV" }
-                            "pending", "slowDown" -> {
-                                if (value.getString("kind") == "slowDown") interval += 5000L
-                                notice.text = prompt
-                                timer.postDelayed({ poll() }, interval)
-                            }
-                            else -> { cancelLogin(); notice.text = "登录未完成" }
-                        }
-                    }
-                }
-                timer.postDelayed({ poll() }, interval)
-            }
+            startDeviceFlow(current)
         }
     }
 

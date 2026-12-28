@@ -25,6 +25,8 @@ interface LocalReport { kind: string; canRetryRecovery: boolean; canQuarantine: 
 function explain(code?: string): string {
   switch (code) {
     case 'sign_in_required': return '请先登录 GitHub';
+    case 'account_changed': return '当前 GitHub 账号与原同步库不一致，请切回原账号或先断开';
+    case 'dav_access_denied': return '请检查 WebDAV 用户名、密码或令牌权限';
     case 'wrong_passphrase': case 'unlock_required': return '请核对本机口令后解锁';
     case 'invalid_passphrase': return '口令长度应为 12–512 字节';
     case 'invalid_recovery_phrase': return '请核对离线恢复词';
@@ -68,6 +70,7 @@ export struct CloudSync {
   private source: string = '';
   private anchor: string = '';
   private flow: string = '';
+  private reauthNeeded: boolean = false;
   private timer?: number;
   private epoch: number = 0;
   private initial: boolean = true;
@@ -132,7 +135,11 @@ export struct CloudSync {
     if (!interrupt) this.busy = true;
     try {
       const reply: Reply = JSON.parse(await this.api.cloud(name, JSON.stringify(args)));
-      if (!reply.ok) { this.message = explain(reply.error); return undefined; }
+      if (!reply.ok) {
+        if (reply.error === 'sign_in_required') this.reauthNeeded = true;
+        this.message = explain(reply.error);
+        return undefined;
+      }
       this.message = '已完成';
       return reply.value;
     } catch (_) { this.message = explain(); return undefined; }
@@ -155,9 +162,11 @@ export struct CloudSync {
   private async login(): Promise<void> {
     this.cancelLogin();
     const epoch = this.epoch;
-    const auth = await this.command('githubAuthStatus') as Auth;
-    if (!auth || this.epoch !== epoch) return;
-    if (auth.signedIn) { this.message = '已登录，请选择官方 WebDAV'; return; }
+    if (!this.reauthNeeded) {
+      const auth = await this.command('githubAuthStatus') as Auth;
+      if (!auth || this.epoch !== epoch) return;
+      if (auth.signedIn) { this.message = '已登录，请选择官方 WebDAV'; return; }
+    }
     const flow = await this.command('githubStartDeviceFlow') as Flow;
     if (!flow) return;
     this.flow = flow.flowId;
@@ -174,7 +183,7 @@ export struct CloudSync {
     if (this.busy) { this.timer = setTimeout(() => { this.poll(flow, epoch, expires, interval); }, interval); return; }
     const result = await this.command('githubPollDeviceFlow', { flowId: flow.flowId }) as Poll;
     if (epoch !== this.epoch) return;
-    if (result?.kind === 'authorized') { this.message = '已登录，请选择官方 WebDAV'; this.flow = ''; return; }
+    if (result?.kind === 'authorized') { this.reauthNeeded = false; this.message = '已登录，请选择官方 WebDAV'; this.flow = ''; return; }
     if (result?.kind !== 'pending' && result?.kind !== 'slowDown') { this.cancelLogin(); this.message = '登录未完成'; return; }
     const delay = interval + (result.kind === 'slowDown' ? 5000 : 0);
     this.message = 'GitHub 验证码 ' + flow.userCode;

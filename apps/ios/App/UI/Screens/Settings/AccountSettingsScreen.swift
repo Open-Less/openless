@@ -45,8 +45,16 @@ struct AccountSettingsScreen: View {
       } header: { Text("端到端加密云同步") }
       Group {
         if sync.mode == .official && sync.errorCode == "sign_in_required" {
-          Button("续期官方同步会话") { Task { try? await account.perform(.official) } }
-            .disabled(account.status?.signedIn != true)
+          if account.status?.signedIn == true {
+            Button("续期官方同步会话") { Task { try? await account.perform(.official) } }
+          } else if account.flow == nil {
+            Button("登录 GitHub") {
+              Task {
+                try? await account.startDeviceSignIn()
+                if let flow = account.flow, let url = URL(string: flow.verificationUri) { openURL(url) }
+              }
+            }
+          }
         }
         if sync.warningCode == "cleanup_pending" {
           Button("重试断开同步") { Task { try? await account.perform(.disconnect) } }

@@ -315,3 +315,53 @@ async fn both_expiry_and_401_reject_another_tenant_before_any_dav_request_or_tok
         })
         .await;
 }
+
+#[tokio::test]
+async fn missing_session_reauthorizes_before_binding_and_requires_recovery_after() {
+    let server = Dav::start().await;
+    let origin = server.url.trim_end_matches("/fixture/").to_owned();
+    TEST_BROKER_ORIGIN
+        .scope(origin, async {
+            let device = Device::new().await;
+            device.credentials.secrets.lock().insert(
+                MARKETPLACE_GITHUB_TOKEN_ACCOUNT.into(),
+                SecretValue::new("fixture-github"),
+            );
+            device
+                .backend
+                .sync_configure_official([SyncScope::Core].into())
+                .await
+                .unwrap();
+            device
+                .credentials
+                .secrets
+                .lock()
+                .remove("sync.session_token");
+            let reauthed = device
+                .backend
+                .sync_configure_official([SyncScope::Core].into())
+                .await
+                .unwrap();
+            assert_eq!(reauthed.mode, SyncMode::OfficialWebDav);
+            assert!(device
+                .credentials
+                .secrets
+                .lock()
+                .contains_key("sync.session_token"));
+
+            device.backend.sync_create_vault(None).await.unwrap();
+            device
+                .credentials
+                .secrets
+                .lock()
+                .remove("sync.session_token");
+            let err = device
+                .backend
+                .sync_configure_official([SyncScope::Core].into())
+                .await
+                .unwrap_err();
+            assert_eq!(err.message, "recovery_required");
+            device.backend.shutdown().await.unwrap();
+        })
+        .await;
+}

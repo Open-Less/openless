@@ -190,7 +190,7 @@ impl Workspace {
             .child(self.vault_button("vaultSync.official", cx, |s, w, cx| {
                 if let Some(command) = s.settings.cloud.official() {
                     s.run_sync_command(command, cx);
-                } else {
+                } else if !s.settings.cloud.market_loading {
                     s.sign_in_for_sync(w, cx);
                 }
             }))

@@ -82,6 +82,12 @@ impl Cloud {
         (self.marketplace == Some(true)).then_some(Command::Official)
     }
 
+    fn clear_stale_official_sign_in(&mut self, reason: &str, official_mode: bool) {
+        if reason == "sign_in_required" && official_mode {
+            self.marketplace = Some(false);
+        }
+    }
+
     fn connect(&mut self) -> Option<Command> {
         self.tested.take().map(Command::Connect)
     }
@@ -157,7 +163,7 @@ fn error_message(lang: Language, reason: &str) -> SharedString {
         "wrong_passphrase" => "vaultSync.wrongPassphrase",
         "invalid_passphrase" => "vaultSync.invalidPassphrase",
         "invalid_recovery_phrase" => "vaultSync.invalidPhrase",
-        "strong_etag_required" | "invalid_url" => "vaultSync.davError",
+        "strong_etag_required" | "invalid_url" | "dav_access_denied" => "vaultSync.davError",
         "device_revoked" => "vaultSync.revoked",
         "rollback_detected" | "integrity_failed" | "vault_missing" | "recovery_required" => {
             "vaultSync.integrityError"

@@ -332,7 +332,15 @@ impl SyncService {
             // Re-authorizing an expired session may only renew the same tenant.
             // Changing destination requires a separate, explicit disconnect.
             let previous = if renew {
-                Some(self.read_secret(SESSION).await?)
+                match self.read_secret(SESSION).await {
+                    Ok(secret) => Some(secret),
+                    Err(cause)
+                        if old.device_id.is_none() && cause.message == "recovery_required" =>
+                    {
+                        None
+                    }
+                    Err(cause) => return Err(cause),
+                }
             } else {
                 None
             };

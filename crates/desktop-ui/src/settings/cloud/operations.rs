@@ -208,6 +208,7 @@ impl Workspace {
             return;
         }
         let background = matches!(command, Command::Sync);
+        let official = matches!(command, Command::Official);
         let resolving = matches!(command, Command::Resolve(..));
         let joining = matches!(command, Command::Enroll(..) | Command::Recover(..));
         let probe = matches!(command, Command::Probe(_));
@@ -239,6 +240,14 @@ impl Workspace {
                 }
                 Err(err) => {
                     let reason = error_reason(&err);
+                    let official_mode = official
+                        || s.desktop
+                            .core
+                            .sync_status()
+                            .is_ok_and(|status| status.mode == SyncMode::OfficialWebDav);
+                    s.settings
+                        .cloud
+                        .clear_stale_official_sign_in(reason, official_mode);
                     let label = if probe {
                         s.t("vaultSync.davError")
                     } else {
