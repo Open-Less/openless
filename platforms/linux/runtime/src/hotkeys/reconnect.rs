@@ -340,6 +340,10 @@ impl<'a> AdapterConnections<'a> {
                 Ok(Fcitx5HotkeyApplyStatus::Applied {
                     skipped_optional_methods,
                 }) => {
+                    // A registration reply for a departed owner cannot authorize a handoff.
+                    if l.owner_generation() != owner_gen || l.current_owner() != owner {
+                        return;
+                    }
                     let skipped = bindings.skipped_configured_methods(&skipped_optional_methods);
                     self.fcitx.register_retry.clear();
                     if let Some(x11) = self.x11.listener.take() {
@@ -349,11 +353,14 @@ impl<'a> AdapterConnections<'a> {
                             router.release_held_for(AdapterSource::X11, Instant::now()),
                         );
                         drop(x11);
-                        self.discovery.set_x11_inactive();
-                        self.x11.retry.clear();
                         let _ = l.release_held();
                         l.drain(|_| {});
                     }
+                    // X11 may already have disconnected. No worker remains
+                    // to hand off text access or consume its retry deadline.
+                    self.x11.retry.clear();
+                    self.discovery.set_x11_inactive();
+                    self.text_access.fcitx5_hotkeys_applied();
                     self.fcitx.applied_owner = owner;
                     self.fcitx.enter_finish = false;
                     self.fcitx.applied_plugin_gen = self.discovery.plugin_generation();

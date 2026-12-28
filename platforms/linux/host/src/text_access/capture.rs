@@ -91,7 +91,7 @@ impl TextAccess {
             self.confirm_capture(&initial, serial, window_generation, window, confirm, || {
                 log::debug!("[text-target] awaiting classification on the original field")
             })?;
-        target.keyboard_client = client;
+        target.keyboard_client = client.map(KeyboardClient::published);
         target.x11_window = window;
         Ok(InsertionTarget {
             access: self.clone(),

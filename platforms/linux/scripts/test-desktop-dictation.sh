@@ -35,11 +35,18 @@ cleanup() {
       import -window "$main" "$evidence/native-history-failure.png" || true
     fi
     grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -80 || true
+    if [[ -f activation.log ]]; then tail -30 activation.log; fi
     if [[ -f focus.log ]]; then tail -10 focus.log; fi
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
     for f in editor app.log editor.log status.json history.json access.json keyring.log sysbus.log login1.log; do
       if [[ -f $f ]]; then echo "=== $f ==="; tail -c 1400 "$f"; echo; fi
     done
+  fi
+  if [[ -n "$evidence" ]]; then
+    for f in activation.log focus.log access.json; do
+      if [[ -f "$f" ]]; then cp "$f" "$evidence/native-history-$f" || true; fi
+    done
+    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log >"$evidence/native-history-target.log" || true
   fi
   for child in "${wallet:-}" $(jobs -pr); do kill "$child" 2>/dev/null || true; done
   wait || true
@@ -185,6 +192,17 @@ for i in {1..50}; do
 done
 check_text_access enabled
 
+# Keep the initial map and History handoff, including failed activations.
+# The separate focus.log below covers only the five uninterrupted edits.
+stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >activation.log &
+monitor=$!
+for i in {1..50}; do
+  kill -0 "$monitor"
+  if test -s activation.log; then break; fi
+  sleep .02
+done
+test -s activation.log
+
 # A real GTK widget receives edits. Only the transcription endpoint is simulated.
 python3 -u - >editor.log 2>&1 <<'EDITOR' &
 import array, io, json, threading, time, wave
@@ -319,7 +337,8 @@ test "$second" != "$editor"
 focus_editor() {
   timeout 5 xdotool windowactivate --sync "$editor"
   for i in {1..50}; do
-    if test "$(xdotool getwindowfocus)" = "$editor" &&
+    if test "$(xdotool getactivewindow)" = "$editor" &&
+       test "$(xdotool getwindowfocus)" = "$editor" &&
        call get_linux_text_access_status <<<'{}' >access.json &&
        grep -Eq '"targetAvailable": *true' access.json; then
       echo "PASS GTK editor acquired focus and text access ($1)"
@@ -329,6 +348,18 @@ focus_editor() {
   done
   echo "No editable GTK focus after $1: editor=$editor active=$(xdotool getactivewindow) keyboard=$(xdotool getwindowfocus)" >&2
   return 1
+}
+
+assert_target_cleared() {
+  local outside=$1 i
+  test "$(xdotool getactivewindow)" = "$outside"
+  for i in {1..30}; do
+    call get_linux_text_access_status <<<'{}' >access.json
+    if grep -Eq '"targetAvailable": *false' access.json; then break; fi
+    sleep .05
+  done
+  grep -Eq '"targetAvailable": *false' access.json
+  test "$(xdotool getactivewindow)" = "$outside"
 }
 
 # Wait for the GTK bridge to expose a separately verified field before
@@ -354,9 +385,20 @@ check_visible_history() {
   return "$rc"
 }
 
+assert_target_cleared "$main"
 focus_editor "opening History"
+kill -0 "$monitor"
+grep -F "$(printf '0x%x' "$main")" activation.log >/dev/null
+echo "PASS History cleared the target before the first GTK dictation"
 printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
 stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >focus.log &
+edit_monitor=$!
+for i in {1..50}; do
+  kill -0 "$edit_monitor"
+  if test -s focus.log; then break; fi
+  sleep .02
+done
+grep -F "$(printf '0x%x' "$editor")" focus.log >/dev/null
 for round in 1 2 3 4 5; do
   test "$(xdotool getactivewindow)" = "$editor"
   case $round in
@@ -399,6 +441,7 @@ for round in 1 2 3 4 5; do
   test "$(cat requests)" = "$round"
   test "$(xdotool getactivewindow)" = "$editor"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+  kill -0 "$edit_monitor"
   if grep -vF "$(printf '0x%x' "$editor")" focus.log | grep -q 'window id'; then
     cat focus.log
     exit 1
@@ -419,6 +462,13 @@ for round in 1 2 3 4 5; do
     ' app.log
   fi
 done
+# Seal the uninterrupted edits before the deliberate activation tests.
+kill "$edit_monitor"
+wait "$edit_monitor" || test "$?" -eq 143
+if grep -vF "$(printf '0x%x' "$editor")" focus.log | grep -q 'window id'; then
+  cat focus.log
+  exit 1
+fi
 # Timings use the real desktop, a private virtual microphone and a synthetic
 # editor. Report only durations, never document text or process details.
 python3 - <<'TIMINGS'
@@ -447,6 +497,20 @@ for number, row in sorted(rows.items()):
 TIMINGS
 awk '/\[text-target\] awaiting classification on the original field/ { n++ }
      END { printf "Focus notifications settled before capture: %d\n", n }' app.log
+# Exercise the actual History surface before opening the recovery inbox.
+# The five edits above must still have completed without any window switch.
+for cycle in {1..12}; do
+  timeout 5 xdotool windowactivate --sync "$main"
+  assert_target_cleared "$main"
+  focus_editor "History return $cycle"
+  test "$(xdotool getactivewindow)" = "$editor"
+done
+kill -0 "$monitor"
+test "$(cat requests)" = 5
+cmp expected5 editor
+test ! -e misdirected
+test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+echo "PASS 12 History to GTK returns with fresh text access"
 # When a passive grab masks focus events, even an X client without
 # accessibility support must invalidate the original field.
 xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &
@@ -537,6 +601,18 @@ if [[ -n "$evidence" ]]; then
 fi
 archive_fixture restore
 check_history 7
+# Each activation must independently lose the old destination and acquire
+# the actual GTK receiver. Status probes must never grant a stale target.
+for cycle in {1..12}; do
+  timeout 5 xdotool windowactivate --sync "$other"
+  assert_target_cleared "$other"
+  focus_editor "activation $cycle"
+  test "$(xdotool getactivewindow)" = "$editor"
+done
+test "$(cat requests)" = 8
+cmp expected5 editor
+test ! -e misdirected
+echo "PASS 12 GTK reactivations with a cleared target outside the editor"
 call disable_linux_text_access <<<'{}' >access.json
 check_text_access disabled
 timeout 6 "$app" ctl quit

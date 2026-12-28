@@ -490,6 +490,10 @@ jobs:
           grep -F 'PASS X11 keyboard child, first parent publication and changed child refusal' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 announced editor crossing one initial event and refusing a different child' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 focus classification during final capture' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 absent active property' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 listener replacement, disconnect, Fcitx5 handoff and root mask preservation' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 stale nonzero active window, exact GTK child and same-PID switch refusal' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 queued PropertyNotify before publication, second event, grab, switch and child refusal' "$RUNNER_TEMP/x11-window-probe.log"
           xvfb-run -a --server-args='-screen 0 640x480x24 -noreset -nolisten tcp' \
             env OPENLESS_PRIVATE_XVFB=1 cargo test --locked \
               --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime \

@@ -1281,7 +1281,7 @@ struct X11Worker {
     xkb_enabled: bool,
     xi2_available: bool,
     raw_modifiers: bool,
-    active_window_atom: Option<xproto::Atom>,
+    window_listener: Option<crate::text_access::WindowListener>,
     detectable_auto_repeat: bool,
     engine: HotkeyEngine,
     grabbed: Vec<(u8, ModMask)>,
@@ -1313,26 +1313,7 @@ impl X11Worker {
         // GTK can report a transient FocusOut while we own an X11 grab.
         // Only permit focus recovery when we can also see the WM's own
         // active-window transitions, including non-AT-SPI applications.
-        let active_window_atom = (|| {
-            let atom = conn
-                .intern_atom(true, b"_NET_ACTIVE_WINDOW")
-                .ok()?
-                .reply()
-                .ok()?
-                .atom;
-            if atom == x11rb::NONE {
-                return None;
-            }
-            conn.change_window_attributes(
-                root,
-                &xproto::ChangeWindowAttributesAux::new()
-                    .event_mask(xproto::EventMask::PROPERTY_CHANGE),
-            )
-            .ok()?
-            .check()
-            .ok()?;
-            Some(atom)
-        })();
+        let window_listener = shared.text_access.watch_active_window(&conn, root);
         let keymap = KeyMap::load(&conn).ok()?;
         Some(Self {
             conn,
@@ -1341,7 +1322,7 @@ impl X11Worker {
             xkb_enabled,
             xi2_available,
             raw_modifiers: false,
-            active_window_atom,
+            window_listener,
             detectable_auto_repeat,
             engine: HotkeyEngine::default(),
             grabbed: Vec::new(),
@@ -1369,6 +1350,7 @@ impl X11Worker {
 
     fn run(mut self, wake_fd: Arc<WakeFd>) {
         let mut disconnected = false;
+        let mut queued = None;
         while !self.shared.stop.load(Ordering::Acquire) {
             wake_fd.drain();
             if self.shared.stop.load(Ordering::Acquire) {
@@ -1386,7 +1368,10 @@ impl X11Worker {
             }
             let mut sync = SyncHint::default();
             loop {
-                match self.conn.poll_for_event() {
+                let next = queued
+                    .take()
+                    .map_or_else(|| self.conn.poll_for_event(), |event| Ok(Some(event)));
+                match next {
                     Ok(Some(event)) => {
                         if self.handle_event(event, &mut sync, &mut out).is_err() {
                             disconnected = true;
@@ -1421,7 +1406,16 @@ impl X11Worker {
                 disconnected = true;
                 break;
             }
-            self.wait_ready(&wake_fd);
+            // A synchronous grab/keymap reply can leave events buffered in
+            // x11rb with no bytes left on the socket to wake poll().
+            match self.conn.poll_for_event() {
+                Ok(Some(event)) => queued = Some(event),
+                Ok(None) => self.wait_ready(&wake_fd),
+                Err(_) => {
+                    disconnected = true;
+                    break;
+                }
+            }
         }
         self.cleanup(disconnected);
     }
@@ -1460,12 +1454,14 @@ impl X11Worker {
         out: &mut Vec<LinuxHotkeyEvent>,
     ) -> Result<(), ConnectionError> {
         let now = Instant::now();
+        if self
+            .window_listener
+            .as_ref()
+            .is_some_and(|watch| watch.dispatch(&event))
+        {
+            return Ok(());
+        }
         match event {
-            Event::PropertyNotify(ev)
-                if ev.window == self.root && Some(ev.atom) == self.active_window_atom =>
-            {
-                self.shared.text_access.active_window_changed();
-            }
             Event::KeyPress(ev) => {
                 let mods = self.keymap.x11_state_to_canonical(u16::from(ev.state));
                 let start = out.len();
@@ -1474,7 +1470,7 @@ impl X11Worker {
                 // Keep the grab through physical release. Early ungrab leaks
                 // auto-repeat when a modifier is released before a printable
                 // primary. Repeats must never grant another field a lease.
-                if self.active_window_atom.is_some() {
+                if self.window_listener.is_some() {
                     match out[start..].last() {
                         Some(LinuxHotkeyEvent::DictationPressed { press_id, .. }) => {
                             self.shared.text_access.note_x11_grab(*press_id);
@@ -1897,6 +1893,11 @@ impl X11Worker {
     }
 
     fn cleanup(&mut self, disconnected: bool) {
+        if let Some(listener) = self.window_listener.take() {
+            if !disconnected {
+                listener.handoff();
+            }
+        }
         let mut out = Vec::new();
         self.engine.release_all_held(true, Instant::now(), &mut out);
         self.shared.push_events(out);

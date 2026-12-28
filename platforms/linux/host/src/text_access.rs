@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 mod capture;
 mod window_probe;
+mod window_listener;
+pub(crate) use window_listener::WindowListener;
 use window_probe::{GrabSequence, KeyboardClient, WindowProbe};
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
@@ -61,6 +63,7 @@ pub struct TextAccess {
     enabled: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     window_generation: Arc<AtomicU64>,
+    window_listener: Arc<Mutex<window_listener::WindowStream>>,
     grabs: Arc<Mutex<GrabSequence>>,
     target: Arc<Mutex<Option<NativeTarget>>>,
     focus_changed: Arc<Condvar>,
@@ -102,8 +105,12 @@ impl TextAccess {
         }
     }
 
-    pub(crate) fn active_window_changed(&self) {
-        let mut current = self.target.lock().unwrap();
+    #[cfg(test)]
+    fn active_window_changed(&self) {
+        self.window_changed_locked(&mut self.target.lock().unwrap());
+    }
+
+    fn window_changed_locked(&self, current: &mut Option<NativeTarget>) {
         let generation = self.window_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let Some(entry) = current.as_mut() else { return };
         // No X11 round trips on the key listener. An initial publication
@@ -112,7 +119,7 @@ impl TextAccess {
         if KeyboardClient::window_changed(
             &mut entry.keyboard_client, generation, Instant::now(), guarded,
         ) {
-            revoke(&mut current);
+            revoke(current);
             self.focus_changed.notify_all();
         } else if entry.keyboard_client.is_none() {
             entry.window_probe = None;
@@ -149,6 +156,12 @@ impl TextAccess {
                     && target.alive.load(Ordering::Acquire)
                     && target.epoch == self.generation.load(Ordering::Acquire)
                     && target.captured.elapsed() < Duration::from_secs(1800)
+                    && (!target.native_x11 || target.keyboard_client.is_some_and(|client| {
+                        client.is_published(
+                            self.window_generation.load(Ordering::Acquire),
+                            target.x11_window,
+                        )
+                    }))
             });
         serde_json::json!({ "enabled": enabled, "targetAvailable": available })
     }
@@ -253,7 +266,14 @@ impl TextAccess {
                                 focus_changed.notify_all();
                                 return true;
                             }
-                            if entry.blurred.is_none() {
+                            // A switch can invalidate X11 without a matching
+                            // AT-SPI blur. A fresh focused=1 must then create
+                            // a new field, never restore the invalidated one.
+                            if entry.blurred.is_none()
+                                && (!entry.native_x11 || entry.keyboard_client.is_some_and(
+                                    |client| !client.publication_expired(Instant::now()),
+                                ))
+                            {
                                 return true;
                             }
                             if entry.grab_return_pending() {
@@ -363,8 +383,9 @@ impl TextAccess {
                     let window_probe::InitialFocus { mut current, observed, client } =
                         probe_access.initial_keyboard_focus(
                             pid,
+                            probe_epoch,
                             || (candidate.editable && native_x11).then(x11_focus).flatten(),
-                            || candidate.validate_focus_within(Duration::from_millis(20)).is_ok(),
+                            || candidate.focus_flag_within(Duration::from_millis(20)).ok(),
                         );
                     candidate.x11_window = observed.and_then(|f| f.owner()).filter(|top| top.pid == pid);
                     if observed.is_some_and(|f| f.pid.is_some_and(|owner| owner != pid)) {
@@ -584,19 +605,21 @@ impl NativeTarget {
         self.validate_focus_within(TIMEOUT)
     }
     fn validate_focus_within(&self, timeout: Duration) -> Result<(), BackendError> {
+        if self.focus_flag_within(timeout)? { Ok(()) } else { Err(changed()) }
+    }
+    fn focus_flag_within(&self, timeout: Duration) -> Result<bool, BackendError> {
         self.ensure_live()?;
         let (states,): (Vec<u32>,) = self
             .connection
             .with_proxy(self.owner.as_str(), self.path.clone(), timeout)
             .method_call(ACCESSIBLE, "GetState", ())
             .map_err(|_| changed())?;
-        if !states
-            .first()
-            .is_some_and(|word| word & (1 << 12) != 0 && word & (1 << 6) == 0)
-        {
+        let word = *states.first().ok_or_else(changed)?;
+        if word & (1 << 6) != 0 {
             return Err(changed());
         }
-        self.ensure_live()
+        self.ensure_live()?;
+        Ok(word & (1 << 12) != 0)
     }
     fn app_metadata(&self, include_title: bool) -> Option<crate::active_window::ActiveApp> {
         self.validate_focus().ok()?;
