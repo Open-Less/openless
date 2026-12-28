@@ -32,7 +32,7 @@ enum Source {
 
 struct Pending {
     token: [u32; 5],
-    done: mpsc::Sender<()>,
+    done: mpsc::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -157,7 +157,9 @@ impl TextAccess {
         })
     }
 
-    pub(super) fn sync_window_events(&self, deadline: Instant) -> bool {
+    // Return the generation at marker dispatch, not at worker wakeup. A
+    // notification between the two belongs to the next activation.
+    pub(super) fn sync_window_events(&self, deadline: Instant) -> Option<u64> {
         self.order_window_events(deadline, |endpoint, event| {
             let (conn, screen) = x11rb::connect(None).ok()?;
             if conn.setup().roots.get(screen)?.root != endpoint.root || Instant::now() >= deadline {
@@ -175,15 +177,15 @@ impl TextAccess {
         &self,
         deadline: Instant,
         send: impl FnOnce(Endpoint, ClientMessageEvent) -> Option<()>,
-    ) -> bool {
+    ) -> Option<u64> {
         let mut stream = self.window_listener.lock().unwrap();
         let endpoint = match stream.source {
-            Source::Standalone => return true,
-            Source::Offline => return false,
+            Source::Standalone => return Some(self.window_generation.load(Ordering::Acquire)),
+            Source::Offline => return None,
             Source::Listening(endpoint) => endpoint,
         };
         if Instant::now() >= deadline || stream.pending.is_some() {
-            return false;
+            return None;
         }
         let revision = stream.revision;
         let id = uuid::Uuid::new_v4().as_u128();
@@ -198,13 +200,12 @@ impl TextAccess {
         stream.pending = Some(Pending { token, done });
         drop(stream);
         let event = ClientMessageEvent::new(32, endpoint.mailbox, endpoint.marker, token);
-        let received = send(endpoint, event).is_some()
-            && deadline
-                .checked_duration_since(Instant::now())
-                .is_some_and(|left| response.recv_timeout(left).is_ok());
+        let received = send(endpoint, event)
+            .and_then(|()| deadline.checked_duration_since(Instant::now()))
+            .and_then(|left| response.recv_timeout(left).ok());
         let mut stream = self.window_listener.lock().unwrap();
         stream.pending.take_if(|pending| pending.token == token);
-        received && stream.revision == revision && Instant::now() < deadline
+        received.filter(|_| stream.revision == revision && Instant::now() < deadline)
     }
 }
 
@@ -230,7 +231,8 @@ impl WindowListener {
                     if let Some(request) =
                         stream.pending.take_if(|p| p.token == ev.data.as_data32())
                     {
-                        let _ = request.done.send(());
+                        let generation = self.access.window_generation.load(Ordering::Acquire);
+                        let _ = request.done.send(generation);
                     }
                 }
             }
@@ -268,6 +270,7 @@ mod tests {
         marker: 5,
     };
     const EDITOR: X11Focus = X11Focus {
+        previous: None,
         keyboard: 8,
         client: 9,
         active: 9,
@@ -294,12 +297,12 @@ mod tests {
     #[test]
     fn missing_listener_after_registration_is_not_a_successful_barrier() {
         let access = TextAccess::default();
-        assert!(access.sync_window_events(deadline()));
+        assert!(access.sync_window_events(deadline()).is_some());
         let watch = register(&access);
         let active = access.probe_epoch();
         assert!(active.is_some());
         drop(watch);
-        assert!(!access.sync_window_events(deadline()));
+        assert!(access.sync_window_events(deadline()).is_none());
         assert!(access.probe_epoch().is_none());
         assert!(access
             .initial_keyboard_focus(42, active, || Some(EDITOR), || panic!())
@@ -312,25 +315,27 @@ mod tests {
         let access = TextAccess::default();
         let listener = register(&access);
         let generation = access.window_generation.load(Ordering::Acquire);
-        assert!(access.order_window_events(deadline(), |_, marker| {
-            assert!(
-                !listener.dispatch(&Event::ClientMessage(ClientMessageEvent {
-                    window: 6,
+        assert!(access
+            .order_window_events(deadline(), |_, marker| {
+                assert!(
+                    !listener.dispatch(&Event::ClientMessage(ClientMessageEvent {
+                        window: 6,
+                        ..marker
+                    }))
+                );
+                let mut token = marker.data.as_data32();
+                token[0] ^= 1;
+                assert!(listener.dispatch(&Event::ClientMessage(ClientMessageEvent {
+                    data: token.into(),
                     ..marker
-                }))
-            );
-            let mut token = marker.data.as_data32();
-            token[0] ^= 1;
-            assert!(listener.dispatch(&Event::ClientMessage(ClientMessageEvent {
-                data: token.into(),
-                ..marker
-            })));
-            assert!(access.window_listener.lock().unwrap().pending.is_some());
-            assert!(listener.dispatch(&property()));
-            assert!(access.window_listener.lock().unwrap().pending.is_some());
-            assert!(listener.dispatch(&Event::ClientMessage(marker)));
-            Some(())
-        }));
+                })));
+                assert!(access.window_listener.lock().unwrap().pending.is_some());
+                assert!(listener.dispatch(&property()));
+                assert!(access.window_listener.lock().unwrap().pending.is_some());
+                assert!(listener.dispatch(&Event::ClientMessage(marker)));
+                Some(())
+            })
+            .is_some());
         let client = super::super::KeyboardClient::track(42, Some(EDITOR), generation + 1).unwrap();
         assert!(client.is_published(
             access.window_generation.load(Ordering::Acquire),
@@ -350,27 +355,33 @@ mod tests {
         let first = register(&access);
         let before = access.window_generation.load(Ordering::Acquire);
         let mut replacement = None;
-        assert!(!access.order_window_events(deadline(), |_, marker| {
-            assert!(first.dispatch(&Event::ClientMessage(marker)));
-            replacement = Some(register(&access));
-            Some(())
-        }));
+        assert!(access
+            .order_window_events(deadline(), |_, marker| {
+                assert!(first.dispatch(&Event::ClientMessage(marker)));
+                replacement = Some(register(&access));
+                Some(())
+            })
+            .is_none());
         let replacement = replacement.unwrap();
         assert!(access.check_window(None, before).is_err());
         let current = access.window_generation.load(Ordering::Acquire);
-        assert!(access.order_window_events(deadline(), |_, marker| {
-            first.dispatch(&property());
-            first.dispatch(&Event::ClientMessage(marker));
-            first.handoff();
-            assert!(access.window_listener.lock().unwrap().pending.is_some());
-            assert_eq!(access.window_generation.load(Ordering::Acquire), current);
-            assert!(replacement.dispatch(&Event::ClientMessage(marker)));
-            Some(())
-        }));
-        assert!(!access.order_window_events(deadline(), |_, _| {
-            drop(replacement);
-            Some(())
-        }));
+        assert!(access
+            .order_window_events(deadline(), |_, marker| {
+                first.dispatch(&property());
+                first.dispatch(&Event::ClientMessage(marker));
+                first.handoff();
+                assert!(access.window_listener.lock().unwrap().pending.is_some());
+                assert_eq!(access.window_generation.load(Ordering::Acquire), current);
+                assert!(replacement.dispatch(&Event::ClientMessage(marker)));
+                Some(())
+            })
+            .is_some());
+        assert!(access
+            .order_window_events(deadline(), |_, _| {
+                drop(replacement);
+                Some(())
+            })
+            .is_none());
         assert!(access.check_window(None, current).is_err());
         assert!(access.probe_epoch().is_none());
     }
@@ -385,7 +396,7 @@ mod tests {
             access.note_x11_grab(11);
             listener.handoff();
             assert!(access.check_window(None, generation).is_err());
-            assert!(access.sync_window_events(deadline()));
+            assert!(access.sync_window_events(deadline()).is_some());
             assert!(access
                 .initial_keyboard_focus(42, before, || Some(EDITOR), || panic!())
                 .client
@@ -415,13 +426,13 @@ mod tests {
         let gap = access.window_generation.load(Ordering::Acquire);
         assert_ne!(gap, active);
         assert!(access.probe_epoch().is_none());
-        assert!(!access.sync_window_events(deadline()));
+        assert!(access.sync_window_events(deadline()).is_none());
 
         access.fcitx5_hotkeys_applied();
         let fcitx = access.window_generation.load(Ordering::Acquire);
         assert_eq!(fcitx, gap + 1);
         assert!(access.check_window(None, gap).is_err());
-        assert!(access.sync_window_events(deadline()));
+        assert!(access.sync_window_events(deadline()).is_some());
         for stale in [before, None] {
             assert!(access
                 .initial_keyboard_focus(42, stale, || Some(EDITOR), || panic!())
@@ -443,13 +454,15 @@ mod tests {
     fn fcitx_takeover_rejects_a_marker_acknowledged_by_the_lost_listener() {
         let access = TextAccess::default();
         let listener = register(&access);
-        assert!(!access.order_window_events(deadline(), |_, marker| {
-            assert!(listener.dispatch(&Event::ClientMessage(marker)));
-            drop(listener);
-            access.fcitx5_hotkeys_applied();
-            Some(())
-        }));
-        assert!(access.sync_window_events(deadline()));
+        assert!(access
+            .order_window_events(deadline(), |_, marker| {
+                assert!(listener.dispatch(&Event::ClientMessage(marker)));
+                drop(listener);
+                access.fcitx5_hotkeys_applied();
+                Some(())
+            })
+            .is_none());
+        assert!(access.sync_window_events(deadline()).is_some());
     }
 
     #[test]
@@ -458,11 +471,31 @@ mod tests {
         let stale = access.replace_stream(Source::Offline, |_| true).unwrap();
         let live = register(&access);
         assert!(access.install_listener(stale, ENDPOINT).is_none());
-        assert!(!access.order_window_events(deadline(), |_, _| None));
+        assert!(access
+            .order_window_events(deadline(), |_, _| None)
+            .is_none());
         assert!(access.window_listener.lock().unwrap().pending.is_none());
-        assert!(access.order_window_events(deadline(), |_, marker| {
-            live.dispatch(&Event::ClientMessage(marker));
+        assert!(access
+            .order_window_events(deadline(), |_, marker| {
+                live.dispatch(&Event::ClientMessage(marker));
+                Some(())
+            })
+            .is_some());
+    }
+
+    #[test]
+    fn marker_records_the_boundary_even_if_the_worker_wakes_after_a_switch() {
+        let access = TextAccess::default();
+        let listener = register(&access);
+        let before = access.window_generation.load(Ordering::Acquire);
+        let acknowledged = access.order_window_events(deadline(), |_, marker| {
+            assert!(listener.dispatch(&property()));
+            assert!(listener.dispatch(&property()));
+            assert!(listener.dispatch(&Event::ClientMessage(marker)));
+            assert!(listener.dispatch(&property()));
             Some(())
-        }));
+        });
+        assert_eq!(acknowledged, Some(before + 2));
+        assert_eq!(access.window_generation.load(Ordering::Acquire), before + 3);
     }
 }

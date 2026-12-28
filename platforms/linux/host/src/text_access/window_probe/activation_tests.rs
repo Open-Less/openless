@@ -1,6 +1,7 @@
 use super::{InitialFocus, KeyboardClient, TextAccess, X11Focus, X11Window};
 
 const EDITOR: X11Focus = X11Focus {
+    previous: None,
     keyboard: 33,
     client: 22,
     pid: Some(71),
@@ -126,7 +127,7 @@ fn stale_nonzero_hint_is_only_a_provisional_anchor_for_one_exact_publication() {
         active: 99,
         ..EDITOR
     };
-    let probe = WindowProbe::for_incomplete_focus(71, Some(stale), epoch, epoch).unwrap();
+    let mut probe = WindowProbe::for_incomplete_focus(71, Some(stale), epoch, epoch).unwrap();
     let client = KeyboardClient::track(71, Some(stale), 0).unwrap();
     assert!(stale.owner().is_none());
     assert!(!client.is_published(0, stale.owner()));
@@ -137,12 +138,22 @@ fn stale_nonzero_hint_is_only_a_provisional_anchor_for_one_exact_publication() {
         probe.observe(|| Some(stale), || panic!("stale WM hint")),
         Observation::Missing
     ));
+    let cleared = X11Focus { active: 0, ..stale };
+    assert!(!client.still_pending(Some(cleared)));
+    assert!(client.confirm(1, || Some(cleared)).is_none());
+    assert!(matches!(
+        probe.observe(|| Some(cleared), || panic!("clear cannot authorize")),
+        Observation::Missing
+    ));
+    assert!(matches!(
+        probe.observe(|| Some(stale), || panic!("returned to previous WM client")),
+        Observation::Changed
+    ));
     for changed in [
         X11Focus {
             active: 98,
             ..stale
         },
-        X11Focus { active: 0, ..stale },
         X11Focus {
             keyboard: 34,
             ..EDITOR
@@ -166,7 +177,7 @@ fn stale_nonzero_hint_is_only_a_provisional_anchor_for_one_exact_publication() {
     }
     assert!(matches!(
         probe.observe(|| Some(EDITOR), || true),
-        Observation::Verified(w) if Some(w) == EDITOR.owner()
+        Observation::Verified(w) if w == EDITOR
     ));
     assert!(client.confirm(1, || Some(EDITOR)).is_some());
     assert!(client
@@ -207,24 +218,84 @@ fn epoch_is_checked_after_the_keyboard_read_before_retrying_gtk() {
 }
 
 #[test]
-fn focus_signal_epoch_includes_metadata_and_rejects_grabs_and_second_events() {
+fn completed_openbox_activation_during_metadata_requires_fresh_field_validation() {
     for grab in [false, true] {
         let access = TextAccess::default();
         let before = access.probe_epoch();
+        // The PID, role, state and interface queries precede the first X11 read.
+        access.active_window_changed();
         if grab {
             access.note_x11_grab(7);
             access.finish_x11_grab(7);
-        } else {
-            access.active_window_changed();
-            access.active_window_changed();
         }
+        access.active_window_changed();
+        let mut reads = 0;
+        let mut checks = 0;
         let result = access.initial_keyboard_focus(
             71,
             before,
-            || Some(EDITOR),
-            || panic!("invalidated before publication"),
+            || {
+                reads += 1;
+                Some(EDITOR)
+            },
+            || {
+                checks += 1;
+                Some(true)
+            },
         );
-        assert!(result.observed.is_none() && result.client.is_none());
+        if grab {
+            assert!(result.observed.is_none() && result.client.is_none());
+            assert_eq!(checks, 0);
+        } else {
+            assert_eq!((reads, checks), (3, 1));
+            let bound = result.client.unwrap();
+            assert!(bound.is_published(2, EDITOR.owner()));
+            drop(result);
+            access.active_window_changed();
+            assert!(bound.confirm(3, || panic!("third event")).is_none());
+        }
+    }
+}
+
+#[test]
+fn queued_activation_cannot_cross_a_later_switch_or_an_unfocused_gtk_reply() {
+    for interference in 0..5 {
+        let access = TextAccess::default();
+        let signal = access.probe_epoch();
+        let mut reads = 0;
+        let result = access.initial_keyboard_focus(
+            71,
+            signal,
+            || {
+                reads += 1;
+                if reads == 1 {
+                    access.active_window_changed();
+                    access.active_window_changed();
+                }
+                if reads == 2 && interference == 0 {
+                    access.active_window_changed();
+                }
+                if reads == 3 && interference == 1 {
+                    return Some(X11Focus {
+                        keyboard: 88,
+                        ..EDITOR
+                    });
+                }
+                Some(EDITOR)
+            },
+            || match interference {
+                0 => panic!("switch after barrier"),
+                2 => None,
+                3 => Some(false),
+                4 => {
+                    access.note_x11_grab(2);
+                    access.finish_x11_grab(2);
+                    Some(true)
+                }
+                _ => Some(true),
+            },
+        );
+        assert!(result.client.is_none() && result.observed.is_none());
     }
 }
 
@@ -245,7 +316,8 @@ fn stale_at_48ms_keeps_one_verification_for_the_60ms_announcement() {
     let mut probe =
         WindowProbe::for_incomplete_focus(71, Some(stale), Some(before), Some(before)).unwrap();
     let mut client = KeyboardClient::track(71, Some(stale), before.window);
-    let at = |ms| probe.started + Duration::from_millis(ms);
+    let started = probe.started;
+    let at = |ms| started + Duration::from_millis(ms);
     for ms in ATTEMPTS_MS {
         assert_eq!(probe.delay(at(ms), Some(before)), Some(Duration::ZERO));
         assert!(matches!(
@@ -274,7 +346,13 @@ fn stale_at_48ms_keeps_one_verification_for_the_60ms_announcement() {
     let Observation::Verified(window) = probe.observe(|| Some(EDITOR), || true) else {
         panic!("exact editor")
     };
-    assert!(client.unwrap().is_published(announced.window, Some(window)));
+    assert!(!client
+        .unwrap()
+        .is_published(announced.window, window.owner()));
+    client = Some(client.unwrap().published());
+    assert!(client
+        .unwrap()
+        .is_published(announced.window, window.owner()));
     assert_eq!(probe.delay(probe.started + LIMIT, Some(announced)), None);
     for invalid in [
         ProbeEpoch {
@@ -313,7 +391,8 @@ fn standalone_handoff_can_verify_late_metadata_without_a_property_listener() {
     };
     let mut probe = WindowProbe::for_incomplete_focus(71, Some(stale), before, before).unwrap();
     probe.attempt = ATTEMPTS_MS.len();
-    let at = |ms| probe.started + Duration::from_millis(ms);
+    let started = probe.started;
+    let at = |ms| started + Duration::from_millis(ms);
     assert_eq!(probe.delay(at(48), before), Some(Duration::from_millis(16)));
     assert_eq!(probe.delay(at(64), before), Some(Duration::ZERO));
     assert!(matches!(
@@ -373,4 +452,208 @@ fn discovery_expiry_does_not_expire_an_announced_pid_or_a_verified_capture() {
     assert!(frozen.at_generation(4, deadline).is_some());
     assert!(frozen.at_generation(5, deadline).is_none());
     assert!(frozen.confirm(4, || Some(stale)).is_none());
+}
+
+#[test]
+fn initial_openbox_clear_requires_two_stable_reads_of_the_same_receiver() {
+    let crossing = X11Focus {
+        previous: Some(0),
+        ..EDITOR
+    };
+    let cleared = X11Focus {
+        active: 0,
+        previous: Some(99),
+        ..EDITOR
+    };
+    let crossed_from_old = X11Focus {
+        previous: Some(99),
+        ..EDITOR
+    };
+    for first in [crossing, cleared, crossed_from_old, EDITOR] {
+        let access = TextAccess::default();
+        let mut reads = 0;
+        let result = access.initial_keyboard_focus(
+            71,
+            access.probe_epoch(),
+            || {
+                reads += 1;
+                if reads == 1 {
+                    access.active_window_changed();
+                    access.active_window_changed();
+                    Some(first)
+                } else {
+                    Some(EDITOR)
+                }
+            },
+            || Some(true),
+        );
+        assert_eq!(reads, 3);
+        assert!(result.observed == Some(EDITOR));
+        let bound = result.client.unwrap();
+        assert!(bound.is_published(2, EDITOR.owner()));
+        assert!(bound.confirm(3, || panic!("published")).is_none());
+    }
+    for (first, next, changes) in [
+        (EDITOR, Some(EDITOR), 3),
+        (EDITOR, None, 2),
+        (
+            X11Focus {
+                pid: None,
+                ..EDITOR
+            },
+            Some(EDITOR),
+            2,
+        ),
+        (
+            X11Focus {
+                active: 99,
+                ..EDITOR
+            },
+            Some(EDITOR),
+            2,
+        ),
+        (crossing, Some(EDITOR), 3),
+        (crossing, None, 2),
+        (cleared, Some(cleared), 2),
+        (
+            crossing,
+            Some(X11Focus {
+                keyboard: 34,
+                ..EDITOR
+            }),
+            2,
+        ),
+        (
+            crossing,
+            Some(X11Focus {
+                pid: Some(72),
+                ..EDITOR
+            }),
+            2,
+        ),
+        (
+            cleared,
+            Some(X11Focus {
+                client: 42,
+                active: 42,
+                ..EDITOR
+            }),
+            2,
+        ),
+    ] {
+        let access = TextAccess::default();
+        let mut initial = true;
+        let result = access.initial_keyboard_focus(
+            71,
+            access.probe_epoch(),
+            || {
+                if std::mem::take(&mut initial) {
+                    for _ in 0..changes {
+                        access.active_window_changed();
+                    }
+                    Some(first)
+                } else {
+                    next
+                }
+            },
+            || panic!("unverified receiver"),
+        );
+        assert!(result.client.is_none() && result.observed.is_none());
+    }
+}
+
+#[test]
+fn openbox_probe_needs_a_witnessed_clear_and_only_accepts_the_original_editor() {
+    use super::{Observation, WindowProbe, LIMIT};
+    let access = TextAccess::default();
+    let epoch = access.probe_epoch();
+    let stale = X11Focus {
+        active: 99,
+        ..EDITOR
+    };
+    let clear = X11Focus {
+        active: 0,
+        ..EDITOR
+    };
+    let mut probe = WindowProbe::for_incomplete_focus(71, Some(stale), epoch, epoch).unwrap();
+    let unwitnessed = probe;
+    access.active_window_changed();
+    assert!(matches!(
+        probe.observe(|| Some(clear), || panic!("clear")),
+        Observation::Missing
+    ));
+    access.active_window_changed();
+    assert!(unwitnessed
+        .delay(probe.started, access.probe_epoch())
+        .is_none());
+    assert!(probe.delay(probe.started, access.probe_epoch()).is_some());
+    assert!(probe
+        .delay(probe.started + LIMIT, access.probe_epoch())
+        .is_none());
+    let mut grab = access.probe_epoch().unwrap();
+    grab.grab += 1;
+    assert!(probe.delay(probe.started, Some(grab)).is_none());
+    let mut stream = access.probe_epoch().unwrap();
+    stream.stream += 1;
+    assert!(probe.delay(probe.started, Some(stream)).is_none());
+    for wrong in [
+        None,
+        Some(stale),
+        Some(X11Focus {
+            active: 77,
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            previous: Some(77),
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            keyboard: 34,
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            client: 44,
+            active: 44,
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            pid: Some(72),
+            ..EDITOR
+        }),
+    ] {
+        assert!(matches!(
+            probe.observe(|| wrong, || panic!("wrong receiver")),
+            Observation::Changed
+        ));
+    }
+    assert!(
+        matches!(probe.observe(|| Some(EDITOR), || true), Observation::Verified(field) if field == EDITOR)
+    );
+    access.active_window_changed();
+    assert!(probe.delay(probe.started, access.probe_epoch()).is_none());
+}
+
+#[test]
+fn a_clear_consumes_the_event_but_never_removes_the_publication_deadline() {
+    use super::LIMIT;
+    let stale = X11Focus {
+        active: 99,
+        ..EDITOR
+    };
+    let client = KeyboardClient::track(71, Some(stale), 8).unwrap();
+    let start = client.publication_started.unwrap();
+    let pending = client.at_generation(9, start).unwrap();
+    assert!(!pending.is_published(9, EDITOR.owner()));
+    assert!(pending.at_generation(9, start + LIMIT).is_none());
+    assert!(pending.at_generation(10, start).is_none());
+    assert!(pending
+        .confirm(9, || Some(X11Focus {
+            active: 0,
+            ..EDITOR
+        }))
+        .is_none());
+    assert!(pending.confirm(9, || Some(EDITOR)).is_some());
+    let published = pending.published();
+    assert!(published.at_generation(9, start + LIMIT).is_some());
+    assert!(published.at_generation(10, start).is_none());
 }

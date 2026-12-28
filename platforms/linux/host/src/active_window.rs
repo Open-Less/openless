@@ -373,9 +373,15 @@ pub(crate) struct X11Focus {
     pub(crate) client: u32,
     pub(crate) pid: Option<u32>,
     pub(crate) active: u32,
+    // Preserve the first hint only when it changed during this sample.
+    pub(crate) previous: Option<u32>,
 }
 
 impl X11Focus {
+    pub(crate) fn settled(self) -> Self {
+        Self { previous: None, ..self }
+    }
+
     pub(crate) fn announced(self) -> bool {
         self.active == self.client
     }
@@ -394,7 +400,7 @@ impl X11Focus {
 /// Independently verify both keyboard focus and the WM's active client. A
 /// background accessibility update must never substitute for either signal.
 pub(crate) fn x11_keyboard_owner() -> Option<X11Window> {
-    x11_focus()?.owner()
+    x11_focus().filter(|focus| focus.previous.is_none())?.owner()
 }
 
 #[derive(Debug)]
@@ -529,7 +535,10 @@ pub(crate) fn read_keyboard_client(
         return None; // truncated ancestry cannot prove the hint is stale
     }
     let latest = active_window_hint(conn, root)?;
-    if (latest != top && latest != client) || keyboard()? != focus {
+    // Openbox can clear the previous active client before announcing
+    // the keyboard's ancestor. A previously announced client cannot clear.
+    let clearing_previous = latest == 0 && top != client;
+    if (latest != top && latest != client && !clearing_previous) || keyboard()? != focus {
         log::debug!("[text-target] focus changed during X11 verification");
         return None;
     }
@@ -547,7 +556,8 @@ pub(crate) fn read_keyboard_client(
         keyboard: focus,
         client,
         pid,
-        active: top,
+        active: latest,
+        previous: (latest != top).then_some(top),
     })
 }
 

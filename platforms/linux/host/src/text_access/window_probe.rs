@@ -61,7 +61,7 @@ pub(super) struct KeyboardClient {
     expected: X11Focus,
     generation: u64,
     publication_started: Option<Instant>,
-    initial_active: u32,
+    awaiting_notification: Option<u32>,
     missing_pid: bool,
 }
 
@@ -74,11 +74,11 @@ impl KeyboardClient {
         Some(Self {
             expected: X11Focus {
                 active: focus.client,
-                ..focus
+                ..focus.settled()
             },
             generation,
             publication_started: (!focus.announced()).then(Instant::now),
-            initial_active: focus.active,
+            awaiting_notification: (!focus.announced()).then_some(focus.active),
             missing_pid: false,
         })
     }
@@ -120,11 +120,13 @@ impl KeyboardClient {
         if generation == self.generation {
             return Some(self);
         }
-        if generation != self.generation.wrapping_add(1) || self.publication_started.is_none() {
+        if generation != self.generation.wrapping_add(1) || self.awaiting_notification.is_none() {
             return None;
         }
         self.generation = generation;
-        self.publication_started = None;
+        // The event can be a clear. Only a verified receiver ends the
+        // discovery deadline. A second event cannot use this capability.
+        self.awaiting_notification = None;
         Some(self)
     }
 
@@ -147,21 +149,23 @@ impl KeyboardClient {
                 focus.keyboard == self.expected.keyboard
                     && focus.client == self.expected.client
                     && ((self.missing_pid && focus.announced() && focus.pid.is_none())
-                        || (self.publication_started.is_some()
-                            && focus.active == self.initial_active
+                        || (self.awaiting_notification == Some(focus.active)
                             && focus.pid == self.expected.pid))
             })
     }
 
     pub(super) fn verified_pid(&mut self) {
         self.missing_pid = false;
+        if self.awaiting_notification.is_none() {
+            self.publication_started = None;
+        }
     }
 
     // A fully verified capture outlives the discovery deadline and must
     // reject every subsequent generation, including the very next one.
     pub(super) fn published(mut self) -> Self {
-        self.missing_pid = false;
-        self.publication_started = None;
+        self.awaiting_notification = None;
+        self.verified_pid();
         self
     }
 
@@ -204,6 +208,7 @@ pub(super) struct WindowProbe {
     pid: u32,
     epoch: ProbeEpoch,
     anchor: X11Focus,
+    cleared: bool,
     started: Instant,
     attempt: usize,
 }
@@ -222,10 +227,14 @@ impl WindowProbe {
         if !anchor.announced() && anchor.pid != Some(pid) {
             return None;
         }
+        let epoch = initial?;
+        let cleared = anchor.active == 0
+            && (anchor.previous.is_some() || published?.window == epoch.window.wrapping_add(1));
         let probe = Self {
             pid,
-            epoch: initial?,
+            epoch,
             anchor,
+            cleared,
             started: Instant::now(),
             attempt: 0,
         };
@@ -234,17 +243,27 @@ impl WindowProbe {
         Some(probe)
     }
 
+    // An event carries no new XID. Leave only the read-only probe alive
+    // while a zero observed in flight is being classified. Neither a grab
+    // nor a captured field can consume this second event.
+    pub(super) fn second_notification(self, generation: u64, now: Instant) -> bool {
+        !self.anchor.announced()
+            && generation == self.epoch.window.wrapping_add(2)
+            && now.saturating_duration_since(self.started) < LIMIT
+    }
+
     fn delay(self, now: Instant, epoch: Option<ProbeEpoch>) -> Option<Duration> {
         let elapsed = now.saturating_duration_since(self.started);
         let current = epoch?;
-        // When the hint was absent or stale, allow one publication for the
-        // already identified keyboard XID, client XID and PID. observe()
-        // checks all three twice. Captured insertions never get this exception.
-        let first_publication =
-            !self.anchor.announced() && current.window == self.epoch.window.wrapping_add(1);
+        let changes = current.window.wrapping_sub(self.epoch.window);
+        let allowed = if self.anchor.announced() {
+            0
+        } else {
+            1 + u64::from(self.cleared)
+        };
         if current.stream != self.epoch.stream
             || current.grab != self.epoch.grab
-            || (current.window != self.epoch.window && !first_publication)
+            || changes > allowed
             || elapsed >= LIMIT
         {
             return None;
@@ -256,13 +275,13 @@ impl WindowProbe {
             return None;
         }
         if current.listening {
-            // Keep the final sample for the first WM event. Let the existing
+            // Keep the final sample for the client announcement. Let the existing
             // D-Bus loop process blur/defunct while checking only the epoch
             // every 2 ms. No more X11 or GetState calls until publication.
             if self.attempt != ATTEMPTS_MS.len() {
                 return None;
             }
-            return Some(if first_publication {
+            return Some(if changes == allowed {
                 Duration::ZERO
             } else {
                 (LIMIT - elapsed).min(Duration::from_millis(2))
@@ -273,8 +292,12 @@ impl WindowProbe {
         Some(Duration::from_millis(due).saturating_sub(elapsed))
     }
 
+    fn accepts_hint(self, hint: u32) -> bool {
+        !self.anchor.announced() && (hint == 0 || (!self.cleared && hint == self.anchor.active))
+    }
+
     fn observe(
-        self,
+        &mut self,
         mut read: impl FnMut() -> Option<X11Focus>,
         focused: impl FnOnce() -> bool,
     ) -> Observation {
@@ -284,27 +307,33 @@ impl WindowProbe {
         if first.keyboard != self.anchor.keyboard
             || first.client != self.anchor.client
             || first.pid.is_some_and(|pid| pid != self.pid)
-            || (!first.announced() && first.active != self.anchor.active)
+            || first
+                .previous
+                .is_some_and(|prior| !self.accepts_hint(prior))
+            || (!first.announced() && !self.accepts_hint(first.active))
         {
             return Observation::Changed;
         }
         if self.anchor.pid.is_some() && first.pid.is_none() {
             return Observation::Changed;
         }
-        let Some(window) = first.owner() else {
+        if self.anchor.active != 0 && (first.active == 0 || first.previous == Some(0)) {
+            self.cleared = true;
+        }
+        if first.owner().is_none() {
             return Observation::Missing;
-        };
-        if !focused() || read() != Some(first) {
+        }
+        if !focused() || read() != Some(first.settled()) {
             return Observation::Changed;
         }
-        Observation::Verified(window)
+        Observation::Verified(first.settled())
     }
 }
 
 enum Observation {
     Missing,
     Changed,
-    Verified(X11Window),
+    Verified(X11Focus),
 }
 
 // Acquiring the publication guard and reading the final notification
@@ -313,6 +342,7 @@ pub(super) struct InitialFocus<'a> {
     pub(super) current: std::sync::MutexGuard<'a, Option<super::NativeTarget>>,
     pub(super) observed: Option<X11Focus>,
     pub(super) client: Option<KeyboardClient>,
+    pub(super) probe: Option<WindowProbe>,
 }
 
 impl TextAccess {
@@ -330,33 +360,61 @@ impl TextAccess {
         let started = Instant::now();
         let observed = read();
         let announced = observed.is_some_and(X11Focus::announced);
-        let ordered = !announced || self.sync_window_events(started + LIMIT);
+        // The signal precedes GTK metadata queries. Openbox can finish
+        // clearing and announcing the editor before our first X11 sample.
+        // Only an unpublished receiver already named by the WM at the end
+        // of this read may reconcile the pair without seeing the clear.
+        // The idle probe still requires a witnessed clear.
+        let saw_clear = observed.is_some_and(|f| f.previous == Some(0) || f.active == 0);
+        let announced_owner = observed.is_some_and(|f| f.owner().is_some());
+        let needs_barrier = announced || saw_clear;
+        let barrier = if needs_barrier {
+            self.sync_window_events(started + LIMIT)
+        } else {
+            None
+        };
         let current = self.target.lock().unwrap();
         let rejected = |current| InitialFocus {
             current,
             observed: None,
             client: None,
+            probe: None,
         };
         let Some((before, after)) = initial.zip(self.probe_epoch()) else {
             return rejected(current);
         };
         let generation = before.window;
-        if !ordered
+        let changes = after.window.wrapping_sub(generation);
+        if (needs_barrier && barrier != Some(after.window))
+            || started.elapsed() >= LIMIT
             || before.stream != after.stream
             || before.grab != after.grab
-            || (generation != after.window && after.window != generation.wrapping_add(1))
+            || changes > 1 + u64::from(saw_clear || announced_owner)
         {
             return rejected(current);
         }
-        let client = KeyboardClient::track(pid, observed, generation);
-        if generation == after.window || !announced {
+        let mut client = KeyboardClient::track(pid, observed, generation);
+        let stable = changes == 0 && observed.is_none_or(|f| f.previous.is_none());
+        if stable || (!announced && changes < 2) {
+            // Both eligibility and retries share the original 80 ms budget,
+            // including any time spent ordering the clear notification.
+            if let Some(binding) = client.as_mut().filter(|_| !announced) {
+                binding.publication_started = Some(started);
+            }
+            let probe = WindowProbe::for_incomplete_focus(pid, observed, initial, Some(after))
+                .map(|probe| WindowProbe { started, ..probe });
             return InitialFocus {
                 current,
                 observed,
                 client,
+                probe,
             };
         }
         drop(current);
+        let observed = observed.map(|sample| X11Focus {
+            active: sample.client,
+            ..sample.settled()
+        });
         let intact = || started.elapsed() < LIMIT && self.probe_epoch() == Some(after);
         let anchored = observed.is_some_and(|f| f.pid == Some(pid))
             && client.is_some()
@@ -375,7 +433,13 @@ impl TextAccess {
                 }
                 None => false,
             };
-        let verified = ready && intact() && read() == observed;
+        // Drain again after reconciliation. A switch away and back can
+        // leave the same XIDs at both reads with events still queued.
+        let verified = ready
+            && intact()
+            && read() == observed
+            && intact()
+            && self.sync_window_events(started + LIMIT) == Some(after.window);
         let current = self.target.lock().unwrap();
         let unchanged = self.probe_epoch() == Some(after);
         if !verified || !unchanged || started.elapsed() >= LIMIT {
@@ -390,6 +454,7 @@ impl TextAccess {
             current,
             observed,
             client: KeyboardClient::track(pid, observed, after.window),
+            probe: None,
         }
     }
 
@@ -406,7 +471,7 @@ impl TextAccess {
     }
 
     pub(super) fn next_focus_wait(&self, epoch: u64) -> Duration {
-        let (candidate, mut probe) = {
+        let (candidate, probe) = {
             let mut current = self.target.lock().unwrap();
             let Some(field) = current.as_mut().filter(|f| f.epoch == epoch) else {
                 return IDLE;
@@ -425,18 +490,27 @@ impl TextAccess {
         };
         // Neither X11 nor D-Bus is called with the field lock held. A grab,
         // blur, or revocation clears the pending probe while we are away.
-        let observed = probe.observe(x11_focus, || {
-            let remaining = (probe.started + LIMIT).saturating_duration_since(Instant::now());
+        let deadline = probe.started + LIMIT;
+        self.verify_probe(&candidate, probe, || {
+            let remaining = deadline.saturating_duration_since(Instant::now());
             !remaining.is_zero()
                 && candidate
                     .validate_focus_within(remaining.min(Duration::from_millis(20)))
                     .is_ok()
-        });
-        let observed = match observed {
-            Observation::Verified(_) if !self.sync_window_events(probe.started + LIMIT) => {
-                Observation::Changed
-            }
-            other => other,
+        })
+    }
+
+    fn verify_probe(
+        &self,
+        candidate: &super::NativeTarget,
+        mut probe: WindowProbe,
+        focused: impl FnOnce() -> bool,
+    ) -> Duration {
+        let was_cleared = probe.cleared;
+        let observed = probe.observe(x11_focus, focused);
+        let barrier = match observed {
+            Observation::Verified(_) => self.sync_window_events(probe.started + LIMIT),
+            _ => None,
         };
         let mut current = self.target.lock().unwrap();
         let Some(field) = current.as_mut().filter(|f| {
@@ -445,16 +519,24 @@ impl TextAccess {
             return IDLE;
         };
         let now = Instant::now();
+        let current_epoch = self.probe_epoch();
+        let generation = self.window_generation.load(Ordering::Acquire);
+        let observed = match observed {
+            Observation::Verified(_) if barrier != Some(generation) => Observation::Changed,
+            other => other,
+        };
+        let second = probe.cleared && probe.second_notification(generation, now);
         let cancelled = field.window_probe.take().is_none()
-            || field
-                .keyboard_client
-                .is_none_or(|client| client.publication_expired(now))
+            || (!second
+                && field
+                    .keyboard_client
+                    .is_none_or(|client| client.publication_expired(now)))
             || field.x11_window.is_some()
             || field.blurred.is_some()
             || field.grab.is_some()
             || field.checking_focus
             || field.ensure_live().is_err()
-            || probe.delay(now, self.probe_epoch()).is_none();
+            || probe.delay(now, current_epoch).is_none();
         match observed {
             // A grab may have cancelled the retry while the worker saw a
             // replacement. Never revive that original field on a later read.
@@ -464,14 +546,23 @@ impl TextAccess {
                 log::debug!("[text-target] window probe lost its original focus");
             }
             _ if cancelled => return IDLE,
-            Observation::Verified(window) => {
-                field.x11_window = Some(window);
-                field.keyboard_client = field.keyboard_client.map(KeyboardClient::published);
+            Observation::Verified(focus) => {
+                field.x11_window = focus.owner();
+                field.keyboard_client =
+                    KeyboardClient::original(probe.pid, Some(focus), generation);
                 log::debug!("[text-target] verified late X11 metadata on the original field");
             }
             Observation::Missing => {
-                probe.attempt += 1;
-                if let Some(wait) = probe.delay(now, self.probe_epoch()) {
+                // A clear sampled on the final scheduled attempt still
+                // needs a read for the editor, even if its event raced us.
+                let reserve_announcement = !was_cleared
+                    && probe.cleared
+                    && probe.attempt == ATTEMPTS_MS.len()
+                    && current_epoch.is_some_and(|epoch| epoch.listening);
+                if !reserve_announcement {
+                    probe.attempt += 1;
+                }
+                if let Some(wait) = probe.delay(now, current_epoch) {
                     field.window_probe = Some(probe);
                     return wait;
                 }
@@ -487,6 +578,7 @@ mod tests {
     use super::*;
 
     const ANCHOR: X11Focus = X11Focus {
+        previous: None,
         keyboard: 21,
         client: 11,
         pid: None,
@@ -881,13 +973,13 @@ mod tests {
 
     #[test]
     fn late_window_metadata_requires_the_live_field_and_exact_window_twice() {
-        let probe = pending(&TextAccess::default());
+        let mut probe = pending(&TextAccess::default());
         assert!(matches!(
             probe.observe(|| Some(ANCHOR), || panic!("no owner")),
             Observation::Missing
         ));
         assert!(
-            matches!(probe.observe(|| Some(EDITOR), || true), Observation::Verified(w) if Some(w) == EDITOR.owner())
+            matches!(probe.observe(|| Some(EDITOR), || true), Observation::Verified(w) if w == EDITOR)
         );
         assert!(matches!(
             probe.observe(|| Some(EDITOR), || false),
@@ -945,13 +1037,14 @@ mod tests {
         let access = TextAccess::default();
         let initial = access.probe_epoch();
         let keyboard = X11Focus {
+            previous: None,
             keyboard: 11,
             client: 11,
             pid: Some(77),
             active: 0,
         };
         assert!(keyboard.owner().is_none());
-        let probe =
+        let mut probe =
             WindowProbe::for_incomplete_focus(77, Some(keyboard), initial, initial).unwrap();
         for unknown in [
             X11Focus {
@@ -990,7 +1083,7 @@ mod tests {
             Observation::Changed
         ));
         assert!(
-            matches!(probe.observe(|| Some(active), || true), Observation::Verified(w) if Some(w) == active.owner())
+            matches!(probe.observe(|| Some(active), || true), Observation::Verified(w) if w == active)
         );
         let other = X11Focus {
             client: 12,

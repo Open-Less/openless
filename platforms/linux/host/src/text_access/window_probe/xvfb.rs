@@ -74,7 +74,7 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     publish(editor);
     assert!(matches!(read_pid(), Ok(None)));
     assert!(x11_keyboard_owner().is_none());
-    let delayed = pending().expect("actual missing PID can be checked again");
+    let mut delayed = pending().expect("actual missing PID can be checked again");
     for (kind, values) in [
         (AtomEnum::WINDOW, &[pid][..]),
         (AtomEnum::CARDINAL, &[pid, pid][..]),
@@ -107,22 +107,22 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
         .unwrap()
         .check()
         .unwrap();
-    let fresh = pending().unwrap();
+    let mut fresh = pending().unwrap();
     write_pid(AtomEnum::CARDINAL, &[pid]);
     assert!(
-        matches!(fresh.observe(x11_focus, || true),Observation::Verified(w) if w.pid == pid && w.xid == editor)
+        matches!(fresh.observe(x11_focus, || true),Observation::Verified(w) if w.pid == Some(pid) && w.client == editor)
     );
     assert!(pending().is_none());
     publish(0);
     assert!(x11_keyboard_owner().is_none());
-    let awaiting_wm = pending().unwrap();
+    let mut awaiting_wm = pending().unwrap();
     publish(editor);
     access.active_window_changed();
     assert!(awaiting_wm
         .delay(awaiting_wm.started, access.probe_epoch())
         .is_some());
     assert!(
-        matches!(awaiting_wm.observe(x11_focus, || true),Observation::Verified(w) if w.pid == pid && w.xid == editor)
+        matches!(awaiting_wm.observe(x11_focus, || true),Observation::Verified(w) if w.pid == Some(pid) && w.client == editor)
     );
 
     // A GTK key receiver can be a child with no WM properties of its own.
@@ -172,7 +172,8 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
         assert!(absent.owner().is_none());
         assert!(x11_keyboard_owner().is_none());
         let client = KeyboardClient::original(pid, Some(absent), 0).unwrap();
-        let probe = WindowProbe::for_incomplete_focus(pid, Some(absent), initial, initial).unwrap();
+        let mut probe =
+            WindowProbe::for_incomplete_focus(pid, Some(absent), initial, initial).unwrap();
         assert!(client.confirm(0, x11_focus).is_none());
         assert!(matches!(
             probe.observe(x11_focus, || panic!("no announced owner")),
@@ -185,7 +186,7 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
             .is_some());
         assert!(matches!(client.confirm(1, x11_focus), Some(w) if w.xid == editor && w.pid == pid));
         assert!(
-            matches!(probe.observe(x11_focus, || true), Observation::Verified(w) if w.xid == editor && w.pid == pid)
+            matches!(probe.observe(x11_focus, || true), Observation::Verified(w) if w.client == editor && w.pid == Some(pid))
         );
         assert!(client.confirm(2, x11_focus).is_none());
 
@@ -210,7 +211,7 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
         let anchor = x11_focus().unwrap();
         assert!(anchor == absent);
         let other = KeyboardClient::original(pid, Some(anchor), 0).unwrap();
-        let waiting =
+        let mut waiting =
             WindowProbe::for_incomplete_focus(pid, Some(anchor), initial, initial).unwrap();
         publish(child);
         assert!(read_keyboard_client(&conn, root, 0).is_none());
@@ -235,7 +236,10 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     assert_eq!(first_hint, 0);
     publish(editor);
     let crossing = read_keyboard_client(&conn, root, first_hint);
-    assert!(crossing == Some(provisional));
+    let published = crossing.unwrap();
+    assert_eq!(published.previous, Some(0));
+    assert!(published.announced());
+    assert!(published.settled() == x11_focus().unwrap());
     // A different connection may see PropertyNotify later than GetProperty.
     // Exercise that ordering with real XIDs and a real keyboard receiver.
     let notified = TextAccess::default();
@@ -257,14 +261,14 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     let bound = bound.expect("matching field after a crossing initial notification");
     assert!(matches!(bound.confirm(1, x11_focus), Some(w) if w.xid == editor && w.pid == pid));
     assert!(bound.confirm(2, x11_focus).is_none());
-    let original = KeyboardClient::original(pid, crossing, 0).unwrap();
+    let original = KeyboardClient::original(pid, Some(provisional), 0).unwrap();
     assert!(matches!(original.confirm(1, x11_focus), Some(w) if w.xid == editor && w.pid == pid));
     access.active_window_changed();
-    let late =
+    let mut late =
         WindowProbe::for_incomplete_focus(pid, Some(provisional), before, access.probe_epoch())
             .expect("the original client was published once");
     assert!(
-        matches!(late.observe(x11_focus, || true), Observation::Verified(w) if w.xid == editor && w.pid == pid)
+        matches!(late.observe(x11_focus, || true), Observation::Verified(w) if w.client == editor && w.pid == Some(pid))
     );
     activation_ordering(&conn, root, editor, child, pid_atom, publish);
     listener_lifecycle(root);
@@ -514,7 +518,7 @@ fn activation_ordering(
     assert!(stale.owner().is_none() && x11_keyboard_owner().is_none());
     let access = TextAccess::default();
     let epoch = access.probe_epoch();
-    let probe = WindowProbe::for_incomplete_focus(pid, Some(stale), epoch, epoch).unwrap();
+    let mut probe = WindowProbe::for_incomplete_focus(pid, Some(stale), epoch, epoch).unwrap();
     let provisional = KeyboardClient::track(pid, Some(stale), 0).unwrap();
     assert!(provisional.confirm(0, x11_focus).is_none());
     assert!(matches!(
@@ -522,10 +526,12 @@ fn activation_ordering(
         Observation::Missing
     ));
     publish(editor);
-    assert!(read_keyboard_client(conn, root, history) == Some(stale));
+    let direct = read_keyboard_client(conn, root, history).unwrap();
+    assert_eq!(direct.previous, Some(history));
+    assert!(direct.announced() && direct.settled() == x11_focus().unwrap());
     assert!(matches!(
         probe.observe(x11_focus, || true),
-        Observation::Verified(w) if w.xid == editor && w.pid == pid
+        Observation::Verified(w) if w.client == editor && w.pid == Some(pid)
     ));
     assert!(provisional.confirm(1, x11_focus).is_some());
     focus(editor);
@@ -541,6 +547,11 @@ fn activation_ordering(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
         Late,
+        Openbox,
+        QueuedOpenbox,
+        DuringRead,
+        SwitchAfterBarrier,
+        Third,
         Grab,
         Child,
         Switch,
@@ -549,6 +560,11 @@ fn activation_ordering(
     let bus = std::sync::Arc::new(dbus::blocking::SyncConnection::new_session().unwrap());
     for case in [
         Case::Late,
+        Case::Openbox,
+        Case::QueuedOpenbox,
+        Case::DuringRead,
+        Case::SwitchAfterBarrier,
+        Case::Third,
         Case::Grab,
         Case::Child,
         Case::Switch,
@@ -562,24 +578,89 @@ fn activation_ordering(
         let watch = access.watch_active_window(&keys, root).unwrap();
         let registered = access.window_generation.load(Ordering::Acquire);
         assert_eq!(registered, 1);
-        let announced = registered + 1;
+        let changes = match case {
+            Case::Openbox
+            | Case::QueuedOpenbox
+            | Case::DuringRead
+            | Case::SwitchAfterBarrier
+            | Case::Twice => 2,
+            Case::Third => 3,
+            _ => 1,
+        };
+        let announced = registered + changes;
         let before = access.probe_epoch();
-        publish(editor);
-        if case == Case::Twice {
+        let mut crossing = if matches!(case, Case::Openbox | Case::DuringRead) {
+            if case == Case::Openbox {
+                publish(0);
+            }
+            let hint = read_window_property(conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)
+                .unwrap()
+                .unwrap();
+            assert_eq!(hint, if case == Case::Openbox { 0 } else { history });
+            if case == Case::DuringRead {
+                publish(0);
+            }
+            publish(editor);
+            let sample = read_keyboard_client(conn, root, hint).unwrap();
+            assert!(sample.announced() && sample.previous == Some(hint));
+            Some(sample)
+        } else {
+            if matches!(
+                case,
+                Case::QueuedOpenbox | Case::SwitchAfterBarrier | Case::Third
+            ) {
+                publish(0);
+            }
+            publish(editor);
+            None
+        };
+        if matches!(case, Case::Twice | Case::Third) {
             publish(editor);
         }
         // Hold the real notification until the focus worker has read the
         // announced owner and sent its marker. Dispatch in server order.
+        let (checking, checked) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
         let bound = std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
+            let access = &access;
+            let bus = &bus;
+            let reader = scope.spawn(move || {
+                let mut reads = 0;
+                let mut checks = 0;
                 let InitialFocus {
                     mut current,
                     client,
                     observed,
-                } = access.initial_keyboard_focus(pid, before, x11_focus, || Some(true));
+                    ..
+                } = access.initial_keyboard_focus(
+                    pid,
+                    before,
+                    || {
+                        reads += 1;
+                        let sample = crossing.take().or_else(x11_focus);
+                        if case == Case::QueuedOpenbox && reads == 1 {
+                            let owner = sample.unwrap();
+                            assert!(owner.announced() && owner.previous.is_none());
+                            assert_eq!(
+                                access.window_generation.load(Ordering::Acquire),
+                                registered
+                            );
+                        }
+                        sample
+                    },
+                    || {
+                        checks += 1;
+                        if case == Case::SwitchAfterBarrier {
+                            checking.send(()).unwrap();
+                            paused.recv_timeout(Duration::from_secs(2)).unwrap();
+                        }
+                        Some(true)
+                    },
+                );
                 if let Some(client) = client {
+                    assert_eq!((reads, checks), (3, 1));
                     *current = Some(editor_field(
-                        &access,
+                        access,
                         bus.clone(),
                         observed.unwrap().owner().unwrap(),
                         client,
@@ -587,22 +668,26 @@ fn activation_ordering(
                 }
                 client
             });
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut events = Vec::new();
-            loop {
-                assert!(Instant::now() < deadline, "missing marker {case:?}");
-                let Some(event) = keys.poll_for_event().unwrap() else {
-                    std::thread::yield_now();
-                    continue;
-                };
-                let marker = matches!(event, Event::ClientMessage(_));
-                events.push(event);
-                if marker {
-                    break;
+            let read_through_marker = |notifications: u64| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut events = Vec::new();
+                loop {
+                    assert!(Instant::now() < deadline, "missing marker {case:?}");
+                    let Some(event) = keys.poll_for_event().unwrap() else {
+                        std::thread::yield_now();
+                        continue;
+                    };
+                    let marker = matches!(event, Event::ClientMessage(_));
+                    assert!(marker || matches!(event, Event::PropertyNotify(_)));
+                    events.push(event);
+                    if marker {
+                        break;
+                    }
                 }
-            }
-            assert_eq!(events.len(), if case == Case::Twice { 3 } else { 2 });
-            assert!(matches!(events[0], Event::PropertyNotify(_)));
+                assert_eq!(events.len() as u64, notifications + 1, "{case:?}");
+                events
+            };
+            let events = read_through_marker(changes);
             assert!(access.target.try_lock().unwrap().is_none());
             assert_eq!(access.status()["targetAvailable"], false);
             assert!(!reader.is_finished());
@@ -621,10 +706,33 @@ fn activation_ordering(
             for event in events {
                 assert!(watch.dispatch(&event));
             }
+            if changes == 2 || case == Case::Late {
+                // X11 does not include property values in notifications. Even
+                // two identical writes before the first read require the same
+                // exact field checks. A later pair must invalidate the claim.
+                let queued = if case == Case::SwitchAfterBarrier {
+                    checked.recv_timeout(Duration::from_secs(2)).unwrap();
+                    focus(history);
+                    publish(history);
+                    focus(child);
+                    publish(editor);
+                    resume.send(()).unwrap();
+                    2
+                } else {
+                    0
+                };
+                for event in read_through_marker(queued) {
+                    assert!(watch.dispatch(&event));
+                }
+            }
             reader.join().unwrap()
         });
-        assert_eq!(bound.is_some(), case == Case::Late, "{case:?}");
-        assert_eq!(access.status()["targetAvailable"], case == Case::Late);
+        let valid = matches!(
+            case,
+            Case::Late | Case::Openbox | Case::QueuedOpenbox | Case::DuringRead | Case::Twice
+        );
+        assert_eq!(bound.is_some(), valid, "{case:?}");
+        assert_eq!(access.status()["targetAvailable"], valid);
         if let Some(client) = bound {
             let owner = x11_keyboard_owner().unwrap();
             assert!(client.is_published(announced, Some(owner)));
@@ -656,6 +764,8 @@ fn activation_ordering(
             assert!(access.check_window(Some(owner), announced).is_err());
         }
     }
+    println!("PASS X11 queued Openbox activation before first read, post-barrier switch and third notification rejected");
+    openbox_probe(conn, root, history, editor, &publish);
     conn.destroy_window(history).unwrap().check().unwrap();
     assert!(matches!(
         read_window_property(conn, history, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW),
@@ -764,4 +874,133 @@ fn listener_lifecycle(root: u32) {
     println!(
         "PASS X11 listener replacement, disconnect, Fcitx5 handoff and root mask preservation"
     );
+}
+
+// Drive the same probe verification and field publication as the AT-SPI
+// worker. The fixture supplies the GTK focus reply and controls WM timing.
+fn openbox_probe(
+    conn: &impl Connection,
+    root: u32,
+    history: u32,
+    editor: u32,
+    publish: impl Fn(u32),
+) {
+    use std::sync::{atomic::Ordering, Arc};
+    use std::time::{Duration, Instant};
+    use x11rb::protocol::Event;
+    let pid = std::process::id();
+    let bus = Arc::new(dbus::blocking::SyncConnection::new_session().unwrap());
+    for (destination, third) in [
+        (history, None),
+        (editor, Some(0)),
+        (editor, Some(history)),
+        (editor, None),
+    ] {
+        publish(history);
+        let access = TextAccess::default();
+        access.enabled.store(true, Ordering::Release);
+        let (keys, _) = x11rb::connect(None).unwrap();
+        let watch = access.watch_active_window(&keys, root).unwrap();
+        let change = |xid| {
+            publish(xid);
+            keys.get_input_focus().unwrap().reply().unwrap();
+            let event = keys.poll_for_event().unwrap().unwrap();
+            assert!(matches!(event, Event::PropertyNotify(_)));
+            assert!(watch.dispatch(&event));
+        };
+        let epoch = access.probe_epoch();
+        let stale = x11_focus().unwrap();
+        assert_eq!((stale.active, stale.client), (history, editor));
+        let generation = access.window_generation.load(Ordering::Acquire);
+        let client = KeyboardClient::track(pid, Some(stale), generation).unwrap();
+        let probe = WindowProbe::for_incomplete_focus(pid, Some(stale), epoch, epoch).unwrap();
+        let mut field = editor_field(
+            &access,
+            bus.clone(),
+            client.expected_window().unwrap(),
+            client,
+        );
+        field.x11_window = None;
+        field.window_probe = Some(probe);
+        *access.target.lock().unwrap() = Some(field.clone());
+
+        change(0);
+        let cleared = read_keyboard_client(conn, root, history).unwrap();
+        assert_eq!((cleared.previous, cleared.active), (Some(history), 0));
+        assert!(cleared.owner().is_none());
+        assert!(read_keyboard_client(conn, root, editor).is_none());
+        access.verify_probe(&field, probe, || panic!("only a clear"));
+        assert_eq!(access.status()["targetAvailable"], false);
+        let pending = access
+            .target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .window_probe
+            .unwrap();
+        assert!(pending.cleared);
+        change(destination);
+        assert_eq!(access.status()["targetAvailable"], false);
+        assert!(access
+            .target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .keyboard_client
+            .is_none());
+
+        if let Some(next) = third {
+            change(next);
+            assert!(access
+                .target
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .window_probe
+                .is_none());
+            assert!(access.capture_insertion().is_err());
+            assert_eq!(access.status()["targetAvailable"], false);
+            continue;
+        }
+        if destination != editor {
+            access.verify_probe(&field, pending, || panic!("foreign client"));
+            assert!(access.target.lock().unwrap().is_none());
+            continue;
+        }
+        assert!(pending
+            .delay(Instant::now(), access.probe_epoch())
+            .is_some());
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| access.verify_probe(&field, pending, || true));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                assert!(Instant::now() < deadline, "missing idle probe marker");
+                if let Some(event) = keys.poll_for_event().unwrap() {
+                    assert!(matches!(event, Event::ClientMessage(_)));
+                    assert!(watch.dispatch(&event));
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            reader.join().unwrap();
+        });
+        assert_eq!(access.status()["targetAvailable"], true);
+        let bound = access
+            .target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .keyboard_client
+            .unwrap();
+        assert!(bound.confirm(generation + 2, x11_focus).is_some());
+        change(history);
+        assert_eq!(access.status()["targetAvailable"], false);
+        assert!(access.capture_insertion().is_err());
+        publish(editor);
+    }
+    println!("PASS X11 Openbox clear then editor during initial focus and idle probe, foreign and third events rejected");
 }

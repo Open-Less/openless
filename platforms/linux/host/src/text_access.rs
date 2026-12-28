@@ -121,7 +121,11 @@ impl TextAccess {
         ) {
             revoke(current);
             self.focus_changed.notify_all();
-        } else if entry.keyboard_client.is_none() {
+        } else if entry.keyboard_client.is_none()
+            && !entry.window_probe.is_some_and(|probe| {
+                probe.second_notification(generation, Instant::now())
+            })
+        {
             entry.window_probe = None;
         }
     }
@@ -380,7 +384,7 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
-                    let window_probe::InitialFocus { mut current, observed, client } =
+                    let window_probe::InitialFocus { mut current, observed, client, probe } =
                         probe_access.initial_keyboard_focus(
                             pid,
                             probe_epoch,
@@ -398,9 +402,7 @@ impl TextAccess {
                                 Instant::now(),
                             )
                         });
-                        candidate.window_probe = WindowProbe::for_incomplete_focus(
-                            pid, observed, probe_epoch, probe_access.probe_epoch(),
-                        );
+                        candidate.window_probe = probe;
                         log::debug!(
                             "[text-target] focus candidate editable={} window_bound={} probe={} anchored={}",
                             candidate.editable, candidate.x11_window.is_some(),
