@@ -194,6 +194,7 @@ fn private_bus_child() {
         std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(),
         "keyring\n"
     );
+    assert_sync_wallet_denied(directory.path());
     let racing_directory = tempfile::tempdir().unwrap();
     let helper = racing_directory.path().join("probe-fixture");
     std::fs::write(
@@ -338,6 +339,7 @@ esac
         std::fs::read_to_string(delayed_directory.path().join("credential-backend")).unwrap(),
         "keyring\n"
     );
+    assert_sync_wallet_denied(directory.path());
     let start = Instant::now();
     assert_eq!(
         crate::passive_secret::read("test", "account")
@@ -1215,4 +1217,58 @@ fn unlock_bus_disconnect_child() {
 
     stop.store(true, Ordering::SeqCst);
     let _ = worker.join();
+}
+
+fn assert_sync_wallet_denied(directory: &std::path::Path) {
+    use openless_core::{credentials::SyncSecretAccount, CredentialStore, SecretValue};
+    let store = crate::LinuxCredentialStore::open(directory).unwrap();
+    let journal = format!("cloud-sync.e2ee.local.{}", "a".repeat(64));
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for name in [
+                "sync.device_seed",
+                "sync.dav_password",
+                "sync.session_token",
+                &journal,
+            ] {
+                let key = SyncSecretAccount::new(name).unwrap();
+                for error in [
+                    store.read_sync_secret(key.clone()).await.unwrap_err(),
+                    store
+                        .write_sync_secret(key.clone(), SecretValue::new("fixture"))
+                        .await
+                        .unwrap_err(),
+                    store.remove_sync_secret(key).await.unwrap_err(),
+                ] {
+                    assert_eq!(
+                        error.code,
+                        openless_core::BackendErrorCode::PermissionDenied
+                    );
+                    assert_eq!(error.details.unwrap()["reason"], "secure_storage_denied");
+                }
+            }
+            let identity_dir = tempfile::tempdir().unwrap();
+            std::fs::write(identity_dir.path().join("credential-backend"), "keyring\n").unwrap();
+            let identity = crate::LinuxCredentialStore::open(identity_dir.path()).unwrap();
+            let key = openless_core::CredentialKey::new(
+                openless_core::CredentialNamespace::Marketplace,
+                None,
+                openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
+            )
+            .unwrap();
+            let error = identity
+                .write(key, SecretValue::new("fixture-github"))
+                .await
+                .unwrap_err();
+            assert_eq!(error.message, "secure_storage_denied");
+            assert!(!identity_dir.path().join("credentials.encrypted").exists());
+            let metadata =
+                std::fs::read_to_string(identity_dir.path().join("credential-metadata.json"))
+                    .unwrap();
+            assert!(!metadata.contains("fixture-github"));
+        });
+    assert!(!directory.join("credentials.encrypted").exists());
+    assert!(!directory.join("credential-metadata.json").exists());
 }

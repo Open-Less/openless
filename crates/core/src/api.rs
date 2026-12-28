@@ -329,7 +329,9 @@ impl MutableState {
         }
     }
     fn unfinished_dictations(&self) -> Vec<SessionId> {
-        self.dictation.session_id.into_iter()
+        self.dictation
+            .session_id
+            .into_iter()
             .chain(self.processing_dictations.keys().copied())
             .filter(|id| ensure_active_session(self, *id).is_ok())
             .collect()
@@ -458,9 +460,9 @@ pub struct BackendInner {
     capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
     pending_persistence_count: Arc<std::sync::atomic::AtomicUsize>,
     persistence_drained: Arc<tokio::sync::Notify>,
-    encrypted_sync: Option<crate::cloud_sync_e2ee::EncryptedSyncService>,
-    encrypted_sync_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
-    local_migration_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
+    sync_service: crate::sync::SyncService,
+    github_identity: Arc<crate::github_identity::GithubIdentity>,
+    local_migration_store: Option<Arc<crate::local_store::CoreSyncStore>>,
     history_learning: Mutex<history_learning::LearningState>,
     pending_corrections: Arc<Mutex<Vec<PendingCorrection>>>,
     edit_observation_generation: Arc<AtomicU64>,
@@ -617,24 +619,22 @@ impl OpenLessBackend {
             .local_migration_store
             .as_deref()
             .is_some_and(|store| store.is_recovering());
-        let recovery_settled = if let Some(sync) = &self.encrypted_sync {
-            // Keep Settings available even after a denied/failed warm read.
-            // The service records its own retryable recovery/storage error;
-            // only an active/unresolved atomic restore fences runtime admission.
-            sync.start(Arc::clone(&self.deps.task_spawner))
-                .await
-                .is_ok()
-        } else if let Some(store) = self.local_migration_store.as_deref() {
-            // Local migration has the same crash journal as cloud sync, but it
-            // has no service startup hook when the user is signed out.
+        let recovery_settled = if let Some(store) = self.local_migration_store.as_deref() {
             store.recover_registered().await.is_ok()
+        } else {
+            false
+        };
+        let applied_projection = if let Some(store) = self.local_migration_store.as_deref() {
+            recovery_settled
+                && self.sync_service.can_resume().unwrap_or(false)
+                && self.sync_service.resume_local(store).await.is_ok()
         } else {
             false
         };
         let preferences = self.get_preferences();
         // A settled restore can replace credentials even if the preferences
         // compare equal. Healthy startup needs only the one warm read above.
-        let status = if recovery_was_pending && recovery_settled {
+        let status = if applied_projection || (recovery_was_pending && recovery_settled) {
             crate::provider_resolution::credentials_status(
                 self.deps.credential_store.as_ref(),
                 preferences.clone(),
@@ -687,7 +687,8 @@ impl OpenLessBackend {
     }
 
     pub async fn shutdown(&self) -> Result<(), BackendError> {
-        self.backend_shutdown_requested.store(true, Ordering::Release);
+        self.backend_shutdown_requested
+            .store(true, Ordering::Release);
         let mut startup_refresh = match self.backend_lifecycle_gate.try_lock() {
             Ok(gate) => gate,
             Err(_) => {
@@ -704,7 +705,8 @@ impl OpenLessBackend {
                     self.request_insertion_cancel(id);
                 }
                 let gate = self.backend_lifecycle_gate.lock().await;
-                self.backend_shutdown_requested.store(true, Ordering::Release);
+                self.backend_shutdown_requested
+                    .store(true, Ordering::Release);
                 gate
             }
         };
@@ -714,7 +716,10 @@ impl OpenLessBackend {
                 (None, Vec::new(), false, false)
             } else {
                 let mut submitted = state.unfinished_dictations();
-                let active_session = state.dictation.session_id.filter(|id| submitted.contains(id));
+                let active_session = state
+                    .dictation
+                    .session_id
+                    .filter(|id| submitted.contains(id));
                 let preserve_quick_note = active_session.is_some()
                     && state.dictation_context.as_ref().is_some_and(|context| {
                         context.output_target == DictationOutputTarget::QuickNote
@@ -741,15 +746,11 @@ impl OpenLessBackend {
         // cleanup await. The adapter owns teardown if this caller disappears.
         let dictation_cleanup =
             active_session.map(|session_id| self.cancel_session_adapters(session_id));
-        let submitted_cleanup = submitted.into_iter()
+        let submitted_cleanup = submitted
+            .into_iter()
             .map(|id| (id, self.cancel_session_adapters(id)))
             .collect::<Vec<_>>();
-        let drain = self.encrypted_sync.as_ref().map(|sync| sync.shutdown());
-        let stop_sync = async {
-            if let Some(drain) = drain {
-                drain.await;
-            }
-        };
+        let stop_sync = self.sync_service.shutdown();
         let settle = async {
             if let Some(refresh) = startup_refresh.as_ref() {
                 refresh.stop().await;
@@ -761,7 +762,9 @@ impl OpenLessBackend {
         let _ = tokio::join!(
             stop_sync,
             settle,
-            self.stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Disabled),
+            self.stop_voice_activation(
+                crate::voice_activation::VoiceActivationStopReason::Disabled
+            ),
         );
         let pending_captures = std::mem::take(
             &mut *self

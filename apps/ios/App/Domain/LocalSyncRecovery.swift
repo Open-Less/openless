@@ -74,15 +74,6 @@ nonisolated struct LocalSyncRecoveryReport: Codable, Equatable, Sendable {
     !activeRestoreInProgress && activeQuarantine?.canInspectJournal == true
   }
 
-  /// Ordinary remote cache reset is permitted only when no pending local transaction,
-  /// dirty sync metadata, quarantine, or active restore fence is present.
-  static func canShowRemoteCacheReset(
-    report: LocalSyncRecoveryReport?,
-    e2ee: EncryptedSyncStatus?
-  ) -> Bool {
-    guard let report, !report.hasLocalIssue, let e2ee else { return false }
-    return e2ee.recoveryRequired || e2ee.syncState == "recovery_required"
-  }
 }
 
 nonisolated enum LocalSyncCandidateMatch: String, Codable, Equatable, Sendable {

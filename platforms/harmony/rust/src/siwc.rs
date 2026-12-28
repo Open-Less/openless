@@ -5,12 +5,19 @@ use openless_core::{
 };
 use std::sync::Arc;
 pub fn service() -> Arc<SiwcService> {
-    SiwcService::new(Arc::new(AssetVault))
+    SiwcService::new(Arc::new(AssetVault("openless.siwc")))
 }
-struct AssetVault;
+struct AssetVault(&'static str);
+pub(crate) fn github_vault() -> Arc<dyn SiwcVault> {
+    Arc::new(AssetVault("openless.credentials"))
+}
+pub(crate) fn sync_vault() -> Arc<dyn SiwcVault> {
+    Arc::new(AssetVault("openless.protected"))
+}
 #[cfg(not(target_env = "ohos"))]
 impl SiwcVault for AssetVault {
     fn read(&self, _: &str) -> Result<Option<SecretValue>, SiwcError> {
+        let _scope = self.0;
         Err(error("storage_unavailable"))
     }
     fn write(&self, _: &str, _: &str) -> Result<(), SiwcError> {
@@ -92,16 +99,22 @@ mod native {
             value: Value { number: value },
         }
     }
-    fn alias(key: &str) -> Result<String, SiwcError> {
+    fn alias(scope: &str, key: &str) -> Result<String, SiwcError> {
+        if scope == "openless.credentials" {
+            if key != openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
+                return Err(error("storage_failed"));
+            }
+            return Ok(serde_json::json!({"account":key}).to_string());
+        }
         if key.is_empty()
-            || key.len() > 100
+            || key.len() > 200
             || !key
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
         {
             return Err(error("storage_failed"));
         }
-        Ok(format!("openless.siwc.{key}"))
+        Ok(format!("{scope}.{key}"))
     }
     impl Drop for ResultSet {
         fn drop(&mut self) {
@@ -112,7 +125,7 @@ mod native {
     }
     impl SiwcVault for AssetVault {
         fn read(&self, key: &str) -> Result<Option<SecretValue>, SiwcError> {
-            let alias = alias(key)?;
+            let alias = alias(self.0, key)?;
             let query = [blob(ALIAS, &alias), number(RETURN, 0)];
             let mut result = ResultSet {
                 count: 0,
@@ -143,14 +156,14 @@ mod native {
             if value.len() > 1024 {
                 return Err(error("storage_full"));
             }
-            let alias = alias(key)?;
+            let alias = alias(self.0, key)?;
             let attrs = [
                 blob(ALIAS, &alias),
                 blob(SECRET, value),
-                blob(LABEL, "openless.siwc"),
+                blob(LABEL, self.0),
                 number(ACCESSIBILITY, 2),
                 number(SYNC, 0),
-                number(CONFLICT, 1),
+                number(CONFLICT, u32::from(self.0 == "openless.siwc")),
             ];
             if unsafe { OH_Asset_Add(attrs.as_ptr(), attrs.len() as u32) } != 0 {
                 return Err(error("storage_failed"));
@@ -158,7 +171,7 @@ mod native {
             Ok(())
         }
         fn remove(&self, key: &str) -> Result<(), SiwcError> {
-            let alias = alias(key)?;
+            let alias = alias(self.0, key)?;
             let query = [blob(ALIAS, &alias)];
             match unsafe { OH_Asset_Remove(query.as_ptr(), 1) } {
                 0 | MISSING => Ok(()),
@@ -166,7 +179,7 @@ mod native {
             }
         }
         fn compare_head(&self, expected: Option<&str>, next: &str) -> Result<bool, SiwcError> {
-            let alias = alias("head")?;
+            let alias = alias(self.0, "head")?;
             let code = if let Some(previous) = expected {
                 let query = [blob(ALIAS, &alias), blob(VERSION, previous)];
                 let attrs = [blob(SECRET, next), blob(VERSION, next)];
@@ -176,7 +189,7 @@ mod native {
                     blob(ALIAS, &alias),
                     blob(SECRET, next),
                     blob(VERSION, next),
-                    blob(LABEL, "openless.siwc"),
+                    blob(LABEL, self.0),
                     number(ACCESSIBILITY, 2),
                     number(SYNC, 0),
                     number(CONFLICT, 1),

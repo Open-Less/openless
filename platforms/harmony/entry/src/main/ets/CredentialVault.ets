@@ -13,6 +13,9 @@ export async function restoreHarmonyCredentials(): Promise<number> {
     const records = await asset.query(query);
     for (const record of records) {
       const args: CredentialRecord = JSON.parse(util.TextDecoder.create('utf-8').decodeWithStream(record.get(asset.Tag.ALIAS) as Uint8Array));
+      // Sync secrets use the independent native Asset Store label. Never hydrate these in the IME.
+      if (args.account.startsWith('sync.') || args.account.startsWith('cloud-sync.e2ee.local.')) continue;
+      if (args.account === 'github.oauth_token') continue;
       const secretQuery = new Map<asset.Tag, asset.Value>();
       secretQuery.set(asset.Tag.ALIAS, record.get(asset.Tag.ALIAS) as Uint8Array);
       secretQuery.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);

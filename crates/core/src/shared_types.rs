@@ -1001,12 +1001,6 @@ pub struct UserPreferences {
     /// saves can't wipe it.
     #[serde(default)]
     pub splash_seen_version: String,
-    /// Self-hosted encrypted-sync server origin (e.g. "https://sync.example.com/"),
-    /// overriding `DEFAULT_SYNC_SERVICE_ORIGIN`. `None` means use the default.
-    /// Validated against the same rules as the protocol's own `parse_origin`
-    /// (https-only, no userinfo/query/fragment, root path) before being saved.
-    #[serde(default)]
-    pub sync_custom_server_origin: Option<String>,
     /// Host-declared v1 fields visible on the settings wire.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub host_extensions: BTreeMap<String, serde_json::Value>,
@@ -1316,7 +1310,6 @@ impl UserPreferences {
             android_overlay_gesture_actions: default_android_overlay_gesture_actions(),
             android_overlay_size_dp: default_android_overlay_size_dp(),
             splash_seen_version: String::new(),
-            sync_custom_server_origin: None,
             host_extensions: BTreeMap::new(),
         }
     }

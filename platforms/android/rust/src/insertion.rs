@@ -158,9 +158,10 @@ impl Drop for TokenLease {
         });
     }
 }
+type CapturedLease = Mutex<Option<Result<Arc<TokenLease>, BackendError>>>;
 struct NativeInserter {
     bridge: Arc<dyn TargetBridge>,
-    captured: Option<Mutex<Option<Result<Arc<TokenLease>, BackendError>>>>,
+    captured: Option<CapturedLease>,
 }
 fn begin_captured(
     token: Result<Arc<TokenLease>, BackendError>,

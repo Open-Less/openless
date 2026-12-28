@@ -120,9 +120,6 @@ struct GitHubAvatarView: View {
 
   private var cacheKey: String? {
     guard let login = status?.profileLogin else { return nil }
-    if let githubID = status?.profileGitHubID {
-      return "gh-id-\(githubID)"
-    }
     return "gh-login-\(login.lowercased())"
   }
 
@@ -187,7 +184,7 @@ struct GitHubAvatarView: View {
       }
       let fetched = await GitHubAvatarLoader.shared.loadImage(
         primaryURL: primaryURL,
-        fallbackURL: status?.profileFallbackAvatarURL,
+        fallbackURL: nil,
         cacheKey: key
       )
       guard !Task.isCancelled else { return }

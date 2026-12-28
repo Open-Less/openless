@@ -138,6 +138,7 @@ impl Admission {
         Ok(())
     }
 }
+#[derive(Default)]
 struct State {
     next_id: u64,
     permission_epoch: u64,
@@ -150,23 +151,6 @@ struct State {
     service_alive: bool,
     highest_service_generation: u64,
     quarantine: bool,
-}
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            next_id: 0,
-            permission_epoch: 0,
-            permission_granted: false,
-            permission_initialized: false,
-            owners: HashMap::new(),
-            admissions: HashMap::new(),
-            sessions: HashMap::new(),
-            service: None,
-            service_alive: false,
-            highest_service_generation: 0,
-            quarantine: false,
-        }
-    }
 }
 #[derive(Default)]
 pub struct CaptureLeaseRegistry {
@@ -591,7 +575,7 @@ fn eligible(
     };
     state.service_alive
         && state.service == Some((a.id, receipt.service_generation))
-        && fresh_service.map_or(true, |live| live == Some(receipt.service_generation))
+        && fresh_service.is_none_or(|live| live == Some(receipt.service_generation))
 }
 fn check_receipt(a: &Admission, p: PromotionReceipt) -> Result<(), BackendError> {
     if a.id != p.admission_id

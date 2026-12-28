@@ -55,7 +55,11 @@ impl FakeCrypto {
 }
 impl Crypto for FakeCrypto {
     fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        assert_eq!(aad, AAD);
+        assert!(
+            aad == AAD
+                || aad == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT.as_bytes()
+                || SyncSecretAccount::new(std::str::from_utf8(aad).unwrap()).is_ok()
+        );
         if let Some(error) = self.fail_seal_error.lock().unwrap().take() {
             return Err(error);
         }
@@ -78,7 +82,11 @@ impl Crypto for FakeCrypto {
         Ok(Zeroizing::new(packet))
     }
     fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        assert_eq!(aad, AAD);
+        assert!(
+            aad == AAD
+                || aad == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT.as_bytes()
+                || SyncSecretAccount::new(std::str::from_utf8(aad).unwrap()).is_ok()
+        );
         if let Some(error) = self.fail_open_error.lock().unwrap().take() {
             return Err(error);
         }
@@ -2389,7 +2397,7 @@ fn sync_metadata_fault_allows_clean_local_credential_edit_but_fences_uncertain_c
     assert!(f.gate().recovery_required().unwrap());
     assert!(matches!(
         f.gate().recovery_state().unwrap(),
-        openless_core::cloud_sync_e2ee_store::GateRecoveryState::SyncMetadataDirty {
+        openless_core::local_store::GateRecoveryState::SyncMetadataDirty {
             metadata_fault: true,
             incomplete_mutations: 0,
             ..
@@ -2458,8 +2466,7 @@ fn local_migration_does_not_overlap_business_mutations_in_process_or_multiproces
 
         let ime_gate_root = Fixture::unique_root("ime-peer-gate");
         std::fs::create_dir_all(&ime_gate_root).unwrap();
-        let ime_gate =
-            openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&ime_gate_root).unwrap();
+        let ime_gate = openless_core::local_store::gate::open_for_data_dir(&ime_gate_root).unwrap();
         let ime_store = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
         ime_store.bind_sync_gate(ime_gate).unwrap();
 
@@ -3014,4 +3021,99 @@ fn context_window_limit_round_trips_validates_and_allows_blank_draft_cleanup() {
             .unwrap(),
         false
     );
+}
+
+#[test]
+fn protected_accounts_survive_restart_and_stay_out_of_provider_exports() {
+    let f = Fixture::new("protected-accounts");
+    let journal = format!("cloud-sync.e2ee.local.{}", "a".repeat(64));
+    let accounts = [
+        "sync.device_seed",
+        "sync.dav_password",
+        "sync.session_token",
+        journal.as_str(),
+    ];
+    let github =
+        CredentialKey::new(CredentialNamespace::Marketplace, None, "github.oauth_token").unwrap();
+    f.host.runtime.block_on(async {
+        for name in accounts {
+            f.store
+                .write_sync_secret(
+                    SyncSecretAccount::new(name).unwrap(),
+                    SecretValue::new(format!("private:{name}")),
+                )
+                .await
+                .unwrap();
+        }
+        f.store
+            .write(github.clone(), SecretValue::new("private:github"))
+            .await
+            .unwrap();
+    });
+    let f = f.restart();
+    assert_eq!(f.call("syncStatus", json!({})).unwrap()["mode"], "Disabled");
+    assert_eq!(
+        f.call("syncResolveConflict", json!({})).unwrap_err(),
+        "missing_choice"
+    );
+    assert!(!f.read_root().to_string().contains("private:"));
+    f.host.runtime.block_on(async {
+        for name in accounts {
+            let account = SyncSecretAccount::new(name).unwrap();
+            assert_eq!(
+                f.store
+                    .read_sync_secret(account.clone())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose_secret(),
+                format!("private:{name}")
+            );
+            if name.starts_with("sync.") {
+                for _ in 0..2 {
+                    f.store.remove_sync_secret(account.clone()).await.unwrap();
+                }
+                assert!(f.store.read_sync_secret(account).await.unwrap().is_none());
+            }
+        }
+        assert_eq!(
+            f.store.read(github).await.unwrap().unwrap().expose_secret(),
+            "private:github"
+        );
+    });
+}
+
+#[test]
+fn channel_restore_checks_permit_and_round_trips_accounts() {
+    let source = Fixture::new("restore-source");
+    let target = Fixture::new("restore-target");
+    let id = source.create("llm", "openai");
+    source.put(&id, "ark.api_key", "test-secret").unwrap();
+    let source_lock = source.gate().try_exclusive().unwrap();
+    let target_lock = target.gate().try_exclusive().unwrap();
+    source.host.runtime.block_on(async {
+        let snapshot = source
+            .store
+            .export_sync_credentials(&source_lock)
+            .await
+            .unwrap();
+        assert!(target
+            .store
+            .replace_sync_credentials(snapshot.clone(), &source_lock)
+            .await
+            .is_err());
+        target
+            .store
+            .replace_sync_credentials(snapshot.clone(), &target_lock)
+            .await
+            .unwrap();
+        assert_eq!(
+            target
+                .store
+                .export_sync_credentials(&target_lock)
+                .await
+                .unwrap(),
+            snapshot
+        );
+    });
 }

@@ -159,7 +159,7 @@ fn enable(backend: &OpenLessBackend, mode: HotkeyMode) {
 
 #[test]
 fn linked_preference_is_local_only_and_old_configs_default_off() {
-    use openless_core::cloud_sync_e2ee_documents::registry::{PREFERENCE_FIELDS, PreferenceClass};
+    use openless_core::local_documents::registry::{PREFERENCE_FIELDS, PreferenceClass};
     let old: UserPreferences = serde_json::from_str("{}").unwrap();
     assert!(!old.voice_activation_hotkey_linked);
     let prefs = UserPreferences { voice_activation_hotkey_linked: true, ..old };

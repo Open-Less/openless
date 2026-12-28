@@ -581,6 +581,8 @@ mod archive_tests {
                 services,
                 local_asr_runtime: None,
                 voice_activation_runtime: None,
+                github_identity: Default::default(),
+                mobile_product_whitelist: false,
                 marketplace_config: None,
                 selection_runtime: None,
                 selection_polisher: None,

@@ -1,3 +1,4 @@
+import { mainSync } from '../SyncRuntime';
 import { UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 
@@ -12,7 +13,10 @@ export default class EntryAbility extends UIAbility {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
   }
 
+  onBackground(): void { mainSync.pause(); }
+
   onForeground(): void {
+    mainSync.resume();
     if (this.clipboardRequested) this.requestClipboard();
   }
 

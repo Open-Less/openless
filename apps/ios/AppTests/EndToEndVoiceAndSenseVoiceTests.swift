@@ -1032,7 +1032,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
   }
 
   @MainActor
-  func testCoreBridgeRecoversFromOrphanEncryptedSyncWithoutDeviceID() async throws {
+  func testCoreBridgePreservesOrphanJournalWithoutDeviceID() async throws {
     let tempDir = try Self.makeTempDir("corrupt-sync-heal")
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1058,17 +1058,17 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(
       content.installedStylesState.value?.packs.count ?? 0,
       4,
-      "Official builtin styles must load after self-heal"
+      "Built-in styles remain available while sync is fenced"
     )
 
     await content.loadVocabulary()
     XCTAssertNil(content.vocabularyState.error)
 
-    // Calling resetLocalSyncState must preserve device-id so a subsequent CoreBridge restart never fails.
-    _ = try await bridge.control(["action": "resetLocalSyncState"])
-    let deviceIDURL = dataDir.appendingPathComponent("encrypted-sync/device-id")
-    let deviceID = try String(contentsOf: deviceIDURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-    XCTAssertNotNil(UUID(uuidString: deviceID))
+    let data = try await bridge.control(["action": "local_sync_recovery_status"])
+    let report = try JSONDecoder().decode(LocalSyncRecoveryReport.self, from: data)
+    XCTAssertTrue(report.syncFenced)
+    XCTAssertEqual(try Data(contentsOf: protectedDir.appendingPathComponent("9d31f22d.enc")), Data("orphan-ciphertext".utf8))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("encrypted-sync/device-id").path))
   }
 
   // MARK: - 12. Keyboard Dismiss Releases PiP Host Mic & Orphan Session Recovery

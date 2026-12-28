@@ -371,16 +371,9 @@ final class ApplicationServices {
         },
         voice: voice,
         core: bridge,
-        onExternalRestore: { [weak self] in
-          guard let self, !self.isClosed, self.account.externalStatus?.busy != true else { return }
-          Task { @MainActor [weak self] in
-            guard let self, !self.isClosed else { return }
-            await self.account.onSyncDataChanged?()
-          }
-        },
-        onSyncStateChanged: { [weak self] in
-          self?.account.handleCoreSyncStateChanged()
-        }
+        onSyncConflictsChanged: { [weak account] in account?.conflictsChanged($0) },
+        onLocalContentChanged: { [weak account] in account?.scheduleSync() },
+        onSyncStateChanged: { [weak account] in account?.receive($0) }
       )
       coreEventDispatcher = dispatcher
       bridge.setPCMSink { sessionID, pcm in
@@ -452,6 +445,7 @@ final class ApplicationServices {
 
     // 4. Refresh History & Activity stats after every voice session completes.
     voice.onHistoryUpdated = { [weak self] in
+      self?.account.scheduleSync()
       await self?.content.reloadHistoryPreservingFilter()
       await self?.content.loadActivityStats()
     }
@@ -701,9 +695,6 @@ final class ApplicationServices {
     account.resume()
     Task { @MainActor [weak self] in
       guard let self, !self.isClosed, !self.isInBackground else { return }
-      if self.account.externalStatus?.enabled == true {
-        _ = try? await self.coreBridge?.send(action: "cloudSyncExternalForeground")
-      }
       if self.providers.error != nil { await self.providers.refresh() }
       await self.content.retryFailedMarketRequest()
     }

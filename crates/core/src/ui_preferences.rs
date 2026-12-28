@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CloudSyncUiPreferences {
+pub struct SyncUiPreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<SyncLocale>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

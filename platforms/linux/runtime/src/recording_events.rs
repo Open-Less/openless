@@ -128,7 +128,6 @@ mod tests {
             backend: Some(std::sync::Arc::new(backend)),
             runtime: Some(std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap())),
             settings_runtime: None,
-            cloud_sync_status_cache: Default::default(),
             shortcut_recording_active: Default::default(),
             host_events,
             selection_preview_pending: Default::default(),

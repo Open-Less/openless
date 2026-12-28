@@ -380,11 +380,10 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         self.desktop.platform.shortcut_permissions_changed();
         self.check_date(cx);
-        self.desktop.core.cloud_sync_external_foreground();
         if matches!(self.page, Page::Overview | Page::History | Page::QuickNote) {
             self.reconcile_history(cx);
         }
-        self.schedule_cloud_prompt(cx);
+        self.schedule_sync(cx);
         match self.page {
             Page::Settings => self.settings_on_focus(cx),
             Page::Rules if !self.has_dialog() => self.routing_on_focus(cx),
@@ -589,7 +588,6 @@ impl Workspace {
                     }
                 }
                 s.start_after_setup(cx);
-                s.schedule_cloud_prompt(cx);
                 cx.notify();
             });
         })
@@ -629,6 +627,7 @@ impl Workspace {
             self.preview_capsule(cx);
         }
         self.start_initial_guide(cx);
+        self.schedule_sync(cx);
         self.reload(cx);
     }
     pub fn dispatch_command(&mut self, intent: openless_core::CliIntent, cx: &mut Context<Self>) {
@@ -780,13 +779,6 @@ impl Workspace {
                 }
             }
             Event::StylePacksChanged(_) => self.refresh(Refresh::Styles, cx),
-            Event::CloudSyncRestoreCompleted(_) => {
-                self.ui.clear_all_searches();
-                self.history.clear_saved_state();
-                self.selected = None;
-                self.desktop.platform.preferences_changed();
-                self.reload(cx);
-            }
             Event::PreferencesChanged(_) => {
                 if self.ready {
                     self.desktop.platform.preferences_changed();
@@ -888,9 +880,7 @@ impl Workspace {
         let generation = self.settings.appearance.generation;
         let task = tokio::spawn(async move {
             let ui = if scope == Refresh::All {
-                core.cloud_sync_e2ee_get_ui_preferences_snapshot()
-                    .await
-                    .ok()
+                core.sync_ui_preferences_snapshot().await.ok()
             } else {
                 None
             };
@@ -1080,9 +1070,6 @@ impl Workspace {
                                 s.update_remote(cx);
                             }
                         }
-                        if initial && s.startup_guide_ready {
-                            s.schedule_cloud_prompt(cx);
-                        }
                         cx.notify();
                     }
                     Err(e) => {
@@ -1250,9 +1237,9 @@ impl Workspace {
 
     pub(crate) fn close_notification_inbox(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = self.notification_inbox_open;
-        let (closed, count) = self
-            .notifications_view
-            .update(cx, |overlay, cx| (overlay.close_inbox(cx), overlay.unread_count()));
+        let (closed, count) = self.notifications_view.update(cx, |overlay, cx| {
+            (overlay.close_inbox(cx), overlay.unread_count())
+        });
         if closed {
             self.notification_inbox_open = false;
             self.unread_notifications = count;
@@ -1756,7 +1743,9 @@ impl Workspace {
             .active(move |s| s.bg(p.active).text_color(p.ink))
             .when_some(glyph, |d, g| d.child(icon(g, 16., color)))
             .when(glyph.is_none(), |d| d.pl(dp(30.)))
-            .when_some(hint, |d, h| d.hover_label_in("sidebar-nav", Placement::Right, h))
+            .when_some(hint, |d, h| {
+                d.hover_label_in("sidebar-nav", Placement::Right, h)
+            })
             .child(
                 div()
                     .flex_1()
@@ -2069,9 +2058,6 @@ impl Render for Workspace {
         self.apply_theme(window, cx);
         self.check_dialog_quit(window, cx);
         self.check_style_quit(window, cx);
-        if self.initialized_interface {
-            self.maybe_offer_cloud(window, cx);
-        }
         #[cfg(not(target_os = "linux"))]
         self.offer_update(window, cx);
         if std::mem::take(&mut self.ui.refocus) {

@@ -9,6 +9,7 @@ struct HomeScreen: View {
   let scrollToTopTick: Int
   let zoomNS: Namespace.ID
 
+  @State private var syncSummary = SyncStatus().summary
   @State private var heroIndex = 0
   @State private var shortcutPulses: [String: Int] = [:]
   @Environment(\.colorScheme) private var colorScheme
@@ -251,7 +252,7 @@ struct HomeScreen: View {
 
           heroSlide(
             title: "账户与同步",
-            subtitle: "端到端加密安全跨设备同步",
+            subtitle: syncSummary,
             bannerGradient: [
               Color(red: 152 / 255, green: 192 / 255, blue: 248 / 255),
               Color(red: 210 / 255, green: 229 / 255, blue: 253 / 255),
@@ -267,6 +268,7 @@ struct HomeScreen: View {
           }
           .tag(2)
         }
+        .onReceive(controller.account.$sync) { syncSummary = $0.summary }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .frame(height: heroHeight)
       }

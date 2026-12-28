@@ -5,9 +5,8 @@ use openless_core::{ChannelKind, ChannelSummary, ChannelTestSummary};
 use serde::Deserialize;
 
 use super::schema::{
-    channel_provider_type, ChannelTest, CloudSyncCustomToken, CredentialAccount,
-    CredentialConfigurationSnapshot, CredentialsSnapshot, CredsRoot, HasChannelMeta,
-    MarketplaceGithubToken,
+    channel_provider_type, ChannelTest, CredentialAccount, CredentialConfigurationSnapshot,
+    CredentialsSnapshot, CredsRoot, HasChannelMeta, MarketplaceGithubToken,
 };
 
 const RESERVED_EXTRA_HEADER_NAMES: &[&str] = &[
@@ -26,7 +25,10 @@ pub(super) fn llm_extra_headers(root: &CredsRoot, provider_id: &str) -> HashMap<
         .unwrap_or_default()
 }
 
-pub(super) fn llm_extra_headers_json(root: &CredsRoot, provider_id: &str) -> Result<Option<String>> {
+pub(super) fn llm_extra_headers_json(
+    root: &CredsRoot,
+    provider_id: &str,
+) -> Result<Option<String>> {
     let headers = llm_extra_headers(root, provider_id);
     if headers.is_empty() {
         return Ok(None);
@@ -358,25 +360,6 @@ pub(super) fn write_marketplace_github_token(root: &mut CredsRoot, value: Option
             None
         } else {
             Some(MarketplaceGithubToken(token))
-        }
-    });
-}
-
-pub(super) fn lookup_cloud_sync_custom_token(root: &CredsRoot) -> Option<String> {
-    root.cloud_sync
-        .customToken
-        .as_ref()
-        .map(|token| token.0.as_str())
-        .filter(|token| !token.trim().is_empty())
-        .map(str::to_string)
-}
-
-pub(super) fn write_cloud_sync_custom_token(root: &mut CredsRoot, value: Option<String>) {
-    root.cloud_sync.customToken = value.and_then(|token| {
-        if token.trim().is_empty() {
-            None
-        } else {
-            Some(CloudSyncCustomToken(token))
         }
     });
 }

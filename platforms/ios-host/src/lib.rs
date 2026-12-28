@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use host_profiles::HostProfiles;
-use openless_core::cloud_sync_e2ee::{EncryptedSyncConfig, DEFAULT_SYNC_SERVICE_ORIGIN};
 use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendRepositories, DictationEngine, DictationEngineRouter,
@@ -121,8 +120,6 @@ struct InitConfig {
     app_version: String,
     #[serde(default, alias = "developer_mode")]
     developer_mode: bool,
-    #[serde(default, alias = "sync_origin")]
-    sync_origin: Option<String>,
 }
 
 fn default_locale() -> String {
@@ -144,13 +141,13 @@ struct CommandEnvelope {
 }
 
 impl CommandEnvelope {
-    fn args(&self) -> Value {
-        if let Some(payload) = &self.payload {
+    fn args(self) -> Value {
+        if let Some(payload) = self.payload {
             if payload.is_object() {
-                return payload.clone();
+                return payload;
             }
         }
-        Value::Object(self.extra.clone())
+        Value::Object(self.extra)
     }
 }
 
@@ -235,11 +232,6 @@ impl CoreHost {
         let broker = Arc::new(NativeBroker::new(callbacks));
         let sessions = Arc::new(SessionRegistry::default());
 
-        let sync_origin = config
-            .sync_origin
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_SYNC_SERVICE_ORIGIN.to_owned());
-
         let (backend, auxiliary_polisher) = {
             let profile = HostProfiles::ios();
             let backend_config = BackendConfig {
@@ -256,14 +248,9 @@ impl CoreHost {
             let mut deps = BackendDependencies::unsupported();
             deps.credential_store = credentials.clone();
             deps.host_actions = Arc::new(IosHostActions);
-            deps.marketplace_config = Some(
-                MarketplaceConfig::production()
-                    .with_encrypted_sync(EncryptedSyncConfig {
-                        service_origin: sync_origin,
-                        app_version: config.app_version.clone(),
-                    })
-                    .with_mobile_product_whitelist(true),
-            );
+            deps.github_identity = Default::default();
+            deps.mobile_product_whitelist = true;
+            deps.marketplace_config = Some(MarketplaceConfig::production());
 
             // Transcription router: Cloud ASR + Native dual local engines (`ios-sensevoice` & `apple-speech`).
             let transcription = Arc::new(TranscriptionRouter::default());
@@ -434,12 +421,11 @@ impl CoreHost {
                                 accumulators.remove(&session_id);
                             }
                         }
-                        openless_core::BackendEventKind::CloudSyncRestoreCompleted(receipt)
-                            if receipt.account_id.starts_with("external-v1:") => {
-                            broker_for_events.emit_event("externalSyncRestored", json!({}));
+                        openless_core::BackendEventKind::SyncStateChanged(status) => {
+                            broker_for_events.emit_event("sync_state_changed", json!(status));
                         }
-                        openless_core::BackendEventKind::CloudSyncStateChanged(_) => {
-                            broker_for_events.emit_event("cloudSyncStateChanged", json!({}));
+                        openless_core::BackendEventKind::SyncConflictsChanged(count) => {
+                            broker_for_events.emit_event("sync_conflicts_changed", json!(count));
                         }
                         _ => {}
                     }
@@ -456,7 +442,7 @@ impl CoreHost {
         ));
         let account_sync = Arc::new(AccountSyncController::new(
             Arc::clone(&backend),
-            credentials.clone(),
+            config.app_version,
         ));
 
         Ok(CoreHostHandle {
@@ -488,23 +474,18 @@ impl CoreHost {
                 | "listVocabulary"
                 | "listVocabularyGroups"
                 | "exportKeyboardVocabularySnapshot"
-                | "prepareEnableSync"
-                | "setSyncEnabled"
-                | "enableEncryptedSync"
-                | "unlockEncryptedSync"
-                | "syncNow"
-                | "previewSyncConflicts"
-                | "resolveSyncConflicts"
-                | "resetLocalSyncState"
-                | "retryLocalSyncRecovery"
-                | "quarantineLocalSyncRecovery"
-                | "acceptQuarantinedLocalState"
-                | "cloudSyncExternalConfigure"
-                | "cloudSyncExternalUnlock"
-                | "cloudSyncExternalSyncNow"
-                | "cloudSyncExternalResolve"
-                | "cloudSyncExternalSetEnabled"
-                | "cloudSyncExternalDisconnect"
+                | "sync_now"
+                | "sync_checkpoint"
+                | "sync_create_vault"
+                | "sync_enroll_device"
+                | "sync_recover_with_phrase"
+                | "sync_resolve_conflict"
+                | "retry_local_sync_recovery"
+                | "quarantine_local_sync_recovery"
+                | "accept_quarantined_local_state"
+                | "export_local_migration_bundle"
+                | "preview_local_migration_bundle"
+                | "import_local_migration_bundle"
         ) || (action == "startDictation"
             && args["stagedAudioPath"]
                 .as_str()
@@ -607,61 +588,7 @@ impl CoreHost {
                 library::reorder_translation_targets(&self.backend, args)
             }
 
-            // Account & 8-Class Whitelist E2EE Cloud Sync
-            "getAuthStatus" => self.account_sync.get_auth_status().await,
-            "startGithubDeviceFlow" => self.account_sync.start_github_device_flow().await,
-            "pollGithubDeviceFlow" => self.account_sync.poll_github_device_flow(args).await,
-            "signOutGithub" => self.account_sync.sign_out_github().await,
-            "signOutCustomSync" => self.account_sync.sign_out_custom_sync().await,
-            "getSyncDisclosure" => self.account_sync.get_sync_disclosure(),
-            "getSyncStatus" => {
-                let force_refresh = args["refresh"].as_bool().unwrap_or(false);
-                self.account_sync
-                    .get_sync_status_with_probe(force_refresh)
-                    .await
-            }
-            "prepareEnableSync" => self.account_sync.prepare_enable_sync(args).await,
-            "setSyncServerOrigin" => self.account_sync.set_sync_server_origin(args).await,
-            "signInWithSyncToken" => self.account_sync.sign_in_with_sync_token().await,
-            "setSyncEnabled" => self.account_sync.set_sync_enabled(args).await,
-            "enableEncryptedSync" => self.account_sync.enable_encrypted_sync(args).await,
-            "unlockEncryptedSync" => self.account_sync.unlock_encrypted_sync(args).await,
-            "lockEncryptedSync" => self.account_sync.lock_encrypted_sync().await,
-            "changeSyncPassword" => self.account_sync.change_sync_password(args).await,
-            "syncNow" => self.account_sync.sync_now().await,
-            "previewSyncConflicts" => self.account_sync.preview_sync_conflicts(args).await,
-            "resolveSyncConflicts" => self.account_sync.resolve_sync_conflicts(args).await,
-            "resetLocalSyncState" => self.account_sync.reset_local_sync_state().await,
-            "getLocalSyncRecoveryReport" => {
-                self.account_sync.get_local_sync_recovery_report().await
-            }
-            "retryLocalSyncRecovery" => self.account_sync.retry_local_sync_recovery().await,
-            "quarantineLocalSyncRecovery" => {
-                self.account_sync.quarantine_local_sync_recovery().await
-            }
-            "acceptQuarantinedLocalState" => {
-                self.account_sync.accept_quarantined_local_state(args).await
-            }
-            "inspectQuarantinedSyncRecovery" => {
-                self.account_sync
-                    .inspect_quarantined_sync_recovery(args)
-                    .await
-            }
-            "cloudSyncExternalForeground" => {
-                self.backend.cloud_sync_external_foreground();
-                Ok(Value::Null)
-            }
-            "cloudSyncExternalStatus" => self.account_sync.external_sync_status(),
-            "cloudSyncExternalConfigure" => self.account_sync.external_sync_configure(args).await,
-            "cloudSyncExternalUnlock" => self.account_sync.external_sync_unlock(args).await,
-            "cloudSyncExternalSyncNow" => self.account_sync.external_sync_sync_now().await,
-            "cloudSyncExternalResolve" => self.account_sync.external_sync_resolve(args).await,
-            "cloudSyncExternalSetEnabled" => self.account_sync.external_sync_set_enabled(args).await,
-            "cloudSyncExternalDisconnect" => self.account_sync.external_sync_disconnect().await,
-            other => Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                format!("unknown CoreHost action: {other}"),
-            )),
+            other => self.account_sync.dispatch(other, args).await,
         }
     }
 
@@ -673,8 +600,7 @@ impl CoreHost {
         let style_packs = library::list_style_packs(&self.backend)?;
         let translation = library::list_translation_targets(&self.backend)?;
         let activity = library::get_activity_stats(&self.backend)?;
-        let sync_status = self.account_sync.get_sync_status_local().ok();
-        let external_sync_status = self.account_sync.external_sync_status().ok();
+        let sync_status = self.backend.sync_status().ok();
         let vocabulary_snapshot = library::export_keyboard_vocabulary_snapshot(&self.backend)?;
         Ok(json!({
             "contractVersion": CONTRACT_VERSION,
@@ -685,7 +611,6 @@ impl CoreHost {
             "translation": translation,
             "activity": activity,
             "syncStatus": sync_status,
-            "externalSyncStatus": external_sync_status,
             "vocabularySnapshot": vocabulary_snapshot,
         }))
     }
@@ -889,6 +814,18 @@ pub unsafe extern "C" fn ol_ios_command(host: u64, json: *const u8, length: usiz
         let args = envelope.args();
         runtime.spawn(async move {
             let result = instance.dispatch(&action, args).await;
+            if result.is_ok() && matches!(action.as_str(),
+                "saveVocabulary" | "setVocabularyEnabled" | "deleteVocabulary" | "clearVocabulary"
+                | "setActiveVocabularyGroup" | "saveVocabularyGroup" | "deleteVocabularyGroup"
+                | "appendVocabularyGroupPhrases" | "removeVocabularyGroupPhrase"
+                | "saveCorrection" | "deleteCorrection" | "saveStylePack" | "deleteStylePacks"
+                | "importStyleArchive" | "installMarketStyle" | "upsertChannel" | "deleteChannel"
+                | "setChannelCredential" | "deleteChannelCredential" | "setActiveProvider"
+                | "retranscribeHistory" | "repolishHistory" | "deleteHistory" | "clearHistory"
+                | "polishText" | "processStagedAudio" | "import_local_migration_bundle"
+            ) {
+                instance.broker.emit_event("local_content_changed", Value::Null);
+            }
             instance.broker.emit_response(&request_id, result);
         });
         0
@@ -989,7 +926,7 @@ mod a_bootstrap {
 mod tests {
     use super::*;
     use crate::credentials::{MemoryVaultStorage, APPLE_SPEECH_CHANNEL_ID};
-    use openless_core::cloud_sync_e2ee_documents::{
+    use openless_core::local_documents::{
         mobile_whitelist::{
             is_mobile_whitelisted, overlay_desktop_passthrough_for_upload,
             overlay_local_settings_for_restore, project_mobile_whitelist, MOBILE_EXCLUDED_KINDS,
@@ -1016,7 +953,6 @@ mod tests {
             locale: "zh-CN".into(),
             app_version: "2.0.3-test".into(),
             developer_mode: false,
-            sync_origin: None,
         };
         let callbacks = NativeCallbacks {
             event: None,
@@ -1548,7 +1484,7 @@ mod tests {
         assert!(handle > 0);
         let cmd = serde_json::to_vec(&json!({
             "id": "req-1",
-            "action": "getSyncStatus"
+            "action": "sync_status"
         }))
         .unwrap();
         let rc = unsafe { ol_ios_command(handle, cmd.as_ptr(), cmd.len()) };
@@ -1688,15 +1624,10 @@ mod tests {
 
         let sync = host
             .runtime
-            .block_on(host.inner.dispatch("getSyncStatus", json!({})))
+            .block_on(host.inner.dispatch("sync_status", json!({})))
             .unwrap();
-        assert_eq!(sync["mobileWhitelistEnabled"], true);
-        let whitelist = sync["whitelistedDocuments"].as_array().unwrap();
-        assert_eq!(whitelist.len(), 8);
-        assert!(whitelist.iter().any(|v| v == "stylePacks"));
-        assert!(whitelist.iter().any(|v| v == "providerCredentials"));
-        assert!(whitelist.iter().any(|v| v == "history"));
-        assert!(whitelist.iter().any(|v| v == "activity"));
+        assert_eq!(sync["scopes"], json!(["Core"]));
+        assert_eq!(MOBILE_WHITELIST_KINDS.len(), 8);
 
         let polished = host
             .runtime
@@ -1804,7 +1735,6 @@ mod tests {
             locale: "zh-CN".into(),
             app_version: "1.0.0".into(),
             developer_mode: false,
-            sync_origin: None,
         };
         let callbacks = NativeCallbacks {
             event: Some(on_event),
@@ -1913,126 +1843,6 @@ mod tests {
     }
 
     #[test]
-    fn encode_sync_status_includes_next_step_and_get_sync_status_falls_back_when_offline() {
-        use openless_core::cloud_sync_e2ee::{
-            AuthState, EnableStep, EncryptedSyncStatus, KeyState, SyncState,
-        };
-        use openless_core::credentials::{
-            CredentialKey, CredentialNamespace, CredentialStore, SecretValue,
-            CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT,
-        };
-
-        let root = temp_dir("sync-probe-fallback");
-        let storage = Arc::new(MemoryVaultStorage::default());
-        let creds = Arc::new(IosCredentialStore::with_storage(storage, None).unwrap());
-        let cfg = InitConfig {
-            data_dir: root.join("data").to_string_lossy().into_owned(),
-            cache_dir: root.join("cache").to_string_lossy().into_owned(),
-            locale: "zh-CN".into(),
-            app_version: "2.0.3-test".into(),
-            developer_mode: false,
-            sync_origin: Some("https://127.0.0.1:1".into()),
-        };
-        let callbacks = NativeCallbacks {
-            event: None,
-            audio: None,
-            context: 0,
-        };
-        let host = CoreHost::create_with_credentials(cfg, callbacks, creds).unwrap();
-
-        // 1. encode_sync_status serializes nextStep & mobile whitelist fields accurately.
-        let sample = EncryptedSyncStatus {
-            sequence: "1".into(),
-            enabled: false,
-            auth_state: AuthState::SignedIn,
-            key_state: KeyState::Locked,
-            sync_state: SyncState::Disabled,
-            account: None,
-            vault_id: Some("vault-123".into()),
-            key_id: Some("key-456".into()),
-            local_generation: "0".into(),
-            last_synced_local_generation: None,
-            remote_revision: Some("7".into()),
-            last_successful_sync_at: None,
-            pending_operation_id: None,
-            last_error: None,
-            recovery_required: false,
-            has_cloud_snapshot: Some(true),
-            task_id: None,
-            service_origin: "https://127.0.0.1:1".into(),
-            consent_version: Some(openless_core::cloud_sync_e2ee::CONSENT_VERSION.into()),
-            backup_retention_days: Some(30),
-            key_remembered: false,
-        };
-
-        let encoded_unlock = host
-            .inner
-            .account_sync
-            .encode_sync_status(sample.clone(), Some(EnableStep::Unlock))
-            .unwrap();
-        assert_eq!(encoded_unlock["mobileWhitelistEnabled"], true);
-        assert_eq!(encoded_unlock["whitelistedDocuments"].as_array().unwrap().len(), 8);
-        assert_eq!(encoded_unlock["hasCloudSnapshot"], true);
-        assert_eq!(encoded_unlock["vaultId"], "vault-123");
-        assert_eq!(encoded_unlock["nextStep"], "unlock");
-
-        let encoded_restore = host
-            .inner
-            .account_sync
-            .encode_sync_status(sample.clone(), Some(EnableStep::RestoreReview))
-            .unwrap();
-        assert_eq!(encoded_restore["nextStep"], "restore_review");
-
-        let encoded_none = host
-            .inner
-            .account_sync
-            .encode_sync_status(sample, None)
-            .unwrap();
-        assert!(encoded_none.get("nextStep").is_none());
-
-        // 2. Without credentials, getSyncStatus(refresh: true) skips probing and succeeds locally.
-        let no_cred = host
-            .runtime
-            .block_on(
-                host.inner
-                    .dispatch("getSyncStatus", json!({ "refresh": true })),
-            )
-            .unwrap();
-        assert_eq!(no_cred["syncState"], "disabled");
-        assert_eq!(no_cred["mobileWhitelistEnabled"], true);
-        assert!(no_cred.get("nextStep").is_none());
-
-        // 3. With a credential present against an unreachable server, getSyncStatus probes
-        //    and gracefully falls back instead of failing the command.
-        let token_key = CredentialKey::new(
-            CredentialNamespace::Application,
-            None,
-            CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT,
-        )
-        .unwrap();
-        host.runtime
-            .block_on(
-                host.inner
-                    .credentials
-                    .write(token_key, SecretValue::new("offline-test-token")),
-            )
-            .unwrap();
-
-        let offline_probe = host
-            .runtime
-            .block_on(
-                host.inner
-                    .dispatch("getSyncStatus", json!({ "refresh": true })),
-            )
-            .unwrap();
-        assert_eq!(offline_probe["mobileWhitelistEnabled"], true);
-        assert!(offline_probe["whitelistedDocuments"].is_array());
-
-        host.shutdown();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn ios_sync_restore_binds_runtime_effects_and_preserves_channel_order_losslessly() {
         use openless_core::credentials::{
             ChannelKind, CredentialKey, CredentialNamespace, CredentialStore, ProviderSlot,
@@ -2125,7 +1935,7 @@ mod tests {
                 ]),
             });
 
-            let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(
+            let gate = openless_core::local_store::gate::open_for_data_dir(
                 src_host.inner.backend.data_dir(),
             )
             .unwrap();
@@ -2167,12 +1977,12 @@ mod tests {
                 RestoreMode::Replace,
             ))
             .expect("preview_local_migration_bundle failed");
-        let choices: Vec<openless_core::cloud_sync_e2ee_documents::ConflictChoice> = preview
+        let choices: Vec<openless_core::local_documents::ConflictChoice> = preview
             .conflicts
             .iter()
-            .map(|c| openless_core::cloud_sync_e2ee_documents::ConflictChoice {
+            .map(|c| openless_core::local_documents::ConflictChoice {
                 conflict_id: c.conflict_id.clone(),
-                side: openless_core::cloud_sync_e2ee_documents::ConflictSide::Remote,
+                side: openless_core::local_documents::ConflictSide::Remote,
             })
             .collect();
         dst_host
@@ -2300,16 +2110,16 @@ mod tests {
         });
         let mut err = BackendError::new(
             BackendErrorCode::InvalidState,
-            "invalid_password_or_ciphertext",
+            "wrong_passphrase",
         );
-        err.details = Some(json!({ "reason": "invalid_password_or_ciphertext" }));
+        err.details = Some(json!({ "reason": "wrong_passphrase" }));
         broker.emit_response("req-sync-1", Err(err));
 
         let events = CAPTURED.get().unwrap().lock().unwrap();
         let last = events.last().unwrap();
         assert_eq!(last["id"], "req-sync-1");
         assert_eq!(last["ok"], false);
-        assert_eq!(last["code"], "invalid_password_or_ciphertext");
+        assert_eq!(last["code"], "wrong_passphrase");
         assert_eq!(last["errorCode"], "invalid_state");
     }
 
@@ -2337,7 +2147,6 @@ mod tests {
                 locale: "zh-CN".into(),
                 app_version: "0.1.0".into(),
                 developer_mode: true,
-                sync_origin: None,
             },
             NativeCallbacks {
                 event: None,
@@ -2367,72 +2176,10 @@ mod tests {
             std::fs::read(protected_dir.join("9d31f22d.enc")).unwrap(),
             b"orphan-ciphertext"
         );
-        let status = host.runtime.block_on(host.inner.dispatch("getSyncStatus", json!({}))).unwrap();
-        assert_eq!(status["recoveryRequired"], true);
+        let status = host.runtime.block_on(host.inner.dispatch("local_sync_recovery_status", json!({}))).unwrap();
+        assert_eq!(status["syncFenced"], true);
 
         host.shutdown();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn reset_local_sync_state_preserves_device_id_across_restarts() {
-        let root = std::env::temp_dir().join(format!("ol-ios-reset-sync-{}", uuid::Uuid::new_v4()));
-        let data_dir = root.join("data");
-        let cache_dir = root.join("cache");
-        let make_host = || {
-            CoreHost::create_with_credentials(
-                InitConfig {
-                    data_dir: data_dir.to_string_lossy().into(),
-                    cache_dir: cache_dir.to_string_lossy().into(),
-                    locale: "zh-CN".into(),
-                    app_version: "0.1.0".into(),
-                    developer_mode: true,
-                    sync_origin: None,
-                },
-                NativeCallbacks {
-                    event: None,
-                    audio: None,
-                    context: 0,
-                },
-                Arc::new(IosCredentialStore::in_memory().unwrap()),
-            )
-            .expect("CoreHost boot")
-        };
-
-        let host = make_host();
-        let original_device_id =
-            std::fs::read_to_string(data_dir.join("encrypted-sync").join("device-id")).unwrap();
-        let protected_dir = data_dir.join("encrypted-sync").join("protected");
-        std::fs::create_dir_all(&protected_dir).unwrap();
-        let cache = protected_dir.join("cloud-v2");
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::write(cache.join("sample.enc"), b"ciphertext").unwrap();
-        let device_prefs = protected_dir.join("local.enc");
-        std::fs::write(&device_prefs, b"device settings").unwrap();
-
-        let reset = host
-            .runtime
-            .block_on(host.inner.dispatch("resetLocalSyncState", json!({})))
-            .expect("resetLocalSyncState must succeed");
-        assert_eq!(reset["reset"], true);
-        assert!(!cache.exists(), "current cloud cache should be cleared");
-        assert_eq!(std::fs::read(&device_prefs).unwrap(), b"device settings");
-        let preserved_device_id =
-            std::fs::read_to_string(data_dir.join("encrypted-sync").join("device-id")).unwrap();
-        assert_eq!(preserved_device_id, original_device_id);
-
-        // Even if the live session writes new ciphertext after reset, restarting CoreHost succeeds.
-        std::fs::create_dir_all(&protected_dir).unwrap();
-        std::fs::write(protected_dir.join("post-reset.enc"), b"ciphertext").unwrap();
-        host.shutdown();
-
-        let restarted = make_host();
-        let styles = restarted
-            .runtime
-            .block_on(restarted.inner.dispatch("listStylePacks", json!({})))
-            .expect("listStylePacks after restart");
-        assert!(styles["items"].as_array().is_some_and(|p| p.len() >= 4));
-        restarted.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2622,7 +2369,6 @@ mod tests {
                 locale: "zh-CN".into(),
                 app_version: "1.0.0".into(),
                 developer_mode: true,
-                sync_origin: None,
             },
             NativeCallbacks {
                 event: Some(auto_reply_event),
@@ -2987,7 +2733,6 @@ mod tests {
                 locale: "zh-Hans".into(),
                 app_version: "1.0.0".into(),
                 developer_mode: true,
-                sync_origin: None,
             },
             NativeCallbacks {
                 event: Some(bench_event),

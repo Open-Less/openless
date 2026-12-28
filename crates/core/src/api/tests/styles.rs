@@ -20,6 +20,8 @@ fn style_pack_facade_owns_mutations_and_publishes_revisions() {
             services: crate::domains::BackendServices::unsupported(),
             local_asr_runtime: None,
             voice_activation_runtime: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
             marketplace_config: None,
             selection_runtime: None,
             selection_polisher: None,

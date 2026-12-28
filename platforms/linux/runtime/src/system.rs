@@ -392,7 +392,6 @@ mod tests {
             ask: None,
             runtime: Some(Arc::new(tokio::runtime::Runtime::new().unwrap())),
             settings_runtime: None,
-            cloud_sync_status_cache: Mutex::new(None),
             shortcut_recording_active: Default::default(),
             host_events: events,
             selection_preview_pending: Default::default(),

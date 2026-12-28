@@ -39,6 +39,10 @@
             android:launchMode="singleTask" />
         <activity android:name=".OpenLessKeyboardSettingsActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".OpenLessCloudSyncActivity"
+            android:exported="false" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessLocalMigrationActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MicrophonePermissionActivity" android:exported="false"

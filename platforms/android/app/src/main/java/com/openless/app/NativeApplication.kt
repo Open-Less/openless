@@ -56,7 +56,7 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
     override fun onActivityStarted(activity: Activity) {
         when (activity) {
             is MainActivity -> { mainVisible++; configurationHandoff = false; reconcileOverlay() }
-            is OpenLessLocalMigrationActivity -> { migrationVisible = true; reconcileOverlay() }
+            is OpenLessLocalMigrationActivity, is OpenLessCloudSyncActivity -> { migrationVisible = true; reconcileOverlay() }
         }
     }
     override fun onActivityStopped(activity: Activity) {
@@ -66,17 +66,20 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
                 if (activity.isChangingConfigurations) configurationHandoff = true
                 else { configurationHandoff = false; reconcileOverlay() }
             }
-            is OpenLessLocalMigrationActivity -> { migrationVisible = false }
+            is OpenLessLocalMigrationActivity, is OpenLessCloudSyncActivity -> { migrationVisible = false }
         }
     }
     override fun onActivityDestroyed(activity: Activity) {
         if (activity is MainActivity) NativeEntryPoints.detach(activity)
     }
-    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityResumed(activity: Activity) {
+        if (activity is MainActivity || activity is OpenLessCloudSyncActivity) OpenLessSyncRuntime.activate(this)
+    }
     override fun onActivityPaused(activity: Activity) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
     override fun onCoreEvent(kind: String, payloadJson: String) {
+        OpenLessSyncRuntime.event(kind, payloadJson)
         if (kind == "backend:bootstrap") reconcileOverlay()
         if (kind == "backend:event") {
             com.openless.app.mainui.core.NativeCapsuleFrames.decode(payloadJson)?.let { frame ->

@@ -488,12 +488,29 @@ fn failed_revocation_after_concurrent_login_keeps_oauth_unusable() {
 // =========================================================================
 
 #[test]
+fn protected_sync_accounts_are_separate_from_marketplace_login_and_recovery() {
+    use openless_core::credentials::SyncSecretAccount;
+    let login = CredentialKey::new(CredentialNamespace::Marketplace, None, "github.oauth_token")
+        .expect("Marketplace owns the GitHub token");
+    assert!(SyncSecretAccount::new(login.account.as_str()).is_err());
+    for name in ["sync.device_seed", "sync.dav_password", "sync.session_token"] {
+        let account = SyncSecretAccount::new(name).unwrap();
+        assert!(super::sync::is_replaceable_secret(&account));
+        let raw = openless_core::SecretValue::new("  opaque value\n");
+        assert!(super::sync::validate_sync_key(&account, &raw).is_ok());
+    }
+    let local = SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "a".repeat(64))).unwrap();
+    assert!(!super::sync::is_replaceable_secret(&local));
+    assert!(SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "A".repeat(64))).is_err());
+}
+
+#[test]
 fn lossless_roundtrip_preserves_unknown_fields_and_excludes_macos_local_keys() {
     let raw = serde_json::json!({
         "version": 2,
         "metadata_revision": 4,
         "futureRootFlag": {"nested": [1, 2, 3]},
-        "_macosLocalSyncKeys": {"cloud-sync.e2ee.key.abc": "should-stay-in-macos-envelope"},
+        "_macosLocalSyncKeys": {"sync.device_seed": "should-stay-in-macos-envelope"},
         "active": {
             "asr": "chan-a",
             "llm": "llm-a",
@@ -533,10 +550,7 @@ fn lossless_roundtrip_preserves_unknown_fields_and_excludes_macos_local_keys() {
             "githubAccessToken": "gho_secret_canary",
             "futureMarketplace": "keep-mkt"
         },
-        "cloud_sync": {
-            "customToken": "sync_secret_canary",
-            "futureCloudSync": "keep-sync"
-        }
+        "extension": {"futureOption": "keep-extension"}
     })
     .to_string();
 
@@ -555,7 +569,7 @@ fn lossless_roundtrip_preserves_unknown_fields_and_excludes_macos_local_keys() {
     assert_eq!(reparsed["omni"]["futureOmniMeta"], "keep-omni-meta");
     assert_eq!(reparsed["omni"]["providers"]["custom"]["futureOmniEntry"], "keep-omni-entry");
     assert_eq!(reparsed["marketplace"]["futureMarketplace"], "keep-mkt");
-    assert_eq!(reparsed["cloud_sync"]["futureCloudSync"], "keep-sync");
+    assert_eq!(reparsed["extension"]["futureOption"], "keep-extension");
 
     // Metadata update preserves unknown fields on surviving entries.
     let mut meta = credential_metadata(&root);

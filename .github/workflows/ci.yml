@@ -534,7 +534,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
 
       - uses: ./.github/actions/setup-rust
         id: rust
@@ -558,50 +558,9 @@ jobs:
           dictation_engine::tests::stable_capture_spills_only_when_archive_matches_processed_pcm
           -- --exact --nocapture
 
-      - name: Verify external storage with isolated WebDAV, S3 and Azure Blob servers
-        timeout-minutes: 6
+      - name: Verify Epsilon+ WebDAV sync and independent interoperability vectors
+        timeout-minutes: 15
         run: bash scripts/cicd/lib/acceptance/portable-storage.sh
-
-      - name: Check out pinned cloud-sync server and resolve cache key
-        id: cloud_sync_cache_key
-        run: |
-          set -euo pipefail
-          git submodule update --init -- services/cloud-sync
-          sub_sha="$(git ls-tree HEAD -- services/cloud-sync | awk '{print $3}')"
-          [[ "$sub_sha" =~ ^[0-9a-f]{40}$ ]]
-          rustc_sig="$(rustc -vV | sha256sum | awk '{print $1}')"
-          echo "key=cloud-sync-bin-v1-${RUNNER_OS}-${RUNNER_ARCH}-${sub_sha}-${rustc_sig:0:16}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore cached cloud-sync test server binary
-        id: cloud_sync_cache
-        uses: actions/cache/restore@v5
-        with:
-          path: services/cloud-sync/target/release/openless-cloud-sync
-          key: ${{ steps.cloud_sync_cache_key.outputs.key }}
-
-      - name: Verify V2 clients against the pinned sync server
-        run: |
-          set -euo pipefail
-          if [ ! -x services/cloud-sync/target/release/openless-cloud-sync ]; then
-            (cd services/cloud-sync && cargo build --release --locked --target-dir target)
-          fi
-          cargo test --locked -p openless-sync-protocol -p openless-sync-client
-          cargo test --locked -p openless-sync-client --lib service_tests:: -- --ignored
-
-      - name: Save cached cloud-sync test server binary
-        if: >-
-          steps.cloud_sync_cache.outputs.cache-hit != 'true' &&
-          (github.event_name == 'workflow_dispatch' ||
-           (github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) ||
-           (github.event_name != 'pull_request' &&
-            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
-        uses: actions/cache/save@v5
-        continue-on-error: true
-        with:
-          path: services/cloud-sync/target/release/openless-cloud-sync
-          key: ${{ steps.cloud_sync_cache_key.outputs.key }}
 
       - uses: ./.github/actions/save-rust-target-cache
         with:

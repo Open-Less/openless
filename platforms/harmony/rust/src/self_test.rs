@@ -34,6 +34,7 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
             .block_on(backend.start())
             .map_err(|e| e.to_string())?;
         let test = Host {
+            events: Arc::new(std::sync::Mutex::new(backend.subscribe())),
             runtime: Arc::new(runtime),
             backend: Arc::new(backend),
             credentials,
@@ -238,6 +239,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
         }
         let test = Host {
+            events: Arc::new(std::sync::Mutex::new(backend.subscribe())),
             runtime,
             backend,
             credentials: Arc::new(HarmonyCredentials::new(root.join("channels.json"))),

@@ -1,27 +1,33 @@
 //! Native Android microphone, PCM, DSP, and archive adapter.
+#[cfg(any(target_os = "android", test))]
 #[path = "audio/archive.rs"]
 mod archive;
 #[cfg(target_os = "android")]
 #[path = "audio/capture.rs"]
 mod capture;
 
+#[cfg(any(target_os = "android", test))]
 use archive::SessionArchive;
+use futures_util::future::BoxFuture;
 #[cfg(target_os = "android")]
 use openless_core::DictationOutputTarget;
-#[cfg(any(target_os = "android", test))]
-use openless_core::RecordingArchive;
-use futures_util::future::BoxFuture;
 use openless_core::{
     ActiveRecording, AudioConsumer, AudioRecorder, BackendError, BackendErrorCode,
-    DictationContext, RecordingEvent, RecordingProgressSink, SessionId,
+    DictationContext, RecordingProgressSink, SessionId,
 };
+#[cfg(any(target_os = "android", test))]
+use openless_core::{RecordingArchive, RecordingEvent};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
-        mpsc, Arc,
+        Arc,
     },
+};
+#[cfg(any(target_os = "android", test))]
+use std::{
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -99,9 +105,12 @@ pub type CaptureFault = Arc<dyn Fn(SessionId, BackendError) + Send + Sync>;
 pub type CaptureReleased = Arc<dyn Fn(SessionId, Result<(), BackendError>) + Send + Sync>;
 pub type CaptureUnopened = Arc<dyn Fn(SessionId) + Send + Sync>;
 const PENDING: u8 = 0;
+#[cfg(any(target_os = "android", test))]
 const OPENING: u8 = 1;
+#[cfg(any(target_os = "android", test))]
 const NATIVE_OWNED: u8 = 2;
 const UNOPENED_REPORTED: u8 = 3;
+#[cfg(any(target_os = "android", test))]
 const RELEASE_REPORTED: u8 = 4;
 struct StartReceipt {
     session: SessionId,
@@ -118,11 +127,13 @@ impl StartReceipt {
             retire_allowed: AtomicBool::new(false),
         }
     }
+    #[cfg(any(target_os = "android", test))]
     fn begin_open(&self) -> bool {
         self.state
             .compare_exchange(PENDING, OPENING, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
+    #[cfg(any(target_os = "android", test))]
     fn acquired(&self) {
         let _ =
             self.state
@@ -150,9 +161,11 @@ impl StartReceipt {
     fn cancel_before_open(&self) {
         self.notify_unopened(PENDING);
     }
+    #[cfg(any(target_os = "android", test))]
     fn known_unopened_after_attempt(&self) {
         self.notify_unopened(OPENING);
     }
+    #[cfg(any(target_os = "android", test))]
     fn released(&self) -> bool {
         loop {
             let state = self.state.load(Ordering::Acquire);
@@ -170,7 +183,9 @@ impl StartReceipt {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
 type CleanupState = Arc<std::sync::Mutex<Option<Result<(), BackendError>>>>;
+#[cfg(any(target_os = "android", test))]
 fn claim_native_open(truth: &StartReceipt, stop: &AtomicBool) -> Result<(), BackendError> {
     if !truth.begin_open() {
         return Err(platform(
@@ -186,10 +201,12 @@ fn claim_native_open(truth: &StartReceipt, stop: &AtomicBool) -> Result<(), Back
     Ok(())
 }
 
+#[cfg(any(target_os = "android", test))]
 struct CaptureOwnership {
     gate: Arc<AtomicBool>,
     release_allowed: bool,
 }
+#[cfg(any(target_os = "android", test))]
 impl CaptureOwnership {
     fn acquire(gate: Arc<AtomicBool>) -> Result<Self, BackendError> {
         gate.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -206,6 +223,7 @@ impl CaptureOwnership {
         self.release_allowed = success;
     }
 }
+#[cfg(any(target_os = "android", test))]
 impl Drop for CaptureOwnership {
     fn drop(&mut self) {
         if self.release_allowed {
@@ -213,6 +231,7 @@ impl Drop for CaptureOwnership {
         }
     }
 }
+#[cfg(any(target_os = "android", test))]
 fn cleanup_outcome(state: &CleanupState) -> Result<(), BackendError> {
     state
         .lock()
@@ -220,18 +239,21 @@ fn cleanup_outcome(state: &CleanupState) -> Result<(), BackendError> {
         .and_then(|value| value.clone())
         .unwrap_or_else(|| Err(platform("Android native cleanup was not confirmed")))
 }
+#[cfg(any(target_os = "android", test))]
 fn open_failure_cleanup(
     acquired: bool,
     cleanup: &CleanupState,
 ) -> Option<Result<(), BackendError>> {
     acquired.then(|| cleanup_outcome(cleanup))
 }
+#[cfg(any(target_os = "android", test))]
 struct ReleaseRoute {
     session: SessionId,
     callback: CaptureReleased,
     reported: AtomicBool,
     truth: Arc<StartReceipt>,
 }
+#[cfg(any(target_os = "android", test))]
 impl ReleaseRoute {
     fn complete(&self, outcome: Result<(), BackendError>) {
         if !self.truth.released() || self.reported.swap(true, Ordering::AcqRel) {
@@ -245,11 +267,13 @@ impl ReleaseRoute {
         }));
     }
 }
+#[cfg(any(target_os = "android", test))]
 struct ReleasedResource<T> {
     resource: Option<T>,
     release: Arc<ReleaseRoute>,
     cleanup: CleanupState,
 }
+#[cfg(any(target_os = "android", test))]
 impl<T> Drop for ReleasedResource<T> {
     fn drop(&mut self) {
         drop(self.resource.take());
@@ -290,12 +314,14 @@ pub fn make_recorder(
         ),
     })
 }
+#[cfg(any(target_os = "android", test))]
 struct FaultRoute {
     session: SessionId,
     progress: Arc<dyn RecordingProgressSink>,
     callback: CaptureFault,
     reported: AtomicBool,
 }
+#[cfg(any(target_os = "android", test))]
 impl FaultRoute {
     fn report(&self, error: BackendError) {
         if self.reported.swap(true, Ordering::AcqRel) {
@@ -467,10 +493,10 @@ impl AudioRecorder for NativeRecorder {
             #[cfg(not(target_os = "android"))]
             {
                 let _ = (root, fault, released, consumer, progress, startup_guard);
-                return Err(BackendError::new(
+                Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "Android AudioRecord requires Android",
-                ));
+                ))
             }
             #[cfg(target_os = "android")]
             {
@@ -624,6 +650,7 @@ fn await_acceptance(
 ) -> Result<(), BackendError> {
     await_acceptance_for(accept, archive, Duration::from_secs(5))
 }
+#[cfg(any(target_os = "android", test))]
 fn await_acceptance_for(
     accept: mpsc::Receiver<()>,
     archive: Option<&SessionArchive>,
@@ -638,10 +665,12 @@ fn await_acceptance_for(
     Err(platform("Android recording startup was not accepted"))
 }
 
+#[cfg(any(target_os = "android", test))]
 struct PcmDeadline {
     started: Instant,
     last_pcm: Option<Instant>,
 }
+#[cfg(any(target_os = "android", test))]
 impl PcmDeadline {
     fn new(now: Instant) -> Self {
         Self {
@@ -720,6 +749,7 @@ fn run_capture(
     processing.and(captured).and(finalized)
 }
 
+#[cfg(any(target_os = "android", test))]
 struct Pipeline {
     processed: openless_core::AudioProcessor,
     raw: openless_core::PcmNormalizer,
@@ -731,6 +761,7 @@ struct Pipeline {
     last_progress: Duration,
     delivered: u64,
 }
+#[cfg(any(target_os = "android", test))]
 impl Pipeline {
     fn new(
         config: openless_core::AudioProcessingConfig,
@@ -770,7 +801,7 @@ impl Pipeline {
         Ok(())
     }
     fn deliver(&mut self, chunk: &openless_core::NormalizedPcmChunk) -> Result<(), BackendError> {
-        if chunk.pcm_i16_le.len() % 2 != 0 {
+        if !chunk.pcm_i16_le.len().is_multiple_of(2) {
             return Err(platform("DSP produced unaligned canonical PCM"));
         }
         self.consumer.consume_pcm_chunk(&chunk.pcm_i16_le);

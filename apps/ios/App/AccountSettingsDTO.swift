@@ -2,629 +2,9 @@ import Foundation
 
 extension Notification.Name {
   static let openlessCoreSyncStateChanged = Notification.Name("app.openless.ios.coreSyncStateChanged")
-  static let openlessCoreSyncRestoreCommitted = Notification.Name("app.openless.ios.coreSyncRestoreCommitted")
   static let openlessAccountProfileCacheUpdated = Notification.Name("app.openless.ios.accountProfileCacheUpdated")
 }
 
-nonisolated struct EncryptedSyncFailure: Codable, Equatable, Sendable {
-  let code: String
-  let retryAfterSeconds: Int?
-}
-
-nonisolated struct EncryptedSyncAccount: Codable, Equatable, Sendable {
-  let githubId: String
-  let login: String
-}
-
-nonisolated struct EncryptedSyncStatus: Codable, Equatable, Sendable {
-  nonisolated enum SummaryState: Equatable, Sendable {
-    case disabled, locked, unlocked, syncing, conflict, error
-  }
-
-  let sequence: String
-  let enabled: Bool
-  let authState: String
-  let keyState: String
-  let syncState: String
-  let account: EncryptedSyncAccount?
-  let vaultId: String?
-  let keyId: String?
-  let localGeneration: String
-  let lastSyncedLocalGeneration: String?
-  let remoteRevision: String?
-  let lastSuccessfulSyncAt: String?
-  let pendingOperationId: String?
-  let lastError: EncryptedSyncFailure?
-  let recoveryRequired: Bool
-  let hasCloudSnapshot: Bool?
-  let taskId: String?
-  let serviceOrigin: String
-  let consentVersion: String?
-  let backupRetentionDays: Int?
-  let nextStep: String?
-  let keyRemembered: Bool?
-  let currentConsentVersion: String?
-  let consentCurrent: Bool?
-  let customServerConfigured: Bool?
-  let customServerOrigin: String?
-  let hasCustomToken: Bool?
-  let hasGithubToken: Bool?
-  let hasSyncIdentity: Bool?
-  let authMode: String?
-  let whitelistedDocuments: [String]?
-  let mobileWhitelistEnabled: Bool?
-
-  init(
-    sequence: String = "0",
-    enabled: Bool = false,
-    authState: String = "signed_out",
-    keyState: String = "locked",
-    syncState: String = "disabled",
-    account: EncryptedSyncAccount? = nil,
-    vaultId: String? = nil,
-    keyId: String? = nil,
-    localGeneration: String = "0",
-    lastSyncedLocalGeneration: String? = nil,
-    remoteRevision: String? = nil,
-    lastSuccessfulSyncAt: String? = nil,
-    pendingOperationId: String? = nil,
-    lastError: EncryptedSyncFailure? = nil,
-    recoveryRequired: Bool = false,
-    hasCloudSnapshot: Bool? = nil,
-    taskId: String? = nil,
-    serviceOrigin: String = "",
-    consentVersion: String? = nil,
-    backupRetentionDays: Int? = nil,
-    nextStep: String? = nil,
-    keyRemembered: Bool? = nil,
-    currentConsentVersion: String? = nil,
-    consentCurrent: Bool? = nil,
-    customServerConfigured: Bool? = nil,
-    customServerOrigin: String? = nil,
-    hasCustomToken: Bool? = nil,
-    hasGithubToken: Bool? = nil,
-    hasSyncIdentity: Bool? = nil,
-    authMode: String? = nil,
-    whitelistedDocuments: [String]? = nil,
-    mobileWhitelistEnabled: Bool? = nil
-  ) {
-    self.sequence = sequence
-    self.enabled = enabled
-    self.authState = authState
-    self.keyState = keyState
-    self.syncState = syncState
-    self.account = account
-    self.vaultId = vaultId
-    self.keyId = keyId
-    self.localGeneration = localGeneration
-    self.lastSyncedLocalGeneration = lastSyncedLocalGeneration
-    self.remoteRevision = remoteRevision
-    self.lastSuccessfulSyncAt = lastSuccessfulSyncAt
-    self.pendingOperationId = pendingOperationId
-    self.lastError = lastError
-    self.recoveryRequired = recoveryRequired
-    self.hasCloudSnapshot = hasCloudSnapshot
-    self.taskId = taskId
-    self.serviceOrigin = serviceOrigin
-    self.consentVersion = consentVersion
-    self.backupRetentionDays = backupRetentionDays
-    self.nextStep = nextStep
-    self.keyRemembered = keyRemembered
-    self.currentConsentVersion = currentConsentVersion
-    self.consentCurrent = consentCurrent
-    self.customServerConfigured = customServerConfigured
-    self.customServerOrigin = customServerOrigin
-    self.hasCustomToken = hasCustomToken
-    self.hasGithubToken = hasGithubToken
-    self.hasSyncIdentity = hasSyncIdentity
-    self.authMode = authMode
-    self.whitelistedDocuments = whitelistedDocuments
-    self.mobileWhitelistEnabled = mobileWhitelistEnabled
-  }
-
-  var vaultID: String? { vaultId }
-  var lastSyncedAt: String? { lastSuccessfulSyncAt }
-  var isUnlocked: Bool { keyState == "unlocked" }
-  var isSyncing: Bool { syncState == "syncing" }
-  var isCustomServerMode: Bool { customServerConfigured == true }
-  var isConsentCurrent: Bool {
-    if consentCurrent == false { return false }
-    guard let current = currentConsentVersion, !current.isEmpty else {
-      return consentCurrent == true
-    }
-    return consentVersion == current
-  }
-  var hasStaleConsent: Bool {
-    guard let recorded = consentVersion, !recorded.isEmpty else { return false }
-    return !isConsentCurrent
-  }
-  var hasUsableSyncIdentity: Bool {
-    if let hasSyncIdentity { return hasSyncIdentity }
-    if isCustomServerMode { return hasCustomToken == true }
-    return hasGithubToken == true
-  }
-  var hasExistingCloudVault: Bool {
-    hasCloudSnapshot == true
-      || nextStep == "unlock"
-      || nextStep == "restore_review"
-      || (vaultId?.isEmpty == false)
-  }
-  var hasPendingLocalChanges: Bool {
-    syncState == "pending"
-      || (lastSyncedLocalGeneration != nil && localGeneration != lastSyncedLocalGeneration)
-      || (lastSyncedLocalGeneration == nil && enabled && isUnlocked && syncState == "ready")
-  }
-  var needsConflictReview: Bool { summaryState == .conflict }
-
-  var summaryState: SummaryState {
-    if recoveryRequired || syncState == "failed" || syncState == "recovery_required" || syncState == "outcome_unknown" {
-      return .error
-    }
-    if nextStep == "restore_review" {
-      return .conflict
-    }
-    switch syncState {
-    case "syncing":
-      return .syncing
-    case "conflict":
-      return .conflict
-    case "unlock_required":
-      return .locked
-    case "ready", "pending":
-      return isUnlocked ? .unlocked : .locked
-    case "disabled", "sign_in_required":
-      if hasExistingCloudVault {
-        if !isUnlocked {
-          return .locked
-        }
-        return lastSyncedLocalGeneration == nil ? .conflict : .unlocked
-      }
-      if enabled && isConsentCurrent && !isUnlocked {
-        return .locked
-      }
-      return .disabled
-    default:
-      return .error
-    }
-  }
-}
-
-/// Account & 8-class whitelist E2EE cloud sync status projected from CoreHost.
-nonisolated struct AccountStatus: Codable, Equatable, Sendable {
-  /// The 8 mobile-to-desktop E2EE whitelist document classes.
-  static let mobileWhitelistDocuments: [String] = [
-    "StylePacks",
-    "Dictionary",
-    "VocabularyPresets",
-    "Corrections",
-    "Channels",
-    "ProviderCredentials",
-    "History",
-    "Activity",
-  ]
-
-  nonisolated enum Authentication: Equatable, Sendable {
-    case signedOut, unverified, verifiedLogin(String), cachedOfflineLogin(String), unsupported
-  }
-
-  nonisolated struct Account: Codable, Equatable, Sendable {
-    let githubID: UInt64?
-    let login: String
-  }
-
-  nonisolated struct Capabilities: Codable, Equatable, Sendable {
-    let encryptedSync: Bool?
-  }
-
-  nonisolated struct Sync: Codable, Equatable, Sendable {
-    let available: Bool
-    let reason: String?
-    let allowedDocuments: [String]
-    let e2ee: EncryptedSyncStatus?
-    let customServerConfigured: Bool?
-    let customServerOrigin: String?
-    let autoSyncEnabled: Bool?
-    let keyRemembered: Bool?
-    let consentVersion: String?
-
-    init(
-      available: Bool = true,
-      reason: String? = nil,
-      allowedDocuments: [String] = AccountStatus.mobileWhitelistDocuments,
-      e2ee: EncryptedSyncStatus? = nil,
-      customServerConfigured: Bool? = nil,
-      customServerOrigin: String? = nil,
-      autoSyncEnabled: Bool? = nil,
-      keyRemembered: Bool? = nil,
-      consentVersion: String? = nil
-    ) {
-      self.available = available
-      self.reason = reason
-      self.allowedDocuments = allowedDocuments
-      self.e2ee = e2ee
-      self.customServerConfigured = customServerConfigured
-      self.customServerOrigin = customServerOrigin
-      self.autoSyncEnabled = autoSyncEnabled
-      self.keyRemembered = keyRemembered
-      self.consentVersion = consentVersion
-    }
-
-    var vaultID: String? { e2ee?.vaultId }
-    var remoteRevision: String? { e2ee?.remoteRevision }
-    var lastSyncedAt: String? { e2ee?.lastSuccessfulSyncAt }
-    var serviceOrigin: String? { e2ee?.serviceOrigin }
-    var isCustomServerConfigured: Bool { e2ee?.customServerConfigured ?? customServerConfigured ?? false }
-    var effectiveCustomServerOrigin: String? { e2ee?.customServerOrigin ?? customServerOrigin }
-    var isAutoSyncEnabled: Bool { autoSyncEnabled ?? e2ee?.enabled ?? false }
-    var isKeyRemembered: Bool { e2ee?.keyRemembered ?? keyRemembered ?? false }
-    var isConsentCurrent: Bool { e2ee?.isConsentCurrent ?? false }
-    var hasStaleConsent: Bool { e2ee?.hasStaleConsent ?? false }
-    var hasUsableSyncIdentity: Bool { e2ee?.hasUsableSyncIdentity ?? false }
-    var isEnabled: Bool { e2ee?.enabled ?? false }
-    var hasExistingCloudVault: Bool { e2ee?.hasExistingCloudVault ?? false }
-    var summaryState: EncryptedSyncStatus.SummaryState { e2ee?.summaryState ?? .disabled }
-  }
-
-  let schemaVersion: Int
-  let authState: String
-  let account: Account?
-  let identityState: String
-  let capabilities: Capabilities?
-  let sync: Sync
-
-  var authentication: Authentication {
-    if schemaVersion == 1 {
-      switch (authState, identityState) {
-      case ("signed_out", "unresolved") where account == nil: return .signedOut
-      case ("unverified", "unresolved") where account == nil: return .unverified
-      case ("signed_in", "verified_login_only"):
-        guard let account, account.githubID == nil, Self.validLogin(account.login) else { return .unsupported }
-        return .verifiedLogin(account.login)
-      default: return .unsupported
-      }
-    }
-    guard schemaVersion == 2 else { return .unsupported }
-    switch (authState, identityState) {
-    case ("signed_out", "unresolved") where account == nil: return .signedOut
-    case ("unverified", "unresolved") where account == nil: return .unverified
-    case ("signed_in", "verified_login_only"):
-      guard let account, Self.validLogin(account.login) else { return .unsupported }
-      return .verifiedLogin(account.login)
-    case ("signed_in", "verified_identity"):
-      guard let account, account.githubID != nil, Self.validLogin(account.login) else { return .unsupported }
-      return .verifiedLogin(account.login)
-    case ("signed_in", "cached_offline"):
-      guard let account, Self.validLogin(account.login) else { return .unsupported }
-      return .cachedOfflineLogin(account.login)
-    default: return .unsupported
-    }
-  }
-
-  var isOfflineCached: Bool {
-    if case .cachedOfflineLogin = authentication { return true }
-    return false
-  }
-
-  var profileLogin: String? {
-    switch authentication {
-    case .verifiedLogin(let login), .cachedOfflineLogin(let login):
-      return login
-    default:
-      return nil
-    }
-  }
-
-  var profileGitHubID: UInt64? {
-    guard profileLogin != nil else { return nil }
-    if let direct = account?.githubID {
-      return direct
-    }
-    if let raw = sync.e2ee?.account?.githubId.trimmingCharacters(in: .whitespacesAndNewlines),
-       let parsed = UInt64(raw)
-    {
-      return parsed
-    }
-    return nil
-  }
-
-  var profileAvatarURL: URL? {
-    if let githubID = profileGitHubID {
-      return URL(string: "https://avatars.githubusercontent.com/u/\(githubID)?v=4&s=160")
-    }
-    if let login = profileLogin {
-      return URL(string: "https://github.com/\(login).png?size=160")
-    }
-    return nil
-  }
-
-  var profileFallbackAvatarURL: URL? {
-    guard profileGitHubID != nil, let login = profileLogin else { return nil }
-    return URL(string: "https://github.com/\(login).png?size=160")
-  }
-
-  var limitedScopeUnavailable: Bool {
-    !sync.available && sync.reason == "sync_scope_unavailable"
-  }
-
-  private static func validLogin(_ login: String) -> Bool {
-    !login.isEmpty && login.utf8.count <= 39 && login.utf8.allSatisfy {
-      (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45
-    }
-  }
-}
-
-nonisolated enum AccountResponseError: Error, Sendable {
-  case invalid
-}
-
-nonisolated struct AccountAuthorization: Decodable, Sendable {
-  static let trustedVerificationURL = "https://github.com/login/device"
-  let deviceCode: String
-  let userCode: String
-  let verificationURL: String
-  let expiresIn: Int
-  let interval: Int
-
-  private enum CodingKeys: String, CodingKey {
-    case deviceCode
-    case flowId
-    case authorizationSessionID
-    case authorizationSessionId
-    case userCode
-    case verificationURL
-    case verificationUri
-    case expiresIn
-    case expiresInSecs
-    case interval
-    case intervalSecs
-  }
-
-  init(
-    deviceCode: String,
-    userCode: String,
-    verificationURL: String = trustedVerificationURL,
-    expiresIn: Int,
-    interval: Int
-  ) {
-    self.deviceCode = deviceCode
-    self.userCode = userCode
-    self.verificationURL = verificationURL
-    self.expiresIn = expiresIn
-    self.interval = interval
-  }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    deviceCode = try c.decodeIfPresent(String.self, forKey: .deviceCode)
-      ?? c.decodeIfPresent(String.self, forKey: .flowId)
-      ?? c.decodeIfPresent(String.self, forKey: .authorizationSessionId)
-      ?? c.decode(String.self, forKey: .authorizationSessionID)
-    userCode = try c.decode(String.self, forKey: .userCode)
-    verificationURL = try c.decodeIfPresent(String.self, forKey: .verificationURL)
-      ?? c.decodeIfPresent(String.self, forKey: .verificationUri)
-      ?? Self.trustedVerificationURL
-    expiresIn = try c.decodeIfPresent(Int.self, forKey: .expiresIn)
-      ?? c.decode(Int.self, forKey: .expiresInSecs)
-    interval = try c.decodeIfPresent(Int.self, forKey: .interval)
-      ?? c.decode(Int.self, forKey: .intervalSecs)
-  }
-
-  func validate() throws {
-    guard !deviceCode.isEmpty,
-          verificationURL == Self.trustedVerificationURL,
-          !userCode.isEmpty, userCode.utf8.count <= 64,
-          userCode.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }),
-          (1...3600).contains(expiresIn), (1...expiresIn).contains(interval)
-    else { throw AccountResponseError.invalid }
-  }
-}
-
-nonisolated struct AccountPollResponse: Decodable, Sendable {
-  let status: String
-  let slowDown: Bool?
-  let state: AccountStatus?
-}
-
-nonisolated struct AccountCancelResponse: Decodable, Sendable {
-  let cancelled: Bool
-}
-
-nonisolated struct SyncConflictItem: Codable, Identifiable, Equatable, Sendable {
-  let id: String
-  let kind: String
-  let reason: String
-  let localLabel: String?
-  let cloudLabel: String?
-
-  init(id: String, kind: String, reason: String, localLabel: String? = nil, cloudLabel: String? = nil) {
-    self.id = id
-    self.kind = kind
-    self.reason = reason
-    self.localLabel = localLabel
-    self.cloudLabel = cloudLabel
-  }
-}
-
-nonisolated struct SyncDisclosureScope: Equatable, Sendable {
-  let serviceOrigin: String
-  let authMode: String?
-  let accountId: String?
-  let vaultId: String?
-
-  var payloadDictionary: [String: Any] {
-    var dict: [String: Any] = ["serviceOrigin": serviceOrigin]
-    if let accountId, !accountId.isEmpty { dict["accountId"] = accountId }
-    if let vaultId, !vaultId.isEmpty { dict["vaultId"] = vaultId }
-    return dict
-  }
-}
-
-nonisolated struct SyncDisclosurePayload: Decodable, Equatable, Sendable {
-  struct Section: Decodable, Identifiable, Equatable, Sendable {
-    let id: String
-    let title: String
-    let body: String
-  }
-
-  struct LocaleContent: Decodable, Equatable, Sendable {
-    let title: String
-    let updatedTitle: String
-    let updatedDescription: String
-    let apiKeyNotice: String
-    let apiProviderUse: String
-    let intro: String
-    let sections: [Section]
-    let draftBoundary: String
-    let checkbox: String
-    let confirm: String
-    let cancel: String
-    let cancelHint: String
-    let firstTimeTitle: String
-    let firstTimeCheckbox: String
-    let firstTimeConfirm: String
-    let firstTimeCancelHint: String
-  }
-
-  let consentVersion: String
-  let whitelistedDocuments: [String]
-  let mobileWhitelistEnabled: Bool
-  let disclosure: [String: LocaleContent]
-
-  func localizedContent(preferredLanguages: [String] = Locale.preferredLanguages) -> LocaleContent? {
-    let prefersChinese = preferredLanguages.first?.lowercased().hasPrefix("zh") ?? true
-    if prefersChinese {
-      return disclosure["zh-CN"] ?? disclosure["en"]
-    }
-    return disclosure["en"] ?? disclosure["zh-CN"]
-  }
-}
-
-nonisolated enum AccountSyncDocumentLabels {
-  static func title(for kind: String) -> String {
-    switch kind {
-    case "StylePacks", "style_packs", "stylePacks": "风格包"
-    case "Dictionary", "dictionary": "词典"
-    case "VocabularyPresets", "vocabulary_presets", "vocabularyPresets": "预设词库"
-    case "Corrections", "corrections": "自动纠错"
-    case "Channels", "channels": "服务商渠道"
-    case "ProviderCredentials", "provider_credentials", "providerCredentials": "API 密钥凭据"
-    case "History", "history": "文本历史记录"
-    case "Activity", "activity": "统计指标"
-    default: kind
-    }
-  }
-}
-
-nonisolated struct SyncConflictChoice: Codable, Equatable, Sendable {
-  let id: String
-  let side: String
-}
-
-nonisolated struct RestorePreview: Codable, Equatable, Sendable {
-  let previewId: String
-  let unconfirmedOperationId: String?
-  let observedRevision: String
-  let localGeneration: String
-  let counts: [String: Int]
-  let deviceSettingsToReview: [String]
-  let conflicts: [SyncConflictItem]
-}
-
-nonisolated struct RestorePreviewResponse: Codable, Sendable {
-  let preview: RestorePreview
-  let state: AccountStatus?
-}
-
-nonisolated enum RestoreApplyMode: String, CaseIterable, Sendable {
-  case merge = "merge"
-  case keepLocal = "keep_local"
-  case replaceLocal = "replace_local"
-}
-
-nonisolated enum SyncPasswordPolicy {
-  /// Advisory UI check matching Core's password policy (12–128 chars, lower/upper/digit).
-  static func meetsBasicRequirements(_ password: String) -> Bool {
-    let normalized = password.precomposedStringWithCanonicalMapping
-    let count = normalized.count
-    guard (12...128).contains(count) else { return false }
-    var hasLower = false
-    var hasUpper = false
-    var hasDigit = false
-    for scalar in normalized.unicodeScalars {
-      if ("a"..."z").contains(scalar) { hasLower = true }
-      else if ("A"..."Z").contains(scalar) { hasUpper = true }
-      else if ("0"..."9").contains(scalar) { hasDigit = true }
-    }
-    return hasLower && hasUpper && hasDigit
-  }
-}
-
-/// Maps only allowlisted, value-free Core E2EE reason codes to user-facing copy.
-nonisolated enum AccountSyncErrorCatalog {
-  static func message(for code: String) -> String {
-    switch code {
-    case "sign_in_required": "请先登录 GitHub 或配置同步 Token。"
-    case "unlock_required", "sync_documents_locked": "请先输入同步密码解锁云同步。"
-    case "sync_documents_unsupported": "当前版本无法恢复此备份中的部分数据。"
-    case "service_unavailable", "unsupported_protocol": "当前同步服务配置不受支持或暂不可用。"
-    case "weak_password": "同步密码需 12–128 位，包含大小写字母和数字。"
-    case "password_confirmation_mismatch": "两次输入的同步密码不一致。"
-    case "invalid_password_or_ciphertext": "同步密码不正确，或加密数据校验未通过。"
-    case "secure_storage_denied": "无法访问系统钥匙串，请检查设备权限或取消记住密钥。"
-    case "revision_conflict", "cloud_deleted", "stale_preview", "sync_documents_source_changed", "stale_task":
-      "云端或本机状态已更新，请稍后重试。"
-    case "metadata_required": "请先连接并检查云端同步状态。"
-    case "sync_disabled": "云同步当前已关闭，请先开启或继续同步。"
-    case "invalid_argument": "输入参数不完整或格式无效，请检查后重试。"
-    case "conflict", "restore_review_required": "云端与本机存在差异，请先审阅恢复与冲突合并。"
-    case "account_changed": "同步账户已变更，请稍后重试。"
-    case "busy", "runtime_busy": "同步任务正在执行，请稍候。"
-    case "cancelled": "操作已取消。"
-    case "transport_failed", "service_failed": "暂时无法连接同步服务器，请检查网络后重试。"
-    case "rate_limited": "请求过于频繁，请稍后重试。"
-    case "outcome_unknown": "云端同步结果待确认，请重试同步。"
-    case "delete_pending_operation": "存在待确认的同步操作，暂无法删除云端备份。"
-    case "delete_confirmation_required": "请先确认删除云端加密备份。"
-    case "recovery_required", "local_storage_unavailable", "sync_journal_unavailable", "sync_documents_capture_failed":
-      "本机同步状态需要恢复，请保留本机数据后重试。"
-    case "sync_restore_rolled_back": "恢复未完成，本机数据已自动回滚。"
-    case "crypto_worker_failed", "secure_random_unavailable": "本机加密组件暂不可用，请重试。"
-    case "payload_too_large": "加密备份超出服务器大小限制。"
-    case "consent_required": "请先阅读并同意最新版端到端加密同步告知。"
-    case "sync_conflict_choice_required": "请为每项冲突选择保留本机或使用云端。"
-    case "stale_review", "review_required":
-      NSLocalizedString("审阅期间远端状态已变化，已清空选择，请重新打开冲突审阅。", comment: "")
-    case "invalid_response", "revision_rollback", "sync_documents_invalid",
-         "sync_documents_invalid_reference", "sync_documents_duplicate_id",
-         "sync_documents_excluded_field", "sync_documents_missing_tombstone":
-      "同步数据校验未通过，未修改本机数据。"
-    case "official_sync_enabled", "pause_required":
-      NSLocalizedString("官方或自建同步正在启用，请先暂停后再配置外部存储目标。", comment: "")
-    case "external_sync_configured", "external_sync_active", "disconnect_required":
-      NSLocalizedString("已配置外部存储目标，请先断开后再切换回官方或自建同步。", comment: "")
-    case "already_enabled":
-      NSLocalizedString("当前已有另一项同步方式正在启用，请先暂停或断开。", comment: "")
-    case "unauthorized", "forbidden":
-      NSLocalizedString("外部存储认证失败或无权限，请检查凭据与访问范围。", comment: "")
-    case "not_found":
-      NSLocalizedString("未找到指定的远端路径或容器，请检查目标地址。", comment: "")
-    case "invalid_config", "invalid_endpoint", "invalid_provider", "invalid_sas", "invalid_secret":
-      NSLocalizedString("外部存储参数格式无效，请检查地址与凭据。", comment: "")
-    case "unsafe_target", "unsafe_endpoint":
-      NSLocalizedString("目标地址不安全，仅支持无查询参数的 HTTPS 地址及私库路径。", comment: "")
-    case "repo_not_private", "private_repo_required":
-      NSLocalizedString("GitHub 同步目标必须是私有仓库。", comment: "")
-    case "object_too_large", "too_large":
-      NSLocalizedString("加密备份超出目标存储允许的大小上限。", comment: "")
-    case "unavailable", "storage_unavailable":
-      NSLocalizedString("外部存储暂不可用，请检查网络或服务状态后重试。", comment: "")
-    default: "操作未能完成，请稍后重试。"
-    }
-  }
-}
-
-/// Persistent non-secret display cache for Account status (login, avatar identity, sync summary)
-/// so Settings and Account views render immediately on frame 0 without flashing "未登录".
 @MainActor
 enum AccountProfileCache {
   private static var memoryStatus: AccountStatus?
@@ -668,6 +48,136 @@ enum AccountProfileCache {
     if let legacy = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
       .appendingPathComponent("OpenLessAccountProfileCache.dev.json") {
       try? FileManager.default.removeItem(at: legacy)
+    }
+  }
+}
+
+// Only the marketplace display name may enter the profile cache.
+nonisolated struct AccountStatus: Codable, Sendable, Equatable {
+  let signedIn: Bool
+  var login: String? = nil
+  var profileLogin: String? {
+    guard signedIn, let login, (1...39).contains(login.utf8.count),
+      login.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
+    else { return nil }
+    return login
+  }
+  var profileAvatarURL: URL? {
+    profileLogin.flatMap { URL(string: "https://github.com/\($0).png?size=160") }
+  }
+}
+
+nonisolated struct AccountAuthorization: Codable, Sendable {
+  let flowId: String
+  let userCode: String
+  let verificationUri: String
+  let expiresInSecs: Int
+  let intervalSecs: Int
+
+  var isValid: Bool {
+    !flowId.isEmpty && verificationUri == "https://github.com/login/device"
+      && (1...64).contains(userCode.utf8.count)
+      && userCode.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+      && (1...3600).contains(expiresInSecs) && intervalSecs > 0 && intervalSecs <= expiresInSecs
+  }
+}
+
+nonisolated struct AccountPollResponse: Decodable, Sendable {
+  enum Kind: String, Decodable { case pending, slowDown, authorized, error }
+  let kind: Kind
+  let login: String?
+}
+
+nonisolated enum SyncMode: String, Codable, Sendable {
+  case disabled = "Disabled", official = "OfficialWebDav", custom = "CustomWebDav"
+}
+nonisolated enum SyncScope: String, Codable, Sendable, CaseIterable {
+  case core = "Core", history = "History", credentials = "Credentials"
+}
+nonisolated enum SyncState: String, Codable, Sendable {
+  case unconfigured = "Unconfigured", locked = "Locked", ready = "Ready", syncing = "Syncing"
+  case conflict = "Conflict", needsRecovery = "NeedsRecovery", revoked = "Revoked", error = "Error"
+}
+nonisolated enum ProbeState: String, Codable, Sendable {
+  case unchecked = "Unchecked", passed = "Passed", failed = "Failed"
+}
+nonisolated struct SyncStatus: Codable, Sendable, Equatable {
+  var mode: SyncMode = .disabled
+  var state: SyncState = .unconfigured
+  var vaultAddress: String?
+  var vaultFingerprint: String?
+  var remotePin: String?
+  var deviceId: String?
+  var scopes: [SyncScope] = [.core]
+  var pendingChanges = 0
+  var conflictCount = 0
+  var lastSyncedAt: Int64?
+  var probe: ProbeState = .unchecked
+  var errorCode: String?
+  var warningCode: String?
+  var passphraseRequired = false
+
+  var joined: Bool { mode != .disabled && remotePin != nil && deviceId != nil }
+  var canSync: Bool {
+    joined && (state == .ready || state == .conflict || state == .error)
+  }
+  var canAutoSync: Bool {
+    canSync && (state == .ready || (state == .error && ["transport_failed", "busy", "runtime_busy", "sync_documents_source_changed"].contains(errorCode)))
+  }
+  var summary: String {
+    switch state {
+    case .unconfigured: NSLocalizedString("尚未连接同步库", comment: "")
+    case .locked: NSLocalizedString("同步库已锁定", comment: "")
+    case .ready: NSLocalizedString("加密同步已就绪", comment: "")
+    case .syncing: NSLocalizedString("正在同步…", comment: "")
+    case .conflict: NSLocalizedString("有冲突待处理", comment: "")
+    case .needsRecovery: NSLocalizedString("需要恢复同步状态", comment: "")
+    case .revoked: NSLocalizedString("设备已撤销", comment: "")
+    case .error: NSLocalizedString("同步需要处理", comment: "")
+    }
+  }
+}
+
+nonisolated struct CreatedVault: Decodable, Sendable {
+  let recoveryPhrase: String
+  let status: SyncStatus
+}
+nonisolated struct PairingRequest: Codable, Sendable, Equatable {
+  let requestJson: String
+  let deviceFingerprint: String
+}
+nonisolated struct SyncConflict: Codable, Sendable, Identifiable, Equatable {
+  let conflictId: String
+  let scope: SyncScope
+  let reviewedVersions: [String?]
+  var id: String { conflictId }
+}
+
+nonisolated enum AccountSyncErrorCatalog {
+  static func message(for code: String) -> String {
+    switch code {
+    case "dav_auth_required": NSLocalizedString("请检查 WebDAV 用户名、密码或令牌及目录权限。", comment: "")
+    case "sign_in_required": NSLocalizedString("请先登录 GitHub。", comment: "")
+    case "unlock_required", "wrong_passphrase": NSLocalizedString("请检查本机口令并解锁。", comment: "")
+    case "invalid_passphrase": NSLocalizedString("本机口令需为 12–512 个 UTF-8 字节。", comment: "")
+    case "invalid_recovery_phrase": NSLocalizedString("请核对恢复词和顺序。", comment: "")
+    case "strong_etag_required": NSLocalizedString("请检查 WebDAV 是否支持强 ETag 和条件写入。", comment: "")
+    case "transport_failed", "rate_limited": NSLocalizedString("网络不可用或请求过多，请稍后重试。", comment: "")
+    case "device_revoked": NSLocalizedString("这台设备已被撤销，请断开后重新加入。", comment: "")
+    case "rollback_detected", "integrity_failed", "vault_missing", "recovery_required":
+      NSLocalizedString("请停止写入并与可信设备核对同步库。", comment: "")
+    case "secure_storage_denied", "local_storage_unavailable":
+      NSLocalizedString("请检查本机钥匙串和可用空间。", comment: "")
+    case "busy", "runtime_busy", "sync_documents_source_changed", "stale_preview", "revision_conflict":
+      NSLocalizedString("资料已变化或正在使用，请刷新后重新确认。", comment: "")
+    case "recovery_without_anchor":
+      NSLocalizedString("没有签名回执，首次恢复无法识别服务器返回的有效旧版本。", comment: "")
+    case "cleanup_pending": NSLocalizedString("本机清理未完成，请检查钥匙串并重试断开。", comment: "")
+    case "session_revocation_unconfirmed":
+      NSLocalizedString("本机已断开，服务器尚未确认撤销同步会话。", comment: "")
+    case "outcome_unknown": NSLocalizedString("提交结果尚未确认。请先核对同步库，不要重复创建。", comment: "")
+    case "cancelled": NSLocalizedString("已请求取消，已提交的操作仍可能完成。", comment: "")
+    default: NSLocalizedString("操作未能完成，请稍后重试。", comment: "")
     }
   }
 }

@@ -5,7 +5,7 @@ use super::*;
 impl OpenLessBackend {
     pub(in crate::api) fn local_migration_store(
         &self,
-    ) -> Result<&crate::cloud_sync_e2ee_store::CoreSyncStore, BackendError> {
+    ) -> Result<&crate::local_store::CoreSyncStore, BackendError> {
         self.local_migration_store.as_deref().ok_or_else(|| {
             self.startup_error.clone().unwrap_or_else(|| {
                 BackendError::new(
@@ -59,47 +59,55 @@ impl OpenLessBackend {
         Ok(())
     }
 
+    pub fn local_sync_recovery_status(
+        &self,
+    ) -> Result<crate::local_store::LocalRecoveryReport, BackendError> {
+        self.local_sync_recovery_report()
+    }
+
+    pub async fn retry_local_recovery(
+        &self,
+    ) -> Result<crate::local_store::LocalRecoveryReport, BackendError> {
+        self.retry_local_sync_recovery().await
+    }
+
     pub fn local_sync_recovery_report(
         &self,
-    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+    ) -> Result<crate::local_store::LocalRecoveryReport, BackendError> {
         self.local_migration_store()?
             .recovery_report()
-            .map_err(crate::cloud_sync_e2ee::document_error)
+            .map_err(crate::sync::document_error)
     }
 
     /// Retry local crash-recovery/reconciliation offline without touching the network.
     pub async fn retry_local_sync_recovery(
         &self,
-    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+    ) -> Result<crate::local_store::LocalRecoveryReport, BackendError> {
         let store = self.local_migration_store()?;
         let report = self.local_sync_recovery_report()?;
         if !report.can_retry_recovery {
             if !report.sync_fenced {
                 return Ok(report);
             }
-            return Err(crate::cloud_sync_e2ee::document_error(
-                crate::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired,
+            return Err(crate::sync::document_error(
+                crate::local_documents::DocumentError::RecoveryRequired,
             ));
         }
         self.complete_offline_recovery(store.recover_registered())
             .await?;
-        store
-            .recovery_report()
-            .map_err(crate::cloud_sync_e2ee::document_error)
+        store.recovery_report().map_err(crate::sync::document_error)
     }
 
     /// Preserve uncertain sync recovery artifacts in quarantine and immediately unblock
     /// local runtime (dictation) and local editing while keeping cloud sync fenced.
     pub async fn quarantine_local_sync_recovery(
         &self,
-    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+    ) -> Result<crate::local_store::LocalRecoveryReport, BackendError> {
         self.local_migration_store()?
             .quarantine_uncertain_recovery()
             .await
-            .map_err(crate::cloud_sync_e2ee::document_error)?;
-        if let Some(sync) = &self.encrypted_sync {
-            sync.suspend_for_quarantine().await;
-        }
+            .map_err(crate::sync::document_error)?;
+        let _ = self.sync_cancel();
         self.local_sync_recovery_report()
     }
 
@@ -108,7 +116,7 @@ impl OpenLessBackend {
     pub async fn accept_quarantined_local_state(
         &self,
         quarantine_id: &str,
-    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+    ) -> Result<crate::local_store::LocalRecoveryReport, BackendError> {
         let store = self.local_migration_store()?;
         let report = self.local_sync_recovery_report()?;
         if !report.can_accept_quarantined_local
@@ -116,43 +124,30 @@ impl OpenLessBackend {
                 .active_quarantine
                 .is_some_and(|current| current.quarantine_id == quarantine_id)
         {
-            return Err(crate::cloud_sync_e2ee::document_error(
-                crate::cloud_sync_e2ee_documents::DocumentError::StalePreview,
+            return Err(crate::sync::document_error(
+                crate::local_documents::DocumentError::StalePreview,
             ));
         }
         self.complete_offline_recovery(store.reconcile_quarantined_local_state(quarantine_id))
             .await?;
-        store
-            .recovery_report()
-            .map_err(crate::cloud_sync_e2ee::document_error)
+        store.recovery_report().map_err(crate::sync::document_error)
     }
 
     pub async fn inspect_quarantined_sync_recovery(
         &self,
         quarantine_id: &str,
-    ) -> Result<crate::cloud_sync_e2ee_store::QuarantinedCandidateSummary, BackendError> {
+    ) -> Result<crate::local_store::QuarantinedCandidateSummary, BackendError> {
         self.local_migration_store()?
             .inspect_quarantined_recovery(quarantine_id)
             .await
-            .map_err(crate::cloud_sync_e2ee::document_error)
+            .map_err(crate::sync::document_error)
     }
 
     async fn complete_offline_recovery(
         &self,
-        operation: impl std::future::Future<
-            Output = crate::cloud_sync_e2ee_documents::DocumentResult<()>,
-        >,
+        operation: impl std::future::Future<Output = crate::local_documents::DocumentResult<()>>,
     ) -> Result<(), BackendError> {
-        let repair = async {
-            operation
-                .await
-                .map_err(crate::cloud_sync_e2ee::document_error)
-        };
-        if let Some(sync) = &self.encrypted_sync {
-            sync.repair_offline(repair).await?;
-        } else {
-            repair.await?;
-        }
+        operation.await.map_err(crate::sync::document_error)?;
         self.reset_restored_runtime_preferences();
         let preferences = self.get_preferences();
         if let Ok(credentials) = crate::provider_resolution::credentials_status(

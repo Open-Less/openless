@@ -325,9 +325,9 @@ impl HistoryStore {
 
     pub(crate) fn sync_snapshot(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<Vec<DictationSession>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
+        crate::local_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
         self.read_locked()
     }
@@ -336,9 +336,9 @@ impl HistoryStore {
     pub(crate) fn sync_replace_all(
         &self,
         records: &[DictationSession],
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
+        crate::local_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
         self.learning_revision.fetch_add(1, Ordering::AcqRel);
         crate::persistence::guarded_write_for_sync(self.path(), permit, || {
@@ -353,9 +353,9 @@ impl HistoryStore {
         retention_days: u32,
         max_entries: Option<u32>,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let removed = self.write_locked(|tx| {
@@ -391,9 +391,9 @@ impl HistoryStore {
         retention_days: u32,
         max_entries: Option<u32>,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let removed = self.write_locked(|tx| {
@@ -428,9 +428,9 @@ impl HistoryStore {
         days: u32,
         cap: Option<u32>,
     ) -> Result<bool, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let (saved, removed) = self.write_locked(|tx| {
@@ -526,9 +526,9 @@ impl HistoryStore {
         id: &str,
         remove_audio: bool,
     ) -> Result<bool, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let removed = self.write_locked(|tx| {
@@ -553,9 +553,9 @@ impl HistoryStore {
         id: &str,
         sequence: u32,
     ) -> Result<Option<DictationSession>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let (updated, removed_file) = self.write_locked(|tx| {
@@ -589,9 +589,9 @@ impl HistoryStore {
     }
 
     pub fn update_entry(&self, updated: DictationSession) -> Result<bool, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.write_locked(|tx| {
@@ -613,9 +613,9 @@ impl HistoryStore {
         &self,
         remove_audio: bool,
     ) -> Result<Vec<String>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let removed_ids = self.write_locked(|tx| {

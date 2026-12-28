@@ -1,5 +1,5 @@
 use super::OpenLessBackend;
-use crate::{cloud_sync_e2ee::*, BackendError};
+use crate::{sync::*, BackendError};
 
 impl OpenLessBackend {
     pub fn bind_android_migration_state(
@@ -29,7 +29,7 @@ impl OpenLessBackend {
         &self,
         bytes: &[u8],
     ) -> Result<crate::local_migration_bundle::BundleInspection, BackendError> {
-        crate::cloud_sync_e2ee_store::CoreSyncStore::inspect_local_bundle(bytes).map_err(|error| {
+        crate::local_store::CoreSyncStore::inspect_local_bundle(bytes).map_err(|error| {
             BackendError::new(crate::BackendErrorCode::InvalidArgument, error.to_string())
         })
     }
@@ -53,8 +53,8 @@ impl OpenLessBackend {
         bytes: &[u8],
         password: Option<crate::local_migration_bundle::BundlePassword>,
         mode: crate::local_migration_bundle::RestoreMode,
-        choices: &[crate::cloud_sync_e2ee_documents::ConflictChoice],
-        expected_generation: Option<crate::cloud_sync_e2ee_documents::Revision>,
+        choices: &[crate::local_documents::ConflictChoice],
+        expected_generation: Option<crate::local_documents::Revision>,
         expected_android_revision: Option<String>,
     ) -> Result<crate::local_migration_bundle::BundleInspection, BackendError> {
         self.local_migration_store()?
@@ -72,350 +72,302 @@ impl OpenLessBackend {
             })
     }
 
+    pub async fn github_auth_status(
+        &self,
+    ) -> Result<crate::domains::MarketplaceAuthStatus, BackendError> {
+        self.github_identity.auth_status().await
+    }
+    pub async fn github_start_device_flow(
+        &self,
+    ) -> Result<crate::domains::OAuthDeviceFlow, BackendError> {
+        self.github_identity.start_device_flow().await
+    }
+    pub async fn github_poll_device_flow(
+        &self,
+        flow_id: String,
+    ) -> Result<crate::domains::OAuthPollResult, BackendError> {
+        self.github_identity.poll_device_flow(flow_id).await
+    }
+    pub async fn github_cancel_device_flow(
+        &self,
+        flow_id: Option<String>,
+    ) -> Result<(), BackendError> {
+        self.github_identity.cancel_device_flow(flow_id).await
+    }
     pub async fn sign_out_account(&self) -> Result<(), BackendError> {
-        if let Some(service) = &self.encrypted_sync {
-            service.sign_out_github().await
-        } else {
-            self.services().marketplace.logout().await
+        self.github_identity.logout().await
+    }
+
+    pub fn sync_status(&self) -> Result<SyncStatus, BackendError> {
+        if let Some(e) = self.startup_error.as_ref() {
+            return Err(e.clone());
         }
-    }
-    fn encrypted_sync_service(
-        &self,
-    ) -> Result<&crate::cloud_sync_e2ee::EncryptedSyncService, BackendError> {
-        self.encrypted_sync
-            .as_ref()
-            .ok_or_else(|| crate::cloud_sync_e2ee::error("service_unavailable"))
-    }
-
-    /// A debounced hint only. Credentials are never unlocked by focusing a window.
-    pub fn cloud_sync_external_foreground(&self) {
-        if let Some(service) = &self.encrypted_sync {
-            service.external_foreground();
-        }
-    }
-
-    pub fn cloud_sync_external_status(&self) -> Result<ExternalSyncStatus, BackendError> {
-        Ok(self.encrypted_sync_service()?.external_status())
-    }
-
-    pub async fn cloud_sync_external_configure(
-        &self,
-        config: ExternalSyncConfig,
-        password: String,
-        remember: bool,
-        consent: bool,
-    ) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .external_configure(config, password, remember, consent)
-            .await
-    }
-
-    pub async fn cloud_sync_external_update_credentials(
-        &self,
-        config: ExternalSyncConfig,
-        password: String,
-        remember: bool,
-        consent: bool,
-    ) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .external_update_credentials(config, password, remember, consent)
-            .await
-    }
-
-    pub async fn cloud_sync_external_unlock(
-        &self,
-        password: String,
-        remember: bool,
-    ) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .external_unlock(password, remember)
-            .await
-    }
-
-    pub async fn cloud_sync_external_sync_now(&self) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.external_sync_now().await
-    }
-
-    pub async fn cloud_sync_external_resolve(
-        &self,
-        review: String,
-        choice: ExternalChoice,
-    ) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .external_resolve(review, choice)
-            .await
-    }
-
-    pub async fn cloud_sync_external_resolve_items(
-        &self,
-        review: String,
-        choices: std::collections::BTreeMap<String, ExternalChoice>,
-    ) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .external_resolve_items(review, choices)
-            .await
-    }
-
-    pub async fn cloud_sync_external_set_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .external_set_enabled(enabled)
-            .await
-    }
-
-    pub async fn cloud_sync_external_disconnect(&self) -> Result<ExternalSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.external_disconnect().await
-    }
-
-    pub fn cloud_sync_e2ee_status(&self) -> Result<EncryptedSyncStatus, BackendError> {
-        Ok(self.encrypted_sync_service()?.status())
-    }
-
-    pub async fn cloud_sync_e2ee_claim_setup_prompt(&self) -> Result<bool, BackendError> {
-        let Some(service) = self.encrypted_sync.as_ref() else {
-            return Ok(false);
-        };
-        let Some(store) = self.encrypted_sync_store.as_ref() else {
-            return Ok(false);
-        };
-        let store = std::sync::Arc::clone(store);
-        let settings_gate = std::sync::Arc::clone(&self.settings_write_gate);
-        service
-            .claim_setup_prompt(
-                std::sync::Arc::clone(&self.deps.credential_store),
-                move || {
-                    let _settings = match settings_gate.try_lock() {
-                        Ok(guard) => guard,
-                        Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-                        Err(std::sync::TryLockError::Poisoned(_)) => {
-                            return Err(crate::cloud_sync_e2ee::error("recovery_required"))
+        let service = &self.sync_service;
+        let mut status = service.visible_status();
+        if status.state != SyncState::Syncing && service.can_resume()? {
+            self.local_migration_store()?;
+            if service.queue_resume() {
+                let weak = std::sync::Arc::downgrade(&self.0);
+                self.deps.task_spawner.spawn(Box::pin(async move {
+                    if let Some(inner) = weak.upgrade() {
+                        if let Some(store) = inner.local_migration_store.as_deref() {
+                            let _ = inner.sync_service.resume_local(store).await;
                         }
-                    };
-                    store
-                        .setup_prompt_state()
-                        .map_err(crate::cloud_sync_e2ee::document_error)
-                },
-            )
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_refresh_backup_metadata(
-        &self,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .refresh_backup_metadata()
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_prepare_enable(
-        &self,
-        consent_version: String,
-        expected_scope: Option<ConsentScope>,
-    ) -> Result<EnablePreparation, BackendError> {
-        self.encrypted_sync_service()?
-            .prepare_enable_scoped(consent_version, expected_scope)
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_create(
-        &self,
-        password: String,
-        password_confirmation: String,
-        remember_key: bool,
-        consent_version: String,
-        observed_revision: String,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .create(
-                password,
-                password_confirmation,
-                remember_key,
-                consent_version,
-                observed_revision,
-            )
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_unlock(
-        &self,
-        password: String,
-        remember_key: bool,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .unlock(password, remember_key)
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_reset_local_state(
-        &self,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.reset_local_state().await
-    }
-
-    pub async fn cloud_sync_e2ee_lock(&self) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.lock().await
-    }
-
-    pub async fn cloud_sync_e2ee_set_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.set_enabled(enabled).await
-    }
-
-    pub async fn cloud_sync_e2ee_sync_now(&self) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.sync_now().await
-    }
-
-    pub fn cloud_sync_e2ee_cancel(
-        &self,
-        task_id: String,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.cancel(&task_id)
-    }
-
-    pub async fn cloud_sync_e2ee_preview_restore(
-        &self,
-        observed_revision: String,
-    ) -> Result<RestorePreview, BackendError> {
-        self.encrypted_sync_service()?
-            .preview_restore(observed_revision)
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_apply_restore(
-        &self,
-        preview_id: String,
-        mode: RestoreMode,
-        conflict_choices: Vec<SyncConflictChoice>,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .apply_restore(preview_id, mode, conflict_choices)
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_change_password(
-        &self,
-        current_password: String,
-        new_password: String,
-        confirmation: String,
-        remember_key: bool,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .change_password(current_password, new_password, confirmation, remember_key)
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_delete_remote(
-        &self,
-        expected_vault_id: String,
-        observed_revision: String,
-        confirmed: bool,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .delete_remote(expected_vault_id, observed_revision, confirmed)
-            .await
-    }
-
-    pub async fn cloud_sync_e2ee_sign_out(&self) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?.sign_out().await
-    }
-
-    pub async fn cloud_sync_e2ee_configure_server(
-        &self,
-        origin: Option<String>,
-        token: String,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        let result = self
-            .encrypted_sync_service()?
-            .configure_server(origin, token)
-            .await;
-        if result.is_ok() {
-            self.publish_preferences_changed();
+                    }
+                }));
+            }
+            if status.state != SyncState::Error && status.state != SyncState::NeedsRecovery {
+                status.state = SyncState::Syncing;
+            }
         }
-        result
+        Ok(status)
     }
-
-    pub async fn cloud_sync_e2ee_sign_in_with_token(
+    pub fn sync_cancel(&self) -> Result<SyncStatus, BackendError> {
+        Ok(self.sync_service.cancel())
+    }
+    pub async fn sync_configure_official(
         &self,
-    ) -> Result<EncryptedSyncStatus, BackendError> {
-        self.encrypted_sync_service()?
-            .sign_in_with_custom_token()
+        scopes: Scopes,
+    ) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(async {
+                if service.can_resume()? {
+                    service
+                        .resume_projection(self.local_migration_store()?)
+                        .await?;
+                }
+                service.configure(None, scopes).await
+            })
             .await
     }
-
-    pub async fn cloud_sync_e2ee_begin_sign_in(&self) -> Result<EncryptedSyncSignIn, BackendError> {
-        self.encrypted_sync_service()?.begin_sign_in().await
-    }
-
-    pub async fn cloud_sync_e2ee_poll_sign_in(
+    pub async fn sync_configure_custom_webdav(
         &self,
-        authorization_session_id: String,
-    ) -> Result<EncryptedSyncSignInResult, BackendError> {
-        self.encrypted_sync_service()?
-            .poll_sign_in(authorization_session_id)
+        url: String,
+        username: String,
+        password: String,
+        scopes: Scopes,
+    ) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.configure(Some((url, username, password)), scopes))
             .await
     }
-
-    pub async fn cloud_sync_e2ee_cancel_sign_in(
+    pub async fn sync_probe_webdav(
         &self,
-        authorization_session_id: String,
-    ) -> Result<(), BackendError> {
-        self.encrypted_sync_service()?
-            .cancel_sign_in(authorization_session_id)
+        url: String,
+        username: String,
+        password: String,
+    ) -> Result<ProbeState, BackendError> {
+        self.sync_service.probe(url, username, password).await
+    }
+    pub async fn sync_create_vault(
+        &self,
+        passphrase: Option<String>,
+    ) -> Result<CreatedVault, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.create(self.local_migration_store()?, passphrase))
             .await
     }
-
-    pub async fn cloud_sync_e2ee_set_ui_preferences(
+    pub async fn sync_pairing_request(
         &self,
-        locale: String,
-        font_scale: String,
-    ) -> Result<(), BackendError> {
-        let store = self
-            .encrypted_sync_store
-            .as_ref()
-            .ok_or_else(|| crate::cloud_sync_e2ee::error("service_unavailable"))?;
-        store
-            .set_ui_preferences(crate::cloud_sync_e2ee_documents::ui_preferences(
-                &locale,
-                &font_scale,
+        vault_address: String,
+        remote_pin: String,
+    ) -> Result<PairingRequest, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.pairing(vault_address, remote_pin))
+            .await
+    }
+    pub async fn sync_approve_device(
+        &self,
+        request_json: String,
+        verified_fingerprint: String,
+    ) -> Result<String, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.approve(
+                self.local_migration_store()?,
+                request_json,
+                verified_fingerprint,
             ))
             .await
-            .map_err(crate::cloud_sync_e2ee::document_error)
     }
-
-    pub async fn cloud_sync_e2ee_get_ui_preferences(
+    pub async fn sync_device_receipt(
         &self,
-    ) -> Result<Option<crate::CloudSyncUiPreferences>, BackendError> {
-        self.encrypted_sync_service()?.ui_preferences().await
+        device_fingerprint: String,
+    ) -> Result<String, BackendError> {
+        let service = &self.sync_service;
+        service.run(service.receipt(device_fingerprint)).await
     }
-
-    pub async fn cloud_sync_e2ee_get_ui_preferences_snapshot(
+    pub async fn sync_enroll_device(
         &self,
-    ) -> Result<EncryptedUiPreferencesSnapshot, BackendError> {
-        self.encrypted_sync_service()?
-            .ui_preferences_snapshot()
+        receipt_json: String,
+        passphrase: Option<String>,
+    ) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.enroll(self.local_migration_store()?, receipt_json, passphrase))
             .await
     }
+    pub async fn sync_recover_with_phrase(
+        &self,
+        recovery_phrase: String,
+        receipt_json: Option<String>,
+        passphrase: Option<String>,
+    ) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.recover(
+                self.local_migration_store()?,
+                recovery_phrase,
+                receipt_json,
+                passphrase,
+            ))
+            .await
+    }
+    pub async fn sync_unlock(&self, passphrase: String) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(async {
+                service.unlock(Some(passphrase), None).await?;
+                service
+                    .resume_projection(self.local_migration_store()?)
+                    .await
+            })
+            .await
+    }
+    pub async fn sync_lock(&self) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service.run(async { service.lock() }).await
+    }
+    pub async fn sync_change_local_passphrase(
+        &self,
+        old: Option<String>,
+        new: Option<String>,
+    ) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(async {
+                service.unlock(old, Some(new)).await?;
+                service
+                    .resume_projection(self.local_migration_store()?)
+                    .await
+            })
+            .await
+    }
+    pub async fn sync_list_devices(&self) -> Result<Vec<String>, BackendError> {
+        let service = &self.sync_service;
+        service.run(service.devices()).await
+    }
+    pub async fn sync_revoke_device(
+        &self,
+        device_fingerprint: String,
+    ) -> Result<SyncStatus, BackendError> {
+        self.perform_sync(Action::Revoke(device_fingerprint)).await
+    }
+    pub async fn sync_rotate_keys(&self) -> Result<SyncStatus, BackendError> {
+        self.perform_sync(Action::Rotate).await
+    }
+    pub async fn sync_set_scopes(&self, scopes: Scopes) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(async {
+                service
+                    .resume_projection(self.local_migration_store()?)
+                    .await?;
+                service.set_scopes(scopes).await
+            })
+            .await
+    }
+    pub async fn sync_now(&self) -> Result<SyncStatus, BackendError> {
+        self.perform_sync(Action::Sync).await
+    }
+    pub async fn sync_checkpoint(&self) -> Result<SyncStatus, BackendError> {
+        self.perform_sync(Action::Checkpoint).await
+    }
+    pub async fn sync_collect_garbage(&self) -> Result<SyncStatus, BackendError> {
+        self.perform_sync(Action::Garbage).await
+    }
+    pub async fn sync_list_conflicts(&self) -> Result<Vec<SyncConflict>, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.conflicts(self.local_migration_store()?))
+            .await
+    }
+    pub async fn sync_resolve_conflict(
+        &self,
+        conflict_id: String,
+        reviewed_versions: Versions,
+        choice: Option<String>,
+    ) -> Result<SyncStatus, BackendError> {
+        self.perform_sync(Action::Resolve {
+            conflict_id,
+            reviewed: reviewed_versions,
+            choice,
+        })
+        .await
+    }
+    pub async fn sync_disconnect(
+        &self,
+        clear_local_sync_state_only: bool,
+    ) -> Result<SyncStatus, BackendError> {
+        self.sync_service
+            .stop_and_disconnect(clear_local_sync_state_only)
+            .await
+    }
+    async fn perform_sync(&self, action: Action) -> Result<SyncStatus, BackendError> {
+        let service = &self.sync_service;
+        service
+            .run(service.perform(self.local_migration_store()?, action))
+            .await
+    }
+}
 
-    pub async fn cloud_sync_e2ee_set_ui_preferences_checked(
+impl OpenLessBackend {
+    /// Read the protected local UI mirror independently of network availability.
+    pub async fn sync_ui_preferences_snapshot(
+        &self,
+    ) -> Result<SyncUiPreferencesSnapshot, BackendError> {
+        let extensions = self.local_migration_store()?.extensions();
+        let revision = extensions
+            .read_ui_revision()
+            .await
+            .map_err(document_error)?;
+        let value = extensions
+            .read_device(crate::local_store::DeviceExtensionKey::UiPreferences)
+            .await
+            .map_err(document_error)?;
+        if extensions
+            .read_ui_revision()
+            .await
+            .map_err(document_error)?
+            != revision
+        {
+            return Err(error("busy"));
+        }
+        let preferences = value
+            .map(|v| serde_json::from_value(v.into_value()).map_err(|_| error("recovery_required")))
+            .transpose()?;
+        Ok(SyncUiPreferencesSnapshot {
+            preferences,
+            revision,
+        })
+    }
+
+    pub async fn sync_set_ui_preferences_checked(
         &self,
         locale: String,
         font_scale: String,
         expected_revision: Option<String>,
     ) -> Result<(), BackendError> {
-        let store = self
-            .encrypted_sync_store
-            .as_ref()
-            .ok_or_else(|| crate::cloud_sync_e2ee::error("service_unavailable"))?;
-        store
+        self.local_migration_store()?
             .set_ui_preferences_checked(
-                crate::cloud_sync_e2ee_documents::ui_preferences(&locale, &font_scale),
+                crate::local_documents::ui_preferences(&locale, &font_scale),
                 expected_revision,
             )
             .await
-            .map_err(crate::cloud_sync_e2ee::document_error)
+            .map_err(document_error)
     }
 }

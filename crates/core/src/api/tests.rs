@@ -407,6 +407,8 @@ fn backend_with_original_protection(enabled: bool) -> (TestBackend, Arc<FakeHost
             services: crate::domains::BackendServices::unsupported(),
             local_asr_runtime: None,
             voice_activation_runtime: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
             marketplace_config: None,
             selection_runtime: enabled.then(|| {
                 Arc::new(crate::testing::FixtureSelectionRuntime::successful(
@@ -806,6 +808,8 @@ fn backend_with_config_and_engine(
             services: crate::domains::BackendServices::unsupported(),
             local_asr_runtime: None,
             voice_activation_runtime: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
             marketplace_config: None,
             selection_runtime: None,
             selection_polisher: None,
@@ -1035,6 +1039,8 @@ async fn assert_streaming_polish_delivery(translation: bool, correction: Option<
             services: crate::domains::BackendServices::unsupported(),
             local_asr_runtime: None,
             voice_activation_runtime: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
             marketplace_config: None,
             selection_runtime: None,
             selection_polisher: None,
@@ -1251,11 +1257,7 @@ fn runtime_restore_backend_with_polisher(
     deps.selection_polisher = Some(polisher);
     deps.marketplace_config = Some(
         crate::marketplace::MarketplaceConfig::new("https://market.example")
-            .unwrap()
-            .with_encrypted_sync(crate::cloud_sync_e2ee::EncryptedSyncConfig {
-                service_origin: "https://sync.example".into(),
-                app_version: "runtime-test".into(),
-            }),
+            .unwrap(),
     );
     let backend = OpenLessBackend::new(
         BackendConfig {

@@ -367,13 +367,8 @@ final class CoreBridge: CoreControlPort {
     guard let value, !(value is NSNull) else {
       return Data("{}".utf8)
     }
-    if JSONSerialization.isValidJSONObject(value),
-       let serialized = try? JSONSerialization.data(withJSONObject: value)
-    {
+    if let serialized = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed) {
       return serialized
-    }
-    if let primitive = try? JSONSerialization.data(withJSONObject: ["value": value]) {
-      return primitive
     }
     return Data("{}".utf8)
   }

@@ -10,10 +10,8 @@ fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
     openless_adapters_storage::filesystem::install();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let store = LinuxCredentialStore::open(&root).unwrap();
-    let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
-        root.join("generation.json"),
-    )
-    .unwrap();
+    let gate =
+        openless_core::credentials::SyncWriteGate::open(root.join("generation.json")).unwrap();
     store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let permit = gate.try_exclusive().unwrap();
     let mut snapshot = SyncCredentials {
@@ -98,6 +96,7 @@ fn private_wallet_roundtrip() {
             .is_none());
         export_replace_roundtrip_keeps_channels_and_secrets();
         replace_keeps_marketplace_token_visible();
+        protected_sync_accounts_roundtrip();
         return;
     }
 
@@ -174,10 +173,8 @@ fn export_replace_roundtrip_keeps_channels_and_secrets() {
         .unwrap();
 
     openless_adapters_storage::filesystem::install();
-    let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
-        root.join("generation.json"),
-    )
-    .unwrap();
+    let gate =
+        openless_core::credentials::SyncWriteGate::open(root.join("generation.json")).unwrap();
     store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let permit: ExclusivePermit = gate.try_exclusive().unwrap();
     let snapshot = tokio::runtime::Builder::new_current_thread()
@@ -267,7 +264,7 @@ fn replace_keeps_marketplace_token_visible() {
     let token_key = CredentialKey::new(
         CredentialNamespace::Marketplace,
         None,
-        "marketplace.github.token",
+        openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
     )
     .unwrap();
     runtime
@@ -275,10 +272,8 @@ fn replace_keeps_marketplace_token_visible() {
         .unwrap();
 
     openless_adapters_storage::filesystem::install();
-    let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
-        root.join("generation.json"),
-    )
-    .unwrap();
+    let gate =
+        openless_core::credentials::SyncWriteGate::open(root.join("generation.json")).unwrap();
     store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let permit: ExclusivePermit = gate.try_exclusive().unwrap();
     let empty = openless_core::credentials::SyncCredentials {
@@ -294,4 +289,39 @@ fn replace_keeps_marketplace_token_visible() {
         .unwrap()
         .expect("Marketplace token must stay visible");
     assert_eq!(value.expose_secret(), "gho_test");
+}
+
+fn protected_sync_accounts_roundtrip() {
+    use openless_core::credentials::SyncSecretAccount;
+    let dir = tempfile::tempdir().unwrap();
+    let store = LinuxCredentialStore::open(dir.path()).unwrap();
+    let journal = format!("cloud-sync.e2ee.local.{}", "0123456789abcdef".repeat(4));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for name in [
+            "sync.device_seed",
+            "sync.dav_password",
+            "sync.session_token",
+            &journal,
+        ] {
+            let account = SyncSecretAccount::new(name).unwrap();
+            let secret = SecretValue::new(format!("  fixture-{name}\n"));
+            store
+                .write_sync_secret(account.clone(), secret.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                read_account(KEYRING_SERVICE, name).unwrap(),
+                Some(secret.clone())
+            );
+            assert_eq!(
+                store.read_sync_secret(account.clone()).await.unwrap(),
+                Some(secret)
+            );
+            store.remove_sync_secret(account.clone()).await.unwrap();
+            store.remove_sync_secret(account.clone()).await.unwrap();
+            assert!(store.read_sync_secret(account).await.unwrap().is_none());
+        }
+    });
+    assert!(!store.metadata_path.exists());
+    assert!(!dir.path().join("credentials.encrypted").exists());
 }

@@ -163,18 +163,15 @@ for (const wfName of workflowFiles) {
       assert.ok(jobs['ci-gate'].needs.includes(job), job);
     }
     assert.match(jobs['core-tests'].steps.find((step) => step.run?.includes('cargo test'))?.run ?? '', /-p openless-core -p openless-ask-host/);
-    const coreTestsStepIds = jobs['core-tests'].steps.map((step) => step.id || step.name || '');
-    const submoduleIdx = coreTestsStepIds.indexOf('cloud_sync_cache_key');
-    const restoreSyncIdx = coreTestsStepIds.indexOf('cloud_sync_cache');
-    assert.ok(submoduleIdx >= 0 && restoreSyncIdx > submoduleIdx, 'cloud-sync cache restore must run after submodule checkout');
-    assert.equal(jobs['core-tests'].steps[restoreSyncIdx].uses, 'actions/cache/restore@v5');
-    const saveSyncStep = jobs['core-tests'].steps.find((step) => step.name === 'Save cached cloud-sync test server binary');
-    assert.equal(saveSyncStep?.uses, 'actions/cache/save@v5');
-    const restoreSync = jobs['core-tests'].steps[restoreSyncIdx].with;
-    assert.equal(restoreSync.key, '${{ steps.cloud_sync_cache_key.outputs.key }}');
-    assert.equal(saveSyncStep.with.key, restoreSync.key, 'cache save must use the resolved submodule and compiler key');
-    assert.equal(saveSyncStep.with.path, restoreSync.path, 'save the same pinned server checked by the clients');
-    assert.match(String(saveSyncStep?.if ?? ''), /github\.event_name != 'pull_request'/);
+    const steps = jobs['core-tests'].steps;
+    const acceptance = 'scripts/cicd/lib/acceptance/portable-storage.sh';
+    assert.ok(steps.some(step => step.run === `bash ${acceptance}` && !step['continue-on-error']));
+    assert.equal(steps.find(step => step.uses?.startsWith('actions/setup-node@')).with['node-version'], '26');
+    const script = readFileSync(join(REPO_ROOT, acceptance), 'utf8');
+    for (const gate of ['set -euo pipefail', '-p openless-sync-protocol', '-p openless-sync-client',
+      'node crates/sync-protocol/interop/verify.mjs', '-p openless-core', 'two_backends_sync_merge_revoke_recover_and_disconnect_over_dav']) {
+      assert.ok(script.includes(gate), gate);
+    }
     const installDenyStep = jobs.arch.steps.find((step) => step.run?.includes('cargo install --locked cargo-deny'));
     assert.match(installDenyStep?.run ?? '', /sha256sum -c -/, 'prebuilt cargo-deny must verify pinned SHA-256 before extraction');
     assert.equal(jobs.macos.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'darwin-cargo-registry');

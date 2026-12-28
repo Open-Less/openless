@@ -7,9 +7,7 @@ const OMNI_EXTRA_HEADERS_ACCOUNT: &str = openless_core::credentials::OMNI_EXTRA_
 const OMNI_TEMPERATURE_ACCOUNT: &str = openless_core::credentials::OMNI_TEMPERATURE_ACCOUNT;
 const OMNI_REALTIME_OPTIONS_ACCOUNT: &str =
     openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT;
-const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
-const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str =
-    openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT;
+use openless_core::credential_accounts::MARKETPLACE_GITHUB_TOKEN_ACCOUNT;
 
 pub(crate) struct SystemCredentialStore {
     model_store: Option<std::sync::Arc<openless_core::ModelStore>>,
@@ -54,7 +52,9 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
         kind: openless_core::ChannelKind,
         channel_id: String,
     ) -> futures_util::future::BoxFuture<'static, Result<bool, openless_core::BackendError>> {
-        map_vault_future(CredentialsVault::channel_has_secrets_async(kind, channel_id))
+        map_vault_future(CredentialsVault::channel_has_secrets_async(
+            kind, channel_id,
+        ))
     }
 }
 
@@ -401,9 +401,6 @@ fn read_vault_credential_async(
         (openless_core::CredentialNamespace::Marketplace, MARKETPLACE_GITHUB_TOKEN_ACCOUNT) => {
             CredentialsVault::get_marketplace_github_token_async()
         }
-        (openless_core::CredentialNamespace::Application, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT) => {
-            CredentialsVault::get_cloud_sync_custom_token_async()
-        }
         (openless_core::CredentialNamespace::Application, "web_search.config") => {
             CredentialsVault::get_web_search_config_async()
         }
@@ -438,10 +435,8 @@ fn read_vault_credential_async(
 fn write_vault_credential_async(
     key: &openless_core::CredentialKey,
     value: &str,
-) -> Result<
-    futures_util::future::BoxFuture<'static, anyhow::Result<()>>,
-    openless_core::BackendError,
-> {
+) -> Result<futures_util::future::BoxFuture<'static, anyhow::Result<()>>, openless_core::BackendError>
+{
     let future = match (key.namespace, key.account.as_str()) {
         (openless_core::CredentialNamespace::Llm, account)
             if openless_core::llm_protocol::CONFIG_ACCOUNTS.contains(&account) =>
@@ -487,13 +482,6 @@ fn write_vault_credential_async(
                 CredentialsVault::remove_marketplace_github_token_async()
             } else {
                 CredentialsVault::set_marketplace_github_token_async(value.to_string())
-            }
-        }
-        (openless_core::CredentialNamespace::Application, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT) => {
-            if value.trim().is_empty() {
-                CredentialsVault::remove_cloud_sync_custom_token_async()
-            } else {
-                CredentialsVault::set_cloud_sync_custom_token_async(value.to_string())
             }
         }
         (openless_core::CredentialNamespace::Application, "web_search.config") => {
@@ -580,7 +568,10 @@ fn credential_persistence_error(error: anyhow::Error) -> openless_core::BackendE
     } else {
         openless_core::BackendErrorCode::Persistence
     };
-    openless_core::BackendError::new(code, crate::persistence::redacted_vault_error_message(&error))
+    openless_core::BackendError::new(
+        code,
+        crate::persistence::redacted_vault_error_message(&error),
+    )
 }
 
 fn local_asr_configured(

@@ -1,7 +1,7 @@
 //! iOS Keychain-backed `CredentialStore` with isolated in-memory test storage.
 //!
 //! All provider secrets, channel directory metadata, Omni channel metadata,
-//! shared GitHub OAuth credentials, and E2EE local sync keys are stored inside
+//! GitHub OAuth credentials, WebDAV secrets and local journal keys are stored inside
 //! iOS Keychain generic-password items (never written to plaintext files in the
 //! app data directory).
 

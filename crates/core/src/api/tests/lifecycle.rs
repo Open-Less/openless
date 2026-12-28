@@ -812,7 +812,7 @@ fn take_splash_playback_marks_major_once_and_survives_restart() {
 
 #[tokio::test]
 async fn runtime_restore_actual_store_recovery_rejects_active_voice_before_repository_mutation() {
-    use crate::cloud_sync_e2ee_documents::DocumentError;
+    use crate::local_documents::DocumentError;
     let backend = runtime_restore_backend();
     backend.ensure_runtime_ready().unwrap();
     let mut preferences = backend.get_preferences();
@@ -828,7 +828,7 @@ async fn runtime_restore_actual_store_recovery_rejects_active_voice_before_repos
     let owner = SessionId::new();
     backend.begin_less_computer_capture(owner).unwrap();
     let gate =
-        crate::cloud_sync_e2ee_store::gate::open_for_data_dir(backend._data_dir.path()).unwrap();
+        crate::local_store::gate::open_for_data_dir(backend._data_dir.path()).unwrap();
     drop(gate.begin_mutation().unwrap()); // model an interrupted save that requires reconciliation
     let before = crate::fs_ops::read(
         backend
@@ -837,7 +837,7 @@ async fn runtime_restore_actual_store_recovery_rejects_active_voice_before_repos
             .join("encrypted-sync/generation.json"),
     )
     .unwrap();
-    let store = backend.encrypted_sync_store.as_ref().unwrap();
+    let store = backend.local_migration_store.as_ref().unwrap();
     assert!(store.is_recovering());
     assert_eq!(
         store.recover_registered().await.unwrap_err(),
@@ -856,7 +856,7 @@ async fn runtime_restore_actual_store_recovery_rejects_active_voice_before_repos
     // Orphaned ordinary mutation fences sync without permanently blocking local runtime.
     backend.ensure_runtime_ready().unwrap();
     // An active exclusive restore or unresolved pending restore MUST block runtime admission.
-    let scope = crate::cloud_sync_e2ee_documents::SyncScope {
+    let scope = crate::local_documents::SyncScope {
         service_origin: "https://sync.example".into(),
         owner_github_id: "42".into(),
         vault_id: uuid::Uuid::new_v4().to_string(),
@@ -884,11 +884,11 @@ async fn runtime_restore_constructor_guard_blocks_all_configured_runtime_starts_
 {
     let backend = runtime_restore_backend();
     let gate =
-        crate::cloud_sync_e2ee_store::gate::open_for_data_dir(backend._data_dir.path()).unwrap();
+        crate::local_store::gate::open_for_data_dir(backend._data_dir.path()).unwrap();
     // Orphaned ordinary mutation must NOT permanently block dictation or local edits.
     drop(gate.begin_mutation().unwrap());
     assert!(backend
-        .encrypted_sync_store
+        .local_migration_store
         .as_ref()
         .unwrap()
         .is_recovering());
@@ -946,8 +946,8 @@ async fn runtime_restore_constructor_guard_blocks_all_configured_runtime_starts_
     drop(exclusive);
 
     // Unresolved pending restore also blocks runtime starts until recovered or quarantined.
-    let store = backend.encrypted_sync_store.as_ref().unwrap();
-    let scope = crate::cloud_sync_e2ee_documents::SyncScope {
+    let store = backend.local_migration_store.as_ref().unwrap();
+    let scope = crate::local_documents::SyncScope {
         service_origin: "https://sync.example".into(),
         owner_github_id: "42".into(),
         vault_id: uuid::Uuid::new_v4().to_string(),
@@ -969,7 +969,7 @@ async fn runtime_restore_constructor_guard_blocks_all_configured_runtime_starts_
     let report = backend.local_sync_recovery_report().unwrap();
     assert_eq!(
         report.kind,
-        crate::cloud_sync_e2ee_store::LocalRecoveryKind::Quarantined
+        crate::local_store::LocalRecoveryKind::Quarantined
     );
     assert!(report.sync_fenced);
     assert!(report.local_runtime_available);
@@ -979,7 +979,7 @@ async fn runtime_restore_constructor_guard_blocks_all_configured_runtime_starts_
 #[test]
 fn runtime_restore_bindings_do_not_keep_store_or_services_alive() {
     let backend = runtime_restore_backend();
-    let store = Arc::downgrade(backend.encrypted_sync_store.as_ref().unwrap());
+    let store = Arc::downgrade(backend.local_migration_store.as_ref().unwrap());
     let voice = Arc::downgrade(&backend.voice_sessions);
     let qa = Arc::downgrade(&backend.services().qa);
     let selection_voice = Arc::downgrade(&backend.services().selection_voice);

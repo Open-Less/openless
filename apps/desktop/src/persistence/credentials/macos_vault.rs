@@ -47,7 +47,7 @@ fn key_from(payload: &Value, account: &SyncSecretAccount) -> Result<Option<Optio
         .as_str()
         .ok_or_else(|| anyhow!("invalid macOS local key value"))?;
     let secret = SecretValue::new(value);
-    validate_sync_key(&secret)?;
+    validate_sync_key(account, &secret)?;
     Ok(Some(Some(secret)))
 }
 
@@ -150,7 +150,7 @@ impl SingleItemVault {
         }
         let value = read(account.as_str())?.map(SecretValue::new);
         if let Some(value) = &value {
-            validate_sync_key(value)?;
+            validate_sync_key(account, value)?;
         }
         self.legacy_keys
             .insert(account.as_str().into(), value.clone());
@@ -178,7 +178,7 @@ impl SingleItemVault {
         read: &mut Reader<'_>,
         write: &mut Writer<'_>,
     ) -> Result<()> {
-        validate_sync_key(secret)?;
+        validate_sync_key(account, secret)?;
         let raw = self.read_credentials(read)?.map_or_else(bootstrap, Ok)?;
         let raw = Zeroizing::new(raw);
         let mut next = parse_payload(&self.merged_credentials(&raw)?)?;
@@ -234,7 +234,11 @@ mod tests {
     use super::*;
 
     fn account(kind: &str) -> SyncSecretAccount {
-        SyncSecretAccount::new(format!("cloud-sync.e2ee.{kind}.{}", "a".repeat(64))).unwrap()
+        if kind == "local" {
+            SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "a".repeat(64))).unwrap()
+        } else {
+            SyncSecretAccount::new(kind).unwrap()
+        }
     }
 
     fn secret() -> SecretValue {
@@ -246,9 +250,79 @@ mod tests {
     }
 
     #[test]
+    fn rotating_and_removing_each_sync_secret_preserves_other_accounts() {
+        let names = [
+            "sync.device_seed",
+            "sync.dav_password",
+            "sync.session_token",
+        ];
+        for target in names {
+            let mut initial = payload();
+            initial["marketplace"] = serde_json::json!({"githubAccessToken":"github-canary"});
+            initial["providers"] =
+                serde_json::json!({"asr":{"existing":{"apiKey":"provider-canary"}}});
+            put_key(&mut initial, account("local").as_str(), Some(&secret())).unwrap();
+            let stored = RefCell::new(initial.to_string());
+            let mut read = |name: &str| {
+                assert_eq!(name, KEYRING_SINGLE_CREDENTIALS_ACCOUNT);
+                Ok(Some(stored.borrow().clone()))
+            };
+            let mut write = |_: &str, raw: &str| {
+                *stored.borrow_mut() = raw.into();
+                Ok(())
+            };
+            let mut vault = SingleItemVault::default();
+            for name in names {
+                for value in ["initial".to_owned(), format!("  {name} 雪\n")] {
+                    vault
+                        .write_sync_secret(
+                            &account(name),
+                            &SecretValue::new(value.clone()),
+                            || unreachable!(),
+                            &mut read,
+                            &mut write,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        vault
+                            .read_sync_secret(&account(name), &mut read, &mut write)
+                            .unwrap(),
+                        Some(SecretValue::new(value))
+                    );
+                }
+            }
+            for _ in 0..2 {
+                vault
+                    .remove_sync_secret(&account(target), &mut read, &mut write, |name| {
+                        assert_eq!(name, target);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            let mut reopened = SingleItemVault::default();
+            for name in names {
+                let actual = reopened
+                    .read_sync_secret(&account(name), &mut read, &mut write)
+                    .unwrap();
+                assert_eq!(
+                    actual,
+                    (name != target).then(|| SecretValue::new(format!("  {name} 雪\n")))
+                );
+            }
+            let saved = parse_payload(&stored.borrow()).unwrap();
+            assert_eq!(saved["providers"], initial["providers"]);
+            assert_eq!(saved["marketplace"], initial["marketplace"]);
+            assert_eq!(
+                saved[LOCAL_KEYS][account("local").as_str()],
+                initial[LOCAL_KEYS][account("local").as_str()]
+            );
+        }
+    }
+
+    #[test]
     fn credentials_and_both_sync_key_kinds_share_one_native_read() {
         let mut value = payload();
-        for kind in ["local", "key"] {
+        for kind in ["local", "sync.device_seed"] {
             put_key(&mut value, account(kind).as_str(), Some(&secret())).unwrap();
         }
         let reads = Cell::new(0);
@@ -261,7 +335,7 @@ mod tests {
         let mut write = |_: &str, _: &str| panic!("startup must not rewrite a consolidated vault");
         for _ in 0..3 {
             vault.read_credentials(&mut read).unwrap();
-            for kind in ["local", "key"] {
+            for kind in ["local", "sync.device_seed"] {
                 assert_eq!(
                     vault
                         .read_sync_secret(&account(kind), &mut read, &mut write)
@@ -277,7 +351,12 @@ mod tests {
     fn provider_writes_preserve_device_only_keys_and_unknown_fields() {
         let mut value = payload();
         value["futureFeature"] = serde_json::json!({"flag": true});
-        put_key(&mut value, account("key").as_str(), Some(&secret())).unwrap();
+        put_key(
+            &mut value,
+            account("sync.device_seed").as_str(),
+            Some(&secret()),
+        )
+        .unwrap();
         let stored = RefCell::new(value.to_string());
         let mut read = |_: &str| Ok(Some(stored.borrow().clone()));
         let mut write = |_: &str, raw: &str| {
@@ -294,7 +373,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             vault
-                .read_sync_secret(&account("key"), &mut read, &mut write)
+                .read_sync_secret(&account("sync.device_seed"), &mut read, &mut write)
                 .unwrap(),
             Some(secret())
         );
@@ -312,11 +391,9 @@ mod tests {
         assert!(vault.primary.is_some());
 
         let unchanged = vault
-            .write_credentials(
-                &payload().to_string(),
-                &mut read,
-                &mut |_, _| Err(VaultCommitFailure::Unchanged.into()),
-            )
+            .write_credentials(&payload().to_string(), &mut read, &mut |_, _| {
+                Err(VaultCommitFailure::Unchanged.into())
+            })
             .unwrap_err();
         assert_eq!(
             unchanged.downcast_ref::<VaultCommitFailure>(),
@@ -325,11 +402,9 @@ mod tests {
         assert!(vault.primary.is_none());
 
         let unknown = vault
-            .write_credentials(
-                &payload().to_string(),
-                &mut read,
-                &mut |_, _| Err(anyhow!("lost ack")),
-            )
+            .write_credentials(&payload().to_string(), &mut read, &mut |_, _| {
+                Err(anyhow!("lost ack"))
+            })
             .unwrap_err();
         assert_eq!(
             unknown.downcast_ref::<VaultCommitFailure>(),
@@ -341,7 +416,7 @@ mod tests {
     #[test]
     fn corrupt_sync_key_remains_an_error_without_disabling_provider_access_or_using_legacy() {
         let mut value = payload();
-        value[LOCAL_KEYS] = serde_json::json!({(account("key").as_str()): "invalid-key-canary"});
+        value[LOCAL_KEYS] = serde_json::json!({(account("local").as_str()): "invalid-key-canary"});
         let stored = RefCell::new(value.to_string());
         let mut read = |name: &str| {
             assert_eq!(
@@ -357,7 +432,7 @@ mod tests {
         let mut vault = SingleItemVault::default();
         assert!(vault.read_credentials(&mut read).unwrap().is_some());
         let error = vault
-            .read_sync_secret(&account("key"), &mut read, &mut write)
+            .read_sync_secret(&account("local"), &mut read, &mut write)
             .unwrap_err();
         assert!(!format!("{error:#}").contains("invalid-key-canary"));
         vault
@@ -436,7 +511,7 @@ mod tests {
             };
             let mut vault = SingleItemVault::default();
             assert!(vault
-                .read_sync_secret(&account("key"), &mut read, &mut |_, _| Ok(()))
+                .read_sync_secret(&account("sync.device_seed"), &mut read, &mut |_, _| Ok(()))
                 .is_err());
             assert_eq!(reads.get(), 1);
         }
@@ -475,20 +550,23 @@ mod tests {
         };
         let mut vault = SingleItemVault::default();
         assert!(vault
-            .remove_sync_secret(&account("key"), &mut read, &mut write, |_| Err(anyhow!(
-                "denied"
-            )))
+            .remove_sync_secret(
+                &account("sync.device_seed"),
+                &mut read,
+                &mut write,
+                |_| Err(anyhow!("denied"))
+            )
             .is_err());
         assert_eq!(
             vault
-                .read_sync_secret(&account("key"), &mut read, &mut write)
+                .read_sync_secret(&account("sync.device_seed"), &mut read, &mut write)
                 .unwrap(),
             None
         );
         let mut next_process = SingleItemVault::default();
         assert_eq!(
             next_process
-                .read_sync_secret(&account("key"), &mut read, &mut write)
+                .read_sync_secret(&account("sync.device_seed"), &mut read, &mut write)
                 .unwrap(),
             None
         );

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
-use openless_core::cloud_sync_e2ee_documents::registry::credential_accounts;
+use openless_core::local_documents::registry::credential_accounts;
 use openless_core::credentials::{
     ChannelKind, ChannelMutation, ChannelMutationResult, ChannelTestSummary, CredentialKey,
     CredentialMetadata, CredentialNamespace, CredentialStore, ProviderSlot, SecretValue,
@@ -323,7 +323,7 @@ fn unknown_fields_in_vault_metadata_and_omni_survive_mutations_and_sync_restore(
                 "legacy-providerless-asr-secret"
             ],
             [
-                { "namespace": "application", "account": "cloud_sync.custom_token" },
+                { "namespace": "application", "account": "app.test_secret" },
                 "custom-app-token"
             ],
             [
@@ -389,7 +389,7 @@ fn unknown_fields_in_vault_metadata_and_omni_survive_mutations_and_sync_restore(
                 CredentialKey::new(
                     CredentialNamespace::Application,
                     None,
-                    "cloud_sync.custom_token",
+                    "app.test_secret",
                 )
                 .unwrap(),
             )
@@ -1336,4 +1336,30 @@ fn marketplace_write_never_drops_primary_changes_and_scrubs_legacy_primary_copy(
         .expose_secret(),
         "gho_legacy_in_primary"
     );
+}
+
+#[test]
+fn webdav_secrets_are_dedicated_idempotent_and_never_projected() {
+    let storage = Arc::new(MemoryVaultStorage::default());
+    let store = IosCredentialStore::with_storage(storage.clone(), None).unwrap();
+    block_on(async {
+        let accounts = ["sync.device_seed", "sync.dav_password", "sync.session_token"];
+        for name in accounts {
+            let key = SyncSecretAccount::new(name).unwrap();
+            let value = format!(" opaque:{name}\0密钥 ");
+            store.write_sync_secret(key.clone(), SecretValue::new(&value)).await.unwrap();
+            assert_eq!(storage.read_named(name).unwrap().unwrap(), value.as_bytes());
+            assert_eq!(store.read_sync_secret(key.clone()).await.unwrap().unwrap().expose_secret(), value);
+            assert!(!String::from_utf8_lossy(&storage.load().unwrap().unwrap_or_default()).contains(name));
+            let exported = store.export_sync_credentials_readonly().await.unwrap();
+            assert!(exported.credentials.iter().all(|row| !row.accounts.contains_key(name)));
+            store.remove_sync_secret(key.clone()).await.unwrap();
+            store.remove_sync_secret(key.clone()).await.unwrap();
+            assert!(store.read_sync_secret(key).await.unwrap().is_none());
+        }
+        for invalid in ["sync.device_seed.extra", "sync.dav_password ", "github.oauth_token", "sync.session_TOKEN"] {
+            assert!(SyncSecretAccount::new(invalid).is_err());
+        }
+        assert!(SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "A".repeat(64))).is_err());
+    });
 }

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate;
+use openless_core::credentials::SyncWriteGate;
 use openless_core::credentials::{
     ChannelKind, ChannelMutation, ChannelMutationResult, CredentialKey, CredentialNamespace,
     CredentialStore, ProviderSlot, SecretValue, SyncChannel, SyncCredentialRecord, SyncCredentials,
@@ -471,7 +471,7 @@ fn credential_writes_abort_on_known_error_fence_on_unknown_and_allow_local_read_
     // inspect the revision until the interrupted credential write is reconciled.
     assert_eq!(
         gate.generation(),
-        Err(openless_core::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired)
+        Err(openless_core::local_documents::DocumentError::RecoveryRequired)
     );
     let recovery = gate.try_exclusive_recovery().unwrap();
     assert_eq!(recovery.generation().unwrap().get(), 2);
@@ -594,7 +594,13 @@ fn bound_restore_preserves_non_synced_keys_and_slow_wallet_update_does_not_deadl
     store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let wallet = MemoryWallet::default();
 
-    let market_key = CredentialKey::new(CredentialNamespace::Marketplace, None, "token").unwrap();
+    let market_key = CredentialKey::new(
+        CredentialNamespace::Marketplace,
+        None,
+        openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
+    )
+    .unwrap();
+    assert_eq!(market_key.account, "github.oauth_token");
     let raw_omni =
         CredentialKey::new(CredentialNamespace::Omni, None, OMNI_API_KEY_ACCOUNT).unwrap();
     store

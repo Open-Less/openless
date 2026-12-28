@@ -65,9 +65,8 @@ impl BackendRepositories {
                 Err(_) => ActivityStore::in_memory(profile),
             },
         );
-        if !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(
-            &data_dir.join("preferences.json"),
-        ) && sync_style_pack_preferences(&mut preference_snapshot, &style_packs.list()?)
+        if !crate::local_store::gate::recovery_pending_for_path(&data_dir.join("preferences.json"))
+            && sync_style_pack_preferences(&mut preference_snapshot, &style_packs.list()?)
         {
             preferences.set(preference_snapshot)?;
         }
@@ -343,56 +342,35 @@ impl OpenLessBackend {
                 .with_storage_namespace(&config.platform_profile.local_asr_storage_namespace)?,
             );
         }
-        let mut encrypted_sync = None;
-        let mut encrypted_sync_store = None;
-        if let Some(mut marketplace_config) = deps.marketplace_config.take() {
-            let github_client_id = marketplace_config.github_client_id.clone();
-            let sync_config = marketplace_config.encrypted_sync_config.take();
-            let mobile_product_whitelist = marketplace_config.mobile_product_whitelist;
+        let github_identity = Arc::new(crate::github_identity::GithubIdentity::new(
+            deps.github_identity.clone(),
+            Arc::clone(&deps.credential_store),
+            Arc::clone(&repositories.preferences),
+        ));
+        let sync_service = crate::sync::SyncService::new(
+            &config.data_dir,
+            deps.mobile_product_whitelist,
+            Arc::clone(&deps.credential_store),
+            Arc::clone(&github_identity),
+            BackendEventPublisher::new(Arc::clone(&events)),
+            restore_guard.is_some(),
+        );
+        if let Some(marketplace_config) = deps.marketplace_config.take() {
             let marketplace = Arc::new(crate::marketplace::MarketplaceService::new(
                 marketplace_config,
-                Arc::clone(&deps.credential_store),
+                Arc::clone(&github_identity),
                 Arc::clone(&repositories.preferences),
                 Arc::clone(&repositories.style_packs),
                 BackendEventPublisher::new(Arc::clone(&events)),
                 Arc::clone(&style_pack_revision),
             )?);
-            deps.services.marketplace = marketplace.clone();
-            if let Some(sync_config) = sync_config {
-                match crate::cloud_sync_e2ee::build(
-                    sync_config,
-                    mobile_product_whitelist,
-                    &config.data_dir,
-                    repositories.clone(),
-                    Arc::clone(&deps.credential_store),
-                    Arc::clone(&marketplace),
-                    github_client_id,
-                    BackendEventPublisher::new(Arc::clone(&events)),
-                    Arc::clone(&deps.task_spawner),
-                ) {
-                    Ok((service, store)) => {
-                        encrypted_sync = Some(service);
-                        encrypted_sync_store = Some(store);
-                    }
-                    Err(error) if error.code == BackendErrorCode::Unsupported => {
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "[core] encrypted sync unavailable at startup ({:?}); continuing without blocking local runtime",
-                            error.code
-                        );
-                    }
-                }
-            }
+            deps.services.marketplace = marketplace;
         }
         let local_migration_store = if restore_guard.is_some() {
             // Blocked startup must not depend on filesystem or credential availability.
             None
-        } else if let Some(store) = &encrypted_sync_store {
-            Some(Arc::clone(store))
         } else {
-            match crate::cloud_sync_e2ee::build_local_store(
+            match crate::local_store::build_local_store(
                 &config.data_dir,
                 repositories.clone(),
                 Arc::clone(&deps.credential_store),
@@ -593,8 +571,8 @@ impl OpenLessBackend {
             capture_stopping_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             pending_persistence_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             persistence_drained: Arc::new(tokio::sync::Notify::new()),
-            encrypted_sync,
-            encrypted_sync_store,
+            github_identity,
+            sync_service,
             local_migration_store,
             history_learning: Mutex::new(Default::default()),
             pending_corrections: Arc::new(Mutex::new(Vec::new())),

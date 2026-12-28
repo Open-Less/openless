@@ -127,9 +127,20 @@ export class HarmonyApi {
     return wire;
   }
 
-  private async native(command: string, args: string): Promise<string> {
+  async cloud(command: string, args: string): Promise<string> {
+    // Network and passphrase work must never occupy the local command queue.
+    const wire = await nativeHost.syncAsync(command, args);
+    if (['syncStatus', 'syncCancel', 'githubCancelDeviceFlow', 'syncCreateVault'].includes(command)) return wire;
+    return this.serialized(async (): Promise<string> => wire);
+  }
+
+  private native(command: string, args: string): Promise<string> {
+    return this.serialized((): Promise<string> => nativeHost.invokeAsync(command, args));
+  }
+
+  private async serialized(operation: () => Promise<string>): Promise<string> {
     const task = this.nativeQueue.then(async (): Promise<string> => {
-      const wire = await nativeHost.invokeAsync(command, args);
+      const wire = await operation();
       const changes: CredentialChangesReply = JSON.parse(await nativeHost.invokeAsync('__credential_writes', '{}'));
       if (!changes.ok) throw new Error('凭据持久化队列读取失败');
       for (const record of changes.value) {
@@ -139,7 +150,10 @@ export class HarmonyApi {
         entry.value = record.value || '';
         await this.persistCredential(entry);
       }
-      if (changes.value.length) await nativeHost.invokeAsync('__ack_credential_writes', '{}');
+      if (changes.value.length) {
+        const ack: Reply = JSON.parse(await nativeHost.invokeAsync('__ack_credential_writes', '{}'));
+        if (!ack.ok) throw new Error('未能确认凭据保存结果');
+      }
       await this.notifyBackendChange();
       await publishVoiceConfiguration();
       return wire;
@@ -321,9 +335,17 @@ export class HarmonyApi {
 
   }
 
+  private nativeOnly(command: string): boolean {
+    return command.startsWith('__siwc') || command.startsWith('__credential') ||
+      command.startsWith('__ack_credential') || command.startsWith('__hydrate') ||
+      command.startsWith('__reload_voice') || command.startsWith('sync') ||
+      command.startsWith('github') && !command.includes('_') || command === 'signOutAccount' ||
+      command === '__drain_sync_events' || command.includes('Recovery') || command.includes('Quarantined');
+  }
+
   invoke(command: string, args: string): string {
-    if (command.startsWith('__siwc')) {
-      const reply: Reply = {ok: false, error: 'Native-only SIWC operation'};
+    if (this.nativeOnly(command)) {
+      const reply: Reply = {ok: false, error: 'Native-only operation'};
       return JSON.stringify(reply);
     }
     return nativeHost.invoke(command, args);
@@ -397,7 +419,7 @@ export class HarmonyApi {
 
   async invokeAsync(command: string, argsJson: string): Promise<string> {
     try {
-      if (command.startsWith('__siwc')) throw new Error('Native-only SIWC operation');
+      if (this.nativeOnly(command)) throw new Error('Native-only operation');
       const args: CommandArgs = JSON.parse(argsJson);
       let value: Object | null = null;
       switch (command) {

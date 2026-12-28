@@ -107,7 +107,7 @@ fn activity_totals_and_sources_share_one_snapshot_across_process_commit() {
 fn local_history_above_cloud_limit_migrates_exactly() {
     let dir = Directory::new();
     let raw = serde_json::to_vec(&serde_json::json!([{"id":"large", "createdAt":"2026-01-01T00:00:00Z", "rawTranscript":"x".repeat(16*1024*1024), "finalText":"done", "mode":"light", "insertStatus":"inserted"}])).unwrap();
-    assert!(raw.len() > crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES);
+    assert!(raw.len() > crate::local_documents::MAX_JSON_BYTES);
     crate::fs_ops::write(dir.0.join("history.json"), &raw).unwrap();
     let store = crate::HistoryStore::at_data_dir(&dir.0);
     assert_eq!(

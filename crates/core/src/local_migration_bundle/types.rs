@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::cloud_sync_e2ee_documents::{DocumentError, ValidatedSyncDocuments};
+use crate::local_documents::{DocumentError, ValidatedSyncDocuments};
 
 pub const BUNDLE_FORMAT: &str = "openless.android.migration-bundle";
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
@@ -288,10 +288,10 @@ pub struct SectionCounts {
 #[serde(rename_all = "camelCase")]
 pub struct BundleMergePreview {
     pub inspection: BundleInspection,
-    pub observed_generation: crate::cloud_sync_e2ee_documents::Revision,
+    pub observed_generation: crate::local_documents::Revision,
     pub observed_android_revision: Option<String>,
-    pub removed_documents: Vec<crate::cloud_sync_e2ee_documents::DocumentKey>,
-    pub conflicts: Vec<crate::cloud_sync_e2ee_documents::RedactedConflict>,
+    pub removed_documents: Vec<crate::local_documents::DocumentKey>,
+    pub conflicts: Vec<crate::local_documents::RedactedConflict>,
 }
 
 #[derive(Debug)]

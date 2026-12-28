@@ -423,6 +423,9 @@ class NativeMainScreen(
         }
     }
     private fun settings() {
+        card(t("云同步", "Cloud sync"), t("官方或自建 WebDAV · 端到端加密", "Official or custom WebDAV · End-to-end encrypted")) {
+            activity.startActivity(android.content.Intent(activity, com.openless.app.OpenLessCloudSyncActivity::class.java))
+        }
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
             val prefs=snapshot.preferences
@@ -452,7 +455,7 @@ class NativeMainScreen(
             card(t("润色渠道", "LLM channel"), listOf(status.activeLlmProvider.ifBlank { t("未选择", "Not selected") }, if(status.llmConfigured)t("已配置", "Configured") else t("未配置", "Not configured")).joinToString(" · "))
             if(status.pipelineMode=="multimodal") card(t("多模态渠道", "Omni channel"), if(status.omniConfigured)t("已配置", "Configured") else t("未配置", "Not configured"))
         }
-        unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
+        unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
         line(if (capabilities.overlay) t("宿主报告悬浮窗能力；本页尚未接入控制。", "Host reports overlay support; this page has no overlay controls yet.")
             else t("当前原生宿主尚未实现悬浮窗端口，原有源码保留。", "The native host overlay port is not implemented; existing source is retained."))
     }

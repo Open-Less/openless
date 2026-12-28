@@ -8,12 +8,10 @@ use zeroize::Zeroize;
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::shared_types::{CredentialsStatus, UserPreferences};
 
-pub use crate::cloud_sync_e2ee_documents::{
+pub use crate::local_documents::{
     ChannelRecord as SyncChannel, ProviderCredentialRecord as SyncCredentialRecord, SyncNamespace,
 };
-pub use crate::cloud_sync_e2ee_store::gate::{
-    ChangeOrigin, ExclusivePermit, MutationPermit, SyncWriteGate,
-};
+pub use crate::local_store::gate::{ChangeOrigin, ExclusivePermit, MutationPermit, SyncWriteGate};
 
 /// A single coherent native vault capture. It deliberately has no serde support:
 /// only the explicit encrypted document exporter may serialize provider secrets.
@@ -25,13 +23,14 @@ pub struct SyncCredentials {
 
 impl SyncCredentials {
     pub fn validate(&self) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_documents::validate_credential_set(&self.channels, &self.credentials)
-            .map_err(|_| {
+        crate::local_documents::validate_credential_set(&self.channels, &self.credentials).map_err(
+            |_| {
                 BackendError::new(
                     BackendErrorCode::InvalidArgument,
                     "invalid encrypted sync credential set",
                 )
-            })
+            },
+        )
     }
 }
 
@@ -50,9 +49,13 @@ pub struct SyncSecretAccount(String);
 impl SyncSecretAccount {
     pub fn new(value: impl Into<String>) -> Result<Self, BackendError> {
         let value = value.into();
-        let suffix = value
-            .strip_prefix("cloud-sync.e2ee.local.")
-            .or_else(|| value.strip_prefix("cloud-sync.e2ee.key."));
+        if matches!(
+            value.as_str(),
+            "sync.device_seed" | "sync.dav_password" | "sync.session_token"
+        ) {
+            return Ok(Self(value));
+        }
+        let suffix = value.strip_prefix("cloud-sync.e2ee.local.");
         if !suffix.is_some_and(|digest| {
             digest.len() == 64
                 && digest
@@ -154,10 +157,6 @@ pub const OMNI_MODEL_ACCOUNT: &str = "omni.model";
 pub const OMNI_EXTRA_HEADERS_ACCOUNT: &str = "omni.extra_headers";
 pub const OMNI_TEMPERATURE_ACCOUNT: &str = "omni.temperature";
 pub const OMNI_REALTIME_OPTIONS_ACCOUNT: &str = "omni.realtime_options";
-/// Static bearer token for a self-hosted `cloud_sync_e2ee` server, stored
-/// under `CredentialNamespace::Application` (an alternative to GitHub OAuth).
-pub const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str = "cloud_sync.custom_token";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
@@ -635,9 +634,9 @@ impl CredentialMetadata {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
         let retiring_active = is_retired_asr_provider(&active, retired_types)
-            || channels
-                .iter()
-                .any(|c| c.id == active && is_retired_asr_provider(&c.provider_type, retired_types));
+            || channels.iter().any(|c| {
+                c.id == active && is_retired_asr_provider(&c.provider_type, retired_types)
+            });
         let mut changed = false;
         for channel in channels
             .iter_mut()
@@ -1315,7 +1314,8 @@ mod tests {
 
     #[test]
     fn sync_secret_accounts_cannot_reach_provider_or_other_app_credentials() {
-        for prefix in ["cloud-sync.e2ee.local.", "cloud-sync.e2ee.key."] {
+        {
+            let prefix = "cloud-sync.e2ee.local.";
             let accepted = format!("{prefix}{}", "0123456789abcdef".repeat(4));
             let account = SyncSecretAccount::new(&accepted).unwrap();
             assert_eq!(account.as_str(), accepted);

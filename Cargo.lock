@@ -1390,6 +1390,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpufeatures 0.3.2",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -1402,6 +1403,7 @@ dependencies = [
  "chacha20",
  "cipher 0.5.2",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -6779,16 +6781,14 @@ name = "openless-sync-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "hex",
- "log",
- "openless-application",
  "openless-sync-protocol",
  "reqwest",
+ "roxmltree 0.21.3",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
- "url",
  "zeroize",
 ]
 
@@ -6800,17 +6800,14 @@ dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.4.4",
  "hkdf 0.13.0",
  "ml-dsa",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "sha3",
  "thiserror 2.0.21",
- "time",
- "unicode-normalization",
- "uuid",
  "x-wing",
  "zeroize",
 ]

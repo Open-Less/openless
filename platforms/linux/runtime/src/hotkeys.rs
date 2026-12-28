@@ -167,7 +167,7 @@ fn spawn_with_bus(deps: HotkeyRuntimeDeps, dbus_available: bool) -> Option<Hotke
             match pref_events.recv().await {
                 Ok(event) => match event.kind {
                     openless_core::BackendEventKind::PreferencesChanged(_)
-                    | openless_core::BackendEventKind::CloudSyncRestoreCompleted(_) => {
+                    | openless_core::BackendEventKind::SyncStateChanged(_) => {
                         wake_dirty.store(true, Ordering::Release);
                         wake_thread.unpark();
                     }

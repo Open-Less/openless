@@ -323,8 +323,6 @@ struct UserPreferencesWire {
     android_overlay_size_dp: u32,
     #[serde(default)]
     splash_seen_version: String,
-    #[serde(default)]
-    sync_custom_server_origin: Option<String>,
     #[serde(flatten)]
     extensions: UniqueExtensions,
 }
@@ -736,7 +734,6 @@ impl UserPreferencesWire {
                 wire.android_overlay_size_dp,
             ),
             splash_seen_version: wire.splash_seen_version,
-            sync_custom_server_origin: wire.sync_custom_server_origin,
             host_extensions: wire
                 .extensions
                 .0

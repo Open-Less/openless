@@ -41,6 +41,28 @@ pub struct LinuxBackendRuntime {
     pub settings_runtime: Arc<dyn SettingsRuntime>,
 }
 
+struct LinuxRestoreEffects(std::sync::Weak<OpenLessBackend>);
+
+impl openless_core::config::RestoreRuntimeEffects for LinuxRestoreEffects {
+    fn apply_target(
+        &self,
+        target: openless_core::UserPreferences,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let backend = self.0.upgrade();
+        Box::pin(async move {
+            let backend = backend.ok_or_else(|| {
+                BackendError::new(BackendErrorCode::InvalidState, "Linux backend unavailable")
+            })?;
+            if openless_core::reject_hotkey_collisions(&target, backend.platform_profile()).is_err() {
+                log::warn!("Restored shortcut conflicts with a Linux binding");
+            }
+            openless_core::net::set_use_system_proxy(target.use_system_proxy);
+            backend.reset_restored_runtime_preferences();
+            Ok(())
+        })
+    }
+}
+
 struct LinuxTaskSpawner(tokio::runtime::Handle);
 
 impl LinuxTaskSpawner {
@@ -166,13 +188,7 @@ impl LinuxBackendBuilder {
             .with_auxiliary_polisher(auxiliary_polisher)
             .with_credential_store(credential_store)
             .with_services(services)
-            .with_marketplace_config(MarketplaceConfig::production().with_encrypted_sync(
-                openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-                    service_origin:
-                        openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
-                    app_version: env!("CARGO_PKG_VERSION").into(),
-                },
-            ))
+            .with_marketplace_config(MarketplaceConfig::production())
             .with_settings_runtime(Arc::new(LinuxSettingsRuntime::new(store))))
     }
 
@@ -380,6 +396,8 @@ impl LinuxBackendBuilder {
                 voice_activation_runtime: None,
                 services,
                 local_asr_runtime: Some(local_asr_runtime),
+                github_identity: Default::default(),
+                mobile_product_whitelist: false,
                 marketplace_config: self.marketplace_config,
                 selection_runtime: Some(qa_runtime.selection.clone()),
                 selection_polisher: Some(selection_polisher),
@@ -387,6 +405,11 @@ impl LinuxBackendBuilder {
             },
             repositories,
         )?);
+        let restore_effects = Arc::new(LinuxRestoreEffects(Arc::downgrade(&backend)));
+        if let Err(error) = backend.bind_restore_runtime_effects(restore_effects) {
+            // Core can still admit local input when the migration store is unavailable.
+            log::warn!("Linux restore effects unavailable ({:?})", error.code);
+        }
         crate::qa::bind_backend(&backend_slot, &backend);
         crate::dictation_references::bind_backend(&backend);
         Ok(LinuxBackendRuntime {
@@ -512,7 +535,7 @@ mod tests {
 
     #[test]
     fn saved_question_binding_survives_reopen_and_sync_without_registration() {
-        use openless_core::cloud_sync_e2ee_documents::{
+        use openless_core::local_documents::{
             export_snapshot, ui_preferences, DeviceProfileRecord, DocumentKind, ExportSnapshot,
             Revision, SecretJson, SourceDevice,
         };
@@ -782,7 +805,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_provider_builder_wires_encrypted_cloud_sync() {
+    async fn shared_provider_builder_starts_with_sync_disabled() {
         let data_dir = std::env::temp_dir().join(format!(
             "openless-linux-encrypted-sync-{}-{}",
             std::process::id(),
@@ -802,9 +825,9 @@ mod tests {
 
         let status = runtime
             .backend
-            .cloud_sync_e2ee_status()
+            .sync_status()
             .expect("encrypted sync must be constructed by the production builder");
-        assert!(!status.enabled, "a fresh data dir starts disabled");
+        assert_eq!(status, openless_core::sync::SyncStatus::default());
         let _ = std::fs::remove_dir_all(data_dir);
     }
 

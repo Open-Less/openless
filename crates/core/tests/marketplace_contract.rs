@@ -1,15 +1,15 @@
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, BackendEventKind,
     CredentialKey, CredentialNamespace, CredentialStore, CredentialsStatus,
-    InMemoryCredentialStore, MARKETPLACE_GITHUB_TOKEN_ACCOUNT, MarketplaceConfig,
-    MarketplaceLikeResult, MarketplaceListItem, MarketplaceMyPackItem, MarketplaceQuery,
-    MarketplaceUploadResult, NoopSettingsRuntime, OAuthDeviceFlow, OAuthPollResult,
-    OpenLessBackend, STYLE_PACK_ARCHIVE_MAX_COMPRESSED_BYTES, SecretValue, SettingsUpdateOptions,
-    StylePack, StylePackStore, UserPreferences,
+    InMemoryCredentialStore, MarketplaceConfig, MarketplaceLikeResult, MarketplaceListItem,
+    MarketplaceMyPackItem, MarketplaceQuery, MarketplaceUploadResult, NoopSettingsRuntime,
+    OAuthDeviceFlow, OAuthPollResult, OpenLessBackend, SecretValue, SettingsUpdateOptions,
+    StylePack, StylePackStore, UserPreferences, MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
+    STYLE_PACK_ARCHIVE_MAX_COMPRESSED_BYTES,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -177,8 +177,8 @@ async fn marketplace_follows_live_proxy_policy_and_bypasses_each_loopback_endpoi
 
         let mut dependencies = BackendDependencies::unsupported();
         dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
-        let mut config = MarketplaceConfig::production();
-        config.github_device_code_url = device_url.parse().unwrap();
+        let config = MarketplaceConfig::production();
+        dependencies.github_identity.github_device_code_url = device_url.parse().unwrap();
         dependencies.marketplace_config = Some(config);
         let oauth_data_dir = data_dir.join("oauth");
         let oauth = OpenLessBackend::new(
@@ -733,11 +733,9 @@ async fn rejected_marketplace_token_is_tombstoned_before_durable_delete() {
     let second = backend.services().marketplace.my_likes().await.unwrap_err();
     assert_eq!(second.code, BackendErrorCode::PermissionDenied);
     let (request, contacted_again) = join_server(server).await;
-    assert!(
-        request
-            .to_ascii_lowercase()
-            .contains("authorization: bearer gho_rejected_secret")
-    );
+    assert!(request
+        .to_ascii_lowercase()
+        .contains("authorization: bearer gho_rejected_secret"));
     assert!(
         !contacted_again,
         "tombstoned token reached the network again"
@@ -990,11 +988,14 @@ async fn github_device_flow_keeps_secrets_inside_core_and_consumes_once() {
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
     let credentials = Arc::new(InMemoryCredentialStore::default());
-    let mut config = MarketplaceConfig::new(format!("http://{address}")).unwrap();
-    config.github_device_code_url = format!("http://{address}/device").parse().unwrap();
-    config.github_access_token_url = format!("http://{address}/token").parse().unwrap();
-    config.github_user_url = format!("http://{address}/user").parse().unwrap();
+    let config = MarketplaceConfig::new(format!("http://{address}")).unwrap();
     let mut dependencies = BackendDependencies::unsupported();
+    dependencies.github_identity.github_device_code_url =
+        format!("http://{address}/device").parse().unwrap();
+    dependencies.github_identity.github_access_token_url =
+        format!("http://{address}/token").parse().unwrap();
+    dependencies.github_identity.github_user_url =
+        format!("http://{address}/user").parse().unwrap();
     dependencies.credential_store = credentials.clone();
     dependencies.marketplace_config = Some(config);
     openless_adapters_storage::filesystem::install();
@@ -1060,12 +1061,10 @@ async fn github_device_flow_keeps_secrets_inside_core_and_consumes_once() {
     assert!(requests[1].headers.starts_with("POST /token HTTP/1.1"));
     assert!(String::from_utf8_lossy(&requests[1].body).contains("device_code=raw-device-secret"));
     assert!(requests[2].headers.starts_with("GET /user HTTP/1.1"));
-    assert!(
-        requests[2]
-            .headers
-            .to_ascii_lowercase()
-            .contains("authorization: bearer gho_oauth_secret")
-    );
+    assert!(requests[2]
+        .headers
+        .to_ascii_lowercase()
+        .contains("authorization: bearer gho_oauth_secret"));
     let _ = std::fs::remove_dir_all(data_dir);
 }
 
@@ -1132,11 +1131,9 @@ async fn authenticated_marketplace_redirect_is_rejected_without_contacting_the_t
     assert_eq!(error.code, BackendErrorCode::Provider);
     assert_eq!(error.message, "marketplace_authenticated_redirect_rejected");
     let (request, location, target_contacted) = join_server(server).await;
-    assert!(
-        request
-            .to_ascii_lowercase()
-            .contains("authorization: bearer gho_redirect_secret")
-    );
+    assert!(request
+        .to_ascii_lowercase()
+        .contains("authorization: bearer gho_redirect_secret"));
     assert!(!target_contacted);
     assert!(!error.message.contains("gho_redirect_secret"));
     assert!(!error.message.contains(&location));
@@ -1351,11 +1348,14 @@ async fn cancelling_an_in_flight_oauth_verification_prevents_token_persistence()
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
     let credentials = Arc::new(InMemoryCredentialStore::default());
-    let mut config = MarketplaceConfig::new(format!("http://{address}")).unwrap();
-    config.github_device_code_url = format!("http://{address}/device").parse().unwrap();
-    config.github_access_token_url = format!("http://{address}/token").parse().unwrap();
-    config.github_user_url = format!("http://{address}/user").parse().unwrap();
+    let config = MarketplaceConfig::new(format!("http://{address}")).unwrap();
     let mut dependencies = BackendDependencies::unsupported();
+    dependencies.github_identity.github_device_code_url =
+        format!("http://{address}/device").parse().unwrap();
+    dependencies.github_identity.github_access_token_url =
+        format!("http://{address}/token").parse().unwrap();
+    dependencies.github_identity.github_user_url =
+        format!("http://{address}/user").parse().unwrap();
     dependencies.credential_store = credentials.clone();
     dependencies.marketplace_config = Some(config);
     openless_adapters_storage::filesystem::install();
@@ -1394,20 +1394,18 @@ async fn cancelling_an_in_flight_oauth_verification_prevents_token_persistence()
         .unwrap();
     resume_tx.send(()).unwrap();
     assert!(matches!(poll.await.unwrap(), OAuthPollResult::Error { .. }));
-    assert!(
-        credentials
-            .read(
-                CredentialKey::new(
-                    CredentialNamespace::Marketplace,
-                    None,
-                    MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
-                )
-                .unwrap()
+    assert!(credentials
+        .read(
+            CredentialKey::new(
+                CredentialNamespace::Marketplace,
+                None,
+                MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
             )
-            .await
             .unwrap()
-            .is_none()
-    );
+        )
+        .await
+        .unwrap()
+        .is_none());
     join_server(server).await;
     let _ = std::fs::remove_dir_all(data_dir);
 }
@@ -1442,11 +1440,14 @@ async fn oauth_polling_enforces_interval_slow_down_cancellation_and_expiry() {
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
-    let mut config = MarketplaceConfig::new(format!("http://{address}")).unwrap();
-    config.github_device_code_url = format!("http://{address}/device").parse().unwrap();
-    config.github_access_token_url = format!("http://{address}/token").parse().unwrap();
-    config.github_user_url = format!("http://{address}/user").parse().unwrap();
+    let config = MarketplaceConfig::new(format!("http://{address}")).unwrap();
     let mut dependencies = BackendDependencies::unsupported();
+    dependencies.github_identity.github_device_code_url =
+        format!("http://{address}/device").parse().unwrap();
+    dependencies.github_identity.github_access_token_url =
+        format!("http://{address}/token").parse().unwrap();
+    dependencies.github_identity.github_user_url =
+        format!("http://{address}/user").parse().unwrap();
     dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
     dependencies.marketplace_config = Some(config);
     openless_adapters_storage::filesystem::install();

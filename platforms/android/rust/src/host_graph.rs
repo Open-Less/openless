@@ -69,6 +69,9 @@ pub fn construct(
     let capture = CaptureHost::new(spawner.clone());
     let recorder = capture.recorder(config.data_dir.clone());
     let mut deps = BackendDependencies::unsupported();
+    deps.github_identity = Default::default();
+    deps.mobile_product_whitelist = true;
+    deps.marketplace_config = Some(openless_core::MarketplaceConfig::production());
     deps.task_spawner = spawner.clone();
     deps.host_actions = Arc::new(CaptureFeedback(capture.clone()));
     deps.credential_store = credentials.clone();

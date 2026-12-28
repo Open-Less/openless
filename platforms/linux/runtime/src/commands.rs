@@ -4,6 +4,20 @@ pub(super) fn control_error(error: openless_core::BackendError) -> Value {
     json!({"ok":false,"error":error.message,"errorCode":error.code,"retryable":error.retryable})
 }
 
+fn settings_credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
+    let account = required_str(args, "account")?;
+    let provider = args
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let key = openless_core::credential_accounts::credential_key(account, provider)
+        .map_err(|_| "Invalid settings credential".to_string())?;
+    if key.namespace == openless_core::CredentialNamespace::Marketplace {
+        return Err("Use GitHub device authorization".into());
+    }
+    Ok(key)
+}
+
 pub(super) fn dispatch_control(
     host: &Host,
     command: &str,
@@ -27,6 +41,9 @@ pub(super) fn dispatch_control(
             .as_ref()
             .ok_or_else(|| invalid("Runtime unavailable"))
     };
+    if let Some(result) = dispatch_sync(host, command, args) {
+        return result;
+    }
     match command {
         "copy_text_to_clipboard" => {
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
@@ -137,6 +154,22 @@ pub(super) fn dispatch_control(
     }
 }
 
+fn dispatch_sync(
+    host: &Host,
+    command: &str,
+    args: &Value,
+) -> Option<Result<Value, openless_core::BackendError>> {
+    sync_commands::handles(command).then(|| {
+        let (Some(runtime), Some(backend)) = (&host.runtime, &host.backend) else {
+            return Err(openless_core::BackendError::new(
+                openless_core::BackendErrorCode::InvalidState,
+                "Backend unavailable",
+            ));
+        };
+        runtime.block_on(sync_commands::execute(backend, command, args))
+    })
+}
+
 pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> {
     if host.shutdown.is_requested() {
         return Err("Backend is shutting down; no new operation was accepted".into());
@@ -149,6 +182,9 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
     }
     if let Some(result) = local_asr::dispatch(host, command, _args) {
         return result;
+    }
+    if let Some(result) = dispatch_sync(host, command, _args) {
+        return result.map_err(|error| error.message);
     }
     let dir = data_dir();
     let backend = host.backend.as_deref();
@@ -509,16 +545,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .runtime
                 .clone()
                 .ok_or_else(|| "运行时未就绪".to_string())?;
-            let account = _args
-                .get("account")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 account".to_string())?;
-            let provider = _args
-                .get("provider")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            let key = openless_core::credential_accounts::credential_key(account, provider)
-                .map_err(|error| error.to_string())?;
+            let key = settings_credential_key(_args)?;
             let value = runtime
                 .block_on(backend.read_credential(key))
                 .map_err(|error| error.to_string())?;
@@ -530,21 +557,12 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .runtime
                 .clone()
                 .ok_or_else(|| "运行时未就绪".to_string())?;
-            let account = _args
-                .get("account")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 account".to_string())?;
-            let provider = _args
-                .get("provider")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
+            let key = settings_credential_key(_args)?;
             let value = _args
                 .get("value")
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let key = openless_core::credential_accounts::credential_key(account, provider)
-                .map_err(|error| error.to_string())?;
             runtime
                 .block_on(backend.set_credential(key, openless_core::SecretValue::new(value)))
                 .map_err(|error| error.to_string())?;
@@ -953,19 +971,6 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             })?;
             Ok(json!({ "saved": true }))
         }
-        "cloud_sync_e2ee_refresh_backup_metadata" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_refresh_backup_metadata())
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-
         "pick_style_pack_zip" => Ok(json!(system::pick(system::Picker::OpenZip)?)),
         "pick_style_pack_zip_target" => {
             let file_name = _args
@@ -978,264 +983,6 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             })?))
         }
 
-        "cloud_sync_e2ee_status" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            Ok(host.cloud_sync_status_cached(backend))
-        }
-        "cloud_sync_e2ee_cancel" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            Ok(json_value(
-                backend
-                    .cloud_sync_e2ee_cancel(required_str(_args, "taskId")?.to_string())
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_claim_setup_prompt"
-        | "cloud_sync_e2ee_lock"
-        | "cloud_sync_e2ee_sync_now"
-        | "cloud_sync_e2ee_sign_out"
-        | "cloud_sync_e2ee_sign_in_with_token"
-        | "cloud_sync_e2ee_begin_sign_in"
-        | "cloud_sync_e2ee_get_ui_preferences"
-        | "cloud_sync_e2ee_get_ui_preferences_snapshot" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            match command {
-                "cloud_sync_e2ee_claim_setup_prompt" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_claim_setup_prompt())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_lock" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_lock())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_sync_now" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_sync_now())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_sign_out" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_sign_out())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_sign_in_with_token" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_sign_in_with_token())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_begin_sign_in" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_begin_sign_in())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_get_ui_preferences" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_get_ui_preferences())
-                        .map_err(|error| error.to_string())?,
-                )),
-                _ => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_get_ui_preferences_snapshot())
-                        .map_err(|error| error.to_string())?,
-                )),
-            }
-        }
-        "cloud_sync_e2ee_prepare_enable" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let consent = required_str(_args, "consentVersion")?.to_string();
-            let expected_scope =
-                serde_json::from_value(_args.get("expectedScope").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_prepare_enable(consent, expected_scope))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_create" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let password = required_str(_args, "password")?.to_string();
-            let confirmation = required_str(_args, "passwordConfirmation")?.to_string();
-            let remember = _args
-                .get("rememberKey")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let consent = required_str(_args, "consentVersion")?.to_string();
-            let observed_revision = required_str(_args, "observedRevision")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_create(
-                        password,
-                        confirmation,
-                        remember,
-                        consent,
-                        observed_revision,
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_unlock" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let password = required_str(_args, "password")?.to_string();
-            let remember = _args
-                .get("rememberKey")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_unlock(password, remember))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_set_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let enabled = _args
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .ok_or_else(|| "缺少参数 enabled".to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_set_enabled(enabled))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_preview_restore" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let revision = required_str(_args, "observedRevision")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_preview_restore(revision))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_change_password" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let current = required_str(_args, "currentPassword")?.to_string();
-            let next = required_str(_args, "newPassword")?.to_string();
-            let confirmation = required_str(_args, "confirmation")?.to_string();
-            let remember = _args
-                .get("rememberKey")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_change_password(
-                        current,
-                        next,
-                        confirmation,
-                        remember,
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_delete_remote" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let vault = required_str(_args, "expectedVaultId")?.to_string();
-            let revision = required_str(_args, "observedRevision")?.to_string();
-            let confirmed = _args
-                .get("confirmed")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_delete_remote(vault, revision, confirmed))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_configure_server" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let origin = _args
-                .get("origin")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let token = required_str(_args, "token")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_configure_server(origin, token))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_poll_sign_in" | "cloud_sync_e2ee_cancel_sign_in" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let session = required_str(_args, "authorizationSessionId")?.to_string();
-            if command == "cloud_sync_e2ee_poll_sign_in" {
-                Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_poll_sign_in(session))
-                        .map_err(|error| error.to_string())?,
-                ))
-            } else {
-                Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_cancel_sign_in(session))
-                        .map_err(|error| error.to_string())?,
-                ))
-            }
-        }
-        "cloud_sync_e2ee_set_ui_preferences_checked" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let locale = required_str(_args, "locale")?.to_string();
-            let font_scale = required_str(_args, "fontScale")?.to_string();
-            let expected = _args
-                .get("expectedRevision")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            Ok(json_value(
-                runtime
-                    .block_on(
-                        backend.cloud_sync_e2ee_set_ui_preferences_checked(
-                            locale, font_scale, expected,
-                        ),
-                    )
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
         "check_network" => {
             let runtime = host
                 .runtime
@@ -1409,31 +1156,6 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             validate_combo(&binding)?;
             Ok(json!({ "valid": true }))
         }
-        "cloud_sync_e2ee_apply_restore" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let preview_id = required_str(_args, "previewId")?.to_string();
-            let mode: openless_core::cloud_sync_e2ee::RestoreMode =
-                serde_json::from_value(_args.get("mode").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            let choices: Vec<openless_core::cloud_sync_e2ee::SyncConflictChoice> =
-                serde_json::from_value(
-                    _args
-                        .get("conflictChoices")
-                        .cloned()
-                        .unwrap_or_else(|| json!([])),
-                )
-                .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_apply_restore(preview_id, mode, choices))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-
         "clear_history" => {
             let backend = backend.ok_or("后端未就绪")?;
             openless_core::recording_retention::delete_history_with_recordings(backend, None)
@@ -2266,10 +1988,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         | "marketplace_like"
         | "marketplace_delete"
         | "marketplace_my_likes"
-        | "marketplace_my_packs"
-        | "marketplace_auth_status"
-        | "marketplace_logout"
-        | "github_device_flow_start" => {
+        | "marketplace_my_packs" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
                 .runtime
@@ -2322,41 +2041,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                         .block_on(api.my_packs())
                         .map_err(|e| e.to_string())?,
                 ),
-                "marketplace_auth_status" => json_value(
-                    runtime
-                        .block_on(api.auth_status())
-                        .map_err(|e| e.to_string())?,
-                ),
-                "marketplace_logout" => {
-                    runtime.block_on(api.logout()).map_err(|e| e.to_string())?;
-                    Value::Null
-                }
-
-                _ => {
-                    let start = |runtime: &std::sync::Arc<tokio::runtime::Runtime>| {
-                        runtime.block_on(api.start_device_flow())
-                    };
-
-                    let flow = match start(&runtime) {
-                        Ok(flow) => flow,
-                        Err(error) => {
-                            let message = error.to_string();
-                            if message.contains("取消") || message.contains("cancel") {
-                                let _ = runtime.block_on(api.cancel_device_flow(None));
-                                start(&runtime).map_err(|retry| retry.to_string())?
-                            } else {
-                                return Err(message);
-                            }
-                        }
-                    };
-                    json!({
-                        "flowId": flow.flow_id,
-                        "userCode": flow.user_code,
-                        "verificationUri": flow.verification_uri,
-                        "interval": flow.interval_secs,
-                        "expiresIn": flow.expires_in_secs,
-                    })
-                }
+                _ => unreachable!(),
             };
             Ok(outcome)
         }
@@ -2394,54 +2079,25 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                     .map_err(|error| error.to_string())?,
             ))
         }
-        "github_device_flow_poll" | "github_device_flow_cancel" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let api = &backend.services().marketplace;
-
-            let flow_id = _args
-                .get("flowId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            if command == "github_device_flow_poll" {
-                let flow_id = flow_id.ok_or_else(|| "缺少参数 flowId".to_string())?;
-                let polled = runtime
-                    .block_on(api.poll_device_flow(flow_id))
-                    .map_err(|error| error.to_string())?;
-
-                if matches!(polled, openless_core::OAuthPollResult::Authorized { .. }) {
-                    if let Some(arc) = host.backend.as_ref().map(std::sync::Arc::clone) {
-                        runtime.spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                            match arc.cloud_sync_e2ee_sync_now().await {
-                                Ok(status) => println!(
-                                    "[linux] 登录后云同步已重连：auth={:?} account={:?}",
-                                    status.auth_state, status.account
-                                ),
-                                Err(error) => {
-                                    println!("[linux] 登录后云同步重连失败：{error}")
-                                }
-                            }
-                        });
-                    }
-                }
-                Ok(json_value(polled))
-            } else {
-                runtime
-                    .block_on(api.cancel_device_flow(flow_id))
-                    .map_err(|error| error.to_string())?;
-                Ok(json!(null))
-            }
-        }
         "get_history" | "history_list" => {
             let history = read_json(&dir.join("history.json")).unwrap_or_else(|| json!([]));
             Ok(json!({ "entries": history, "revision": 0 }))
         }
         other => Err(format!("未实现的命令：{other}")),
     }
+}
+
+#[test]
+fn settings_commands_cannot_access_identity_or_sync_secrets() {
+    for account in [
+        openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
+        "sync.device_seed",
+        "sync.dav_password",
+        "sync.session_token",
+    ] {
+        assert!(settings_credential_key(&json!({"account":account})).is_err());
+    }
+    assert!(settings_credential_key(&json!({"account":"asr.api_key","provider":"fixture"})).is_ok());
 }
 
 #[cfg(test)]
@@ -2483,7 +2139,6 @@ mod remote_input_command_tests {
             backend: Some(Arc::new(backend)),
             runtime: Some(Arc::new(tokio::runtime::Runtime::new().unwrap())),
             settings_runtime: None,
-            cloud_sync_status_cache: Default::default(),
             shortcut_recording_active: Default::default(),
             host_events,
             selection_preview_pending: Default::default(),

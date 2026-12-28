@@ -99,7 +99,9 @@ fn format_countdown(secs: u64) -> String {
 
 fn classify_oauth_error(message: &str) -> OAuthErrorKind {
     match message {
-        "__EXPIRED__" | "OAuth 设备码已过期，请重新发起登录" => OAuthErrorKind::Expired,
+        "__EXPIRED__" | "OAuth 设备码已过期，请重新发起登录" => {
+            OAuthErrorKind::Expired
+        }
         "GitHub authorization was denied" => OAuthErrorKind::Denied,
         "OAuth 登录已取消，请重新发起登录" => OAuthErrorKind::Cancelled,
         _ => OAuthErrorKind::Other,
@@ -611,6 +613,7 @@ impl Workspace {
         m.last_login = Some(req_login);
         m.last_fetch_at = Some(Instant::now());
         let seq = m.request;
+        let core = self.desktop.core.clone();
         let service = self.desktop.core.services().marketplace.clone();
         cx.notify();
         self.work(
@@ -621,7 +624,7 @@ impl Workspace {
                     sort: Some("popular".into()),
                     limit: Some(50),
                 };
-                let (items, auth) = tokio::join!(service.list(search), service.auth_status());
+                let (items, auth) = tokio::join!(service.list(search), core.github_auth_status());
                 let signed = auth.ok().map(|s| s.signed_in);
                 let items = items?;
                 let (liked, own_packs) = if signed == Some(true) {
@@ -929,9 +932,9 @@ impl Workspace {
             return;
         };
         if let Some(id) = flow_id {
-            let service = self.desktop.core.services().marketplace.clone();
+            let service = self.desktop.core.clone();
             tokio::spawn(async move {
-                let _ = service.cancel_device_flow(Some(id)).await;
+                let _ = service.github_cancel_device_flow(Some(id)).await;
             });
         }
         if self.modal_id() == serial && self.ui.dialog_visible() {
@@ -946,11 +949,20 @@ impl Workspace {
         epoch: u64,
         serial: u64,
         attempt: Arc<OAuthAttempt>,
+        for_sync: bool,
         cx: &mut Context<Self>,
     ) {
-        let OAuthPhase::Waiting { flow, expires_at, interval_secs } = &self.packs.market.oauth.phase else { return };
-        let (flow_id, expires_at, mut interval_secs) = (flow.flow_id.clone(), *expires_at, *interval_secs);
-        let service = self.desktop.core.services().marketplace.clone();
+        let OAuthPhase::Waiting {
+            flow,
+            expires_at,
+            interval_secs,
+        } = &self.packs.market.oauth.phase
+        else {
+            return;
+        };
+        let (flow_id, expires_at, mut interval_secs) =
+            (flow.flow_id.clone(), *expires_at, *interval_secs);
+        let service = self.desktop.core.clone();
         let countdown_service = service.clone();
         let countdown_attempt = attempt.clone();
         let countdown_task = cx.spawn(async move |view, cx| {
@@ -971,7 +983,7 @@ impl Workspace {
                         if let Some(id) = s.packs.market.oauth.finish_modal_closed(epoch, true) {
                             let stop = countdown_service.clone();
                             tokio::spawn(async move {
-                                let _ = stop.cancel_device_flow(Some(id)).await;
+                                let _ = stop.github_cancel_device_flow(Some(id)).await;
                             });
                         }
                         return None;
@@ -993,7 +1005,7 @@ impl Workspace {
                             if let Some(id) = cancel_id {
                                 let stop = countdown_service.clone();
                                 tokio::spawn(async move {
-                                    let _ = stop.cancel_device_flow(Some(id)).await;
+                                    let _ = stop.github_cancel_device_flow(Some(id)).await;
                                 });
                             }
                             s.sync_close_guard(cx);
@@ -1026,7 +1038,7 @@ impl Workspace {
                         if let Some(id) = s.packs.market.oauth.finish_modal_closed(epoch, false) {
                             let stop = service.clone();
                             tokio::spawn(async move {
-                                let _ = stop.cancel_device_flow(Some(id)).await;
+                                let _ = stop.github_cancel_device_flow(Some(id)).await;
                             });
                         }
                         return 0u8;
@@ -1045,7 +1057,7 @@ impl Workspace {
                         if let Some(id) = attempt.take_flow_id() {
                             let stop = service.clone();
                             tokio::spawn(async move {
-                                let _ = stop.cancel_device_flow(Some(id)).await;
+                                let _ = stop.github_cancel_device_flow(Some(id)).await;
                             });
                         }
                         return 0u8;
@@ -1061,7 +1073,7 @@ impl Workspace {
                 let poll_service = service.clone();
                 let poll_id = flow_id.clone();
                 let result = match tokio::spawn(async move {
-                    poll_service.poll_device_flow(poll_id).await
+                    poll_service.github_poll_device_flow(poll_id).await
                 })
                 .await
                 {
@@ -1085,7 +1097,7 @@ impl Workspace {
                         {
                             let stop = service.clone();
                             tokio::spawn(async move {
-                                let _ = stop.cancel_device_flow(Some(id)).await;
+                                let _ = stop.github_cancel_device_flow(Some(id)).await;
                             });
                         }
                         return false;
@@ -1101,7 +1113,7 @@ impl Workspace {
                                 if let Some(id) = attempt.take_flow_id() {
                                     let stop = service.clone();
                                     tokio::spawn(async move {
-                                        let _ = stop.cancel_device_flow(Some(id)).await;
+                                        let _ = stop.github_cancel_device_flow(Some(id)).await;
                                     });
                                 }
                                 s.sync_close_guard(cx);
@@ -1124,7 +1136,7 @@ impl Workspace {
                                 if let Some(id) = attempt.take_flow_id() {
                                     let stop = service.clone();
                                     tokio::spawn(async move {
-                                        let _ = stop.cancel_device_flow(Some(id)).await;
+                                        let _ = stop.github_cancel_device_flow(Some(id)).await;
                                     });
                                 }
                                 s.sync_close_guard(cx);
@@ -1145,7 +1157,11 @@ impl Workspace {
                                 s.prefetch_avatar(&login, None, cx);
                                 s.edit("/marketplaceDevLogin", login.clone(), cx);
                                 s.packs.market.signed_in = true;
-                                s.refresh_cloud(cx);
+                                if for_sync {
+                                    s.configure_official(cx);
+                                } else {
+                                    s.refresh_cloud(cx);
+                                }
                                 s.toast(
                                     s.lang.fmt(
                                         "marketplace.oauth.successAs",
@@ -1164,7 +1180,7 @@ impl Workspace {
                             if let Some(id) = attempt.take_flow_id() {
                                 let stop = service.clone();
                                 tokio::spawn(async move {
-                                    let _ = stop.cancel_device_flow(Some(id)).await;
+                                    let _ = stop.github_cancel_device_flow(Some(id)).await;
                                 });
                             }
                             if s.packs
@@ -1192,13 +1208,21 @@ impl Workspace {
     }
 
     pub fn sign_in(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.begin_sign_in(w, cx, false);
+    }
+
+    pub(crate) fn sign_in_for_sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.begin_sign_in(w, cx, true);
+    }
+
+    fn begin_sign_in(&mut self, w: &mut Window, cx: &mut Context<Self>, for_sync: bool) {
         if self.packs.market.oauth.is_active() || self.ui.dialog_visible() {
             return;
         }
         let Some((epoch, attempt)) = self.packs.market.oauth.begin() else {
             return;
         };
-        let service = self.desktop.core.services().marketplace.clone();
+        let service = self.desktop.core.clone();
         self.dialog(
             crate::actions::DialogSpec::new(
                 self.t("marketplace.oauth.title"),
@@ -1207,19 +1231,17 @@ impl Workspace {
             ),
             w,
             cx,
-            |s, _, w, cx| {
-                match &s.packs.market.oauth.phase {
-                    OAuthPhase::Waiting { flow, .. }
-                        if flow.verification_uri.starts_with("https://") =>
-                    {
-                        cx.open_url(&flow.verification_uri);
-                    }
-                    OAuthPhase::Error { .. } => {
-                        s.confirmed(cx);
-                        s.sign_in(w, cx);
-                    }
-                    _ => {}
+            move |s, _, w, cx| match &s.packs.market.oauth.phase {
+                OAuthPhase::Waiting { flow, .. }
+                    if flow.verification_uri.starts_with("https://") =>
+                {
+                    cx.open_url(&flow.verification_uri);
                 }
+                OAuthPhase::Error { .. } => {
+                    s.confirmed(cx);
+                    s.begin_sign_in(w, cx, for_sync);
+                }
+                _ => {}
             },
         );
         let serial = self.modal_id();
@@ -1241,9 +1263,9 @@ impl Workspace {
                     .child(
                         row().child(
                             p.button("oauth-regenerate", s.t("desktop.regenerateCode"))
-                                .on_press(s.click(cx, |s, w, cx| {
+                                .on_press(s.click(cx, move |s, w, cx| {
                                     s.confirmed(cx);
-                                    s.sign_in(w, cx);
+                                    s.begin_sign_in(w, cx, for_sync);
                                 })),
                         ),
                     ),
@@ -1359,7 +1381,7 @@ impl Workspace {
             attempt_for_drop.mark_cancelled();
             if let Some(id) = attempt_for_drop.take_flow_id() {
                 tokio::spawn(async move {
-                    let _ = stop.cancel_device_flow(Some(id)).await;
+                    let _ = stop.github_cancel_device_flow(Some(id)).await;
                 });
             }
         });
@@ -1367,11 +1389,11 @@ impl Workspace {
             let service_for_start = service.clone();
             let attempt_for_start = attempt.clone();
             let operation = tokio::spawn(async move {
-                let res = service_for_start.start_device_flow().await;
+                let res = service_for_start.github_start_device_flow().await;
                 if let Ok(ref flow) = res {
                     if attempt_for_start.is_cancelled() {
                         let _ = service_for_start
-                            .cancel_device_flow(Some(flow.flow_id.clone()))
+                            .github_cancel_device_flow(Some(flow.flow_id.clone()))
                             .await;
                         return Err(anyhow::anyhow!("cancelled"));
                     }
@@ -1379,7 +1401,7 @@ impl Workspace {
                     if attempt_for_start.is_cancelled()
                         && let Some(id) = attempt_for_start.take_flow_id()
                     {
-                        let _ = service_for_start.cancel_device_flow(Some(id)).await;
+                        let _ = service_for_start.github_cancel_device_flow(Some(id)).await;
                         return Err(anyhow::anyhow!("cancelled"));
                     }
                 }
@@ -1422,14 +1444,20 @@ impl Workspace {
                     return false;
                 }
                 s.dialog_options(440., false, true);
-                s.spawn_oauth_tasks(epoch, serial, attempt.clone(), cx);
+                if for_sync
+                    && let OAuthPhase::Waiting { flow, .. } = &s.packs.market.oauth.phase
+                    && flow.verification_uri.starts_with("https://")
+                {
+                    cx.open_url(&flow.verification_uri);
+                }
+                s.spawn_oauth_tasks(epoch, serial, attempt.clone(), for_sync, cx);
                 cx.notify();
                 true
             }) else {
                 attempt.mark_cancelled();
                 if let Some(id) = attempt.take_flow_id() {
                     let _ = tokio::spawn(async move {
-                        let _ = service.cancel_device_flow(Some(id)).await;
+                        let _ = service.github_cancel_device_flow(Some(id)).await;
                     })
                     .await;
                 }
@@ -1439,7 +1467,7 @@ impl Workspace {
                 attempt.mark_cancelled();
                 if let Some(id) = attempt.take_flow_id() {
                     let _ = tokio::spawn(async move {
-                        let _ = service.cancel_device_flow(Some(id)).await;
+                        let _ = service.github_cancel_device_flow(Some(id)).await;
                     })
                     .await;
                 }
@@ -1854,7 +1882,9 @@ impl Workspace {
                 .border_1()
                 .border_color(p.line)
                 .overflow_hidden()
-                .when(!login.is_empty(), |d| d.child(self.github_avatar(&login, 20.)))
+                .when(!login.is_empty(), |d| {
+                    d.child(self.github_avatar(&login, 20.))
+                })
                 .child(p.truncated(text, 13., FontWeight::MEDIUM, p.ink).flex_1())
                 .on_press(self.click(cx, |s, w, cx| s.sign_in(w, cx)))
         } else {
@@ -1886,32 +1916,29 @@ impl Workspace {
                     ),
             )
             .child(
-                row()
-                    .gap(dp(8.))
-                    .child(div().flex_1().child(search))
-                    .child(
-                        segments.track().children(
-                            [
-                                "marketplace.sortPopular",
-                                "marketplace.sortNew",
-                                "marketplace.sortLiked",
-                                "marketplace.myPacks.buttonLabel",
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, key)| {
-                                segments
-                                    .item(key, self.t(key), m.tab == i)
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        if s.packs.market.tab != i {
-                                            s.packs.market.tab = i;
-                                            s.packs.market.invalidate_view();
-                                            cx.notify();
-                                        }
-                                    }))
-                            }),
-                        ),
+                row().gap(dp(8.)).child(div().flex_1().child(search)).child(
+                    segments.track().children(
+                        [
+                            "marketplace.sortPopular",
+                            "marketplace.sortNew",
+                            "marketplace.sortLiked",
+                            "marketplace.myPacks.buttonLabel",
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, key)| {
+                            segments
+                                .item(key, self.t(key), m.tab == i)
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    if s.packs.market.tab != i {
+                                        s.packs.market.tab = i;
+                                        s.packs.market.invalidate_view();
+                                        cx.notify();
+                                    }
+                                }))
+                        }),
                     ),
+                ),
             );
         let columns: u16 = if self.prefs.stacked_row_layout || self.size.width < 820. {
             1

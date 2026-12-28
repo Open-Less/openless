@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 
-use crate::cloud_sync_e2ee_documents::registry::preference_field;
+use crate::local_documents::registry::preference_field;
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::shared_types::UserPreferences;
 use crate::store::{DocHandle, Scope};
@@ -23,7 +23,7 @@ fn read_preferences(
 ) -> Result<UserPreferences, BackendError> {
     let path = doc.path();
     let read_only = doc.is_readonly_json()
-        || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path);
+        || crate::local_store::gate::recovery_pending_for_path(path);
     let bytes = match doc.document_bytes()? {
         Some(bytes) => bytes,
         None => return Ok(UserPreferences::default_for_profile(profile)),
@@ -360,13 +360,13 @@ impl PreferencesStore {
         }
         let doc = DocHandle::open(&scope, "preferences.json");
         let preferences = if doc.is_readonly_json()
-            || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path)
+            || crate::local_store::gate::recovery_pending_for_path(&path)
         {
             read_preferences(&doc, profile)?
         } else {
-            crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+            crate::local_store::gate::with_registered_mutation(
                 &path,
-                crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+                crate::local_store::gate::ChangeOrigin::User,
                 || read_preferences(&doc, profile),
             )?
         };
@@ -430,7 +430,7 @@ impl PreferencesStore {
     fn write_text_for_sync(
         &self,
         text: &str,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
         match &self.doc {
             Some(doc) => crate::persistence::guarded_write_for_sync(doc.path(), permit, || {
@@ -492,8 +492,6 @@ impl PreferencesStore {
     ) -> Result<UserPreferences, BackendError> {
         self.try_update(|current| {
             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
-            // The sync transaction owns this field; stale whole-document saves cannot reroute its token.
-            preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
             *current = preferences;
             Ok(current.clone())
         })
@@ -501,9 +499,9 @@ impl PreferencesStore {
 
     pub(crate) fn sync_snapshot(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<serde_json::Value, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::local_store::gate::require_exclusive(&self.path, permit)?;
         self.sync_snapshot_readonly()
     }
 
@@ -513,9 +511,9 @@ impl PreferencesStore {
 
     pub(crate) fn sync_snapshot_for_recovery(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<Value, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::local_store::gate::require_exclusive(&self.path, permit)?;
         self.read_sync_snapshot(true)
     }
 
@@ -548,9 +546,9 @@ impl PreferencesStore {
     pub(crate) fn sync_replace_raw(
         &self,
         mut value: serde_json::Value,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::local_store::gate::require_exclusive(&self.path, permit)?;
         let mut state = self
             .state
             .lock()
@@ -641,7 +639,7 @@ impl PreferencesStore {
         rows: Option<&DocHandle>,
         update: impl FnOnce(&rusqlite::Transaction<'_>, &mut UserPreferences) -> Result<R, BackendError>,
     ) -> Result<R, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation_deciding(&self.path, || {
+        crate::local_store::gate::with_registered_mutation_deciding(&self.path, || {
             let mut state = self
                 .state
                 .lock()
@@ -674,20 +672,20 @@ impl PreferencesStore {
                 }
                 let value =
                     preferences_json_preserving_bytes(previous_bytes, &next, &self.profile)?;
-                let changed = crate::cloud_sync_e2ee_documents::registry::PREFERENCE_FIELDS
+                let changed = crate::local_documents::registry::PREFERENCE_FIELDS
                     .iter()
                     .any(|field| {
                         field.class
-                            != crate::cloud_sync_e2ee_documents::registry::PreferenceClass::Excluded
+                            != crate::local_documents::registry::PreferenceClass::Excluded
                             && previous.get(field.key) != value.get(field.key)
                     })
                     || self.profile.declared_extensions().any(|spec| {
                         spec.permits_sync() && previous.get(&spec.key) != value.get(&spec.key)
                     });
                 let origin = if changed || rows.is_some() {
-                    crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User
+                    crate::local_store::gate::ChangeOrigin::User
                 } else {
-                    crate::cloud_sync_e2ee_store::gate::ChangeOrigin::LocalOnly
+                    crate::local_store::gate::ChangeOrigin::LocalOnly
                 };
                 let json = serde_json::to_string_pretty(&value)
                     .map_err(|_| persistence_error("encode preferences"))?;
@@ -719,7 +717,6 @@ impl PreferencesStore {
         self.try_update(|current| {
             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
             preferences.preserve_style_preferences_from(current);
-            preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
             *current = preferences;
             Ok(())
         })
@@ -898,7 +895,7 @@ mod tests {
     fn extension_edits_and_restore_obey_the_profile_on_disk_in_ipc_and_in_sync() {
         use serde_json::json;
         let (directory, path) = temporary_preferences_path();
-        let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(&directory).unwrap();
+        let gate = crate::local_store::gate::open_for_data_dir(&directory).unwrap();
         let profile = PlatformProfile::windows().with_preference_extensions(
             [("rules", true), ("localOnly", false), ("privateKey", true)]
                 .map(|(key, syncable)| crate::PreferenceExtensionSpec {
@@ -964,38 +961,5 @@ mod tests {
         let store = PreferencesStore::in_memory(&crate::PlatformProfile::portable());
         let error = store.set(UserPreferences::default()).unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Persistence);
-    }
-}
-
-#[cfg(test)]
-mod sync_origin_tests {
-    use super::*;
-
-    #[test]
-    fn stale_preference_documents_cannot_reroute_a_saved_sync_token() {
-        let dir =
-            std::env::temp_dir().join(format!("openless-sync-origin-{}", uuid::Uuid::new_v4()));
-        let store = PreferencesStore::open(
-            dir.join("preferences.json"),
-            &crate::PlatformProfile::portable(),
-        )
-        .unwrap();
-        let stale = store.get();
-        store
-            .update(|prefs| prefs.sync_custom_server_origin = Some("https://sync.example".into()))
-            .unwrap();
-        store.set(stale.clone()).unwrap();
-        assert_eq!(
-            store.get().sync_custom_server_origin.as_deref(),
-            Some("https://sync.example")
-        );
-        store
-            .set_preserving_current_style_preferences(stale)
-            .unwrap();
-        assert_eq!(
-            store.get().sync_custom_server_origin.as_deref(),
-            Some("https://sync.example")
-        );
-        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

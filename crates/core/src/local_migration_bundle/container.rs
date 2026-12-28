@@ -6,12 +6,12 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::cloud_sync_e2ee_documents::{
+use crate::local_documents::LogicalDocument;
+use crate::local_documents::{
     export_sync_documents, parse_redacted_sync_documents, parse_sync_documents,
     revalidate_sync_documents, serialize_sync_documents, DocumentKind, Revision,
     SyncDocumentSource, ValidatedSyncDocuments,
 };
-use openless_sync_client::types::LogicalDocument;
 
 use super::crypto;
 use super::types::*;
@@ -246,9 +246,8 @@ fn assemble_bundle(
             .and_then(|value| value.get("namespace"))
             .cloned()
             .ok_or(BundleError::InvalidSchema)?;
-        let namespace =
-            serde_json::from_value::<crate::cloud_sync_e2ee_documents::SyncNamespace>(namespace)
-                .map_err(|_| BundleError::InvalidSchema)?;
+        let namespace = serde_json::from_value::<crate::local_documents::SyncNamespace>(namespace)
+            .map_err(|_| BundleError::InvalidSchema)?;
         let mut configuration = serde_json::Map::new();
         if let Some(accounts) = credential
             .get("value")
@@ -256,12 +255,12 @@ fn assemble_bundle(
             .and_then(Value::as_object)
         {
             for (account, value) in accounts {
-                if crate::cloud_sync_e2ee_documents::registry::public_credential_account(
-                    namespace, account,
-                ) && crate::cloud_sync_e2ee_documents::registry::public_credential_value_safe(
-                    account,
-                    value.as_str().unwrap_or_default(),
-                ) {
+                if crate::local_documents::registry::public_credential_account(namespace, account)
+                    && crate::local_documents::registry::public_credential_value_safe(
+                        account,
+                        value.as_str().unwrap_or_default(),
+                    )
+                {
                     configuration.insert(account.clone(), value.clone());
                 }
             }
@@ -628,7 +627,7 @@ fn write_entries(entries: BundleEntries) -> BundleResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_sync_e2ee_documents::parse_sync_documents;
+    use crate::local_documents::parse_sync_documents;
 
     fn documents() -> ValidatedSyncDocuments {
         let value = json!({

@@ -178,13 +178,9 @@ impl Workspace {
             cx,
             async move {
                 let _ = tokio::task::spawn_blocking(move || boot.write(&dir)).await;
-                core.cloud_sync_e2ee_set_ui_preferences_checked(
-                    locale.clone(),
-                    scale.clone(),
-                    revision,
-                )
-                .await?;
-                let latest = core.cloud_sync_e2ee_get_ui_preferences_snapshot().await?;
+                core.sync_set_ui_preferences_checked(locale.clone(), scale.clone(), revision)
+                    .await?;
+                let latest = core.sync_ui_preferences_snapshot().await?;
                 let wrote = serde_json::to_value(latest.preferences)?;
                 anyhow::ensure!(
                     wrote["locale"] == locale && wrote["fontScale"] == scale,
@@ -198,6 +194,7 @@ impl Workspace {
                     Ok(revision) => {
                         s.revision = revision;
                         s.settings.appearance.error = None;
+                        s.schedule_sync(cx);
                         if generation != s.settings.appearance.generation {
                             s.flush_interface(cx)
                         }

@@ -74,7 +74,7 @@ impl PreferenceExtensionSpec {
     pub(crate) fn permits_sync(&self) -> bool {
         self.editable
             && self.syncable
-            && !crate::cloud_sync_e2ee_documents::registry::excluded_extension_key(&self.key)
+            && !crate::local_documents::registry::excluded_extension_key(&self.key)
     }
 }
 
@@ -125,11 +125,11 @@ impl PlatformProfile {
         (matches.next().is_none()
             && !key.trim().is_empty()
             && !key.contains('~')
-            && crate::cloud_sync_e2ee_documents::identifier(key).is_ok()
+            && crate::local_documents::identifier(key).is_ok()
             && !self.deprecated_preference_keys.iter().any(|old| old == key)
             && !crate::compat_v1_wire::is_preference_alias(key)
             && !crate::compat_v1_wire::is_retired_preference_key(key)
-            && crate::cloud_sync_e2ee_documents::registry::preference_field(key).is_none())
+            && crate::local_documents::registry::preference_field(key).is_none())
         .then_some(spec)
     }
 

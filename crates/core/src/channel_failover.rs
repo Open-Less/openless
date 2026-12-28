@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn failover_settings_are_local_and_old_preferences_remain_opted_out() {
-        use crate::cloud_sync_e2ee_documents::registry::{preference_field, PreferenceClass};
+        use crate::local_documents::registry::{preference_field, PreferenceClass};
         let old: UserPreferences = serde_json::from_str("{}").unwrap();
         assert!(old.asr_failover_channels.is_empty() && old.llm_failover_channels.is_empty());
         for field in ["asrFailoverChannels", "llmFailoverChannels"] {

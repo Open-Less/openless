@@ -394,10 +394,10 @@ impl Workspace {
         w.focus(&self.focus);
         self.queue_style_preview(cx);
         if !self.prefs.marketplace_dev_login.trim().is_empty() {
-            let market = self.desktop.core.services().marketplace.clone();
+            let core = self.desktop.core.clone();
             self.work(
                 cx,
-                async move { Ok(market.auth_status().await?.signed_in) },
+                async move { Ok(core.github_auth_status().await?.signed_in) },
                 |s, r, _| s.packs.market.signed_in = r.unwrap_or(false),
             );
         }

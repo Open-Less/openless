@@ -400,9 +400,9 @@ impl AppStyleStore {
         let mut state = self.state.lock().unwrap();
         let current = state.as_ref().map_err(Clone::clone)?;
         if self.doc.is_persistent() {
-            let result = crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+            let result = crate::local_store::gate::with_registered_mutation(
                 self.doc.path(),
-                crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+                crate::local_store::gate::ChangeOrigin::User,
                 || {
                     self.doc.update_document(|text| {
                         let mut next: RoutingState = match text.filter(|text| !text.is_empty()) {

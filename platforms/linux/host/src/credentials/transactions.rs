@@ -17,6 +17,12 @@ pub(super) struct WalletKey<'a> {
 }
 
 impl WalletKey<'_> {
+    fn is_github_token(self) -> bool {
+        self.key.namespace == CredentialNamespace::Marketplace
+            && self.key.provider_id.is_none()
+            && self.key.account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+    }
+
     pub(super) fn account(self) -> Result<String, BackendError> {
         match self.generation {
             Some(generation) => serde_json::to_string(&(generation, self.key)),
@@ -37,7 +43,11 @@ pub(super) trait Wallet {
 
 impl Wallet for crate::secret_backend::SecretBackend {
     fn read_key(&self, key: WalletKey<'_>) -> Result<Option<SecretValue>, BackendError> {
-        self.read(KEYRING_SERVICE, &key.account()?)
+        let account = key.account()?;
+        if key.is_github_token() {
+            return self.read_protected(ProtectedAccount::GithubToken(&account));
+        }
+        self.read(KEYRING_SERVICE, &account)
     }
 
     fn write_key(
@@ -45,7 +55,11 @@ impl Wallet for crate::secret_backend::SecretBackend {
         key: WalletKey<'_>,
         value: Option<&SecretValue>,
     ) -> Result<(), BackendError> {
-        self.write(KEYRING_SERVICE, &key.account()?, value)
+        let account = key.account()?;
+        if key.is_github_token() {
+            return self.write_protected(ProtectedAccount::GithubToken(&account), value);
+        }
+        self.write(KEYRING_SERVICE, &account, value)
     }
 }
 

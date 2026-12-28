@@ -25,7 +25,8 @@
     "id": "",
     "icon": "cloud",
     "titleKey": "modal.sections.cloudServices",
-    "descriptionKey": "modal.descriptions.cloudServices"
+    "descriptionKey": "modal.descriptions.cloudServices",
+    "searchKeys": ["vaultSync.official", "vaultSync.custom", "vaultSync.pair", "vaultSync.recover", "vaultSync.conflicts", "vaultSync.scopes"]
   },
   {
     "section": "appearance",
@@ -180,14 +181,6 @@
     "titleKey": "settings.advancedPages.startupDiagnosticsTitle",
     "descriptionKey": "modal.advancedPages.startupDiagnostics",
     "keywords": "startup diagnostics latency 启动诊断"
-  },
-  {
-    "section": "advanced",
-    "id": "customSyncServer",
-    "icon": "cloud",
-    "titleKey": "cloudSyncE2ee.customServerTitle",
-    "descriptionKey": "modal.advancedPages.customSyncServer",
-    "keywords": "custom sync server cloud e2ee 自定义同步服务器 云同步"
   },
   {
     "section": "advanced",

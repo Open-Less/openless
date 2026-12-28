@@ -29,7 +29,7 @@ struct LocalRecoveryConfirmSheet: View {
   private var checkboxLabel: String {
     switch mode {
     case .quarantine: NSLocalizedString("我已阅读说明，确认隔离异常同步资料并保持云同步暂停。", comment: "")
-    case .acceptLocal: NSLocalizedString("我已确认保留当前本机资料，并将在联网登录后重新审阅云端。", comment: "")
+    case .acceptLocal: NSLocalizedString("我已确认保留当前本机资料，并将在联网后重新核对同步库。", comment: "")
     }
   }
 
@@ -64,7 +64,7 @@ struct LocalRecoveryConfirmSheet: View {
               .font(.footnote)
               .foregroundStyle(AppDesign.inkSecondary)
               .fixedSize(horizontal: false, vertical: true)
-            Text("此操作不会静默上传或覆盖云端备份；恢复后请在联网并登录时重新审阅云端同步。")
+            Text("本次操作不会上传或覆盖云端资料。恢复后请在联网时重新核对同步库。")
               .font(.footnote)
               .foregroundStyle(AppDesign.inkSecondary)
               .fixedSize(horizontal: false, vertical: true)

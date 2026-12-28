@@ -73,16 +73,16 @@ pub(super) fn is_valid_chunk_generation(generation: &str) -> bool {
 }
 
 pub(super) fn classify_storage_head(json: &str) -> Result<StorageHead> {
-    let value: Value =
-        serde_json::from_str(json).map_err(|error| CredentialPayloadDecodeError::from_serde(&error))?;
+    let value: Value = serde_json::from_str(json)
+        .map_err(|error| CredentialPayloadDecodeError::from_serde(&error))?;
     let Some(object) = value.as_object() else {
         return Err(CredentialPayloadDecodeError::new("json_data").into());
     };
     if !object.contains_key("openless_credentials_storage") {
         return Ok(StorageHead::DirectPayload);
     }
-    let manifest: CredsChunkManifest =
-        serde_json::from_value(value).map_err(|error| CredentialPayloadDecodeError::from_serde(&error))?;
+    let manifest: CredsChunkManifest = serde_json::from_value(value)
+        .map_err(|error| CredentialPayloadDecodeError::from_serde(&error))?;
     if manifest.openless_credentials_storage != "chunked"
         || manifest.version != 1
         || manifest.chunks == 0
@@ -133,8 +133,8 @@ pub(super) fn chunk_json_payload(json: &str) -> Vec<String> {
 }
 
 pub(super) fn decode_single_credentials(json: &str) -> Result<CredsRoot> {
-    let mut payload: Value =
-        serde_json::from_str(json).map_err(|error| CredentialPayloadDecodeError::from_serde(&error))?;
+    let mut payload: Value = serde_json::from_str(json)
+        .map_err(|error| CredentialPayloadDecodeError::from_serde(&error))?;
     let Some(object) = payload.as_object_mut() else {
         return Err(CredentialPayloadDecodeError::new("json_data").into());
     };
@@ -146,14 +146,7 @@ pub(super) fn decode_single_credentials(json: &str) -> Result<CredsRoot> {
     let providers_valid = object.get("providers").is_none_or(Value::is_object);
     let omni_valid = object.get("omni").is_none_or(Value::is_object);
     let marketplace_valid = object.get("marketplace").is_none_or(Value::is_object);
-    let cloud_sync_valid = object.get("cloud_sync").is_none_or(Value::is_object);
-    if !(has_version
-        && active_valid
-        && providers_valid
-        && omni_valid
-        && marketplace_valid
-        && cloud_sync_valid)
-    {
+    if !(has_version && active_valid && providers_valid && omni_valid && marketplace_valid) {
         return Err(CredentialPayloadDecodeError::new("invalid_payload").into());
     }
     // macOS SingleItemVault owns `_macosLocalSyncKeys` in its outer envelope;
@@ -173,13 +166,15 @@ pub(super) fn save_chunked_credentials_with(
     let previous_head =
         read(KEYRING_CREDENTIALS_ACCOUNT).map_err(|_| VaultCommitFailure::Unchanged)?;
     let previous = match previous_head.as_deref() {
-        Some(head) => match classify_storage_head(head).map_err(|_| VaultCommitFailure::Unchanged)? {
-            StorageHead::Chunked(manifest) => Some(manifest),
-            StorageHead::DirectPayload => {
-                decode_single_credentials(head).map_err(|_| VaultCommitFailure::Unchanged)?;
-                None
+        Some(head) => {
+            match classify_storage_head(head).map_err(|_| VaultCommitFailure::Unchanged)? {
+                StorageHead::Chunked(manifest) => Some(manifest),
+                StorageHead::DirectPayload => {
+                    decode_single_credentials(head).map_err(|_| VaultCommitFailure::Unchanged)?;
+                    None
+                }
             }
-        },
+        }
         None => None,
     };
     decode_single_credentials(json).map_err(|_| VaultCommitFailure::Unchanged)?;
@@ -343,8 +338,9 @@ pub(super) fn read_legacy_credentials_file_checked(path: &Path) -> Result<Option
     match std::fs::read(path) {
         Ok(bytes) => {
             let bytes = Zeroizing::new(bytes);
-            let json = std::str::from_utf8(&bytes)
-                .map_err(|error| anyhow::Error::new(error).context("invalid legacy credential encoding"))?;
+            let json = std::str::from_utf8(&bytes).map_err(|error| {
+                anyhow::Error::new(error).context("invalid legacy credential encoding")
+            })?;
             decode_single_credentials(json).map(Some)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -375,8 +371,11 @@ pub(super) fn vault_account_kind(account: &str) -> &'static str {
         "credentials.v1.chunk"
     } else if account.starts_with("cloud-sync.e2ee.local.") {
         "legacy-local-sync-key"
-    } else if account.starts_with("cloud-sync.e2ee.key.") {
-        "legacy-remembered-sync-key"
+    } else if matches!(
+        account,
+        "sync.device_seed" | "sync.dav_password" | "sync.session_token"
+    ) {
+        "sync-secret"
     } else {
         "legacy-credentials"
     }

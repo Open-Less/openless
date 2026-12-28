@@ -67,7 +67,7 @@ fn production_filesystem_contract_cannot_expose_native_objects() {
             "native descriptor crossed the Host boundary"
         );
     }
-    assert!(!include_str!("../src/cloud_sync_e2ee/local.rs").contains("raw_os_error"));
+    assert!(!include_str!("../src/local_store/local.rs").contains("raw_os_error"));
     assert!(!include_str!("../src/model_store.rs").contains("entry.unpack("));
 }
 

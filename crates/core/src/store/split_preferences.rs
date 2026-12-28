@@ -34,7 +34,7 @@ pub(super) fn consolidate(
     if std::env::var_os("OPENLESS_STORE_BACKEND").as_deref() == Some(std::ffi::OsStr::new("json")) {
         return Err(persistence_error("JSON escape backend is read-only"));
     }
-    if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(
+    if crate::local_store::gate::recovery_pending_for_path(
         &directory.join("preferences.json"),
     ) {
         return Err(persistence_error(

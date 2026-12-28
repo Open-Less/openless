@@ -1,7 +1,8 @@
-pub use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
+pub use openless_host_profiles as host_profiles;
 mod credentials;
 mod history;
+mod mobile_sync;
 mod self_test;
 mod siwc;
 mod voice_configuration;
@@ -16,6 +17,7 @@ use std::{
 
 #[derive(Clone)]
 struct Host {
+    events: Arc<Mutex<openless_core::EventSubscription>>,
     runtime: Arc<tokio::runtime::Runtime>,
     backend: Arc<OpenLessBackend>,
     credentials: std::sync::Arc<credentials::HarmonyCredentials>,
@@ -82,6 +84,22 @@ pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char
         .unwrap_or_else(|_| Err("native initialization failed".into())),
     )
 }
+struct RestoreEffects(std::sync::Weak<OpenLessBackend>);
+impl openless_core::config::RestoreRuntimeEffects for RestoreEffects {
+    fn apply_target(
+        &self,
+        prefs: openless_core::UserPreferences,
+    ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
+        let weak = self.0.clone();
+        Box::pin(async move {
+            openless_core::net::set_use_system_proxy(prefs.use_system_proxy);
+            if let Some(backend) = weak.upgrade() {
+                backend.reset_restored_runtime_preferences();
+            }
+            Ok(())
+        })
+    }
+}
 fn build_host(
     data: PathBuf,
     cache: PathBuf,
@@ -89,6 +107,8 @@ fn build_host(
 ) -> Result<Host, String> {
     filesystem::install();
     let mut dependencies = BackendDependencies::unsupported();
+    dependencies.github_identity = Default::default();
+    dependencies.mobile_product_whitelist = true;
     dependencies.marketplace_config = Some(openless_core::MarketplaceConfig::production());
     let credentials = Arc::new(credentials::HarmonyCredentials::new(
         data.join("channels.json"),
@@ -156,10 +176,14 @@ fn build_host(
         )
         .map_err(|e| e.to_string())?,
     );
+    backend
+        .bind_restore_runtime_effects(Arc::new(RestoreEffects(Arc::downgrade(&backend))))
+        .map_err(|_| "restore binding failed")?;
     runtime
         .block_on(backend.start())
         .map_err(|e| e.to_string())?;
     Ok(Host {
+        events: Arc::new(Mutex::new(backend.subscribe())),
         runtime,
         backend,
         credentials,
@@ -175,6 +199,9 @@ fn channel_kind(args: &Value) -> Result<openless_core::ChannelKind, String> {
 }
 fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
     let account = required(args, "account")?;
+    if account.starts_with("sync.") || account.starts_with("cloud-sync.e2ee.local.") {
+        return Err("protected_account".into());
+    }
     let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
         openless_core::CredentialNamespace::Marketplace
     } else if account == openless_core::web_search::CONFIG_ACCOUNT
@@ -206,6 +233,43 @@ fn ime_dictionary_base(host: &Host) -> PathBuf {
 }
 
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
+    if command == "__drain_sync_events" {
+        use openless_core::{BackendEventKind as Kind, EventRecvError};
+        let mut events = host.events.lock().map_err(|_| "events_unavailable")?;
+        let mut notifications = Vec::new();
+        let mut changed = false;
+        for _ in 0..256 {
+            match events.try_recv() {
+                Ok(event) => match event.kind {
+                    Kind::SyncStateChanged(_) | Kind::SyncConflictsChanged(_) => {
+                        notifications.push(json!(event.kind))
+                    }
+                    Kind::PreferencesChanged(_)
+                    | Kind::HistoryChanged(_)
+                    | Kind::StylePacksChanged(_)
+                    | Kind::VocabularyChanged(_)
+                    | Kind::CredentialsChanged(_) => changed = true,
+                    _ => {}
+                },
+                Err(EventRecvError::Lagged(_)) => {
+                    changed = true;
+                    notifications.push(json!({"type":"sync_state_changed","payload":host.backend.sync_status().map_err(|_|"unavailable")?}));
+                }
+                Err(_) => break,
+            }
+        }
+        return Ok(json!({"events":notifications,"localChanged":changed}));
+    }
+    if matches!(command, "read_credential" | "set_credential")
+        && args["account"] == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+    {
+        return Err("protected_account".into());
+    }
+    if mobile_sync::handles(command) {
+        return host
+            .runtime
+            .block_on(mobile_sync::invoke(&host.backend, command, args));
+    }
     let b = &host.backend;
     let value = match command {
         "__export_voice_configuration" => voice_configuration::export(host)?,
@@ -454,7 +518,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
         "get_activity_apps" => {
-            let year = args["year"].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or("invalid activity year")?;
+            let year = args["year"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or("invalid activity year")?;
             json!(b.list_activity_apps(year).map_err(|e| e.to_string())?)
         }
         "list_correction_rules" => json!(b.list_correction_rules().map_err(|e| e.to_string())?),
@@ -650,31 +717,23 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "github_device_flow_start" => {
             let flow = host
                 .runtime
-                .block_on(b.services().marketplace.start_device_flow())
+                .block_on(b.github_start_device_flow())
                 .map_err(|e| e.to_string())?;
             json!({"flowId":flow.flow_id,"userCode":flow.user_code,"verificationUri":flow.verification_uri,"interval":flow.interval_secs,"expiresIn":flow.expires_in_secs})
         }
         "github_device_flow_poll" => json!(host
             .runtime
-            .block_on(
-                b.services()
-                    .marketplace
-                    .poll_device_flow(required(&args, "flowId")?.into())
-            )
+            .block_on(b.github_poll_device_flow(required(&args, "flowId")?.into()))
             .map_err(|e| e.to_string())?),
         "github_device_flow_cancel" => {
             host.runtime
-                .block_on(
-                    b.services()
-                        .marketplace
-                        .cancel_device_flow(args["flowId"].as_str().map(str::to_owned)),
-                )
+                .block_on(b.github_cancel_device_flow(args["flowId"].as_str().map(str::to_owned)))
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
         "marketplace_auth_status" => json!(host
             .runtime
-            .block_on(b.services().marketplace.auth_status())
+            .block_on(b.github_auth_status())
             .map_err(|e| e.to_string())?),
         "marketplace_logout" => {
             host.runtime
@@ -875,9 +934,24 @@ pub unsafe extern "C" fn openless_invoke(
     command: *const c_char,
     args: *const c_char,
 ) -> *mut c_char {
+    invoke_from(command, args, false)
+}
+/// # Safety
+/// Arguments must remain valid NUL-terminated strings for this call.
+#[no_mangle]
+pub unsafe extern "C" fn openless_sync_invoke(
+    command: *const c_char,
+    args: *const c_char,
+) -> *mut c_char {
+    invoke_from(command, args, true)
+}
+unsafe fn invoke_from(command: *const c_char, args: *const c_char, sync: bool) -> *mut c_char {
     response(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
+            if sync != (mobile_sync::handles(&command) || command == "__drain_sync_events") {
+                return Err("invalid_bridge".into());
+            }
             let args = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
             let _voice_control = if matches!(
                 command.as_str(),
@@ -972,7 +1046,10 @@ mod web_search_config_tests {
             "account": openless_core::web_search::CONFIG_ACCOUNT
         }))
         .unwrap();
-        assert_eq!(key.namespace, openless_core::CredentialNamespace::Application);
+        assert_eq!(
+            key.namespace,
+            openless_core::CredentialNamespace::Application
+        );
         assert!(key.provider_id.is_none());
     }
 }

@@ -18,7 +18,8 @@ pub(super) const SHARED_ACCOUNT_KEYCHAIN_SERVICE: &str = "app.openless.ios.coreh
 pub(super) const LEGACY_SHARED_ACCOUNT_KEYCHAIN_SERVICE_V1: &str =
     "app.openless.ios.corehost.account.v1";
 #[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
-pub(super) const SYNC_SECRET_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.sync.v2";
+// This is the installed local recovery journal service. Its name must remain stable.
+pub(super) const JOURNAL_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.sync.v2";
 
 // Apple Security.framework OSStatus constants.
 pub(super) const ERR_SEC_UNIMPLEMENTED: i32 = -4;
@@ -352,11 +353,20 @@ pub(super) struct KeychainStorage {
 
 #[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
 impl KeychainStorage {
+    fn service_for_secret(&self, account: &str) -> &'static str {
+        match account {
+            "sync.device_seed" | "sync.dav_password" | "sync.session_token" => {
+                "app.openless.ios.corehost.webdav"
+            }
+            _ => self.named_service,
+        }
+    }
+
     pub(super) fn primary_v2() -> Self {
         Self {
             service: CREDENTIALS_KEYCHAIN_SERVICE,
             account: "standard".into(),
-            named_service: SYNC_SECRET_KEYCHAIN_SERVICE,
+            named_service: JOURNAL_KEYCHAIN_SERVICE,
         }
     }
 
@@ -364,7 +374,7 @@ impl KeychainStorage {
         Self {
             service: CREDENTIALS_KEYCHAIN_SERVICE,
             account: "developer".into(),
-            named_service: SYNC_SECRET_KEYCHAIN_SERVICE,
+            named_service: JOURNAL_KEYCHAIN_SERVICE,
         }
     }
 
@@ -372,7 +382,7 @@ impl KeychainStorage {
         Self {
             service: LEGACY_CREDENTIALS_KEYCHAIN_SERVICE_V1,
             account: account.to_owned(),
-            named_service: SYNC_SECRET_KEYCHAIN_SERVICE,
+            named_service: JOURNAL_KEYCHAIN_SERVICE,
         }
     }
 
@@ -442,15 +452,15 @@ impl VaultStorage for KeychainStorage {
     }
 
     fn read_named(&self, account: &str) -> Result<Option<Vec<u8>>, BackendError> {
-        Self::load_item(self.named_service, account)
+        Self::load_item(self.service_for_secret(account), account)
     }
 
     fn write_named(&self, account: &str, bytes: &[u8]) -> Result<(), BackendError> {
-        Self::save_item(self.named_service, account, bytes)
+        Self::save_item(self.service_for_secret(account), account, bytes)
     }
 
     fn remove_named(&self, account: &str) -> Result<(), BackendError> {
-        Self::delete_item(self.named_service, account)
+        Self::delete_item(self.service_for_secret(account), account)
     }
 }
 
@@ -541,7 +551,7 @@ mod ios_keychain {
     };
 
     use super::{
-        CREDENTIALS_KEYCHAIN_SERVICE, SHARED_ACCOUNT_KEYCHAIN_SERVICE, SYNC_SECRET_KEYCHAIN_SERVICE,
+        CREDENTIALS_KEYCHAIN_SERVICE, SHARED_ACCOUNT_KEYCHAIN_SERVICE, JOURNAL_KEYCHAIN_SERVICE,
     };
 
     #[link(name = "Security", kind = "framework")]
@@ -600,7 +610,7 @@ mod ios_keychain {
         for (service, done) in [
             (CREDENTIALS_KEYCHAIN_SERVICE, &UPGRADED_CREDENTIALS),
             (SHARED_ACCOUNT_KEYCHAIN_SERVICE, &UPGRADED_ACCOUNT),
-            (SYNC_SECRET_KEYCHAIN_SERVICE, &UPGRADED_SYNC),
+            (JOURNAL_KEYCHAIN_SERVICE, &UPGRADED_SYNC),
         ] {
             if done.load(Ordering::Acquire) {
                 continue;

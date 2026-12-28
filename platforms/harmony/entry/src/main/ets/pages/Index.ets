@@ -1,3 +1,5 @@
+import { mainSync } from '../SyncRuntime';
+import { CloudSync } from './CloudSync';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import nativeHost from 'libopenless_harmony.so';
@@ -12,6 +14,7 @@ struct Index {
   private api: HarmonyApi = new HarmonyApi();
   @State private backendReady: boolean = false;
   @State private startupError: string = '';
+  @State private cloudOpen: boolean = false;
   @State private detailsOpen: boolean = false;
 
   private initRuntime(): void {
@@ -30,6 +33,7 @@ struct Index {
       } else {
         this.api.restoreCredentials().then(() => {
           this.backendReady = true;
+          mainSync.attach((command: string, args: string): Promise<string> => this.api.cloud(command, args));
           console.info('[OpenLess Native] Rust core and secure vault ready');
         }).catch((error: Error) => {
           console.error('[OpenLess Native] restoreCredentials failed: ' + String(error));
@@ -47,7 +51,12 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    mainSync.detach();
     this.api.release().catch(() => {});
+  }
+
+  onBackPress(): boolean {
+    return this.cloudOpen;
   }
 
   onPageHide(): void {
@@ -99,12 +108,18 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
+      if (this.cloudOpen) {
+        CloudSync({ api: this.api, closePanel: () => { this.cloudOpen = false; } })
+      } else {
+        Button('云同步 · WebDAV').onClick(() => { this.cloudOpen = true; }).margin(8)
+      }
       Web({ src: $rawfile('web/index.html'), controller: this.controller })
         .javaScriptProxy({ object: this.api, name: 'OpenLessHarmonyApi', methodList: ['invoke', 'request', 'takeResult'], controller: this.controller })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .width('100%')
-        .height('100%')
+        .layoutWeight(1)
+        .visibility(this.cloudOpen ? Visibility.None : Visibility.Visible)
         .onLoadIntercept((event) => {
           if (event && event.data.isMainFrame()) {
             const url = event.data.getRequestUrl();

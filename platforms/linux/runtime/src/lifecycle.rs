@@ -131,6 +131,10 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
     use openless_linux_host::session_lifecycle as login;
     let headless = host.headless;
     login::fence_capture(true);
+    let resumed = Arc::new(Notify::new());
+    if let (true, Some(backend), Some(runtime)) = (headless, &host.backend, &host.runtime) {
+        runtime.spawn(crate::headless_sync::run(backend.clone(), resumed.clone()));
+    }
     let (ready, initial) = std::sync::mpsc::sync_channel(1);
     let (probe_tx, probe_rx) = tokio::sync::oneshot::channel();
     let mut probe_tx = Some(probe_tx);
@@ -226,6 +230,9 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
                         });
                     }
                 } else if was_blocked && !host.shutdown.is_requested() {
+                    if headless {
+                        resumed.notify_one();
+                    }
                     if let Some(runtime) = &host.runtime {
                         // Startup and unlock share the same persisted opt-in. A
                         // successful login probe alone never authorizes AT-SPI.

@@ -911,3 +911,77 @@ fn sync_parent(path: &Path) -> Result<(), BackendError> {
 fn sync_parent(_path: &Path) -> Result<(), BackendError> {
     Ok(())
 }
+
+// Separate packets keep device keys out of ordinary provider and IME reads.
+impl Disk {
+    fn protected_path(&self, account: &str) -> Result<PathBuf, BackendError> {
+        if account != openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
+            openless_core::credentials::SyncSecretAccount::new(account)?;
+        }
+        Ok(self.primary_dir()?.join(format!("protected-{account}.enc")))
+    }
+    pub(super) fn protected_read(
+        &self,
+        account: &str,
+    ) -> Result<Option<openless_core::SecretValue>, BackendError> {
+        let _lock = self.lock_shared()?;
+        let Some((packet, _)) = read_owned_regular(&self.protected_path(account)?)? else {
+            return Ok(None);
+        };
+        let bytes = self
+            .crypto
+            .open(&packet, account.as_bytes())
+            .map_err(CryptoError::into_backend_error)?;
+        Ok(Some(openless_core::SecretValue::new(
+            std::str::from_utf8(&bytes).map_err(|_| error())?,
+        )))
+    }
+    pub(super) fn protected_update(
+        &self,
+        account: &str,
+        value: Option<&str>,
+    ) -> Result<(), BackendError> {
+        let _lock = self.lock_exclusive()?;
+        let path = self.protected_path(account)?;
+        let exists = inspect_owned_regular(&path)?.is_some();
+        let Some(value) = value else {
+            if exists {
+                fs::remove_file(&path).map_err(|_| error())?;
+                sync_parent(&path)?;
+            }
+            return Ok(());
+        };
+        let aad = account.as_bytes();
+        let bytes = self
+            .crypto
+            .seal(value.as_bytes(), aad)
+            .map_err(CryptoError::into_backend_error)?;
+        let staging = unique_sibling_path(&path, "staging");
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+        let mut file = options.open(&staging).map_err(|_| error())?;
+        let result = (|| {
+            file.write_all(&bytes).map_err(|_| error())?;
+            file.sync_all().map_err(|_| error())?;
+            drop(file);
+            let (stored, _) = read_owned_regular(&staging)?.ok_or_else(error)?;
+            let reopened = self
+                .crypto
+                .open(&stored, aad)
+                .map_err(CryptoError::into_backend_error)?;
+            if reopened.as_slice() != value.as_bytes() {
+                return Err(error());
+            }
+            fs::rename(&staging, &path).map_err(|_| error())?;
+            sync_parent(&path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(staging);
+        }
+        result
+    }
+}

@@ -1,7 +1,7 @@
 {
   "今日字数": "overview.metricChars",
   "作者": "style.pack.fieldAuthor",
-  "保存": "cloudSyncE2ee.customServerSave",
+  "保存": "vocab.editSave",
   "保存失败，请重试。": "settings.vocabularyLearning.saveError",
   "停用": "settings.shortcuts.disable",
   "关闭": "common.close",
@@ -50,7 +50,7 @@
   "统计指标": "overview.metricName.ariaLabel",
   "翻译": "nav.translation",
   "设置": "shell.footer.settings",
-  "词典": "cloudSyncE2ee.categories.dictionary",
+  "词典": "nav.vocab",
   "语音识别": "overview.asrKind",
   "跟随系统": "settings.language.followSystem",
   "近 30 天": "overview.period.last30Days",

@@ -34,13 +34,13 @@ pub(crate) fn guarded_write(
     path: &Path,
     write: impl FnOnce() -> Result<bool, BackendError>,
 ) -> Result<(), BackendError> {
-    use crate::cloud_sync_e2ee_store::gate::{begin_unobserved_atomic, ChangeOrigin};
+    use crate::local_store::gate::{begin_unobserved_atomic, ChangeOrigin};
     let permit = begin_unobserved_atomic(path)?;
     let outcome = write();
     match outcome {
         Ok(changed) => {
             if changed {
-                crate::cloud_sync_e2ee_store::gate::note_successful_write(path);
+                crate::local_store::gate::note_successful_write(path);
             }
             if let Some(permit) = permit {
                 let result = if changed {
@@ -68,19 +68,19 @@ pub(crate) fn guarded_write(
 pub(crate) fn atomic_write_for_sync(
     path: &Path,
     contents: &[u8],
-    permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+    permit: &crate::local_store::gate::ExclusivePermit,
 ) -> Result<(), BackendError> {
-    crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+    crate::local_store::gate::require_exclusive(path, permit)?;
     atomic_replace(path, contents).map(|_| ())
 }
 
 /// Synchronous counterpart of [`guarded_write`] for a coordinated restore.
 pub(crate) fn guarded_write_for_sync(
     path: &Path,
-    permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+    permit: &crate::local_store::gate::ExclusivePermit,
     write: impl FnOnce() -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
-    crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+    crate::local_store::gate::require_exclusive(path, permit)?;
     write()
 }
 

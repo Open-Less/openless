@@ -103,9 +103,9 @@ impl CorrectionRuleStore {
 
     pub(crate) fn sync_snapshot(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<Vec<CorrectionRule>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
+        crate::local_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
         self.read_locked()
     }
@@ -113,9 +113,9 @@ impl CorrectionRuleStore {
     pub(crate) fn sync_replace_all(
         &self,
         records: &[CorrectionRule],
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
+        crate::local_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
         crate::persistence::guarded_write_for_sync(self.path(), permit, || {
             self.doc
@@ -191,9 +191,9 @@ impl CorrectionRuleStore {
         if id.is_none() {
             validate_rule_syntax(&pattern, &replacement, is_regex.unwrap_or(false))?;
         }
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
@@ -240,9 +240,9 @@ impl CorrectionRuleStore {
         &self,
         ids: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
@@ -256,9 +256,9 @@ impl CorrectionRuleStore {
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {

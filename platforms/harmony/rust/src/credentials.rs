@@ -1,3 +1,5 @@
+mod protected;
+mod sync;
 use futures_util::future::BoxFuture;
 use openless_core::{
     credentials::*, omni::realtime_options::RealtimeOptions, BackendError, BackendErrorCode,
@@ -34,13 +36,8 @@ impl CredentialMetadataStore for DiskMetadata {
         &self,
         metadata: CredentialMetadata,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let path = self.path.clone();
-        Box::pin(async move {
-            let temporary = path.with_extension("tmp");
-            std::fs::write(&temporary, serde_json::to_vec(&metadata).map_err(failure)?)
-                .map_err(failure)?;
-            std::fs::rename(temporary, path).map_err(failure)
-        })
+        let result = self.omni().and_then(|omni| self.save(metadata, &omni));
+        Box::pin(async move { result })
     }
     fn channel_has_secrets(
         &self,
@@ -56,11 +53,15 @@ impl CredentialMetadataStore for DiskMetadata {
     }
 }
 pub struct HarmonyCredentials {
+    gate: Arc<Mutex<Option<Arc<SyncWriteGate>>>>,
+    protected: Arc<protected::Protected>,
+    github: Arc<dyn openless_core::siwc::SiwcVault>,
     siwc: Arc<openless_core::siwc::SiwcService>,
     directory: CredentialDirectory,
     metadata: Arc<DiskMetadata>,
     values: Values,
     dirty: Dirty,
+    pending_ack: Dirty,
 }
 impl HarmonyCredentials {
     pub fn new(path: PathBuf) -> Self {
@@ -70,16 +71,23 @@ impl HarmonyCredentials {
             values: values.clone(),
         });
         Self {
+            gate: Default::default(),
+            protected: Arc::new(protected::Protected::new(crate::siwc::sync_vault())),
+            github: crate::siwc::github_vault(),
             siwc: crate::siwc::service(),
             directory: CredentialDirectory::new(metadata.clone()),
             metadata,
             values,
             dirty: Arc::new(Mutex::new(HashMap::new())),
+            pending_ack: Default::default(),
         }
     }
 }
 impl HarmonyCredentials {
     pub fn hydrate(&self, mut key: CredentialKey, value: SecretValue) -> Result<(), BackendError> {
+        if key.namespace == CredentialNamespace::Marketplace {
+            return Err(failure("protected_account"));
+        }
         let legacy_omni = key.namespace == CredentialNamespace::Omni && key.provider_id.is_none();
         if legacy_omni {
             key.provider_id =
@@ -94,14 +102,100 @@ impl HarmonyCredentials {
         Ok(())
     }
     pub fn dirty_records(&self) -> Result<serde_json::Value, BackendError> {
-        Ok(serde_json::Value::Array(self.dirty.lock().map_err(failure)?.iter().map(|(key,value)|serde_json::json!({"account":key.account,"provider":key.provider_id,"value":value.as_ref().map(|v|v.expose_secret())})).collect()))
+        let writes = self.dirty.lock().map_err(failure)?;
+        self.pending_ack
+            .lock()
+            .map_err(failure)?
+            .clone_from(&writes);
+        Ok(serde_json::Value::Array(writes.iter().map(|(key,value)|serde_json::json!({
+            "account":key.account,"provider":key.provider_id,"value":value.as_ref().map(|v|v.expose_secret())
+        })).collect()))
     }
     pub fn acknowledge_dirty(&self) -> Result<(), BackendError> {
-        self.dirty.lock().map_err(failure)?.clear();
+        let mut writes = self.dirty.lock().map_err(failure)?;
+        let mut pending = self.pending_ack.lock().map_err(failure)?;
+        writes.retain(|key, value| pending.get(key) != Some(value));
+        pending.clear();
         Ok(())
     }
 }
+impl HarmonyCredentials {
+    fn edit<T: Send + 'static>(
+        &self,
+        operation: impl std::future::Future<Output = Result<T, BackendError>> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, BackendError>> {
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            let gate = gate.lock().map_err(failure)?.clone();
+            let permit = gate
+                .map(|g| g.begin_mutation())
+                .transpose()
+                .map_err(failure)?;
+            let result = operation.await;
+            if let Some(permit) = permit {
+                if result.is_ok() {
+                    permit.commit(ChangeOrigin::User).map_err(failure)?;
+                } else {
+                    permit.abort_unmodified().map_err(failure)?;
+                }
+            }
+            result
+        })
+    }
+}
 impl CredentialStore for HarmonyCredentials {
+    fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
+        let mut slot = self.gate.lock().map_err(failure)?;
+        if slot.as_ref().is_some_and(|g| !Arc::ptr_eq(g, &gate)) {
+            return Err(failure("gate already bound"));
+        }
+        *slot = Some(gate);
+        Ok(())
+    }
+    fn export_sync_credentials_readonly(
+        &self,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let result = self.snapshot();
+        Box::pin(async move { result })
+    }
+    fn export_sync_credentials(
+        &self,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let result = self.check(permit).and_then(|()| self.snapshot());
+        Box::pin(async move { result })
+    }
+    fn replace_sync_credentials(
+        &self,
+        snapshot: SyncCredentials,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let result = self.replace(snapshot, permit);
+        Box::pin(async move { result })
+    }
+    fn read_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        let store = self.protected.clone();
+        Box::pin(async move { store.read(&account) })
+    }
+    fn write_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+        value: SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let store = self.protected.clone();
+        Box::pin(async move { store.update(&account, Some(&value)) })
+    }
+    fn remove_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let store = self.protected.clone();
+        Box::pin(async move { store.update(&account, None) })
+    }
+
     fn siwc(&self) -> Option<Arc<openless_core::siwc::SiwcService>> {
         Some(self.siwc.clone())
     }
@@ -186,6 +280,19 @@ impl CredentialStore for HarmonyCredentials {
         &self,
         mut key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        if key.namespace == CredentialNamespace::Marketplace {
+            let github = self.github.clone();
+            return Box::pin(async move {
+                if key.provider_id.is_some()
+                    || key.account != openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+                {
+                    return Err(failure("protected_account"));
+                }
+                github
+                    .read(&key.account)
+                    .map_err(|_| failure("secure_storage_denied"))
+            });
+        }
         let values = self.values.clone();
         let original_key = key.clone();
         let directory = self.directory.clone();
@@ -218,10 +325,23 @@ impl CredentialStore for HarmonyCredentials {
         mut key: CredentialKey,
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        if key.namespace == CredentialNamespace::Marketplace {
+            let github = self.github.clone();
+            return Box::pin(async move {
+                if key.provider_id.is_some()
+                    || key.account != openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+                {
+                    return Err(failure("protected_account"));
+                }
+                github
+                    .write(&key.account, value.expose_secret())
+                    .map_err(|_| failure("secure_storage_denied"))
+            });
+        }
         let values = self.values.clone();
         let dirty = self.dirty.clone();
         let directory = self.directory.clone();
-        Box::pin(async move {
+        self.edit(async move {
             let next = if key.namespace == CredentialNamespace::Llm
                 && key.account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT
             {
@@ -253,10 +373,23 @@ impl CredentialStore for HarmonyCredentials {
         })
     }
     fn remove(&self, mut key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        if key.namespace == CredentialNamespace::Marketplace {
+            let github = self.github.clone();
+            return Box::pin(async move {
+                if key.provider_id.is_some()
+                    || key.account != openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+                {
+                    return Err(failure("protected_account"));
+                }
+                github
+                    .remove(&key.account)
+                    .map_err(|_| failure("secure_storage_denied"))
+            });
+        }
         let values = self.values.clone();
         let dirty = self.dirty.clone();
         let directory = self.directory.clone();
-        Box::pin(async move {
+        self.edit(async move {
             let legacy = key.clone();
             if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
                 key.provider_id = Some(directory.active_provider(ProviderSlot::Omni).await?);
@@ -291,7 +424,7 @@ impl CredentialStore for HarmonyCredentials {
             }
             _ => None,
         };
-        Box::pin(async move {
+        self.edit(async move {
             let result = d.mutate_channel(m).await?;
             if let Some((kind, id)) =
                 removed.filter(|_| !matches!(result, ChannelMutationResult::DeletedIfBlank(false)))
@@ -321,13 +454,38 @@ impl CredentialStore for HarmonyCredentials {
         id: String,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let d = self.directory.clone();
-        Box::pin(async move { d.set_active_provider(s, id).await })
+        self.edit(async move { d.set_active_provider(s, id).await })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_asset_ack_cannot_erase_a_newer_update() {
+        let store = HarmonyCredentials::new(PathBuf::from("unused"));
+        let key = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some("channel".into()),
+            "ark.api_key",
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            store
+                .write(key.clone(), SecretValue::new("first"))
+                .await
+                .unwrap();
+            let first = store.dirty_records().unwrap();
+            assert_eq!(first[0]["value"], "first");
+            store.write(key, SecretValue::new("second")).await.unwrap();
+            store.acknowledge_dirty().unwrap();
+            assert_eq!(store.dirty_records().unwrap()[0]["value"], "second");
+            store.acknowledge_dirty().unwrap();
+            assert_eq!(store.dirty_records().unwrap(), serde_json::json!([]));
+        });
+    }
 
     async fn omni_ready(store: &HarmonyCredentials) -> bool {
         store
@@ -785,6 +943,7 @@ mod tests {
                 .write(shared_limit.clone(), SecretValue::new("15"))
                 .await
                 .unwrap();
+            store.dirty_records().unwrap();
             store.acknowledge_dirty().unwrap();
             assert_eq!(
                 store
@@ -956,6 +1115,7 @@ mod tests {
                 .write(llm_key.clone(), SecretValue::new("fixture-llm-key"))
                 .await
                 .unwrap();
+            store.dirty_records().unwrap();
             store.acknowledge_dirty().unwrap();
             store
                 .mutate_channel(ChannelMutation::Delete {

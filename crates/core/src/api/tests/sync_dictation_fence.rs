@@ -2,10 +2,10 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn submitted_dictation_restore_fence_covers_final_history() {
-    use crate::cloud_sync_e2ee_documents::{
+    use crate::local_documents::{
         parse_sync_documents, DocumentError, RestoreContext, SyncScope,
     };
-    use openless_sync_client::types::Revision;
+    use crate::local_documents::Revision;
     use std::sync::{atomic::AtomicBool, Condvar};
 
     struct SubmittedEngine {
@@ -168,10 +168,10 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_metadata_anomaly_does_not_block_dictation_while_active_restore_still_fences() {
-    use crate::cloud_sync_e2ee_documents::{
+    use crate::local_documents::{
         parse_sync_documents, DocumentError, RestoreContext, SyncScope,
     };
-    use openless_sync_client::types::Revision;
+    use crate::local_documents::Revision;
 
     struct NoopEffects;
     impl crate::config::RestoreRuntimeEffects for NoopEffects {
@@ -184,13 +184,13 @@ async fn sync_metadata_anomaly_does_not_block_dictation_while_active_restore_sti
     }
 
     struct SyncTestCredentials {
-        gate: Mutex<Option<Arc<crate::cloud_sync_e2ee_store::SyncWriteGate>>>,
+        gate: Mutex<Option<Arc<crate::local_store::SyncWriteGate>>>,
         secrets: Mutex<HashMap<String, SecretValue>>,
     }
     impl CredentialStore for SyncTestCredentials {
         fn bind_sync_gate(
             &self,
-            gate: Arc<crate::cloud_sync_e2ee_store::SyncWriteGate>,
+            gate: Arc<crate::local_store::SyncWriteGate>,
         ) -> Result<(), BackendError> {
             *self.gate.lock().unwrap() = Some(gate);
             Ok(())
@@ -232,7 +232,7 @@ async fn sync_metadata_anomaly_does_not_block_dictation_while_active_restore_sti
         }
         fn export_sync_credentials(
             &self,
-            _: &crate::cloud_sync_e2ee_store::ExclusivePermit,
+            _: &crate::local_store::ExclusivePermit,
         ) -> BoxFuture<'static, Result<crate::credentials::SyncCredentials, BackendError>> {
             boxed(async {
                 Ok(crate::credentials::SyncCredentials {
@@ -244,7 +244,7 @@ async fn sync_metadata_anomaly_does_not_block_dictation_while_active_restore_sti
         fn replace_sync_credentials(
             &self,
             _: crate::credentials::SyncCredentials,
-            _: &crate::cloud_sync_e2ee_store::ExclusivePermit,
+            _: &crate::local_store::ExclusivePermit,
         ) -> BoxFuture<'static, Result<(), BackendError>> {
             boxed(async { Ok(()) })
         }

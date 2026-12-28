@@ -1,13 +1,13 @@
 use std::io::{Cursor, Write};
 
-use openless_core::cloud_sync_e2ee_documents::{parse_sync_documents, Revision};
+use openless_core::local_documents::{parse_sync_documents, Revision};
 use openless_core::local_migration_bundle::{
     decode_bundle, export_validated_bundle, inspect_bundle, BundleError, BundleExportOptions,
     BundleMode, BundlePassword, CredentialPolicy,
 };
 use serde_json::json;
 
-fn fixture() -> openless_core::cloud_sync_e2ee_documents::ValidatedSyncDocuments {
+fn fixture() -> openless_core::local_documents::ValidatedSyncDocuments {
     let value = json!({
         "schemaVersion": 1,
         "exportedAt": "2026-10-14T00:00:00Z",
@@ -37,8 +37,7 @@ fn share_contract_excludes_credentials_and_device_profile() {
         .documents
         .iter()
         .all(|document| {
-            document.kind
-                != openless_core::cloud_sync_e2ee_documents::DocumentKind::ProviderCredentials
+            document.kind != openless_core::local_documents::DocumentKind::ProviderCredentials
         }));
     assert!(decoded
         .documents
@@ -46,7 +45,7 @@ fn share_contract_excludes_credentials_and_device_profile() {
         .documents
         .iter()
         .all(|document| {
-            document.kind != openless_core::cloud_sync_e2ee_documents::DocumentKind::DeviceProfile
+            document.kind != openless_core::local_documents::DocumentKind::DeviceProfile
         }));
     let channel = decoded
         .documents
@@ -54,7 +53,7 @@ fn share_contract_excludes_credentials_and_device_profile() {
         .documents
         .iter()
         .find(|document| {
-            document.kind == openless_core::cloud_sync_e2ee_documents::DocumentKind::Channels
+            document.kind == openless_core::local_documents::DocumentKind::Channels
                 && document.value["namespace"] == "llm"
         })
         .unwrap();
@@ -118,8 +117,7 @@ fn personal_without_credentials_is_importable_as_redacted_documents() {
         .documents
         .iter()
         .all(|document| {
-            document.kind
-                != openless_core::cloud_sync_e2ee_documents::DocumentKind::ProviderCredentials
+            document.kind != openless_core::local_documents::DocumentKind::ProviderCredentials
         }));
 }
 

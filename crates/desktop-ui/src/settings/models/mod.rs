@@ -260,9 +260,6 @@ impl Workspace {
                     self.fetch_models(cx);
                 }
             }
-            Event::CloudSyncRestoreCompleted(_) if visible => {
-                self.fetch_models(cx);
-            }
             _ => {}
         }
     }

@@ -1,4 +1,5 @@
-use openless_core::{BackendError, SecretValue};
+use crate::credentials::KEYRING_SERVICE;
+use openless_core::{credentials::SyncSecretAccount, BackendError, BackendErrorCode, SecretValue};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -10,7 +11,91 @@ struct Backend {
     machine: crate::systemd_credentials::MachineCredentials,
     directory: PathBuf,
 }
+
+pub(crate) enum ProtectedAccount<'a> {
+    Sync(&'a SyncSecretAccount),
+    GithubToken(&'a str),
+}
+
+fn storage_denied(cause: BackendError) -> BackendError {
+    // Preserve the transaction fence if the service disappeared after dispatch.
+    if cause.code == BackendErrorCode::OutcomeUnknown {
+        return cause;
+    }
+    let mut error = BackendError::new(BackendErrorCode::PermissionDenied, "secure_storage_denied");
+    error.details = Some(serde_json::json!({"reason": "secure_storage_denied"}));
+    error
+}
+
 impl SecretBackend {
+    // The journal and GitHub login keep their installed wallet identities.
+    // A new sync secret can never select a machine wallet as a fallback.
+    fn protected_address<'a>(
+        &self,
+        account: ProtectedAccount<'a>,
+    ) -> Result<(&'a str, bool), BackendError> {
+        let name = match account {
+            ProtectedAccount::GithubToken(name) => name,
+            ProtectedAccount::Sync(account) => match account.as_str() {
+                name @ ("sync.device_seed" | "sync.dav_password" | "sync.session_token") => {
+                    return Ok((name, false))
+                }
+                // Core's SyncSecretAccount constructor validates the 64 lowercase hex digits.
+                name if name.starts_with("cloud-sync.e2ee.local.") => name,
+                _ => {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "Unknown sync account",
+                    ))
+                }
+            },
+        };
+        let machine = self
+            .bind_checked(
+                || {
+                    if !crate::sandbox_secret::sandboxed()
+                        && crate::passive_secret::secret_service_absent()?
+                    {
+                        return Err(BackendError::new(
+                            BackendErrorCode::Persistence,
+                            "Keyring unavailable",
+                        ));
+                    }
+                    Ok(false)
+                },
+                || self.0.machine.ensure_available(),
+            )
+            .map_err(storage_denied)?;
+        Ok((name, machine))
+    }
+
+    pub(crate) fn read_protected(
+        &self,
+        account: ProtectedAccount<'_>,
+    ) -> Result<Option<SecretValue>, BackendError> {
+        let (name, machine) = self.protected_address(account)?;
+        if machine {
+            self.0.machine.read(KEYRING_SERVICE, name)
+        } else {
+            crate::credentials::read_account(KEYRING_SERVICE, name)
+        }
+        .map_err(storage_denied)
+    }
+
+    pub(crate) fn write_protected(
+        &self,
+        account: ProtectedAccount<'_>,
+        value: Option<&SecretValue>,
+    ) -> Result<(), BackendError> {
+        let (name, machine) = self.protected_address(account)?;
+        if machine {
+            self.0.machine.write(KEYRING_SERVICE, name, value)
+        } else {
+            crate::credentials::write_account(KEYRING_SERVICE, name, value)
+        }
+        .map_err(storage_denied)
+    }
+
     pub(crate) fn open(directory: &Path) -> Self {
         Self(Arc::new(Backend {
             machine: crate::systemd_credentials::MachineCredentials::new(directory),
@@ -116,8 +201,18 @@ impl SecretBackend {
         };
         let mut legacy_keyring = crate::credentials::requires_existing_wallet(&self.0.directory)
             || self.0.directory.join("siwc-transaction.lock").exists();
-        for root in ["encrypted-sync", "encrypted-sync-limited-v1"] {
-            match std::fs::read_dir(self.0.directory.join(root)) {
+        // Include installed journal directories even when their schema changes.
+        for entry in std::fs::read_dir(&self.0.directory).map_err(|_| failed())? {
+            let entry = entry.map_err(|_| failed())?;
+            let name = entry.file_name();
+            if name != "encrypted-sync"
+                && !name
+                    .to_string_lossy()
+                    .starts_with("encrypted-sync-limited-")
+            {
+                continue;
+            }
+            match std::fs::read_dir(entry.path()) {
                 Ok(entries) => {
                     for entry in entries {
                         if entry
@@ -184,6 +279,46 @@ impl SecretBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sync_accounts_stay_separate_from_bound_journal_and_marketplace() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = SecretBackend::open(directory.path());
+        assert!(backend.bind(|| Ok(true)).unwrap());
+        for name in [
+            "sync.device_seed",
+            "sync.dav_password",
+            "sync.session_token",
+        ] {
+            let account = SyncSecretAccount::new(name).unwrap();
+            assert_eq!(account.as_str(), name);
+            assert_eq!(
+                backend
+                    .protected_address(ProtectedAccount::Sync(&account))
+                    .unwrap(),
+                (name, false)
+            );
+        }
+        let local =
+            |digest: &str| SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{digest}"));
+        assert!(
+            backend
+                .protected_address(ProtectedAccount::Sync(&local(&"f".repeat(64)).unwrap()))
+                .unwrap()
+                .1
+        );
+        assert!(local(&"f".repeat(63)).is_err());
+        assert!(local(&"A".repeat(64)).is_err());
+        assert!(SyncSecretAccount::new(openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT).is_err());
+        assert!(SyncSecretAccount::new("sync.session_token.backup").is_err());
+        for code in [BackendErrorCode::VaultLocked, BackendErrorCode::Persistence] {
+            let error = storage_denied(BackendError::new(code, "private details"));
+            assert_eq!(error.code, BackendErrorCode::PermissionDenied);
+            assert_eq!(error.message, "secure_storage_denied");
+            assert_eq!(error.details.unwrap()["reason"], "secure_storage_denied");
+        }
+        assert!(!directory.path().join("credentials.encrypted").exists());
+    }
+
     #[test]
     fn bus_failure_does_not_create_a_binding_and_corruption_fails_closed() {
         let temp = tempfile::tempdir().unwrap();
@@ -301,12 +436,8 @@ mod tests {
             .bind(|| panic!("legacy keyring must not switch"))
             .unwrap());
         let e2ee = tempfile::tempdir().unwrap();
-        std::fs::create_dir(e2ee.path().join("encrypted-sync-limited-v1")).unwrap();
-        std::fs::write(
-            e2ee.path().join("encrypted-sync-limited-v1/local.enc"),
-            "ciphertext",
-        )
-        .unwrap();
+        std::fs::create_dir(e2ee.path().join("encrypted-sync")).unwrap();
+        std::fs::write(e2ee.path().join("encrypted-sync/local.enc"), "ciphertext").unwrap();
         assert!(!SecretBackend::open(e2ee.path())
             .bind(|| panic!("legacy wrapping key must stay on Keyring"))
             .unwrap());

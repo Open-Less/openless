@@ -297,7 +297,7 @@ export function checkSourceBoundaries(file, source, { repoRoot = REPO_ROOT, pack
     throw new Error('Permission queries must not record audio or reset user choices: ' + normalized);
   }
   if (normalized.startsWith('crates/desktop-ui/src/') && !/\/(bench|overlay_selftest)\.rs$/.test(normalized)) {
-    if (/MenuItem::action\s*\(\s*"Refresh"|KeyBinding::new\s*\([^;]*?,\s*Refresh\s*,|"cloudSyncE2ee\.(?:refresh|syncNow)"/.test(code)) {
+    if (/MenuItem::action\s*\(\s*"Refresh"|KeyBinding::new\s*\([^;]*?,\s*Refresh\s*,|"(?:[\w.-]*[Ss]ync\w*|[Ww]eb[Dd][Aa][Vv])\.(?:refresh|syncNow)"/.test(code)) {
       throw new Error('Use desktop events instead of manual refresh: ' + normalized);
     }
     if (hasUiIo(code)) {
@@ -382,4 +382,8 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   }
   run('cargo', ['clippy', '--locked', '--all-targets', '--no-deps',
     ...packages.flatMap(name => ['--package', name]), '--', '-D', 'warnings']);
+}
+
+if (import.meta.main && process.argv.includes('--structural')) {
+  runArchitectureChecks({ structuralOnly: true });
 }

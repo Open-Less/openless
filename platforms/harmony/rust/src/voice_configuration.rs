@@ -186,9 +186,7 @@ mod tests {
             "traditional"
         );
         let snapshot = export(&main).unwrap();
-        assert!(snapshot["preferences"]
-            .get("syncCustomServerOrigin")
-            .is_none());
+        assert!(snapshot["preferences"].get("deviceSeed").is_none());
         assert_eq!(import(&ime, snapshot.clone()).unwrap(), true);
         assert_eq!(import(&ime, snapshot.clone()).unwrap(), false);
         let restored = build_host(root.join("ime"), root.join("ime-cache"), runtime).unwrap();
@@ -211,7 +209,7 @@ mod tests {
         );
         assert_eq!(json!(ime.backend.get_preferences())["defaultMode"], "raw");
         let mut invalid = snapshot;
-        invalid["preferences"]["syncAutoSync"] = json!(true);
+        invalid["preferences"]["sync.device_seed"] = json!(true);
         assert!(import(&ime, invalid).is_err());
         for host in [main, ime, restored] {
             host.runtime.block_on(host.backend.shutdown()).unwrap();

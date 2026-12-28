@@ -23,7 +23,7 @@
       "preserve_feature_settings"
     ],
     "disabledErrorCode": "permission_denied",
-    "cloudSync": "excluded"
+    "sync": "excluded"
   },
   "selectionOriginalProtection": {
     "input": "complete explicit selection, including boundary whitespace; no application character cap",
@@ -57,7 +57,7 @@
       "embeddedApplicationTable": false
     },
     "scope": "device_local",
-    "cloudSync": "excluded",
+    "sync": "excluded",
     "snapshot": {
       "catalog": { "schemaVersion": 1, "reviewedAt": "", "categories": [], "clients": [] },
       "memberships": {},
@@ -111,7 +111,7 @@
       "uiChoices": [1, 2, 3],
       "absent": "untouched; omit when serialized",
       "explicitDefault": "persist and sync 1",
-      "sync": "v1 preferences Portable"
+      "sync": "Core portable preferences"
     },
     "nativeShiftGesture": {
       "hosts": ["macos", "windows"],
@@ -164,6 +164,45 @@
       }
     }
   },
+  "sync": {
+    "transport": "RFC 4918 WebDAV",
+    "encryption": "Epsilon+ PQ-Hybrid E2EE",
+    "officialOrigin": "https://apic.openless.top",
+    "modes": ["Disabled", "OfficialWebDav", "CustomWebDav"],
+    "states": ["Unconfigured", "Locked", "Ready", "Syncing", "Conflict", "NeedsRecovery", "Revoked", "Error"],
+    "probe": ["Unchecked", "Passed", "Failed"],
+    "defaultScopes": ["Core"],
+    "optInScopes": ["History", "Credentials"],
+    "neverSync": ["audio", "models", "deviceSeed", "recoveryPhrase", "loginTokens", "deviceSettings"],
+    "commands": {
+      "sync_status": "SyncStatus",
+      "sync_ui_preferences_snapshot": "SyncUiPreferencesSnapshot",
+      "sync_set_ui_preferences_checked": "unit",
+      "sync_configure_official": "SyncStatus",
+      "sync_configure_custom_webdav": "SyncStatus",
+      "sync_probe_webdav": "ProbeState",
+      "sync_create_vault": "CreatedVault",
+      "sync_pairing_request": "PairingRequest",
+      "sync_approve_device": "signed receipt JSON",
+      "sync_device_receipt": "signed receipt JSON",
+      "sync_enroll_device": "SyncStatus",
+      "sync_recover_with_phrase": "SyncStatus",
+      "sync_unlock": "SyncStatus",
+      "sync_lock": "SyncStatus",
+      "sync_change_local_passphrase": "SyncStatus",
+      "sync_list_devices": "string[]",
+      "sync_revoke_device": "SyncStatus",
+      "sync_rotate_keys": "SyncStatus",
+      "sync_set_scopes": "SyncStatus",
+      "sync_now": "SyncStatus",
+      "sync_checkpoint": "SyncStatus",
+      "sync_collect_garbage": "SyncStatus",
+      "sync_cancel": "SyncStatus",
+      "sync_list_conflicts": "SyncConflict[]",
+      "sync_resolve_conflict": "SyncStatus",
+      "sync_disconnect": "SyncStatus"
+    }
+  },
   "backendEvent": {
     "fields": ["sequence", "sessionId", "kind"],
     "kinds": [
@@ -183,9 +222,8 @@
       "history_changed",
       "vocabulary_changed",
       "style_packs_changed",
-      "cloud_sync_state_changed",
-      "cloud_sync_conflict_detected",
-      "cloud_sync_restore_completed",
+      "sync_state_changed",
+      "sync_conflicts_changed",
       "download_progress",
       "permission_changed",
       "hotkey_status_changed",
@@ -333,87 +371,33 @@
         "sessionId": null,
         "kind": { "type": "style_packs_changed", "payload": { "revision": 1 } }
       },
-      "cloud_sync_state_changed": {
+      "sync_state_changed": {
         "sequence": 1,
         "sessionId": null,
         "kind": {
-          "type": "cloud_sync_state_changed",
+          "type": "sync_state_changed",
           "payload": {
-            "sequence": "1",
-            "accountId": null,
-            "vaultId": null,
-            "taskId": null,
-            "serviceOrigin": "https://apic.openless.top:9444",
-            "status": {
-              "sequence": "1",
-              "enabled": false,
-              "authState": "signed_out",
-              "keyState": "locked",
-              "keyRemembered": false,
-              "syncState": "disabled",
-              "account": null,
-              "vaultId": null,
-              "keyId": null,
-              "localGeneration": "0",
-              "lastSyncedLocalGeneration": null,
-              "remoteRevision": null,
-              "lastSuccessfulSyncAt": null,
-              "pendingOperationId": null,
-              "lastError": null,
-              "recoveryRequired": false,
-              "hasCloudSnapshot": null,
-              "taskId": null,
-              "serviceOrigin": "https://apic.openless.top:9444",
-              "consentVersion": null,
-              "backupRetentionDays": null,
-              "keyRemembered": false
-            }
+            "mode": "Disabled",
+            "state": "Unconfigured",
+            "vaultAddress": null,
+            "vaultFingerprint": null,
+            "remotePin": null,
+            "deviceId": null,
+            "scopes": ["Core"],
+            "pendingChanges": 0,
+            "conflictCount": 0,
+            "lastSyncedAt": null,
+            "probe": "Unchecked",
+            "errorCode": null,
+            "warningCode": null,
+            "passphraseRequired": false
           }
         }
       },
-      "cloud_sync_conflict_detected": {
+      "sync_conflicts_changed": {
         "sequence": 1,
         "sessionId": null,
-        "kind": {
-          "type": "cloud_sync_conflict_detected",
-          "payload": {
-            "sequence": "1",
-            "accountId": "118526",
-            "vaultId": "11111111-1111-4111-8111-111111111111",
-            "taskId": null,
-            "serviceOrigin": "https://apic.openless.top:9444",
-            "preview": {
-              "previewId": "22222222-2222-4222-8222-222222222222",
-              "unconfirmedOperationId": null,
-              "observedRevision": "1",
-              "localGeneration": "1",
-              "counts": {},
-              "deviceSettingsToReview": [],
-              "conflicts": [],
-              "localDeviceOs": null,
-              "localUpdatedAt": null,
-              "recommendedMode": null,
-              "remoteDeviceOs": null,
-              "remoteUpdatedAt": null
-            }
-          }
-        }
-      },
-      "cloud_sync_restore_completed": {
-        "sequence": 1,
-        "sessionId": null,
-        "kind": {
-          "type": "cloud_sync_restore_completed",
-          "payload": {
-            "sequence": "1",
-            "accountId": "118526",
-            "vaultId": "11111111-1111-4111-8111-111111111111",
-            "taskId": null,
-            "serviceOrigin": "https://apic.openless.top:9444",
-            "localGeneration": "1",
-            "uiPreferences": { "locale": "zh-CN", "fontScale": "medium" }
-          }
-        }
+        "kind": { "type": "sync_conflicts_changed", "payload": 2 }
       },
       "download_progress": {
         "sequence": 1,

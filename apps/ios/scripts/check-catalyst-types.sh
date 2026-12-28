@@ -128,8 +128,23 @@ check_keyboard() {
 
 echo "Checking OpenLess (${#APP_SOURCES[@]} Swift files)"
 status=0
-"$SWIFTC" "${SWIFT_FLAGS[@]}" "${IMPORTS[@]}" "${APP_FLAGS[@]}" \
-  -D OPENLESS_HOST_APP -module-name OpenLess -import-objc-header App/BridgingHeader.h "${APP_SOURCES[@]}" || status=1
+if [[ "$SDK_NAME" == iphoneos ]]; then
+  "$SWIFTC" "${SWIFT_FLAGS[@]}" "${IMPORTS[@]}" "${APP_FLAGS[@]:1}" \
+    -emit-module -enable-testing -emit-module-path "$CHECK_DIR/OpenLess.swiftmodule" \
+    -D OPENLESS_HOST_APP -module-name OpenLess -import-objc-header App/BridgingHeader.h "${APP_SOURCES[@]}" || status=1
+  if [[ "$status" == 0 ]]; then
+    echo "Checking OpenLessAppTests"
+    PLATFORM_DIR="$(xcrun --sdk iphoneos --show-sdk-platform-path)"
+    TESTING_PLUGINS="$(dirname "$SWIFTC")/../lib/swift/host/plugins/testing"
+    "$SWIFTC" -target arm64-apple-ios17.0 "${SWIFT_FLAGS[@]:2}" "${IMPORTS[@]}" "${APP_FLAGS[@]}" \
+      -F "$PLATFORM_DIR/Developer/Library/Frameworks" -I "$PLATFORM_DIR/Developer/usr/lib" -plugin-path "$TESTING_PLUGINS" \
+      -module-name OpenLessAppTests AppTests/*.swift Keyboard/TranslationArcView.swift \
+      Keyboard/Application/KeyboardVoiceCoordinator.swift || status=1
+  fi
+else
+  "$SWIFTC" "${SWIFT_FLAGS[@]}" "${IMPORTS[@]}" "${APP_FLAGS[@]}" \
+    -D OPENLESS_HOST_APP -module-name OpenLess -import-objc-header App/BridgingHeader.h "${APP_SOURCES[@]}" || status=1
+fi
 
 echo "Checking OpenLessKeyboard (${#KEYBOARD_SOURCES[@]} Swift files)"
 if [[ "$HAS_UIKIT" == true ]]; then

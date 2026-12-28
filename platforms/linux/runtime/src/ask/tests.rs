@@ -21,7 +21,6 @@ fn host(directory: &std::path::Path) -> crate::Host {
         runtime: Some(runtime),
         ask: Some(ask),
         settings_runtime: None,
-        cloud_sync_status_cache: Default::default(),
         shortcut_recording_active: Default::default(),
         host_events: tokio::sync::mpsc::channel(32).0,
         selection_preview_pending: Default::default(),

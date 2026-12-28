@@ -27,7 +27,7 @@ pub fn patch_preferences_with_profile(
         let key = path.split('/').next().unwrap_or_default();
         let extension = profile.preference_extension(key);
         if !extension.is_some_and(|spec| spec.editable)
-            && crate::cloud_sync_e2ee_documents::registry::preference_field(key).is_none()
+            && crate::local_documents::registry::preference_field(key).is_none()
         {
             return Err(invalid(format!(
                 "unknown or read-only preference: {pointer}"

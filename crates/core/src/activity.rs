@@ -218,9 +218,9 @@ impl ActivityStore {
 
     pub fn bump(&self, date: &str, chars: u64, duration_ms: u64) -> Result<(), BackendError> {
         let gate_path = self.doc.as_ref().map(|doc| doc.path().to_path_buf());
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             gate_path.as_deref(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 if parse_day(date).is_none() {
                     return Err(BackendError::new(
@@ -301,19 +301,19 @@ impl ActivityStore {
 
     pub(crate) fn sync_records(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
-    ) -> Result<Vec<crate::cloud_sync_e2ee_documents::ActivityRecord>, BackendError> {
+        permit: &crate::local_store::gate::ExclusivePermit,
+    ) -> Result<Vec<crate::local_documents::ActivityRecord>, BackendError> {
         let doc = self
             .doc
             .as_ref()
             .ok_or_else(|| persistence_error("activity persistence unavailable"))?;
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(doc.path(), permit)?;
+        crate::local_store::gate::require_exclusive(doc.path(), permit)?;
         self.sync_records_readonly()
     }
 
     pub(crate) fn sync_records_readonly(
         &self,
-    ) -> Result<Vec<crate::cloud_sync_e2ee_documents::ActivityRecord>, BackendError> {
+    ) -> Result<Vec<crate::local_documents::ActivityRecord>, BackendError> {
         if self.doc.is_none() {
             return Err(persistence_error("activity persistence unavailable"));
         }
@@ -333,7 +333,7 @@ impl ActivityStore {
                 bucket.source_contributions.clone()
             };
             for (source_device_id, stats) in sources {
-                output.push(crate::cloud_sync_e2ee_documents::ActivityRecord {
+                output.push(crate::local_documents::ActivityRecord {
                     source_device_id,
                     date: date.clone(),
                     count: stats.count.into(),
@@ -347,15 +347,15 @@ impl ActivityStore {
 
     pub(crate) fn sync_replace_records(
         &self,
-        records: &[crate::cloud_sync_e2ee_documents::ActivityRecord],
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        records: &[crate::local_documents::ActivityRecord],
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
         let doc = self
             .doc
             .as_ref()
             .ok_or_else(|| persistence_error("activity persistence unavailable"))?;
         let path = doc.path();
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+        crate::local_store::gate::require_exclusive(path, permit)?;
         let mut days: BTreeMap<String, DayBucket> = BTreeMap::new();
         for record in records {
             if parse_day(&record.date).is_none() || record.source_device_id.is_empty() {

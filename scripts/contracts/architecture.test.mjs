@@ -115,6 +115,10 @@ for (const layer of ['domain', 'application', 'sync-protocol']) {
   }
 }
 
+for (const key of ['sync.refresh', 'cloudSync.syncNow', 'webDav.refresh']) {
+  assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/settings.rs', `label("${key}")`), /manual refresh/);
+}
+
 // Only the Core unit-test fixture may compile another package’s source.
 const tmpRepo = mkdtempSync(join(tmpdir(), 'openless-arch-test-'));
 try {

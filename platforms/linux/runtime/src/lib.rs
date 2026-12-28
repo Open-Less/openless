@@ -9,12 +9,14 @@ mod commands;
 mod ctl;
 use commands::{control_error, dispatch, dispatch_control};
 mod ask;
+mod headless_sync;
 mod host;
 mod hotkeys;
 mod lifecycle;
 mod local_asr;
 mod recording_events;
 mod shortcut_capture;
+mod sync_commands;
 mod system;
 mod voice_edit;
 
@@ -28,7 +30,6 @@ struct Host {
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
     runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     settings_runtime: Option<std::sync::Arc<dyn openless_core::SettingsRuntime>>,
-    cloud_sync_status_cache: std::sync::Mutex<Option<(std::time::Instant, Value)>>,
     shortcut_recording_active: std::sync::Arc<shortcut_capture::Control>,
 
     host_events: mpsc::Sender<DesktopEvent>,
@@ -41,26 +42,6 @@ struct Host {
     tray_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     discovery: openless_linux_host::LinuxDiscovery,
     mic_monitor: hotkeys::MicMonitorSlot,
-}
-
-struct LinuxRestoreEffects;
-
-impl openless_core::config::RestoreRuntimeEffects for LinuxRestoreEffects {
-    fn apply_target(
-        &self,
-        target: openless_core::UserPreferences,
-    ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        Box::pin(async move {
-            if let Err(reason) = openless_core::reject_hotkey_collisions(
-                &target,
-                &openless_linux_host::default_linux_platform_profile(),
-            ) {
-                eprintln!("[linux] 恢复的快捷键有冲突，保留本机设置继续：{reason}");
-            }
-            openless_core::net::set_use_system_proxy(target.use_system_proxy);
-            Ok(())
-        })
-    }
 }
 
 struct StderrLogger;
@@ -364,7 +345,9 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                         Ok(event) => match event.kind {
                             Event::MicrophoneDevicesChanged => devices_dirty = true,
                             Event::StylePacksChanged(_) => styles_dirty = true,
-                            Event::PreferencesChanged(_) | Event::CloudSyncRestoreCompleted(_) => {
+                            Event::PreferencesChanged(_)
+                            | Event::SyncStateChanged(_)
+                            | Event::SyncConflictsChanged(_) => {
                                 devices_dirty = true;
                                 styles_dirty = true;
                             }
@@ -538,7 +521,6 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         runtime: None,
         settings_runtime: None,
         shortcut_recording_active: Default::default(),
-        cloud_sync_status_cache: std::sync::Mutex::new(None),
         host_events,
         selection_preview_pending: Default::default(),
         voice_edit: std::sync::Arc::new(voice_edit::VoiceEdit::with_text_access(
@@ -631,13 +613,6 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         Ok(runtime_parts) => {
             println!("[linux] 后端就绪（openless-core 已装配）");
 
-            if let Err(error) = runtime_parts
-                .backend
-                .bind_restore_runtime_effects(std::sync::Arc::new(LinuxRestoreEffects))
-            {
-                eprintln!("[linux] 恢复效果绑定失败：{error}");
-            }
-
             match runtime.block_on(runtime_parts.backend.start()) {
                 Ok(_) => println!("[linux] 后端已启动"),
                 Err(error) => log::error!("{}", startup_failure_log(&error)),
@@ -677,7 +652,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                                     if matches!(
                                         event.kind,
                                         openless_core::BackendEventKind::PreferencesChanged(_)
-                                            | openless_core::BackendEventKind::CloudSyncRestoreCompleted(_)
+                                            | openless_core::BackendEventKind::SyncStateChanged(_)
                                     ) =>
                                 {
                                     break
@@ -946,25 +921,6 @@ impl Host {
             discovery: self.discovery.clone(),
         }
     }
-
-    fn cloud_sync_status_cached(&self, backend: &openless_core::OpenLessBackend) -> Value {
-        const TTL: std::time::Duration = std::time::Duration::from_millis(250);
-        let mut slot = self
-            .cloud_sync_status_cache
-            .lock()
-            .expect("cloud sync status cache lock poisoned");
-        if let Some((at, value)) = slot.as_ref() {
-            if at.elapsed() < TTL {
-                return value.clone();
-            }
-        }
-        let value = match backend.cloud_sync_e2ee_status() {
-            Ok(status) => json_value(status),
-            Err(error) => json!({ "error": error.to_string() }),
-        };
-        *slot = Some((std::time::Instant::now(), value.clone()));
-        value
-    }
 }
 
 fn json_value<T: serde::Serialize>(value: T) -> Value {
@@ -1026,7 +982,6 @@ mod runtime_tests {
             backend: Some(Arc::new(backend)),
             runtime: None,
             settings_runtime: None,
-            cloud_sync_status_cache: Default::default(),
             shortcut_recording_active: Default::default(),
             host_events,
             selection_preview_pending: Default::default(),
@@ -1379,7 +1334,6 @@ mod runtime_tests {
             backend: Some(backend_runtime.backend),
             runtime: Some(runtime),
             settings_runtime: Some(backend_runtime.settings_runtime),
-            cloud_sync_status_cache: Default::default(),
             shortcut_recording_active: Default::default(),
             host_events,
             selection_preview_pending: Default::default(),

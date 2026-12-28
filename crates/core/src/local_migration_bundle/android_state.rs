@@ -1,4 +1,4 @@
-use crate::cloud_sync_e2ee_documents::{DocumentResult, SecretJson};
+use crate::local_documents::{DocumentResult, SecretJson};
 
 pub struct AndroidMigrationSnapshot {
     pub revision: String,

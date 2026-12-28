@@ -132,6 +132,7 @@ impl NativeBroker {
         }) = *cb
         {
             if let Ok(bytes) = serde_json::to_vec(&payload) {
+                let bytes = zeroize::Zeroizing::new(bytes);
                 callback(context, bytes.as_ptr(), bytes.len());
             }
         }
@@ -185,6 +186,7 @@ impl NativeBroker {
         self.emit_raw(json!({
             "kind": "event",
             "event": event,
+            "type": event,
             "payload": payload,
         }));
     }

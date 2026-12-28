@@ -28,8 +28,6 @@ pub(super) struct CredsRoot {
     pub(super) metadata_revision: u64,
     #[serde(default, skip_serializing_if = "CredsMarketplace::is_empty")]
     pub(super) marketplace: CredsMarketplace,
-    #[serde(default, skip_serializing_if = "CredsCloudSync::is_empty")]
-    pub(super) cloud_sync: CredsCloudSync,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) extra: BTreeMap<String, Value>,
 }
@@ -46,7 +44,6 @@ impl fmt::Debug for CredsRoot {
             .field("web_search_present", &self.web_search.is_some())
             .field("deepseek_suite_present", &self.deepseek_suite.is_some())
             .field("marketplace", &self.marketplace)
-            .field("cloud_sync", &self.cloud_sync)
             .field("extra_keys", &self.extra.len())
             .finish()
     }
@@ -258,41 +255,6 @@ impl fmt::Debug for MarketplaceGithubToken {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Clone)]
-#[allow(non_snake_case)]
-pub(super) struct CredsCloudSync {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) customToken: Option<CloudSyncCustomToken>,
-    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) extra: BTreeMap<String, Value>,
-}
-
-impl fmt::Debug for CredsCloudSync {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CredsCloudSync")
-            .field("customToken", &self.customToken)
-            .field("extra_keys", &self.extra.len())
-            .finish()
-    }
-}
-
-impl CredsCloudSync {
-    pub(super) fn is_empty(&self) -> bool {
-        self.customToken.is_none() && self.extra.is_empty()
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(transparent)]
-pub(super) struct CloudSyncCustomToken(pub(super) String);
-
-impl fmt::Debug for CloudSyncCustomToken {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("[REDACTED]")
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[allow(non_snake_case)]
 pub(super) struct ChannelMeta {
@@ -409,7 +371,10 @@ impl fmt::Debug for CredsAsrEntry {
             .field("model", &self.model)
             .field("appKey", &redacted_presence(&self.appKey))
             .field("accessKey", &redacted_presence(&self.accessKey))
-            .field("volcengineApiKey", &redacted_presence(&self.volcengineApiKey))
+            .field(
+                "volcengineApiKey",
+                &redacted_presence(&self.volcengineApiKey),
+            )
             .field("xfyunApiKey", &redacted_presence(&self.xfyunApiKey))
             .field(
                 "tencentCloudSecretKey",

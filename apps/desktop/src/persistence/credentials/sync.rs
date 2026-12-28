@@ -27,9 +27,9 @@ pub(super) fn install_sync_write_gate(
 }
 
 pub(super) fn sync_access_error(
-    error: openless_core::cloud_sync_e2ee_documents::DocumentError,
+    error: openless_core::local_documents::DocumentError,
 ) -> anyhow::Error {
-    use openless_core::cloud_sync_e2ee_documents::DocumentError;
+    use openless_core::local_documents::DocumentError;
     use openless_core::{BackendError, BackendErrorCode};
     let code = if error == DocumentError::SourceChanged {
         BackendErrorCode::Busy
@@ -47,7 +47,22 @@ pub(super) fn sync_access_error(
     .into()
 }
 
-pub(super) fn validate_sync_key(value: &openless_core::SecretValue) -> Result<()> {
+pub(super) fn is_replaceable_secret(
+    account: &openless_core::credentials::SyncSecretAccount,
+) -> bool {
+    matches!(
+        account.as_str(),
+        "sync.device_seed" | "sync.dav_password" | "sync.session_token"
+    )
+}
+
+pub(super) fn validate_sync_key(
+    account: &openless_core::credentials::SyncSecretAccount,
+    value: &openless_core::SecretValue,
+) -> Result<()> {
+    if is_replaceable_secret(account) {
+        return Ok(());
+    }
     use base64::Engine;
     let encoded = value.expose_secret();
     anyhow::ensure!(encoded.len() == 43, "invalid encrypted sync key encoding");
@@ -209,7 +224,7 @@ pub(super) fn export_sync_credentials_root(
         .credentials
         .sort_by(|a, b| (a.namespace, &a.channel_id).cmp(&(b.namespace, &b.channel_id)));
     snapshot.validate().map_err(|error| {
-        if let Err(cause) = openless_core::cloud_sync_e2ee_documents::validate_credential_set(
+        if let Err(cause) = openless_core::local_documents::validate_credential_set(
             &snapshot.channels,
             &snapshot.credentials,
         ) {

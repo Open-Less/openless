@@ -1,5 +1,5 @@
-pub use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
+pub use openless_host_profiles as host_profiles;
 pub mod asr;
 pub mod audio;
 pub mod capture_host;
@@ -8,6 +8,7 @@ mod context;
 mod credentials;
 mod host_graph;
 pub mod insertion;
+mod mobile_sync;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},
@@ -254,7 +255,7 @@ const INTERNAL_CAPTURE_COMMANDS: &[&str] =
     &["capture_finish", "capture_cloud", "capture_previous_style"];
 fn port_status() -> Value {
     let mut status = host_metadata();
-    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
+    let ports = json!({"repositories":"native-core-existing-format","credentials":"verified-provider-mutations-and-protected-sync-accounts","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
     status
         .as_object_mut()
         .expect("metadata object")
@@ -263,7 +264,7 @@ fn port_status() -> Value {
 }
 fn native_capabilities() -> Value {
     let mut status = host_metadata();
-    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug"],"portStatus":port_status()});
+    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED.iter().chain(mobile_sync::COMMANDS).collect::<Vec<_>>(),"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug"],"portStatus":port_status()});
     status.as_object_mut().expect("metadata object").extend(
         capabilities
             .as_object()
@@ -302,6 +303,11 @@ fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> 
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     if !args.is_object() {
         return Err("command arguments must be a JSON object".into());
+    }
+    if mobile_sync::handles(command) {
+        return host
+            .runtime
+            .block_on(mobile_sync::invoke(&host.backend, command, args));
     }
     let b = &host.backend;
     Ok(match command {

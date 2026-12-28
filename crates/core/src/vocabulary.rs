@@ -122,9 +122,9 @@ impl DictionaryStore {
     }
 
     pub(crate) fn append_phrases(&self, phrases: Vec<String>) -> Result<usize, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
@@ -147,9 +147,9 @@ impl DictionaryStore {
 
     pub(crate) fn sync_snapshot(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<Vec<DictionaryEntry>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
+        crate::local_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
         self.read_locked()
     }
@@ -157,9 +157,9 @@ impl DictionaryStore {
     pub(crate) fn sync_replace_all(
         &self,
         records: &[DictionaryEntry],
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
+        crate::local_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
         crate::persistence::guarded_write_for_sync(self.path(), permit, || {
             self.doc
@@ -172,9 +172,9 @@ impl DictionaryStore {
         phrase: String,
         note: Option<String>,
     ) -> Result<DictionaryEntry, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let entry = new_entry(phrase, note);
@@ -192,9 +192,9 @@ impl DictionaryStore {
         phrase: String,
         note: Option<String>,
     ) -> Result<Option<DictionaryEntry>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let phrase = phrase.trim().to_string();
                 if phrase.is_empty() {
@@ -222,9 +222,9 @@ impl DictionaryStore {
         &self,
         ids: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
@@ -238,9 +238,9 @@ impl DictionaryStore {
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
@@ -266,9 +266,9 @@ impl DictionaryStore {
     }
 
     pub fn update_phrase(&self, id: &str, phrase: String) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let phrase = phrase.trim().to_string();
                 if phrase.is_empty() {
@@ -311,9 +311,9 @@ impl DictionaryStore {
 
     /// Count case-insensitive, non-overlapping occurrences in final output.
     pub fn record_hits(&self, text: &str) -> Result<u64, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 if text.is_empty() {
                     return Ok(0);
@@ -588,9 +588,9 @@ fn mutate_vocab_presets<T>(
     mutate: impl FnOnce(&mut VocabPresetStore) -> Result<(T, bool), BackendError>,
 ) -> Result<T, BackendError> {
     let doc = presets_doc(data_dir);
-    crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+    crate::local_store::gate::with_registered_mutation(
         doc.path(),
-        crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+        crate::local_store::gate::ChangeOrigin::User,
         || {
             let _guard = PRESET_WRITE_LOCK
                 .lock()
@@ -627,7 +627,7 @@ fn mutate_vocab_presets<T>(
 pub(crate) fn save_vocab_presets_for_sync(
     data_dir: &Path,
     store: &VocabPresetStore,
-    permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+    permit: &crate::local_store::gate::ExclusivePermit,
 ) -> Result<(), BackendError> {
     let doc = presets_doc(data_dir);
     let text = serde_json::to_string_pretty(store)

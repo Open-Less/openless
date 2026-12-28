@@ -41,7 +41,6 @@ fn flatten(rows: &mut Catalog, path: &str, value: &Value) {
 }
 
 fn catalogs(out: &Path) -> Vec<Catalog> {
-    let disclosure = read("../../shared/sync-disclosure.json");
     let usage = read("assets/usage.json");
     let desktop = read("assets/desktop.json");
     let catalogs: Vec<_> = LOCALES
@@ -54,25 +53,29 @@ fn catalogs(out: &Path) -> Vec<Catalog> {
                 "",
                 &read(&format!("../../shared/locales/{code}.json")),
             );
-            let locale = if code.starts_with("zh") {
-                "zh-CN"
-            } else {
-                "en"
-            };
-            flatten(&mut rows, "syncDisclosure", &disclosure[locale]);
-            for (prefix, labels) in [("ledger", &usage), ("desktop", &desktop)] {
-                for (key, variants) in labels.as_object().unwrap() {
-                    let name = if key.starts_with("settings.") || key.starts_with("modal.") {
-                        key.clone()
-                    } else {
-                        format!("{prefix}.{key}")
-                    };
-                    let value = variants[column]
-                        .as_str()
-                        .or_else(|| variants[0].as_str())
-                        .expect("missing English label");
-                    rows.insert(name, value.to_owned());
+            let matrix = desktop.as_object().expect("desktop locale matrix");
+            assert_eq!(
+                matrix.len(),
+                rows.len(),
+                "locale key count mismatch: {code}"
+            );
+            for (key, text) in &mut rows {
+                let variants = matrix[key].as_array().expect("desktop locale row");
+                assert_eq!(variants.len(), LOCALES.len(), "missing translation: {key}");
+                let variant = variants[column].as_str().expect("desktop translation");
+                match key.as_str() {
+                    "modal.descriptions.general"
+                    | "settings.generalPages.capsuleDesc"
+                    | "settings.recording.capsuleTranscriptDesc" => *text = variant.into(),
+                    _ => assert_eq!(text, variant, "run scripts/locale_matrix.py: {code} {key}"),
                 }
+            }
+            for (key, variants) in usage.as_object().unwrap() {
+                let value = variants[column]
+                    .as_str()
+                    .or_else(|| variants[0].as_str())
+                    .expect("missing English label");
+                rows.insert(format!("ledger.{key}"), value.to_owned());
             }
             rows.insert(
                 "settings.generalPages.capsuleTitle".into(),

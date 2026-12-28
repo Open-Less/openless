@@ -140,7 +140,7 @@ impl Workspace {
         if section == "services" {
             self.services_enter(cx)
         }
-        if section == "cloudServices" || id == "customSyncServer" {
+        if section == "cloudServices" {
             self.cloud_on_focus(cx);
         }
         if section == "privacy" {
@@ -164,7 +164,7 @@ impl Workspace {
             self.load_devices(cx);
         }
         if !self.has_dialog() {
-            if self.settings.section == "cloudServices" || self.settings.sub == "customSyncServer" {
+            if self.settings.section == "cloudServices" {
                 self.cloud_on_focus(cx);
             } else if self.on_models() {
                 self.refresh_models_on_focus(cx);

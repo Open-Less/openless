@@ -198,9 +198,9 @@ impl Startup {
         // permission recovery so a transient startup TCC glitch does not trap them.
         if !self.is_new(configured)
             && !self.dismissed
-            && snapshot.as_ref().is_some_and(|s| {
-                needs_startup_recheck(s, cfg!(target_os = "macos"))
-            })
+            && snapshot
+                .as_ref()
+                .is_some_and(|s| needs_startup_recheck(s, cfg!(target_os = "macos")))
         {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             if let Ok(Ok(fresh)) = tokio::time::timeout(
@@ -551,7 +551,6 @@ impl Workspace {
     fn leave_guide(&mut self, finished: bool, cx: &mut Context<Self>) {
         self.guide_name(cx);
         self.guide.progress.finished = finished;
-        self.suppress_cloud_prompt();
         self.guide.video = None;
         self.guide.name = None;
         self.guide.checking = false;

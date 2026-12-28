@@ -33,19 +33,21 @@ use accounts::{
     active_omni_temperature_string, apply_credential_metadata, channel_has_secrets,
     configuration_snapshot_from_root, credential_metadata, llm_context_window,
     llm_extra_headers_json, llm_temperature_string, lookup_account, lookup_account_for,
-    lookup_cloud_sync_custom_token, lookup_marketplace_github_token, lookup_omni_account,
-    omni_extra_headers_json, omni_realtime_options_json, omni_temperature_string,
-    parse_extra_headers_json, parse_llm_temperature, parse_omni_extra_headers_for_provider,
-    parse_omni_realtime_options, resolved_active_asr_provider,
-    set_llm_context_window_for_provider_in_root, set_llm_extra_headers_for_provider_in_root,
-    set_llm_temperature_for_provider_in_root, set_omni_realtime_options_in_root, write_account,
-    write_cloud_sync_custom_token, write_marketplace_github_token, write_omni_account,
+    lookup_marketplace_github_token, lookup_omni_account, omni_extra_headers_json,
+    omni_realtime_options_json, omni_temperature_string, parse_extra_headers_json,
+    parse_llm_temperature, parse_omni_extra_headers_for_provider, parse_omni_realtime_options,
+    resolved_active_asr_provider, set_llm_context_window_for_provider_in_root,
+    set_llm_extra_headers_for_provider_in_root, set_llm_temperature_for_provider_in_root,
+    set_omni_realtime_options_in_root, write_account, write_marketplace_github_token,
+    write_omni_account,
 };
 use schema::{clean_credentials, legacy_vault_has_credentials, migrate_channels, CredsRoot};
-#[cfg(target_os = "macos")]
-use storage::{decode_single_credentials, KEYRING_SINGLE_CREDENTIALS_ACCOUNT, MACOS_LOCAL_SYNC_KEYS_FIELD};
 #[cfg(windows)]
 use storage::save_chunked_credentials_with;
+#[cfg(target_os = "macos")]
+use storage::{
+    decode_single_credentials, KEYRING_SINGLE_CREDENTIALS_ACCOUNT, MACOS_LOCAL_SYNC_KEYS_FIELD,
+};
 use storage::{
     is_unchanged_commit_error, load_desktop_credentials_readonly_with,
     load_keyring_credentials_with, read_legacy_credentials_file_checked,
@@ -90,9 +92,8 @@ struct CredentialCache {
 static CREDENTIALS_CACHE: OnceLock<Mutex<CredentialCache>> = OnceLock::new();
 static LAST_VAULT_READ_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static LAST_VAULT_READ_ERROR_LOGGED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static SYNC_WRITE_GATE: OnceLock<
-    Mutex<Option<Arc<openless_core::credentials::SyncWriteGate>>>,
-> = OnceLock::new();
+static SYNC_WRITE_GATE: OnceLock<Mutex<Option<Arc<openless_core::credentials::SyncWriteGate>>>> =
+    OnceLock::new();
 
 static SINGLE_ITEM_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 static VAULT_SOURCE_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -118,13 +119,12 @@ fn read_deadline() -> Instant {
     #[cfg(target_os = "macos")]
     {
         // Allow longer time when macOS startup is displaying the Keychain prompt screen.
-        let timeout = if openless_ui::startup::times()[openless_ui::startup::Step::Host as usize]
-            .is_none()
-        {
-            INTERACTIVE_READ_TIMEOUT
-        } else {
-            STEADY_READ_TIMEOUT
-        };
+        let timeout =
+            if openless_ui::startup::times()[openless_ui::startup::Step::Host as usize].is_none() {
+                INTERACTIVE_READ_TIMEOUT
+            } else {
+                STEADY_READ_TIMEOUT
+            };
         Instant::now() + timeout
     }
     #[cfg(windows)]
@@ -202,8 +202,8 @@ fn sync_write_gate() -> Option<Arc<openless_core::credentials::SyncWriteGate>> {
 }
 
 fn require_sync_exclusive(permit: &openless_core::credentials::ExclusivePermit) -> Result<()> {
-    let gate = sync_write_gate()
-        .ok_or_else(|| anyhow!("encrypted sync credential gate is not bound"))?;
+    let gate =
+        sync_write_gate().ok_or_else(|| anyhow!("encrypted sync credential gate is not bound"))?;
     if !permit.belongs_to(&gate) {
         anyhow::bail!("encrypted sync credential lease belongs to another gate");
     }
@@ -287,7 +287,10 @@ fn get_keyring_password_native(account: &str) -> Result<Option<String>> {
 }
 
 #[cfg(windows)]
-fn get_keyring_password_native(account: &str, request: Option<&WorkerRequest>) -> Result<Option<String>> {
+fn get_keyring_password_native(
+    account: &str,
+    request: Option<&WorkerRequest>,
+) -> Result<Option<String>> {
     let mut attempt = 0usize;
     loop {
         if request.is_some_and(WorkerRequest::is_expired) {
@@ -312,7 +315,9 @@ fn get_keyring_password_native(account: &str, request: Option<&WorkerRequest>) -
                 let sleep_for = match request.and_then(WorkerRequest::remaining) {
                     Some(remaining) if !remaining.is_zero() => backoff.min(remaining),
                     Some(_) => return Err(worker::timeout_unchanged_error().into()),
-                    None if request.is_some() => return Err(worker::timeout_unchanged_error().into()),
+                    None if request.is_some() => {
+                        return Err(worker::timeout_unchanged_error().into())
+                    }
                     None => backoff,
                 };
                 std::thread::sleep(sleep_for);
@@ -400,7 +405,7 @@ fn read_sync_secret_raw(
     get_keyring_password(account.as_str(), Some(request))?
         .map(|raw| {
             let value = openless_core::SecretValue::new(raw);
-            validate_sync_key(&value)?;
+            validate_sync_key(account, &value)?;
             Ok(value)
         })
         .transpose()
@@ -577,7 +582,11 @@ fn load_credentials_on_worker(request: &WorkerRequest) -> Result<Arc<CredsRoot>>
     }
     load_credentials_for_sync_binding_with(
         sync_write_gate().is_some(),
-        || load_credentials_readonly_into_cache_with(|| load_credentials_for_recovery_readonly(request)),
+        || {
+            load_credentials_readonly_into_cache_with(|| {
+                load_credentials_for_recovery_readonly(request)
+            })
+        },
         || load_credentials_for_update_unbound(request),
     )
 }
@@ -656,7 +665,7 @@ fn mutate_credentials_with(
         .map_err(sync_access_error)?;
     if was_unbound && sync_write_gate().is_some() {
         return Err(sync_access_error(
-            openless_core::cloud_sync_e2ee_documents::DocumentError::SourceChanged,
+            openless_core::local_documents::DocumentError::SourceChanged,
         ));
     }
     let prepared = (|| -> Result<(CredsRoot, bool)> {
@@ -856,12 +865,15 @@ impl CredentialsVault {
         value: openless_core::SecretValue,
     ) -> BoxFuture<'static, Result<()>> {
         CREDENTIAL_WORKER.run_async(write_deadline(), move |request| {
-            validate_sync_key(&value)?;
+            validate_sync_key(&account, &value)?;
             if let Some(existing) = read_sync_secret_raw(&account, request)? {
                 if existing == value {
                     return Ok(());
                 }
-                anyhow::bail!("refusing to replace an existing encrypted sync key binding");
+                anyhow::ensure!(
+                    sync::is_replaceable_secret(&account),
+                    "refusing to replace an existing local recovery key"
+                );
             }
             request.commit(
                 || {
@@ -909,8 +921,8 @@ impl CredentialsVault {
                 request,
                 |root| {
                     let mut metadata = credential_metadata(root);
-                    let changed = metadata
-                        .retire_asr_providers(crate::build_identity::RETIRED_ASR_PROVIDERS);
+                    let changed =
+                        metadata.retire_asr_providers(crate::build_identity::RETIRED_ASR_PROVIDERS);
                     if changed {
                         apply_credential_metadata(root, metadata)?;
                     }
@@ -929,8 +941,7 @@ impl CredentialsVault {
         let provider = provider.to_string();
         CREDENTIAL_WORKER.run_sync(write_deadline(), move |request| {
             let current = load_credentials_on_worker(request)?;
-            if current.active.asr == provider
-                || resolved_active_asr_provider(&current) == provider
+            if current.active.asr == provider || resolved_active_asr_provider(&current) == provider
             {
                 return Ok(());
             }
@@ -938,8 +949,7 @@ impl CredentialsVault {
                 openless_core::credentials::ChangeOrigin::User,
                 request,
                 move |root| {
-                    if root.active.asr == provider
-                        || resolved_active_asr_provider(root) == provider
+                    if root.active.asr == provider || resolved_active_asr_provider(root) == provider
                     {
                         return Ok(false);
                     }
@@ -1280,11 +1290,8 @@ impl CredentialsVault {
             move |root| {
                 let target = id.unwrap_or_else(|| root.omni.active.clone());
                 let headers = parse_omni_extra_headers_for_provider(root, &target, &value)?;
-                root.omni
-                    .providers
-                    .entry(target)
-                    .or_default()
-                    .extraHeaders = (!headers.is_empty()).then_some(headers);
+                root.omni.providers.entry(target).or_default().extraHeaders =
+                    (!headers.is_empty()).then_some(headers);
                 Ok(true)
             },
         )
@@ -1313,18 +1320,14 @@ impl CredentialsVault {
             openless_core::credentials::ChangeOrigin::User,
             move |root| {
                 let target = id.unwrap_or_else(|| root.omni.active.clone());
-                root.omni
-                    .providers
-                    .entry(target)
-                    .or_default()
-                    .temperature = temperature;
+                root.omni.providers.entry(target).or_default().temperature = temperature;
                 Ok(true)
             },
         )
     }
 
-    pub(crate) fn get_marketplace_github_token_async(
-    ) -> BoxFuture<'static, Result<Option<String>>> {
+    pub(crate) fn get_marketplace_github_token_async() -> BoxFuture<'static, Result<Option<String>>>
+    {
         if marketplace_token_is_rejected() {
             return Box::pin(async { Ok(None) });
         }
@@ -1345,7 +1348,8 @@ impl CredentialsVault {
         let submitted_at = credentials_cache().lock().revocation;
         CREDENTIAL_WORKER.run_async(write_deadline(), move |request| {
             set_marketplace_token_with(
-                submitted_at, sync_write_gate(),
+                submitted_at,
+                sync_write_gate(),
                 &value,
                 || load_credentials_on_worker(request).map(|root| (*root).clone()),
                 |root| save_credentials_on_worker(root, request),
@@ -1362,36 +1366,6 @@ impl CredentialsVault {
                 |root| save_credentials_on_worker(root, request),
             )
         })
-    }
-
-    pub(crate) fn get_cloud_sync_custom_token_async(
-    ) -> BoxFuture<'static, Result<Option<String>>> {
-        read_credentials_async(|root| Ok(lookup_cloud_sync_custom_token(root)))
-    }
-
-    pub(crate) fn set_cloud_sync_custom_token_async(
-        value: String,
-    ) -> BoxFuture<'static, Result<()>> {
-        mutate_credentials_async(
-            openless_core::credentials::ChangeOrigin::User,
-            move |root| {
-                write_cloud_sync_custom_token(
-                    root,
-                    (!value.trim().is_empty()).then_some(value),
-                );
-                Ok(true)
-            },
-        )
-    }
-
-    pub(crate) fn remove_cloud_sync_custom_token_async() -> BoxFuture<'static, Result<()>> {
-        mutate_credentials_async(
-            openless_core::credentials::ChangeOrigin::User,
-            |root| {
-                write_cloud_sync_custom_token(root, None);
-                Ok(true)
-            },
-        )
     }
 
     pub(crate) fn get_web_search_config_async() -> BoxFuture<'static, Result<Option<String>>> {

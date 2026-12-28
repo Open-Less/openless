@@ -47,6 +47,12 @@
     ],
     "requestPermissions": [
       {
+        "name": "ohos.permission.PRIVACY_WINDOW"
+      },
+      {
+        "name": "ohos.permission.GET_NETWORK_INFO"
+      },
+      {
         "name": "ohos.permission.INTERNET"
       },
       {

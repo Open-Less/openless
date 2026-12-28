@@ -1078,7 +1078,7 @@ nonisolated struct NativeSpeechAndEventDispatchTests {
   }
 
   @Test @MainActor
-  func testCloudSyncStateChangedEventDispatchesCallback() async throws {
+  func testSyncStateAndConflictEvents() async throws {
     let core = MockCoreControlPort()
     let speech = MockNativeSpeechPort()
     let voice = VoiceSessionUseCase(
@@ -1098,10 +1098,12 @@ nonisolated struct NativeSpeechAndEventDispatchTests {
       feedPCM: { _, _ in },
       voice: voice,
       core: core,
-      onSyncStateChanged: { fired += 1 }
+      onSyncConflictsChanged: { fired += $0 },
+      onSyncStateChanged: { state in if state == SyncStatus() { fired += 1 } }
     )
-    dispatcher.enqueueEvent(CoreHostEvent(name: "cloudSyncStateChanged", payloadData: Data("{}".utf8)))
-    #expect(fired == 1)
+    dispatcher.enqueueEvent(CoreHostEvent(name: "sync_state_changed", payloadData: try JSONEncoder().encode(SyncStatus())))
+    dispatcher.enqueueEvent(CoreHostEvent(name: "sync_conflicts_changed", payloadData: Data("2".utf8)))
+    #expect(fired == 3)
     dispatcher.close()
   }
 }

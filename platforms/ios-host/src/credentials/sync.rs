@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use openless_core::cloud_sync_e2ee_documents::registry::{
+use openless_core::local_documents::registry::{
     credential_accounts, public_credential_account, public_credential_value_safe,
 };
-use openless_core::cloud_sync_e2ee_documents::DocumentError;
+use openless_core::local_documents::DocumentError;
 use openless_core::credentials::{
     ChangeOrigin, ChannelKind, ChannelSummary, CredentialKey, CredentialMetadata,
     CredentialNamespace, ExclusivePermit, ProviderSlot, SecretValue, SyncChannel,
@@ -396,7 +396,7 @@ pub(super) fn replace_sync_credentials_in_doc(
     Ok(((), true))
 }
 
-fn legacy_sync_secret_key(account: &SyncSecretAccount) -> Result<CredentialKey, BackendError> {
+fn journal_key(account: &SyncSecretAccount) -> Result<CredentialKey, BackendError> {
     CredentialKey::new(CredentialNamespace::Application, None, account.as_str())
 }
 
@@ -414,9 +414,12 @@ pub(super) fn read_sync_secret_blocking(
         })?;
         return Ok(Some(SecretValue::new(decoded)));
     }
-    // Compatibility fallback for E2EE sync keys migrated from v1 vaults where
-    // they lived inside `VaultDocument.values` under `Application`.
-    let legacy_key = legacy_sync_secret_key(account)?;
+
+    // Only the existing local journal may have an embedded wrapping key.
+    if !account.as_str().starts_with("cloud-sync.e2ee.local.") {
+        return Ok(None);
+    }
+    let legacy_key = journal_key(account)?;
     vault.read_document_checked(|doc| {
         doc.values
             .iter()
@@ -433,8 +436,11 @@ pub(super) fn write_sync_secret_blocking(
     vault
         .storage()
         .write_named(account.as_str(), value.expose_secret().as_bytes())?;
-    // Scrub any legacy v1 copy so only the dedicated sync Keychain item remains.
-    let legacy_key = legacy_sync_secret_key(account)?;
+
+    if !account.as_str().starts_with("cloud-sync.e2ee.local.") {
+        return Ok(());
+    }
+    let legacy_key = journal_key(account)?;
     let has_legacy = vault
         .read_document_checked(|doc| doc.values.iter().any(|(k, _)| k == &legacy_key))
         .unwrap_or(false);
@@ -452,8 +458,11 @@ pub(super) fn remove_sync_secret_blocking(
     account: &SyncSecretAccount,
 ) -> Result<(), BackendError> {
     vault.storage().remove_named(account.as_str())?;
-    // Ensure a forgotten sync key can never resurrect from a legacy v1 copy.
-    let legacy_key = legacy_sync_secret_key(account)?;
+
+    if !account.as_str().starts_with("cloud-sync.e2ee.local.") {
+        return Ok(());
+    }
+    let legacy_key = journal_key(account)?;
     let has_legacy =
         vault.read_document_checked(|doc| doc.values.iter().any(|(k, _)| k == &legacy_key))?;
     if has_legacy {

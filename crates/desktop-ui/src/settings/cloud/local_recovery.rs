@@ -1,5 +1,5 @@
 use super::*;
-use openless_core::cloud_sync_e2ee_store::{
+use openless_core::local_store::{
     LocalRecoveryKind, LocalRecoveryReport, QuarantinedCandidateSummary,
 };
 
@@ -7,19 +7,6 @@ enum RecoveryAction {
     Retry,
     Quarantine,
     AcceptLocal(String),
-}
-
-fn recovery_error_key(error: &anyhow::Error) -> String {
-    if let Some(reason) = error.downcast_ref::<openless_core::BackendError>() {
-        reason
-            .details
-            .as_ref()
-            .and_then(|v| v["reason"].as_str())
-            .unwrap_or(&reason.message)
-            .to_owned()
-    } else {
-        error.to_string()
-    }
 }
 
 fn format_timestamp(raw: &str) -> Option<String> {
@@ -64,8 +51,8 @@ impl Workspace {
                         s.settings.cloud.recovery_error = None;
                     }
                     Err(error) => {
-                        let key = recovery_error_key(&error);
-                        s.settings.cloud.recovery_error = Some(error_message(s.lang, &key));
+                        let key = error_reason(&error);
+                        s.settings.cloud.recovery_error = Some(error_message(s.lang, key));
                     }
                 }
             },
@@ -77,9 +64,9 @@ impl Workspace {
             return;
         }
         let success_key = match &action {
-            RecoveryAction::Retry => "cloudSyncE2ee.localRecovery.retryDone",
-            RecoveryAction::Quarantine => "cloudSyncE2ee.localRecovery.quarantineDone",
-            RecoveryAction::AcceptLocal(_) => "cloudSyncE2ee.localRecovery.acceptDone",
+            RecoveryAction::Retry => "localRecovery.retryDone",
+            RecoveryAction::Quarantine => "localRecovery.quarantineDone",
+            RecoveryAction::AcceptLocal(_) => "localRecovery.acceptDone",
         };
         let modal = self.has_dialog().then(|| self.modal_id());
         self.dialog_busy(true);
@@ -115,8 +102,8 @@ impl Workspace {
                         s.toast(msg, false, cx);
                     }
                     Err(error) => {
-                        let key = recovery_error_key(&error);
-                        let label = error_message(s.lang, &key);
+                        let key = error_reason(&error);
+                        let label = error_message(s.lang, key);
                         if owner {
                             s.problem(label, cx);
                         } else {
@@ -162,8 +149,8 @@ impl Workspace {
                         s.settings.cloud.recovery_error = None;
                     }
                     Err(error) => {
-                        let key = recovery_error_key(&error);
-                        s.settings.cloud.recovery_error = Some(error_message(s.lang, &key));
+                        let key = error_reason(&error);
+                        s.settings.cloud.recovery_error = Some(error_message(s.lang, key));
                     }
                 }
             },
@@ -182,9 +169,9 @@ impl Workspace {
         self.settings.cloud.checked = false;
         self.dialog(
             crate::actions::DialogSpec::new(
-                self.t("cloudSyncE2ee.localRecovery.quarantineTitle"),
-                self.t("cloudSyncE2ee.localRecovery.quarantineDescription"),
-                self.t("cloudSyncE2ee.localRecovery.quarantineConfirm"),
+                self.t("localRecovery.quarantineTitle"),
+                self.t("localRecovery.quarantineDescription"),
+                self.t("localRecovery.quarantineConfirm"),
             ),
             w,
             cx,
@@ -201,29 +188,29 @@ impl Workspace {
                 .gap(dp(10.))
                 .when(runtime_blocked, |d| {
                     d.child(paragraph(
-                        s.t("cloudSyncE2ee.localRecovery.quarantineUnblocksLocal"),
+                        s.t("localRecovery.quarantineUnblocksLocal"),
                         13.,
                         p.ink,
                     ))
                 })
                 .child(paragraph(
-                    s.t("cloudSyncE2ee.localRecovery.quarantinePreservesEvidence"),
+                    s.t("localRecovery.quarantinePreservesEvidence"),
                     13.,
                     p.secondary,
                 ))
                 .when(is_identity_fault, |d| {
                     d.child(paragraph(
-                        s.t("cloudSyncE2ee.localRecovery.quarantineIdentityHint"),
+                        s.t("localRecovery.quarantineIdentityHint"),
                         13.,
                         p.secondary,
                     ))
                 })
                 .child(paragraph(
-                    s.t("cloudSyncE2ee.localRecovery.quarantineKeepsPaused"),
+                    s.t("localRecovery.quarantineKeepsPaused"),
                     13.,
                     p.secondary,
                 ))
-                .child(s.review_check("cloudSyncE2ee.localRecovery.quarantineCheck", cx))
+                .child(s.review_check("localRecovery.quarantineCheck", cx))
         });
         self.dialog_dismiss_label(self.t("common.cancel"));
         self.dialog_options(580., false, false);
@@ -238,9 +225,9 @@ impl Workspace {
         self.settings.cloud.checked = false;
         self.dialog(
             crate::actions::DialogSpec::new(
-                self.t("cloudSyncE2ee.localRecovery.acceptTitle"),
-                self.t("cloudSyncE2ee.localRecovery.acceptDescription"),
-                self.t("cloudSyncE2ee.localRecovery.acceptConfirm"),
+                self.t("localRecovery.acceptTitle"),
+                self.t("localRecovery.acceptDescription"),
+                self.t("localRecovery.acceptConfirm"),
             ),
             w,
             cx,
@@ -256,82 +243,30 @@ impl Workspace {
             col()
                 .gap(dp(10.))
                 .child(paragraph(
-                    s.t("cloudSyncE2ee.localRecovery.acceptKeepsCurrent"),
+                    s.t("localRecovery.acceptKeepsCurrent"),
                     13.,
                     p.secondary,
                 ))
                 .child(paragraph(
-                    s.t("cloudSyncE2ee.localRecovery.acceptReviewCloudHint"),
+                    s.t("localRecovery.acceptReviewCloudHint"),
                     13.,
                     p.secondary,
                 ))
-                .child(s.review_check("cloudSyncE2ee.localRecovery.acceptCheck", cx))
+                .child(s.review_check("localRecovery.acceptCheck", cx))
         });
         self.dialog_dismiss_label(self.t("common.cancel"));
         self.dialog_options(580., false, false);
     }
 
-    fn open_reset_local_cache_confirmation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.destructive(
-            self.t("cloudSyncE2ee.resetCache.title"),
-            self.t("cloudSyncE2ee.resetCache.description"),
-            self.t("cloudSyncE2ee.resetCache.confirm"),
-            w,
-            cx,
-            |s, _, cx| {
-                if s.settings.cloud.busy {
-                    return;
-                }
-                let modal = s.has_dialog().then(|| s.modal_id());
-                s.dialog_busy(true);
-                s.settings.cloud.busy = true;
-                s.settings.cloud.error = None;
-                let core = s.desktop.core.clone();
-                s.work(
-                    cx,
-                    async move {
-                        core.cloud_sync_e2ee_reset_local_state().await?;
-                        Ok(())
-                    },
-                    move |s, result, cx| {
-                        s.settings.cloud.busy = false;
-                        let owner = modal.is_some_and(|id| s.modal_id() == id && s.has_dialog());
-                        match result {
-                            Ok(()) => {
-                                if owner {
-                                    s.confirmed(cx);
-                                }
-                                s.settings.cloud.error = None;
-                                s.refresh_cloud(cx);
-                                s.toast(s.t("cloudSyncE2ee.resetCache.done"), false, cx);
-                            }
-                            Err(error) => {
-                                let key = recovery_error_key(&error);
-                                let label = error_message(s.lang, &key);
-                                if owner {
-                                    s.problem(label, cx);
-                                } else {
-                                    s.settings.cloud.error = Some(label);
-                                }
-                                s.refresh_local_recovery(cx);
-                            }
-                        }
-                    },
-                );
-                cx.notify();
-            },
-        );
-    }
-
     fn quarantine_inspection_box(&self, summary: &QuarantinedCandidateSummary) -> Div {
         let p = self.p;
         let phase_key = if summary.durable_phase_committed {
-            "cloudSyncE2ee.localRecovery.inspectionCommitted"
+            "localRecovery.inspectionCommitted"
         } else {
-            "cloudSyncE2ee.localRecovery.inspectionUncommitted"
+            "localRecovery.inspectionUncommitted"
         };
         let counts = self.lang.fmt(
-            "cloudSyncE2ee.localRecovery.inspectionCounts",
+            "localRecovery.inspectionCounts",
             &[
                 ("before", summary.before_document_count.to_string()),
                 ("after", summary.after_document_count.to_string()),
@@ -343,12 +278,8 @@ impl Workspace {
             .rounded(radius::inner(radius::CARD, 16.))
             .bg(p.surface)
             .child(
-                label(
-                    self.t("cloudSyncE2ee.localRecovery.inspectionTitle"),
-                    12.5,
-                    p.ink,
-                )
-                .font_weight(FontWeight::SEMIBOLD),
+                label(self.t("localRecovery.inspectionTitle"), 12.5, p.ink)
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(paragraph(
                 self.t(state::candidate_match_key(summary.local_match)),
@@ -358,7 +289,7 @@ impl Workspace {
             .child(p.tabular(paragraph(counts, 12., p.muted)))
             .child(paragraph(self.t(phase_key), 12., p.muted))
             .child(paragraph(
-                self.t("cloudSyncE2ee.localRecovery.noAutoCandidateReplay"),
+                self.t("localRecovery.noAutoCandidateReplay"),
                 11.5,
                 p.muted,
             ))
@@ -371,7 +302,7 @@ impl Workspace {
         let Some(report) = self.settings.cloud.local_recovery.as_ref() else {
             let error = self.settings.cloud.recovery_error.clone()?;
             return Some(
-                self.group_card("cloudSyncE2ee.localRecovery.title")
+                self.group_card("localRecovery.title")
                     .gap(dp(12.))
                     .child(paragraph(error, 12.5, p.red))
                     .child(
@@ -394,51 +325,44 @@ impl Workspace {
             return None;
         }
         let runtime_text = if report.local_runtime_available {
-            "cloudSyncE2ee.localRecovery.runtimeReady"
+            "localRecovery.runtimeReady"
         } else {
-            "cloudSyncE2ee.localRecovery.runtimePaused"
+            "localRecovery.runtimePaused"
         };
         let editing_text = if report.local_editing_available {
-            "cloudSyncE2ee.localRecovery.editingReady"
+            "localRecovery.editingReady"
         } else {
-            "cloudSyncE2ee.localRecovery.editingPaused"
+            "localRecovery.editingPaused"
         };
         let sync_text = if report.sync_fenced {
-            "cloudSyncE2ee.localRecovery.syncPaused"
+            "localRecovery.syncPaused"
         } else {
-            "cloudSyncE2ee.localRecovery.syncUnfenced"
+            "localRecovery.syncUnfenced"
         };
         let active_record = state::active_quarantine(report);
         let detail_key = match report.kind {
             LocalRecoveryKind::PendingRestore if report.pending_journal_ready => {
-                "cloudSyncE2ee.localRecovery.detailPendingReady"
+                "localRecovery.detailPendingReady"
             }
-            LocalRecoveryKind::PendingRestore => "cloudSyncE2ee.localRecovery.detailPendingUnready",
-            LocalRecoveryKind::SyncMetadataDirty => {
-                "cloudSyncE2ee.localRecovery.detailMetadataDirty"
-            }
-            LocalRecoveryKind::Quarantined => "cloudSyncE2ee.localRecovery.detailQuarantined",
-            LocalRecoveryKind::IdentityUnavailable => {
-                "cloudSyncE2ee.localRecovery.detailIdentityUnavailable"
-            }
-            LocalRecoveryKind::Healthy => "cloudSyncE2ee.localRecovery.detailSyncFenced",
+            LocalRecoveryKind::PendingRestore => "localRecovery.detailPendingUnready",
+            LocalRecoveryKind::SyncMetadataDirty => "localRecovery.detailMetadataDirty",
+            LocalRecoveryKind::Quarantined => "localRecovery.detailQuarantined",
+            LocalRecoveryKind::IdentityUnavailable => "localRecovery.detailIdentityUnavailable",
+            LocalRecoveryKind::Healthy => "localRecovery.detailSyncFenced",
         };
         let mut actions = row().flex_wrap().gap(dp(8.));
         if state::can_retry_local_recovery(report) {
             actions = actions.child(
-                p.primary(
-                    "local-recovery-retry",
-                    self.t("cloudSyncE2ee.localRecovery.retryAction"),
-                )
-                .when_else(
-                    !busy,
-                    |d| {
-                        d.on_press(self.click(cx, |s, _, cx| {
-                            s.run_local_recovery_action(RecoveryAction::Retry, cx)
-                        }))
-                    },
-                    |d| d.cursor_default().opacity(0.45),
-                ),
+                p.primary("local-recovery-retry", self.t("localRecovery.retryAction"))
+                    .when_else(
+                        !busy,
+                        |d| {
+                            d.on_press(self.click(cx, |s, _, cx| {
+                                s.run_local_recovery_action(RecoveryAction::Retry, cx)
+                            }))
+                        },
+                        |d| d.cursor_default().opacity(0.45),
+                    ),
             );
         }
         if state::can_accept_quarantined_local(report)
@@ -448,7 +372,7 @@ impl Workspace {
             actions = actions.child(
                 p.primary(
                     "local-recovery-accept",
-                    self.t("cloudSyncE2ee.localRecovery.acceptAction"),
+                    self.t("localRecovery.acceptAction"),
                 )
                 .when_else(
                     !busy,
@@ -466,7 +390,7 @@ impl Workspace {
             actions = actions.child(
                 p.button(
                     "local-recovery-quarantine",
-                    self.t("cloudSyncE2ee.localRecovery.quarantineAction"),
+                    self.t("localRecovery.quarantineAction"),
                 )
                 .when_else(
                     !busy,
@@ -486,7 +410,7 @@ impl Workspace {
             actions = actions.child(
                 p.button(
                     "local-recovery-inspect",
-                    self.t("cloudSyncE2ee.localRecovery.inspectAction"),
+                    self.t("localRecovery.inspectAction"),
                 )
                 .when_else(
                     !busy && !inspecting,
@@ -501,7 +425,7 @@ impl Workspace {
         }
 
         let mut card = self
-            .group_card("cloudSyncE2ee.localRecovery.title")
+            .group_card("localRecovery.title")
             .gap(dp(12.))
             .child(
                 row()
@@ -538,22 +462,19 @@ impl Workspace {
                     evidence = evidence.child(p.badge(time));
                 }
                 if record.preserved_journal {
-                    evidence = evidence
-                        .child(p.badge(self.t("cloudSyncE2ee.localRecovery.preservedJournal")));
+                    evidence = evidence.child(p.badge(self.t("localRecovery.preservedJournal")));
                 }
                 if record.preserved_local_snapshot {
-                    evidence = evidence
-                        .child(p.badge(self.t("cloudSyncE2ee.localRecovery.preservedSnapshot")));
+                    evidence = evidence.child(p.badge(self.t("localRecovery.preservedSnapshot")));
                 }
                 if record.preserved_protected_cache {
-                    evidence = evidence
-                        .child(p.badge(self.t("cloudSyncE2ee.localRecovery.preservedCache")));
+                    evidence = evidence.child(p.badge(self.t("localRecovery.preservedCache")));
                 }
                 d.child(evidence)
             })
             .when(report.active_restore_in_progress, |d| {
                 d.child(paragraph(
-                    self.t("cloudSyncE2ee.localRecovery.restoreInProgress"),
+                    self.t("localRecovery.restoreInProgress"),
                     12.,
                     p.muted,
                 ))
@@ -577,44 +498,31 @@ impl Workspace {
             && self.settings.cloud.quarantine_inspection.is_none()
         {
             card = card.child(paragraph(
-                self.t("cloudSyncE2ee.localRecovery.noAutoCandidateReplay"),
+                self.t("localRecovery.noAutoCandidateReplay"),
                 11.5,
                 p.muted,
             ));
         }
         Some(card)
     }
-
-    pub(super) fn cloud_reset_cache_card(&self, cx: &Context<Self>) -> Div {
+    fn review_check(&self, key: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.p;
-        let busy = self.settings.cloud.busy;
-        self.group_card("cloudSyncE2ee.resetCache.title")
+        row()
+            .id("acknowledge")
+            .p(dp(12.))
             .gap(dp(12.))
-            .child(paragraph(
-                self.t("cloudSyncE2ee.resetCache.description"),
-                12.5,
-                p.secondary,
-            ))
-            .child(
-                row().child(
-                    p.button(
-                        "reset-local-sync-cache",
-                        self.t("cloudSyncE2ee.resetCache.action"),
-                    )
-                    .text_color(p.red)
-                    .child(icon("trash", 14., p.red))
-                    .when_else(
-                        !busy,
-                        |d| {
-                            d.on_press(
-                                self.click(cx, |s, w, cx| {
-                                    s.open_reset_local_cache_confirmation(w, cx)
-                                }),
-                            )
-                        },
-                        |d| d.cursor_default().opacity(0.45),
-                    ),
-                ),
-            )
+            .rounded(radius::inner(radius::DIALOG, 20.))
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.card))
+            .child(p.check(self.settings.cloud.checked))
+            .child(paragraph(self.t(key), 13., p.text).flex_1())
+            .on_press(self.click(cx, move |s, _, cx| {
+                if s.settings.cloud.busy {
+                    return;
+                }
+                s.settings.cloud.checked = !s.settings.cloud.checked;
+                s.dialog_options(580., false, s.settings.cloud.checked);
+                cx.notify()
+            }))
     }
 }

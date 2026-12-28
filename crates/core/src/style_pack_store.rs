@@ -83,7 +83,7 @@ impl StylePackStore {
         let doc = DocHandle::open(&scope, "style-packs.json");
         let operation_path = path.clone();
         if doc.is_readonly_json()
-            || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path)
+            || crate::local_store::gate::recovery_pending_for_path(&path)
         {
             let packs = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
             return Ok(Self {
@@ -92,13 +92,13 @@ impl StylePackStore {
                 state: Mutex::new(packs),
             });
         }
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+        crate::local_store::gate::with_registered_mutation(
             &operation_path,
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut packs: Vec<StylePack> =
                     doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
-                if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
+                if crate::local_store::gate::recovery_pending_for_path(&path) {
                     return Ok(Self {
                         doc: Some(doc),
                         asset_root: Some(asset_root),
@@ -152,19 +152,19 @@ impl StylePackStore {
 
     pub(crate) fn sync_snapshot(
         &self,
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
-    ) -> Result<Vec<crate::cloud_sync_e2ee_documents::StylePackRecord>, BackendError> {
+        permit: &crate::local_store::gate::ExclusivePermit,
+    ) -> Result<Vec<crate::local_documents::StylePackRecord>, BackendError> {
         let doc = self
             .doc
             .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(doc.path(), permit)?;
+        crate::local_store::gate::require_exclusive(doc.path(), permit)?;
         self.sync_snapshot_readonly()
     }
 
     pub(crate) fn sync_snapshot_readonly(
         &self,
-    ) -> Result<Vec<crate::cloud_sync_e2ee_documents::StylePackRecord>, BackendError> {
+    ) -> Result<Vec<crate::local_documents::StylePackRecord>, BackendError> {
         let doc = self
             .doc
             .as_ref()
@@ -184,7 +184,7 @@ impl StylePackStore {
                             .strip_prefix("data:")
                             .and_then(|value| value.split_once(";base64,"))
                             .ok_or_else(|| persistence_error("invalid controlled icon response"))?;
-                        Some(crate::cloud_sync_e2ee_documents::IconAsset {
+                        Some(crate::local_documents::IconAsset {
                             mime: mime.into(),
                             base64: base64.into(),
                         })
@@ -194,8 +194,8 @@ impl StylePackStore {
                     }
                     None => None,
                 };
-                Ok(crate::cloud_sync_e2ee_documents::StylePackRecord {
-                    pack: crate::cloud_sync_e2ee_documents::SecretJson::from_serializable(pack)
+                Ok(crate::local_documents::StylePackRecord {
+                    pack: crate::local_documents::SecretJson::from_serializable(pack)
                         .map_err(|_| persistence_error("encode style pack snapshot"))?,
                     icon,
                 })
@@ -205,8 +205,8 @@ impl StylePackStore {
 
     pub(crate) fn sync_replace_all(
         &self,
-        records: &[crate::cloud_sync_e2ee_documents::StylePackRecord],
-        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+        records: &[crate::local_documents::StylePackRecord],
+        permit: &crate::local_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
         let doc = self
             .doc
@@ -217,7 +217,7 @@ impl StylePackStore {
             .asset_root
             .as_deref()
             .ok_or_else(|| persistence_error("style pack assets unavailable"))?;
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+        crate::local_store::gate::require_exclusive(path, permit)?;
         let mut state = self
             .state
             .lock()
@@ -229,7 +229,7 @@ impl StylePackStore {
             pack.icon_path = None;
             pack.active = false;
             if let Some(icon) = &record.icon {
-                crate::cloud_sync_e2ee_documents::validate_icon(icon)
+                crate::local_documents::validate_icon(icon)
                     .map_err(|_| persistence_error("validate restored icon"))?;
             }
             prepared.push((pack, record.icon.as_ref()));
@@ -369,9 +369,9 @@ impl StylePackStore {
     }
 
     pub fn create(&self, mut pack: StylePack) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
                 let mut packs = live.clone();
@@ -412,9 +412,9 @@ impl StylePackStore {
         incoming: StylePack,
         check_revision: bool,
     ) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
                 let mut packs = live.clone();
@@ -458,9 +458,9 @@ impl StylePackStore {
 
     /// Saves or clears a style pack's PNG icon (max 64 KiB).
     pub fn update_icon(&self, id: &str, png: Option<&[u8]>) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 if id.is_empty()
                     || id == "."
@@ -597,9 +597,9 @@ impl StylePackStore {
         origin_pack_id: Option<String>,
         origin_author_login: Option<String>,
     ) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
                 let mut packs = live.clone();
@@ -619,9 +619,9 @@ impl StylePackStore {
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
                 let mut packs = live.clone();
@@ -641,9 +641,9 @@ impl StylePackStore {
     }
 
     pub fn reset_builtin(&self, id: &str) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
                 let mut packs = live.clone();
@@ -679,9 +679,9 @@ impl StylePackStore {
     }
 
     pub fn remove_imported(&self, id: &str) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || self.remove_with(id, |expected, packs| self.persist_locked(expected, packs)),
         )
     }
@@ -732,9 +732,9 @@ impl StylePackStore {
     }
 
     pub fn import_from_zip(&self, path: &Path) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let parsed = read_style_pack_archive(path).map_err(archive_error)?;
                 self.import_parsed_archive(parsed)
@@ -743,9 +743,9 @@ impl StylePackStore {
     }
 
     pub fn import_from_zip_bytes(&self, bytes: &[u8]) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let parsed = read_style_pack_archive_bytes(bytes).map_err(archive_error)?;
                 self.import_parsed_archive(parsed)
@@ -760,9 +760,9 @@ impl StylePackStore {
         origin_pack_id: String,
         origin_author_login: Option<String>,
     ) -> Result<StylePack, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+        crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::local_store::gate::ChangeOrigin::User,
             || {
                 let mut parsed = read_style_pack_archive_bytes(bytes).map_err(archive_error)?;
                 parsed.manifest.origin_pack_id = Some(origin_pack_id);

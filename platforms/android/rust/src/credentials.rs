@@ -1,5 +1,6 @@
 use openless_core::omni::realtime_options::RealtimeOptions;
 mod disk;
+mod sync;
 #[cfg(test)]
 mod tests;
 pub use disk::CredentialRoots;
@@ -26,8 +27,8 @@ fn invalid() -> BackendError {
         "invalid provider credential field or channel",
     )
 }
-fn gate_error(error: openless_core::cloud_sync_e2ee_documents::DocumentError) -> BackendError {
-    use openless_core::cloud_sync_e2ee_documents::DocumentError;
+fn gate_error(error: openless_core::local_documents::DocumentError) -> BackendError {
+    use openless_core::local_documents::DocumentError;
     if matches!(
         error,
         DocumentError::SourceChanged | DocumentError::RuntimeBusy
@@ -111,9 +112,9 @@ impl Storage {
             Some(gate) => match gate.try_exclusive() {
                 Ok(permit) => permit,
                 Err(
-                    openless_core::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired
-                    | openless_core::cloud_sync_e2ee_documents::DocumentError::SourceChanged
-                    | openless_core::cloud_sync_e2ee_documents::DocumentError::RuntimeBusy,
+                    openless_core::local_documents::DocumentError::RecoveryRequired
+                    | openless_core::local_documents::DocumentError::SourceChanged
+                    | openless_core::local_documents::DocumentError::RuntimeBusy,
                 ) => return Ok(()),
                 Err(error) => return Err(gate_error(error)),
             },
@@ -153,8 +154,8 @@ impl Storage {
         state: &CommitState,
         gate: &SyncWriteGate,
     ) -> Result<(), BackendError> {
-        use openless_core::cloud_sync_e2ee_documents::DocumentError;
-        use openless_core::cloud_sync_e2ee_store::GateRecoveryState;
+        use openless_core::local_documents::DocumentError;
+        use openless_core::local_store::GateRecoveryState;
         if matches!(state, CommitState::Uncertain) {
             return Err(uncertain_commit_error());
         }
@@ -474,6 +475,41 @@ impl CredentialStore for AndroidCredentials {
         let permit = permit.clone();
         run(move || storage.export_sync_credentials(&permit))
     }
+    fn replace_sync_credentials(
+        &self,
+        snapshot: SyncCredentials,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let storage = self.storage.clone();
+        let permit = permit.clone();
+        run(move || storage.replace(snapshot, &permit))
+    }
+    fn read_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        let storage = self.storage.clone();
+        run(move || storage.disk.protected_read(account.as_str()))
+    }
+    fn write_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+        value: SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let storage = self.storage.clone();
+        run(move || {
+            storage
+                .disk
+                .protected_update(account.as_str(), Some(value.expose_secret()))
+        })
+    }
+    fn remove_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let storage = self.storage.clone();
+        run(move || storage.disk.protected_update(account.as_str(), None))
+    }
     fn status(
         &self,
         prefs: UserPreferences,
@@ -490,6 +526,10 @@ impl CredentialStore for AndroidCredentials {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        if sync::github(&key) {
+            let storage = self.storage.clone();
+            return run(move || storage.disk.protected_read(&key.account));
+        }
         self.read_after_legacy_migration(move |root| read_key(root, &key))
     }
     fn write(
@@ -498,12 +538,22 @@ impl CredentialStore for AndroidCredentials {
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let storage = self.storage.clone();
+        if sync::github(&key) {
+            return run(move || {
+                storage
+                    .disk
+                    .protected_update(&key.account, Some(value.expose_secret()))
+            });
+        }
         self.mutation(move || {
             storage.mutate(|root| write_key(root, &key, Some(value.expose_secret())))
         })
     }
     fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
         let storage = self.storage.clone();
+        if sync::github(&key) {
+            return run(move || storage.disk.protected_update(&key.account, None));
+        }
         self.mutation(move || storage.mutate(|root| write_key(root, &key, None)))
     }
     fn list_channels(

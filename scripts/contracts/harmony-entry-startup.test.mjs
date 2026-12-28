@@ -10,6 +10,7 @@ const source = readFileSync(
   .replace(/\r\n/g, '\n')
   .replace(/^import .*;\n/gm, '');
 let clipboardAccess = false;
+let wakeCount = 0;
 const requests = [],
   pages = [];
 class UIAbility {
@@ -23,6 +24,7 @@ vm.runInNewContext(
   {
     exports,
     UIAbility,
+    mainSync: { resume: () => wakeCount++, pause: () => {} },
     console,
     abilityAccessCtrl: {
       createAtManager: () => ({
@@ -48,6 +50,7 @@ for (const want of [undefined, {}, { parameters: {} }]) {
   ability.onNewWant();
   ability.onForeground();
 }
+assert.equal(wakeCount, 6);
 assert.deepEqual(pages, ['pages/Index', 'pages/Index', 'pages/Index']);
 assert.equal(requests.length, 0, 'normal launches must not request clipboard access');
 const ability = new exports.default();

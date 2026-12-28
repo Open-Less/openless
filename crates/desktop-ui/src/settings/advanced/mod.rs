@@ -90,7 +90,6 @@ impl Workspace {
         }
         let v = &self.prefs;
         match id {
-            "customSyncServer" => self.custom_sync_page(w, cx),
             "dictationReferences" => self
                 .group_card("settings.advancedPages.dictationReferencesTitle")
                 .child(self.switch_row(

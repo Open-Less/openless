@@ -167,7 +167,7 @@ pub(crate) fn migrate(
         }
         // The database is authoritative from here on. While a restore journal is
         // pending, leave any stale copy in place and retire it on the next start.
-        if !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
+        if !crate::local_store::gate::recovery_pending_for_path(path) {
             finish_rename(path, data_dir)?;
         }
         return Ok(Outcome::AlreadyMigrated);
@@ -200,7 +200,7 @@ pub(crate) fn migrate(
     }
     let _lock = MigrationLock::acquire(data_dir)?;
     if ledger_lookup(db, name)?.is_some() {
-        if !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
+        if !crate::local_store::gate::recovery_pending_for_path(path) {
             finish_rename(path, data_dir)?;
         }
         return Ok(Outcome::AlreadyMigrated);
@@ -266,7 +266,7 @@ pub(crate) fn migrate(
         }
         Ok(())
     })?;
-    if !backup_source && !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
+    if !backup_source && !crate::local_store::gate::recovery_pending_for_path(path) {
         finish_rename(path, data_dir)?;
     }
     log::info!("[store] migrated {} into the SQLite store", name);

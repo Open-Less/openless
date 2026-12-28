@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use openless_core::cloud_sync_e2ee_documents::SyncNamespace;
+use openless_core::local_documents::SyncNamespace;
 use openless_core::credentials::{
     ChannelKind, CredentialKey, CredentialNamespace, CredentialStore, ProviderSlot, SecretValue,
 };
@@ -840,7 +840,6 @@ mod tests {
             locale: "zh-CN".into(),
             app_version: "2.0.3-test".into(),
             developer_mode: false,
-            sync_origin: None,
         };
         let callbacks = NativeCallbacks {
             event: None,

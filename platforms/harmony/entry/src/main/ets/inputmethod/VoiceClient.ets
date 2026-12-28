@@ -75,10 +75,10 @@ export class VoiceClient {
     if (this.fromKeyboard) await restoreVoiceConfiguration();
     this.check(run);
     run.stage = 'backend_reload';
-    requireSuccess(await nativeHost.invokeAsync('__reload_voice_backend', '{}'));
+    if (this.fromKeyboard) requireSuccess(await nativeHost.invokeAsync('__reload_voice_backend', '{}'));
     this.check(run);
     run.stage = 'credential_restore';
-    const restored = await restoreHarmonyCredentials();
+    const restored = this.fromKeyboard ? await restoreHarmonyCredentials() : 0;
     this.check(run);
     run.stage = 'credential_status';
     const status: CredentialReply = JSON.parse(await nativeHost.invokeAsync('get_credentials', '{}'));

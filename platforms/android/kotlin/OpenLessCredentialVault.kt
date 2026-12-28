@@ -406,6 +406,12 @@ object OpenLessCredentialVault {
     private const val LEGACY_KEY_ALIAS = "com.openless.app.credentials.v2"
     private const val LEGACY_MIGRATION_MARKER_ALIAS = "com.openless.app.credentials.v2.migrated"
     private val backend = AndroidKeystoreCredentialVault(KEY_ALIAS)
+    private val protectedAccounts = AndroidKeystoreCredentialVault("com.openless.app.protected.accounts")
+    private val journalKey = Regex("""cloud-sync\.e2ee\.local\.[a-f0-9]{64}""")
+    private fun isProtected(aad: ByteArray): Boolean = when (val account = aad.toString(Charsets.UTF_8)) {
+        "sync.device_seed", "sync.dav_password", "sync.session_token", "github.oauth_token" -> true
+        else -> journalKey.matches(account)
+    }
     private val migrationMarker = AndroidKeystoreCredentialVault(MIGRATION_MARKER_ALIAS)
     private val legacyBackend = AndroidKeystoreCredentialVault(LEGACY_KEY_ALIAS)
     private val legacyMigrationMarker =
@@ -413,7 +419,7 @@ object OpenLessCredentialVault {
 
     @JvmStatic
     fun seal(plaintext: ByteArray, aad: ByteArray): ByteArray =
-        runOnMain {
+        if (isProtected(aad)) protectedAccounts.seal(plaintext, aad) else runOnMain {
             val software = softwareStore()
             if (software?.keyExists() == true) {
                 return@runOnMain software.seal(plaintext, aad)
@@ -431,7 +437,7 @@ object OpenLessCredentialVault {
 
     @JvmStatic
     fun open(packet: ByteArray, aad: ByteArray): ByteArray =
-        runOnMain {
+        if (isProtected(aad)) protectedAccounts.open(packet, aad) else runOnMain {
             val software = softwareStore()
             credentialOpenWithFallback(
                 {

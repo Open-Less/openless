@@ -9,20 +9,17 @@ publish = false
 [dependencies]
 argon2 = { version = "0.6.0", features = ["zeroize"] }
 base64 = "0.23.1"
-chacha20poly1305 = "0.11.0"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
+flate2 = "1"
 getrandom = "0.4.3"
 hkdf = "0.13"
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "zeroize"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
-sha3 = { version = "0.12", features = ["zeroize"] }
 thiserror = "2"
-time = { version = "0.3.55", default-features = false, features = ["parsing"] }
-unicode-normalization = "0.1"
-uuid = { version = "1", features = ["v4"] }
-x-wing = { version = "=0.1.1", features = ["zeroize"] }
+x-wing = { version = "=0.1.1", features = ["zeroize", "getrandom"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [lints]

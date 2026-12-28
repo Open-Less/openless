@@ -298,3 +298,27 @@ fn context_window_account_round_trips_through_restore_and_omits_when_absent() {
         Some("0")
     );
 }
+
+#[test]
+fn a_provider_restore_cannot_write_device_or_account_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LinuxCredentialStore::open(root.path()).unwrap();
+    let wallet = Vault::default();
+    let journal = format!("cloud-sync.e2ee.local.{}", "a".repeat(64));
+    for name in [
+        "sync.device_seed",
+        "sync.dav_password",
+        "sync.session_token",
+        openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
+        &journal,
+    ] {
+        let mut incoming = snapshot("sample", "fixture");
+        incoming.credentials[0]
+            .accounts
+            .insert(name.into(), "private".into());
+        let error = store.restore(incoming, &wallet).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::InvalidArgument);
+        assert!(wallet.entries.borrow().is_empty());
+        assert!(!store.metadata_path.exists());
+    }
+}

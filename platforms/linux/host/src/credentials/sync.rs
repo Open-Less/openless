@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use openless_core::cloud_sync_e2ee_documents::DocumentError;
+use openless_core::local_documents::DocumentError;
 use openless_core::credentials::{
     ChangeOrigin, ChannelKind, CredentialKey, CredentialMetadata, CredentialNamespace,
     ExclusivePermit, MutationPermit, ProviderSlot, SyncWriteGate,

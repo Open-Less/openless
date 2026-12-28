@@ -7,6 +7,7 @@ use std::{
         Arc,
     },
 };
+#[cfg(any(all(target_os = "android", target_arch = "aarch64"), test))]
 #[path = "asr/blocking_decode.rs"]
 mod blocking_decode;
 #[path = "asr/models.rs"]

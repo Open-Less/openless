@@ -654,57 +654,7 @@ struct SettingsScreen: View {
           ? NSLocalizedString("已隔离异常同步状态 · 云同步已暂停", comment: "")
           : NSLocalizedString("需要恢复同步状态", comment: "")
       }
-      if let ext = account.externalStatus, let provider = ext.provider {
-        let providerName = provider.displayTitle
-        if account.externalPausePending {
-          return "\(providerName) · \(NSLocalizedString("等待暂停…", comment: ""))"
-        }
-        switch ext.summaryState {
-        case .busy: return "\(providerName) · \(NSLocalizedString("正在同步变更…", comment: ""))"
-        case .review: return "\(providerName) · \(NSLocalizedString("待审阅冲突", comment: ""))"
-        case .locked: return "\(providerName) · \(NSLocalizedString("已锁定 · 待解锁", comment: ""))"
-        case .enabled: return "\(providerName) · \(NSLocalizedString("已启用 · 自动同步", comment: ""))"
-        case .paused: return "\(providerName) · \(NSLocalizedString("已暂停", comment: ""))"
-        case .error: return "\(providerName) · \(NSLocalizedString("需要处理", comment: ""))"
-        case .unconfigured: break
-        }
-      }
-      guard let status = account.status else { return "账号登录与云同步状态" }
-      let modePrefix = status.sync.isCustomServerConfigured
-        ? NSLocalizedString("自建同步服务器", comment: "") + " · "
-        : ""
-      if !status.sync.hasUsableSyncIdentity {
-        if status.sync.isCustomServerConfigured {
-          return "自建同步服务器 · 待配置 Token"
-        }
-        return loginName == nil ? "账号登录与云同步状态" : "已登录 · 点击管理加密云同步"
-      }
-      if status.sync.hasStaleConsent {
-        return "\(modePrefix)同步告知已更新 · 待确认"
-      }
-      if !status.sync.isConsentCurrent {
-        return "\(modePrefix)待确认同步告知"
-      }
-      if status.sync.summaryState == .locked && !status.sync.isEnabled {
-        return "\(modePrefix)云端已开启 · 待解锁"
-      }
-      if status.sync.summaryState == .conflict {
-        return "\(modePrefix)云端待恢复 · 点击查看"
-      }
-      if status.sync.isEnabled {
-        switch status.sync.summaryState {
-        case .unlocked: return "\(modePrefix)已启用 · 端到端加密同步"
-        case .locked: return "\(modePrefix)已启用 · 待解锁"
-        case .syncing: return "\(modePrefix)正在同步…"
-        case .conflict: return "\(modePrefix)云端待恢复 · 点击查看"
-        case .error: return "\(modePrefix)需要检查同步状态"
-        case .disabled: return "\(modePrefix)已确认 · 点击检查云端状态"
-        }
-      }
-      if status.sync.e2ee?.hasCloudSnapshot == nil {
-        return "\(modePrefix)已确认 · 点击检查云端状态"
-      }
-      return loginName == nil ? "\(modePrefix)点击管理加密云同步" : "已登录 · 点击管理加密云同步"
+      return account.sync.summary
     }()
     let selected = isSelected(.account)
     let compact = isSplitActive

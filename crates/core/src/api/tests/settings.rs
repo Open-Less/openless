@@ -90,6 +90,8 @@ fn preferences_facade_persists_shared_contract_and_publishes_revisions() {
             services: crate::domains::BackendServices::unsupported(),
             local_asr_runtime: None,
             voice_activation_runtime: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
             marketplace_config: None,
             selection_runtime: None,
             selection_polisher: None,
@@ -391,6 +393,8 @@ fn settings_persistence_failure_restores_prepared_effects() {
             services: crate::domains::BackendServices::unsupported(),
             local_asr_runtime: None,
             voice_activation_runtime: None,
+            github_identity: Default::default(),
+            mobile_product_whitelist: false,
             marketplace_config: None,
             selection_runtime: None,
             selection_polisher: None,
@@ -783,11 +787,7 @@ async fn startup_and_offline_editing_survive_corrupt_generation_and_missing_devi
         deps.credential_store = Arc::new(crate::credentials::InMemoryCredentialStore::default());
         deps.marketplace_config = Some(
             crate::marketplace::MarketplaceConfig::new("https://market.example")
-                .unwrap()
-                .with_encrypted_sync(crate::cloud_sync_e2ee::EncryptedSyncConfig {
-                    service_origin: "https://sync.example".into(),
-                    app_version: "startup-test".into(),
-                }),
+                .unwrap(),
         );
         let backend = OpenLessBackend::new(
             BackendConfig {
@@ -814,12 +814,7 @@ async fn startup_and_offline_editing_survive_corrupt_generation_and_missing_devi
             backend.get_preferences().theme_mode,
             crate::shared_types::ThemeMode::Dark
         );
-        let status = backend.cloud_sync_e2ee_status().unwrap();
-        assert!(status.recovery_required);
-        assert_eq!(
-            status.sync_state,
-            crate::cloud_sync_e2ee::SyncState::RecoveryRequired
-        );
+        assert!(backend.local_sync_recovery_report().unwrap().sync_fenced);
         if corrupt_mode == "missing_device_id" {
             assert!(!sync_dir.join("device-id").exists());
         } else {
@@ -974,18 +969,4 @@ fn style_deletion_preserves_assets_and_references_on_preference_failure() {
     backend.remove_style_pack(&pack.id).unwrap();
     assert!(!assets.exists());
     assert_ne!(backend.get_preferences().active_style_pack_id, pack.id);
-}
-
-impl OpenLessBackend {
-    pub(crate) fn with_sync_for_shutdown_test(
-        dir: &std::path::Path,
-        service: crate::cloud_sync_e2ee::EncryptedSyncService,
-    ) -> (Self, impl Fn() -> bool) {
-        let engine = Arc::new(FailingEngine(Default::default()));
-        let mut backend = backend_with_dictation_engine(dir.to_owned(), engine.clone());
-        backend.encrypted_sync = Some(service);
-        (backend, move || {
-            engine.0.load(std::sync::atomic::Ordering::Acquire) != 0
-        })
-    }
 }

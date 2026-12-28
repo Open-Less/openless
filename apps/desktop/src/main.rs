@@ -50,14 +50,14 @@ mod activity_app_icons;
 mod asr;
 #[cfg(target_os = "macos")]
 mod browser_scene;
+#[cfg_attr(target_os = "macos", path = "hang_diagnostics/macos.rs")]
+#[cfg_attr(windows, path = "hang_diagnostics/windows.rs")]
+mod hang_diagnostics;
 mod host_document;
 #[cfg_attr(target_os = "macos", path = "hotkey/macos.rs")]
 #[cfg_attr(windows, path = "hotkey/windows.rs")]
 mod hotkey;
 mod insertion;
-#[cfg_attr(target_os = "macos", path = "hang_diagnostics/macos.rs")]
-#[cfg_attr(windows, path = "hang_diagnostics/windows.rs")]
-mod hang_diagnostics;
 #[cfg_attr(target_os = "macos", path = "selection/macos.rs")]
 #[cfg_attr(windows, path = "selection/windows.rs")]
 mod selection;
@@ -146,7 +146,7 @@ fn connect(
         locale: openless_ui::system_language(),
         resource_dir: None,
     };
-    let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&root)?;
+    let gate = openless_core::local_store::gate::open_for_data_dir(&root)?;
     let repositories = BackendRepositories::open_persistent(&root, &profile)?;
     if !gate.recovery_required()? {
         net::set_use_system_proxy(repositories.preferences.get().use_system_proxy);
@@ -177,14 +177,9 @@ fn connect(
         status.clone(),
         Arc::default(),
     );
-    deps.marketplace_config = Some(
-        openless_core::MarketplaceConfig::production().with_encrypted_sync(
-            openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-                service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
-                app_version: env!("CARGO_PKG_VERSION").into(),
-            },
-        ),
-    );
+    deps.github_identity = Default::default();
+    deps.mobile_product_whitelist = false;
+    deps.marketplace_config = Some(openless_core::MarketplaceConfig::production());
     let core = Arc::new(OpenLessBackend::new_with_repositories(
         config,
         deps,

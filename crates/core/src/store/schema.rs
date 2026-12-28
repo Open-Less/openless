@@ -6,6 +6,7 @@ use crate::persistence::persistence_error;
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_init.sql"),
     include_str!("migrations/0002_source.sql"),
+    include_str!("migrations/0003_webdav_sync.sql"),
 ];
 
 pub(crate) fn apply(db: &Db) -> Result<(), BackendError> {

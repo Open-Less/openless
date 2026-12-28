@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openless_core::cloud_sync_e2ee_documents::registry::{
+use openless_core::local_documents::registry::{
     is_device_channel, public_credential_account, public_credential_value_safe,
 };
 use openless_core::credentials::{

@@ -13,7 +13,7 @@
 //! backups back without consuming the evidence.
 //!
 //! The store keeps the *virtual path* of each legacy file (`<name>.json`) as its
-//! sync-gate identity. `cloud_sync_e2ee_store::gate` therefore keeps working
+//! sync-gate identity. `local_store::gate` therefore keeps working
 //! unchanged: tracked files, `MutationPermit`, exclusive restore permits and the
 //! `encrypted-sync/` journal all still address the same logical documents.
 
@@ -62,7 +62,7 @@ pub const DB_FILE_NAME: &str = "openless.sqlite3";
 /// Cross-process migration guard, mirroring the existing `.startup.lock` pattern.
 pub(crate) const MIGRATION_LOCK_FILE: &str = ".store-migration.lock";
 /// Current on-disk schema version, recorded in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Which logical scope a document belongs to.
 ///
@@ -700,7 +700,7 @@ impl DocHandle {
             Ok((result, changed))
         });
         if matches!(&result, Ok((_, true))) && !recording_automatic() {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
+            crate::local_store::gate::note_successful_write(self.path());
         }
         let result = result.map(|(value, _)| value);
         if take_test_fault(&self.path, true) {
@@ -781,10 +781,10 @@ impl DocHandle {
             Ok((result, changed, rows_changed))
         })?;
         if changed {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
+            crate::local_store::gate::note_successful_write(self.path());
         }
         if let Some(other) = rows.filter(|_| rows_changed) {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(other.path());
+            crate::local_store::gate::note_successful_write(other.path());
         }
         if fault(true) {
             return Err(BackendError::new(

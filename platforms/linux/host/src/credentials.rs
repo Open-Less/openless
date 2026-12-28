@@ -7,6 +7,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 use transactions::{Wallet, WalletKey};
+use crate::secret_backend::ProtectedAccount;
 #[cfg(target_os = "linux")]
 pub(crate) mod worker;
 #[cfg(target_os = "linux")]
@@ -573,11 +574,7 @@ impl CredentialStore for LinuxCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
         let secrets = self.secrets.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || secrets.read(KEYRING_SERVICE, account.as_str()))
-                .await
-                .map_err(join_error)?
-        })
+        blocking(move || secrets.read_protected(ProtectedAccount::Sync(&account)))
     }
 
     fn write_sync_secret(
@@ -586,13 +583,7 @@ impl CredentialStore for LinuxCredentialStore {
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let secrets = self.secrets.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                secrets.write(KEYRING_SERVICE, account.as_str(), Some(&value))
-            })
-            .await
-            .map_err(join_error)?
-        })
+        blocking(move || secrets.write_protected(ProtectedAccount::Sync(&account), Some(&value)))
     }
 
     fn remove_sync_secret(
@@ -600,13 +591,7 @@ impl CredentialStore for LinuxCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let secrets = self.secrets.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                secrets.write(KEYRING_SERVICE, account.as_str(), None)
-            })
-            .await
-            .map_err(join_error)?
-        })
+        blocking(move || secrets.write_protected(ProtectedAccount::Sync(&account), None))
     }
 
     fn export_sync_credentials_readonly(
