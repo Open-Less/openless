@@ -16,13 +16,16 @@ pub(crate) struct SystemCredentialStore {
 }
 
 impl SystemCredentialStore {
-    pub(crate) fn new(model_store: Option<std::sync::Arc<openless_core::ModelStore>>) -> Self {
+    pub(crate) fn new(
+        model_store: Option<std::sync::Arc<openless_core::ModelStore>>,
+        task_spawner: std::sync::Arc<dyn openless_core::TaskSpawner>,
+    ) -> Self {
         let metadata_store: std::sync::Arc<
             dyn openless_core::credentials::CredentialMetadataStore,
         > = std::sync::Arc::new(SystemCredentialMetadataStore);
         Self {
             model_store,
-            siwc: crate::persistence::siwc::siwc_service(),
+            siwc: crate::persistence::siwc::siwc_service(task_spawner),
             directory: openless_core::credentials::CredentialDirectory::new(metadata_store),
         }
     }

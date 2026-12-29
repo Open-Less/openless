@@ -618,6 +618,7 @@ jobs:
           pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
           pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
           pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
+          node scripts/cicd/lib/acceptance/core-runtime-seam.mjs
           pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
           pwsh -NoProfile -File platforms/linux/scripts/check-linux-public-surface.ps1
 

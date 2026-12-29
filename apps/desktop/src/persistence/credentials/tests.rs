@@ -179,7 +179,10 @@ async fn check_warm_cache() {
     .unwrap();
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
-    let store = crate::credential_store::SystemCredentialStore::new(None);
+    let store = crate::credential_store::SystemCredentialStore::new(
+        None,
+        std::sync::Arc::new(openless_core::TokioTaskSpawner),
+    );
     let started = Instant::now();
     let asr_channels = store.list_channels(ChannelKind::Asr).await.unwrap();
     assert_eq!(asr_channels.len(), 1);
@@ -1402,7 +1405,10 @@ fn llm_context_window_is_scoped_lossless_syncable_and_keeps_blank_draft_deletabl
         .build()
         .unwrap();
     runtime.block_on(async {
-        let store = crate::credential_store::SystemCredentialStore::new(None);
+        let store = crate::credential_store::SystemCredentialStore::new(
+            None,
+            std::sync::Arc::new(openless_core::TokioTaskSpawner),
+        );
         let key_a = CredentialKey::new(
             CredentialNamespace::Llm,
             Some("channel-a".into()),

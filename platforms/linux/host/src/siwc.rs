@@ -3,11 +3,17 @@ use openless_core::{
     SecretValue,
 };
 use std::{path::PathBuf, sync::Arc};
-pub(crate) fn service(directory: PathBuf) -> Arc<SiwcService> {
-    SiwcService::new(Arc::new(Vault {
-        secrets: crate::secret_backend::SecretBackend::open(&directory),
-        directory,
-    }))
+pub(crate) fn service(
+    directory: PathBuf,
+    task_spawner: Arc<dyn openless_core::TaskSpawner>,
+) -> Arc<SiwcService> {
+    SiwcService::new(
+        Arc::new(Vault {
+            secrets: crate::secret_backend::SecretBackend::open(&directory),
+            directory,
+        }),
+        task_spawner,
+    )
 }
 struct Vault {
     directory: PathBuf,

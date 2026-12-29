@@ -4,8 +4,8 @@ use openless_core::{
 };
 use std::sync::Arc;
 struct NativeSiwcVault;
-pub(crate) fn siwc_service() -> Arc<SiwcService> {
-    SiwcService::new(Arc::new(NativeSiwcVault))
+pub(crate) fn siwc_service(task_spawner: Arc<dyn openless_core::TaskSpawner>) -> Arc<SiwcService> {
+    SiwcService::new(Arc::new(NativeSiwcVault), task_spawner)
 }
 fn check_key(key: &str) -> Result<(), SiwcError> {
     if key.len() <= 100

@@ -4,8 +4,8 @@ use openless_core::{
     SecretValue,
 };
 use std::sync::Arc;
-pub fn service() -> Arc<SiwcService> {
-    SiwcService::new(Arc::new(AssetVault("openless.siwc")))
+pub fn service(task_spawner: Arc<dyn openless_core::TaskSpawner>) -> Arc<SiwcService> {
+    SiwcService::new(Arc::new(AssetVault("openless.siwc")), task_spawner)
 }
 struct AssetVault(&'static str);
 pub(crate) fn github_vault() -> Arc<dyn SiwcVault> {

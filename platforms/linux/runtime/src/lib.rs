@@ -1143,24 +1143,38 @@ mod runtime_tests {
         let (tx, mut events) = mpsc::channel(2);
         host.host_events = tx;
         std::fs::create_dir_all(&dir).unwrap();
-        let value = json!({"version":1,"width":"wide","fonts":{"ui":"cjk","body":"serif","title":"song","code":"menlo","numbers":"mono"}});
+        let legacy = json!({"version":1,"width":"wide","fonts":{"ui":"cjk","body":"serif","title":"song","code":"menlo","numbers":"mono"}});
         assert_eq!(
             dispatch(&host, "get_linux_typography", &Value::Null).unwrap(),
             Value::Null
         );
-        dispatch(&host, "set_linux_typography", &json!({"typography":value})).unwrap();
-        let DesktopEvent::TypographyChanged(saved) = events.try_recv().unwrap() else {
-            panic!("expected committed typography");
-        };
-        assert_eq!(json!(saved), value);
-        let mut bad = value.clone();
+        let mut defaults = legacy.clone();
+        defaults["scrollbar_visibility"] = json!("system");
+        defaults["sidebar_groups"] = json!([false, false]);
+        let mut custom = defaults.clone();
+        custom["scrollbar_visibility"] = json!("when_scrolling");
+        custom["sidebar_groups"] = json!([true, false]);
+        for (input, expected) in [(&legacy, &defaults), (&custom, &custom)] {
+            let result =
+                dispatch(&host, "set_linux_typography", &json!({"typography":input})).unwrap();
+            assert_eq!(&result, expected);
+            let DesktopEvent::TypographyChanged(saved) = events.try_recv().unwrap() else {
+                panic!("expected committed typography");
+            };
+            assert_eq!(&json!(saved), expected);
+            assert_eq!(
+                &dispatch(&host, "get_linux_typography", &Value::Null).unwrap(),
+                expected
+            );
+        }
+        let mut bad = custom.clone();
         bad["fonts"]["body"] = json!("unknown");
         assert!(dispatch(&host, "set_linux_typography", &json!({"typography":bad})).is_err());
         assert!(events.try_recv().is_err());
         drop(host);
         assert_eq!(
             dispatch(&test_host(&dir), "get_linux_typography", &Value::Null).unwrap(),
-            value
+            custom
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

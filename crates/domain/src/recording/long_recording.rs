@@ -278,8 +278,7 @@ mod tests {
             assert_eq!(iter.next(), None, "{provider} total={total}");
             assert!(iter.is_empty(), "{provider} total={total}");
             assert_eq!(iter.size_hint(), (0, Some(0)), "{provider} total={total}");
-            let should_segment =
-                is_long(total) || chunks_initial_stable_replay(provider, total);
+            let should_segment = is_long(total) || chunks_initial_stable_replay(provider, total);
             let mut cursor = 0u64;
             for &(offset, len) in &segments {
                 assert_eq!(offset, cursor, "{provider} total={total}");
@@ -352,7 +351,11 @@ mod tests {
                 let prefix = segments.take(3).collect::<Vec<_>>();
                 assert_eq!(
                     prefix,
-                    vec![(0, max_chunk), (max_chunk, max_chunk), (2 * max_chunk, max_chunk)],
+                    vec![
+                        (0, max_chunk),
+                        (max_chunk, max_chunk),
+                        (2 * max_chunk, max_chunk)
+                    ],
                     "{provider} total={total}"
                 );
 
@@ -393,7 +396,9 @@ mod tests {
                     assert_eq!(offset, cursor, "{provider} total={total}");
                     assert!(offset.is_multiple_of(2), "{provider} total={total}");
                     assert!((min_tail..=max_chunk).contains(&len));
-                    cursor = cursor.checked_add(len).expect("offset must not overflow u64");
+                    cursor = cursor
+                        .checked_add(len)
+                        .expect("offset must not overflow u64");
                     emitted += 1;
                 }
                 assert_eq!(cursor, total, "{provider} total={total}");

@@ -8,45 +8,55 @@ $sourceRoot = Join-Path $appRoot "crates/core/src"
 $files = @(Get-ChildItem -LiteralPath $sourceRoot -Filter "*.rs" -Recurse -File)
 $textByPath = @{}
 foreach ($file in $files) {
-    $textByPath[$file.FullName] = Get-Content -Raw -LiteralPath $file.FullName
+    $textByPath[$file.FullName] = [System.IO.File]::ReadAllText($file.FullName)
 }
 
 function Get-CoreRelativePath([string] $fullName) {
     return [System.IO.Path]::GetRelativePath($appRoot, $fullName).Replace("\", "/")
 }
 
-# A module file is test-only when some module file declares it with `#[cfg(test)]`,
-# or when another test-only module declares it (a `#[path]` include, for example).
-# Test-only files are absent from a production build, so the TaskSpawner rule
-# below does not apply to them.
+# Resolve Rust module declarations from their owning file. A top-level mod
+# in foo.rs lives under foo/, while lib.rs and mod.rs own their directory.
+# Only follow declared test modules, never exempt a directory by name.
 $testOnly = [System.Collections.Generic.HashSet[string]]::new()
-$changed = $true
-while ($changed) {
-    $changed = $false
-    foreach ($file in $files) {
-        $relative = Get-CoreRelativePath $file.FullName
-        if ($testOnly.Contains($relative) -or $relative -match '_tests\.rs$') { continue }
-        $stem = [System.IO.Path]::GetFileNameWithoutExtension($file.FullName)
-        $declarations = @(Get-ChildItem -LiteralPath $file.DirectoryName -Filter "*.rs" -File)
-        $parentDir = Split-Path -Parent $file.DirectoryName
-        if ($parentDir) {
-            $declarations += @(Get-ChildItem -LiteralPath $parentDir -Filter "*.rs" -File -ErrorAction SilentlyContinue)
+$pending = [System.Collections.Generic.Queue[string]]::new()
+function Add-TestModule([string] $directory, [string] $name) {
+    foreach ($child in @("$name.rs", "$name/mod.rs")) {
+        $path = Join-Path $directory $child
+        if ($textByPath.ContainsKey($path) -and $testOnly.Add($path)) {
+            $pending.Enqueue($path)
         }
-        foreach ($declaration in $declarations) {
-            if ($declaration.FullName -eq $file.FullName) { continue }
-            $text = $textByPath[$declaration.FullName]
-            $module = "\bmod\s+$([regex]::Escape($stem))\s*;"
-            if ($text -match "(?s)#\[cfg\(test\)\][^;]{0,200}?$module") {
-                $testOnly.Add($relative) | Out-Null
-                $changed = $true
-                break
-            }
-            if ($text -match $module -and $testOnly.Contains((Get-CoreRelativePath $declaration.FullName))) {
-                $testOnly.Add($relative) | Out-Null
-                $changed = $true
-                break
-            }
+    }
+}
+
+$moduleDirs = @{}
+# Only strip the rustfmt-delimited item itself. Production code may follow
+# a test module, or a cfg(test) field inside a production struct.
+$testBlock = '(?ms)^#\[cfg\(test\)\]\s*(?:pub(?:\(crate\))?\s+)?(?:mod\s+(?<module>\w+)|(?:async\s+)?fn\s+\w+[^;{]*)\s*\{[ \t]*\r?\n(?<body>.*?)^\}'
+$production = @{}
+foreach ($file in $files) {
+    $dir = $file.DirectoryName
+    if ($file.BaseName -ne 'mod' -and $file.FullName -ne (Join-Path $sourceRoot 'lib.rs')) {
+        $dir = Join-Path $dir $file.BaseName
+    }
+    $moduleDirs[$file.FullName] = $dir
+    $text = $textByPath[$file.FullName]
+    foreach ($decl in [regex]::Matches($text, '(?m)^#\[cfg\(test\)\]\s*mod\s+(\w+)\s*;')) {
+        Add-TestModule $dir $decl.Groups[1].Value
+    }
+    foreach ($block in [regex]::Matches($text, $testBlock)) {
+        if (!$block.Groups['module'].Success) { continue }
+        $childDir = Join-Path $dir $block.Groups['module'].Value
+        foreach ($decl in [regex]::Matches($block.Groups['body'].Value, '(?m)^    mod\s+(\w+)\s*;')) {
+            Add-TestModule $childDir $decl.Groups[1].Value
         }
+    }
+    $production[$file.FullName] = [regex]::Replace($text, $testBlock, '')
+}
+while ($pending.Count) {
+    $path = $pending.Dequeue()
+    foreach ($decl in [regex]::Matches($textByPath[$path], '(?m)^mod\s+(\w+)\s*;')) {
+        Add-TestModule $moduleDirs[$path] $decl.Groups[1].Value
     }
 }
 
@@ -66,10 +76,8 @@ foreach ($file in $files) {
 
     # Production code must submit background work to the injected TaskSpawner.
     # The test modules may use #[tokio::test]/tokio::spawn to orchestrate tests.
-    if ($testOnly.Contains($relative) -or $relative -match '_tests\.rs$') { continue }
-    $testMarker = $text.IndexOf("#[cfg(test)]", [System.StringComparison]::Ordinal)
-    $production = if ($testMarker -ge 0) { $text.Substring(0, $testMarker) } else { $text }
-    if ($production -match "tokio::spawn\s*\(") {
+    if ($testOnly.Contains($file.FullName)) { continue }
+    if ($production[$file.FullName] -match "tokio::spawn\s*\(") {
         $violations.Add("${relative}: production tokio::spawn bypasses TaskSpawner")
     }
 }

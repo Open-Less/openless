@@ -464,10 +464,15 @@ impl Workspace {
             .cursor_pointer()
             .bg(if selected { p.subtle } else { p.card })
             .hover(move |d| d.bg(if selected { p.subtle } else { p.surface }))
-            .when(v.selecting, |d| {
-                d.checkbox(word.phrase.clone(), selected)
-                    .child(p.check(selected))
-            })
+            // Nested actions prevent on_press from inferring the card label.
+            .when_else(
+                v.selecting,
+                |d| {
+                    d.checkbox(word.phrase.clone(), selected)
+                        .child(p.check(selected))
+                },
+                |d| d.named(word.phrase.clone()),
+            )
             .when(!v.selecting && cell_width >= 266., |d| {
                 d.child(icon(
                     if word.note.as_deref() == Some(LEARNED_VOCAB_NOTE) {

@@ -109,7 +109,9 @@ if mode == "recovery":
     sys.exit(0)
 
 if mode == "usage":
-    wait_for("weighted cache rate", lambda name: name == "45.0%")
+    rate = wait_for("weighted cache rate", lambda name: name == "45.0%")
+    assert rate.description == "45% · 900 / 2000", rate.description
+    wait_for("three comparable calls out of four", lambda name: name == "已覆盖 3/4 次")
     print("PASS visible weighted cache hit rate: 900/2000 = 45.0%, three comparable calls out of four")
     sys.exit(0)
 

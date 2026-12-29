@@ -52,8 +52,12 @@ fn registration(id: &str) -> Registration {
         revocation_confirmed: None,
     }
 }
+fn test_service(vault: Arc<dyn SiwcVault>) -> Arc<SiwcService> {
+    SiwcService::new(vault, Arc::new(crate::TokioTaskSpawner))
+}
+
 async fn connected(vault: Arc<MemoryVault>) -> Arc<SiwcService> {
-    let service = SiwcService::new(vault);
+    let service = test_service(vault);
     service
         .change(|data| {
             data.registrations
@@ -80,10 +84,7 @@ async fn siwc_vault_chunks_long_tokens_and_never_serializes_secrets_to_status() 
     for secret in ["access-secret", "refresh-secret", "id-secret", &host] {
         assert!(!status.contains(secret));
     }
-    assert_eq!(
-        SiwcService::new(vault).load().await.unwrap().data.host_id,
-        host
-    );
+    assert_eq!(test_service(vault).load().await.unwrap().data.host_id, host);
     assert_eq!(service.status("channel").await.unwrap().state, "connected");
 }
 #[tokio::test]
@@ -253,7 +254,7 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let vault = Arc::new(MemoryVault::default());
-        let mut service = SiwcService::new(vault.clone());
+        let mut service = test_service(vault.clone());
         Arc::get_mut(&mut service).unwrap().endpoints = Endpoints {
             issuer: base.clone(),
             discovery: format!("{base}/discovery"),
@@ -492,12 +493,38 @@ async fn siwc_jwt_signature_issuer_audience_nonce_and_expiry_are_verified() {
         .is_err());
 }
 #[tokio::test]
+async fn sign_in_and_refresh_run_on_the_injected_host_spawner() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Host(AtomicUsize);
+    impl crate::TaskSpawner for Host {
+        fn spawn(&self, task: futures_util::future::BoxFuture<'static, ()>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(task);
+        }
+    }
+
+    let mut fixture = Fixture::new().await;
+    let host = Arc::new(Host::default());
+    Arc::get_mut(&mut fixture.service).unwrap().task_spawner = host.clone();
+    fixture.authorize().await;
+    assert_eq!(host.0.load(Ordering::SeqCst), 1);
+    fixture.expire().await;
+    let access = fixture.service.access("channel").await.unwrap();
+    access.token().await.unwrap();
+    assert_eq!(host.0.load(Ordering::SeqCst), 2);
+    access.token().await.unwrap();
+    assert_eq!(host.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn siwc_refresh_is_serial_across_service_instances_and_rotates_atomically() {
     let f = Fixture::new().await;
     f.authorize().await;
     f.expire().await;
     f.state.lock().unwrap().refresh_delay = 100;
-    let mut second = SiwcService::new(f.vault.clone());
+    let mut second = test_service(f.vault.clone());
     Arc::get_mut(&mut second).unwrap().endpoints = f.service.endpoints.clone();
     let first_access = f.service.access("channel").await.unwrap();
     let second_access = second.access("channel").await.unwrap();
@@ -735,7 +762,7 @@ async fn siwc_failed_rotated_token_commit_never_replays_the_old_refresh_token() 
     let f = Fixture::new().await;
     f.authorize().await;
     f.expire().await;
-    let mut service = SiwcService::new(Arc::new(FailingCommit {
+    let mut service = test_service(Arc::new(FailingCommit {
         inner: f.vault.clone(),
         heads: Default::default(),
     }));
@@ -1107,7 +1134,7 @@ async fn siwc_logout_during_rotation_never_claims_remote_revocation_was_confirme
 #[tokio::test]
 async fn siwc_cleanup_of_an_untouched_draft_does_not_create_a_secret_vault() {
     let vault = Arc::new(MemoryVault::default());
-    let service = SiwcService::new(vault.clone());
+    let service = test_service(vault.clone());
     service.cancel_sign_in("draft").await.unwrap();
     service.detach("draft".into()).await.unwrap();
     assert!(vault.0.lock().unwrap().is_empty());
@@ -1147,7 +1174,7 @@ async fn siwc_refresh_discovery_failure_can_retry_after_network_recovers() {
     let f = Fixture::new().await;
     f.authorize().await;
     f.expire().await;
-    let mut service = SiwcService::new(f.vault.clone());
+    let mut service = test_service(f.vault.clone());
     Arc::get_mut(&mut service).unwrap().endpoints = f.service.endpoints.clone();
     Arc::get_mut(&mut service).unwrap().endpoints.discovery =
         "http://127.0.0.1:1/unreachable".into();
@@ -1170,7 +1197,7 @@ async fn siwc_interrupted_disconnect_preserves_remote_revocation_warning() {
     let f = Fixture::new().await;
     f.authorize().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut service = SiwcService::new(f.vault.clone());
+    let mut service = test_service(f.vault.clone());
     Arc::get_mut(&mut service).unwrap().endpoints = f.service.endpoints.clone();
     Arc::get_mut(&mut service).unwrap().endpoints.discovery =
         format!("http://{}/discovery", listener.local_addr().unwrap());
@@ -1182,7 +1209,7 @@ async fn siwc_interrupted_disconnect_preserves_remote_revocation_warning() {
     task.abort();
     let _ = task.await;
     assert_eq!(f.state.lock().unwrap().revocations, 0);
-    let restarted = SiwcService::new(f.vault.clone());
+    let restarted = test_service(f.vault.clone());
     let status = restarted.status("channel").await.unwrap();
     assert_eq!(status.state, "reauthorization_required");
     assert_eq!(

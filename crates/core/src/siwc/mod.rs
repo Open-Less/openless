@@ -284,14 +284,16 @@ impl Default for Endpoints {
 }
 pub struct SiwcService {
     store: Arc<store::Store>,
+    task_spawner: Arc<dyn crate::TaskSpawner>,
     endpoints: Endpoints,
     pending: parking_lot::Mutex<BTreeMap<String, Pending>>,
     errors: parking_lot::Mutex<BTreeMap<String, SiwcError>>,
     jwks: tokio::sync::Mutex<Option<(u64, jsonwebtoken::jwk::JwkSet)>>,
 }
 impl SiwcService {
-    pub fn new(vault: Arc<dyn SiwcVault>) -> Arc<Self> {
+    pub fn new(vault: Arc<dyn SiwcVault>, task_spawner: Arc<dyn crate::TaskSpawner>) -> Arc<Self> {
         Arc::new(Self {
+            task_spawner,
             store: Arc::new(store::Store(vault)),
             endpoints: Endpoints::default(),
             pending: Default::default(),
@@ -629,7 +631,7 @@ impl SiwcService {
         );
         let service = self.clone();
         let task_id = id.clone();
-        tokio::spawn(async move {
+        self.task_spawner.spawn(Box::pin(async move {
             let task = service.finish_sign_in(
                 &channel, &task_id, listener, account, client_id, redirect, state, nonce, verifier,
             );
@@ -660,7 +662,7 @@ impl SiwcService {
                     })
                     .await;
             }
-        });
+        }));
         Ok(SiwcLaunch {
             attempt_id: id,
             url: SecretValue::new(url.to_string()),
@@ -928,7 +930,13 @@ impl SiwcService {
             }
             let service = self.clone();
             let id = id.to_owned();
-            tokio::spawn(async move { service.perform_refresh(id, epoch).await })
+            // A cancelled request must not interrupt an in-flight token rotation.
+            // Only the receiver belongs to the caller. The host owns the task.
+            let (result, completion) = tokio::sync::oneshot::channel();
+            self.task_spawner.spawn(Box::pin(async move {
+                let _ = result.send(service.perform_refresh(id, epoch).await);
+            }));
+            completion
                 .await
                 .map_err(|_| error("refresh_interrupted"))??;
             waited = true;

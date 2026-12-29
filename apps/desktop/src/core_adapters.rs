@@ -73,9 +73,11 @@ pub(crate) fn backend_dependencies(
 
     #[cfg(target_os = "macos")]
     native::retire_models(model_store.as_deref());
-    let credential_store: Arc<dyn openless_core::CredentialStore> = Arc::new(
-        crate::credential_store::SystemCredentialStore::new(model_store.clone()),
-    );
+    let credential_store: Arc<dyn openless_core::CredentialStore> =
+        Arc::new(crate::credential_store::SystemCredentialStore::new(
+            model_store.clone(),
+            task_spawner.clone(),
+        ));
     let mut dependencies = openless_core::BackendDependencies::unsupported();
     dependencies.task_spawner = task_spawner.clone();
     dependencies.credential_store = credential_store.clone();

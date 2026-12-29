@@ -65,6 +65,13 @@ pub struct HarmonyCredentials {
 }
 impl HarmonyCredentials {
     pub fn new(path: PathBuf) -> Self {
+        Self::with_task_spawner(path, Arc::new(openless_core::TokioTaskSpawner))
+    }
+
+    pub fn with_task_spawner(
+        path: PathBuf,
+        task_spawner: Arc<dyn openless_core::TaskSpawner>,
+    ) -> Self {
         let values = Arc::new(Mutex::new(HashMap::new()));
         let metadata = Arc::new(DiskMetadata {
             path,
@@ -74,7 +81,7 @@ impl HarmonyCredentials {
             gate: Default::default(),
             protected: Arc::new(protected::Protected::new(crate::siwc::sync_vault())),
             github: crate::siwc::github_vault(),
-            siwc: crate::siwc::service(),
+            siwc: crate::siwc::service(task_spawner),
             directory: CredentialDirectory::new(metadata.clone()),
             metadata,
             values,

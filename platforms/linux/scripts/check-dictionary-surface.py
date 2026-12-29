@@ -69,11 +69,11 @@ def snapshot():
                         pass
                 if len(labels) < 65:
                     labels.append((item.getRoleName(), name[:55], desc[:35]))
-                word = desc.partition(" · ")[0]
-                if word in WORDS or word == "orbis":
-                    name = word
-                elif name in WORDS or name == "orbis":
-                    pass
+                if name in WORDS or name == "orbis":
+                    # The switch and the card share a phrase. Measure the full
+                    # card in both modes, never its label or enable switch.
+                    if item.getRole() not in (pyatspi.ROLE_PUSH_BUTTON, pyatspi.ROLE_CHECK_BOX):
+                        continue
                 elif re.fullmatch(r"Notifications(?: \([1-9][0-9]*\))?", name):
                     name = "bell"
                 elif name == "Dictionary":
@@ -141,6 +141,8 @@ run("xdotool", "key", "--delay", "80", "ctrl+f")
 run("xdotool", "type", "--delay", "50", "orbit")
 nodes, idle = settled("Search", WORDS[0], "Dictionary", "OpenLess", "bell",
                       absent=(*BAR, "orbis", WORDS[-1]))
+assert nodes[WORDS[0]].getRole() == pyatspi.ROLE_PUSH_BUTTON
+assert nodes[WORDS[0]].queryAction().nActions > 0
 capture("unselected")
 bx, by, bw, bh = idle["OpenLess"]
 x, y, w, h = idle["bell"]
@@ -150,9 +152,12 @@ menu, _ = settled("Select")
 press(menu["Select"])
 empty, initial = settled("0 words selected", "Select All Results", "Delete selected (0)", "Done",
                          "Search", WORDS[0], absent=("Select",))
+assert empty[WORDS[0]].getRole() == pyatspi.ROLE_CHECK_BOX
+assert not empty[WORDS[0]].getState().contains(pyatspi.STATE_CHECKED)
 assert all(initial[key] == idle[key] for key in ("Search", WORDS[0])), (idle, initial)
 press(empty["Select All Results"])
 selected, top = settled(*BAR, "Search", WORDS[0], absent=("orbis", WORDS[-1]))
+assert selected[WORDS[0]].getState().contains(pyatspi.STATE_CHECKED)
 capture("selection")
 size = dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", window).splitlines())
 width, height = int(size["WIDTH"]), int(size["HEIGHT"])
@@ -167,6 +172,7 @@ for key in BAR[1:]:
 
 wheel("5")
 scrolled, bottom = settled(*BAR, "Search", WORDS[-1], absent=(WORDS[0],))
+assert scrolled[WORDS[-1]].getState().contains(pyatspi.STATE_CHECKED)
 capture("scrolled")
 assert all(bottom[key] == top[key] for key in (*BAR, "Search")), (top, bottom)
 _, last_y, _, last_h = bottom[WORDS[-1]]

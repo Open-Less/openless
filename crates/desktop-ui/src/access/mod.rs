@@ -326,10 +326,20 @@ pub fn modal(view: Stateful<Div>) -> Stateful<Div> {
 }
 
 pub fn text(view: Div, label: &SharedString, heading: bool) -> Div {
+    text_with_description(view, label, heading, None)
+}
+
+pub(crate) fn text_with_description(
+    view: Div,
+    label: &SharedString,
+    heading: bool,
+    description: Option<&SharedString>,
+) -> Div {
     if !active() || label.trim().is_empty() {
         return view;
     }
     let label = label.clone();
+    let description = description.cloned();
     view.on_children_prepainted(move |bounds, w, cx| {
         let (Some(bridge), Some(bounds)) = (bridge(w, cx), bounds.first()) else {
             return;
@@ -340,6 +350,9 @@ pub fn text(view: Div, label: &SharedString, heading: bool) -> Div {
         }
         let mut node = Node::new(if heading { Role::Heading } else { Role::Label });
         node.set_read_only();
+        if let Some(detail) = &description {
+            node.set_description(detail.as_ref());
+        }
         if heading {
             node.set_label(label.as_ref())
         } else {

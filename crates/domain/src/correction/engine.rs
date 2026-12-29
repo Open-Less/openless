@@ -243,7 +243,8 @@ fn validate_replacement_refs(
             Some(&next) if next.is_ascii_alphanumeric() || next == b'_' => {
                 let start = i + 1;
                 let mut end = start + 1;
-                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
                 {
                     end += 1;
                 }
@@ -302,7 +303,9 @@ fn check_capture_ref(
                 .map(|d| format!("${{{d}}}{}", &name[digits..]))
         })
         .flatten();
-    Err(CorrectionRuleError::unknown_group(position, reference, hint))
+    Err(CorrectionRuleError::unknown_group(
+        position, reference, hint,
+    ))
 }
 
 fn max_expanded_bytes(input_len: usize) -> usize {
@@ -312,7 +315,12 @@ fn max_expanded_bytes(input_len: usize) -> usize {
         .min(input_len.saturating_add(MAX_EXPANDED_OUTPUT_BYTES))
 }
 
-fn remaining_budget(output: Option<&String>, text_cursor: usize, match_start: usize, budget: usize) -> usize {
+fn remaining_budget(
+    output: Option<&String>,
+    text_cursor: usize,
+    match_start: usize,
+    budget: usize,
+) -> usize {
     let prefix_start = if output.is_some() { text_cursor } else { 0 };
     let used = output
         .map_or(0, String::len)
@@ -385,10 +393,7 @@ fn apply_num_rule(text: &str, prefix: &str, suffix: &str, replacement: &str) -> 
     let budget = max_expanded_bytes(text.len());
     // When `prefix` is empty, starts with a non-number char, or is all number chars,
     // a later match inside a failed maximal number run ends at the same `token_end`.
-    let can_skip_failed_run = prefix
-        .chars()
-        .next()
-        .is_none_or(|ch| !is_number_char(ch))
+    let can_skip_failed_run = prefix.chars().next().is_none_or(|ch| !is_number_char(ch))
         || prefix.chars().all(is_number_char);
 
     let mut output: Option<String> = None;
@@ -599,7 +604,10 @@ mod tests {
         assert_eq!(apply_rule("regex:(a)", "regex:(a)", "$1"), "$1");
         assert_eq!(apply_rule("abc", "", "X"), "abc");
         assert_eq!(apply_rule("1a21a3c", "1a{num}c", "X{num}Y"), "1a2X3Y");
-        assert_eq!(apply_rule("第x第10粒", "第{num}粒", "第{num}例"), "第x第10例");
+        assert_eq!(
+            apply_rule("第x第10粒", "第{num}粒", "第{num}例"),
+            "第x第10例"
+        );
         let long_digits = "1".repeat(80_000);
         assert_eq!(apply_rule(&long_digits, "{num}粒", "{num}例"), long_digits);
 
@@ -702,7 +710,13 @@ mod tests {
         let overlong_replacement = "b".repeat(MAX_REPLACEMENT_BYTES + 1);
 
         for (pattern, replacement, is_regex, reason, position) in [
-            ("", "x", false, CorrectionRuleErrorReason::EmptyPattern, Some(0)),
+            (
+                "",
+                "x",
+                false,
+                CorrectionRuleErrorReason::EmptyPattern,
+                Some(0),
+            ),
             (
                 "{num}",
                 "{num}例",
@@ -724,7 +738,13 @@ mod tests {
                 CorrectionRuleErrorReason::UnsupportedNumWildcard,
                 Some(1),
             ),
-            ("   ", "x", true, CorrectionRuleErrorReason::EmptyRegex, Some(0)),
+            (
+                "   ",
+                "x",
+                true,
+                CorrectionRuleErrorReason::EmptyRegex,
+                Some(0),
+            ),
             (
                 overlong_pattern.as_str(),
                 "x",
@@ -739,8 +759,20 @@ mod tests {
                 CorrectionRuleErrorReason::ReplacementTooLong,
                 Some(MAX_REPLACEMENT_BYTES),
             ),
-            ("(unclosed", "$1", true, CorrectionRuleErrorReason::InvalidRegex, None),
-            (r"(a)\1", "$1", true, CorrectionRuleErrorReason::InvalidRegex, None),
+            (
+                "(unclosed",
+                "$1",
+                true,
+                CorrectionRuleErrorReason::InvalidRegex,
+                None,
+            ),
+            (
+                r"(a)\1",
+                "$1",
+                true,
+                CorrectionRuleErrorReason::InvalidRegex,
+                None,
+            ),
             (
                 "a{5}{5}{5}{5}{5}{5}",
                 "b",
@@ -813,17 +845,25 @@ mod tests {
             ),
         ] {
             let err = validate_rule_syntax(pattern, replacement, is_regex).unwrap_err();
-            assert_eq!(err.reason, reason, "unexpected error for ({pattern:?}, {replacement:?})");
-            assert_eq!(err.position, position, "unexpected position for ({pattern:?}, {replacement:?})");
+            assert_eq!(
+                err.reason, reason,
+                "unexpected error for ({pattern:?}, {replacement:?})"
+            );
+            assert_eq!(
+                err.position, position,
+                "unexpected position for ({pattern:?}, {replacement:?})"
+            );
         }
 
         let hint = validate_rule_syntax(r"(\d+)", "$1a", true).unwrap_err();
         assert_eq!(
             hint.context,
-            Some(crate::correction::CorrectionRuleErrorContext::UnknownGroup {
-                reference: "$1a".into(),
-                hint: Some("${1}a".into()),
-            })
+            Some(
+                crate::correction::CorrectionRuleErrorContext::UnknownGroup {
+                    reference: "$1a".into(),
+                    hint: Some("${1}a".into()),
+                }
+            )
         );
 
         let mut disabled = regex_rule(r"(\d+)粒", "$1例");

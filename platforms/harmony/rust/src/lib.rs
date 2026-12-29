@@ -110,8 +110,9 @@ fn build_host(
     dependencies.github_identity = Default::default();
     dependencies.mobile_product_whitelist = true;
     dependencies.marketplace_config = Some(openless_core::MarketplaceConfig::production());
-    let credentials = Arc::new(credentials::HarmonyCredentials::new(
+    let credentials = Arc::new(credentials::HarmonyCredentials::with_task_spawner(
         data.join("channels.json"),
+        dependencies.task_spawner.clone(),
     ));
     dependencies.credential_store = credentials.clone();
     let transcription = Arc::new(openless_core::TranscriptionRouter::default());

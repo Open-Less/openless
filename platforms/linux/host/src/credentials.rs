@@ -100,6 +100,13 @@ fn busy() -> BackendError {
 
 impl LinuxCredentialStore {
     pub fn open(data_dir: &Path) -> Result<Self, BackendError> {
+        Self::open_with_task_spawner(data_dir, Arc::new(openless_core::TokioTaskSpawner))
+    }
+
+    pub(crate) fn open_with_task_spawner(
+        data_dir: &Path,
+        task_spawner: Arc<dyn openless_core::TaskSpawner>,
+    ) -> Result<Self, BackendError> {
         if data_dir.as_os_str().is_empty() {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -109,7 +116,7 @@ impl LinuxCredentialStore {
         let metadata_path = data_dir.join("credential-metadata.json");
         let state = read_metadata(&metadata_path)?;
         Ok(Self {
-            siwc: crate::siwc::service(data_dir.to_path_buf()),
+            siwc: crate::siwc::service(data_dir.to_path_buf(), task_spawner),
             metadata_path,
             secrets: crate::secret_backend::SecretBackend::open(data_dir),
             state: Arc::new(Mutex::new(Arc::new(state))),

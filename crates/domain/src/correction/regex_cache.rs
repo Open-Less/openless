@@ -95,7 +95,9 @@ impl RegexCache {
 }
 
 fn lock_cache(cache: &Mutex<RegexCache>) -> MutexGuard<'_, RegexCache> {
-    cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn shared_cache() -> &'static Mutex<RegexCache> {
@@ -142,9 +144,10 @@ fn compile(pattern: &str) -> Result<Regex, CorrectionRuleError> {
                 };
                 CorrectionRuleError::syntax(reason, detail)
             }
-            other => {
-                CorrectionRuleError::syntax(CorrectionRuleErrorReason::InvalidRegex, other.to_string())
-            }
+            other => CorrectionRuleError::syntax(
+                CorrectionRuleErrorReason::InvalidRegex,
+                other.to_string(),
+            ),
         })
 }
 

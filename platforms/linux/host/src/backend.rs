@@ -125,7 +125,10 @@ impl LinuxBackendBuilder {
                 None
             }
         };
-        let store = LinuxCredentialStore::open(&config.data_dir)?;
+        let store = LinuxCredentialStore::open_with_task_spawner(
+            &config.data_dir,
+            Arc::clone(&task_spawner),
+        )?;
         if let Some(home_dir) = config.home_dir.clone() {
             let migration_store = store.clone();
             std::thread::Builder::new().name("openless-legacy-migration".into()).spawn(move || {
@@ -310,7 +313,10 @@ impl LinuxBackendBuilder {
         ) = match self.credential_store {
             Some(store) => (store, Arc::new(LinuxSettingsRuntime::hotkeys_only())),
             None => {
-                let store = LinuxCredentialStore::open(&self.config.data_dir)?;
+                let store = LinuxCredentialStore::open_with_task_spawner(
+                    &self.config.data_dir,
+                    Arc::clone(&task_spawner),
+                )?;
                 (
                     Arc::new(store.clone()),
                     Arc::new(LinuxSettingsRuntime::new(store)),

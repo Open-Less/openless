@@ -413,8 +413,8 @@ impl RenderOnce for OdometerNumber {
                 (frame, state)
             })
         });
-        let accessible = self.exact.as_ref().unwrap_or(&text);
-        access::text(div(), accessible, false)
+        // Keep the painted value discoverable even when the tooltip adds precision.
+        access::text_with_description(div(), &text, false, self.exact.as_ref())
             .relative()
             .w(px(frame.width))
             .h(dp(self.size * 1.45))
