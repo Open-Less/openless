@@ -134,6 +134,14 @@ For manual reconciliation choose `homebrew-cask` and a channel in Distribute & M
 
 ## Branch verification and cloud packages
 
+### macOS runner selection
+
+Same-repository PRs use the hosted `xcode-27` ARM64 image for desktop checks. Fork PRs and pushes use `macos-latest`. All PRs must pass the Apple Silicon architecture check, the GPUI tests and the desktop smoke test. iOS still requires Xcode 27.
+
+If GitHub cancels a macOS job before assigning a runner, confirm the job has zero steps and a hosted runner acquisition annotation. On a same-repository PR, apply the `ci:macos-15` or `ci:macos-latest` label to start a new PR run on that ARM64 image. Use one label at a time. If both exist, `ci:macos-15` takes precedence. Removing a label takes effect on the next PR run. Re-running an existing job keeps the original event and image selection. Investigate any actual test failure on its original image.
+
+### Manual checks and builds
+
 ```sh
 gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
 ./build macos-aarch64 --cloud --wait --download ./artifacts

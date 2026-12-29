@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
+import { Evaluator, Lexer, Parser, data } from '@actions/expressions';
 import { parseWorkspaces } from '../cicd/lib/rust-cache.mjs';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
 
@@ -167,6 +168,38 @@ for (const wfName of workflowFiles) {
     assert.ok(Object.hasOwn(jobs.plan.outputs, 'ios'));
     assert.ok(Object.hasOwn(jobs, 'ios'));
     assert.equal(jobs.ios['runs-on'], 'xcode-27');
+    // Evaluate the actual GitHub expression, including the label projection.
+    const runner = jobs.macos['runs-on'].trim().slice(3, -2);
+    const tokens = new Lexer(runner).lex().tokens;
+    const selection = new Parser(tokens, ['github', 'inputs'], []).parse();
+    const repository = 'Open-Less/openless';
+    function selectMac({ event = 'pull_request', head = repository, labels = [], input, attempt = 1 } = {}) {
+      const pull_request = { head: { repo: { full_name: head } }, labels: labels.map(name => ({ name })) };
+      const context = JSON.parse(JSON.stringify({
+        github: {
+          event_name: event, repository, run_attempt: attempt,
+          event: event === 'pull_request' ? { pull_request } : {},
+        },
+        inputs: { macos_runner: input },
+      }), data.reviver);
+      return new Evaluator(selection, context).evaluate().coerceString();
+    }
+    assert.ok(doc.on.pull_request.types.includes('labeled'));
+    assert.equal(selectMac(), 'xcode-27');
+    assert.equal(selectMac({ labels: ['ci:macos-latest'] }), 'macos-latest');
+    assert.equal(selectMac({ labels: ['ci:macos-latest', 'ci:macos-15'], attempt: 2 }), 'macos-15');
+    assert.equal(selectMac({ labels: ['ci:macos-15-intel', 'self-hosted'], input: 'macos-15-intel' }), 'xcode-27');
+    assert.equal(selectMac({ head: 'fork/openless', labels: ['ci:macos-15'] }), 'macos-latest');
+    assert.equal(selectMac({ event: 'push' }), 'macos-latest');
+    for (const input of doc.on.workflow_dispatch.inputs.macos_runner.options) {
+      assert.equal(selectMac({ event: 'workflow_dispatch', input }), input);
+    }
+    const macSteps = jobs.macos.steps;
+    assert.match(macSteps.find(s => s.id === 'xcode').run, /uname -m.*!= arm64/);
+    assert.match(macSteps.find(s => s.uses === './.github/actions/setup-rust').with['cache-key'], /steps\.xcode\.outputs\.version/);
+    assert.ok(macSteps.some(s => s.run?.includes('cli.mjs check macos') && !s['continue-on-error']));
+    assert.ok(macSteps.some(s => s.uses === './.github/actions/smoke-desktop' && !s['continue-on-error']));
+    assert.ok(jobs['ci-gate'].needs.includes('macos'));
     const prepareSpeech = jobs.ios.steps.findIndex(
       (step) => step.run?.includes('bootstrap-local-speech.sh'),
     );

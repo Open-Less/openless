@@ -17,7 +17,7 @@ on:
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
         type: choice
-        options: [macos-latest, xcode-27, macos-15-intel]
+        options: [macos-latest, xcode-27, macos-15, macos-15-intel]
         default: macos-latest
 
 permissions:
@@ -268,15 +268,34 @@ jobs:
 
   macos:
     name: macOS Checks
-    # Run desktop checks in the stable Apple silicon pool while iOS uses Xcode 27.
     needs: [plan]
     if: needs.plan.outputs.macos == 'true'
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    # Re-running a PR cannot supply dispatch inputs. Keep the selected ARM64
+    # image stable across retries and allow a maintainer to reroute a queued PR.
+    runs-on: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.macos_runner) ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           (contains(github.event.pull_request.labels.*.name, 'ci:macos-15') && 'macos-15' ||
+            contains(github.event.pull_request.labels.*.name, 'ci:macos-latest') && 'macos-latest' ||
+            'xcode-27')) ||
+          'macos-latest' }}
     timeout-minutes: 65
     env:
       OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
       OPENLESS_APP_DIR_NAME: OpenLess Native QA
     steps:
+      - name: Verify macOS architecture and identify Xcode
+        id: xcode
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$(uname -m)" != arm64 ]]; then
+            echo "::error::macOS pull request checks require Apple Silicon"
+            exit 1
+          fi
+          xcodebuild -version
+          echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v6
         with:
           submodules: false
@@ -313,7 +332,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
-          cache-key: gpui-macos-${{ runner.arch }}
+          cache-key: gpui-macos-${{ runner.arch }}-${{ steps.xcode.outputs.version }}
           registry-key: darwin-cargo-registry
           profile: check
           workspaces: apps/desktop -> target
