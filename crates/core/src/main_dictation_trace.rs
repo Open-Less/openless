@@ -21,6 +21,8 @@ struct Recording {
     id: SessionId,
     number: u64,
     samples: [Option<Instant>; 2],
+    started: Instant,
+    first: [bool; 2],
 }
 
 impl MainDictationTrace {
@@ -54,8 +56,31 @@ impl MainDictationTrace {
             id,
             number,
             samples: [None; 2],
+            started: Instant::now(),
+            first: [false; 2],
         });
         run.log(number, format_args!("stage=begin previous={previous}"));
+    }
+
+    /// First visible payload (not an empty SSE event, reasoning or a
+    /// final marker). Different recordings may be in flight concurrently.
+    pub(crate) fn first_content(&self, id: SessionId, polish: bool) {
+        let Some(mut run) = self.0.get().and_then(|run| run.lock().ok()) else {
+            return;
+        };
+        let Some(recording) = run.recordings.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        if std::mem::replace(&mut recording.first[usize::from(polish)], true) {
+            return;
+        }
+        let number = recording.number;
+        let stage = if polish {
+            "first_polish_text"
+        } else {
+            "first_asr_text"
+        };
+        run.log(number, format_args!("stage={stage}"));
     }
 
     pub(crate) fn app_route(&self, event: &BackendEvent, emitted: bool) {
@@ -118,10 +143,48 @@ impl MainDictationTrace {
 
 impl Run {
     fn log(&self, number: u64, message: std::fmt::Arguments<'_>) {
+        let Some(recording) = self.recordings.iter().find(|r| r.number == number) else {
+            return;
+        };
+        let recording_us = recording.started.elapsed().as_micros();
         log::info!(
-            "[main-dictation-trace] run={:016x} recording={number} elapsed_ms={} {message}",
+            "[main-dictation-trace] run={:016x} recording={number} elapsed_ms={} recording_us={recording_us} {message}",
             self.token,
             self.started.elapsed().as_millis()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_is_opt_in_and_first_content_is_scoped_to_one_recording() {
+        crate::testing::logging::start();
+        let trace = MainDictationTrace::default();
+        let id = SessionId::new();
+        trace.begin(id);
+        trace.first_content(id, true);
+        assert!(!trace.enabled());
+        trace.enable();
+        let prefix = format!(
+            "[main-dictation-trace] run={:016x}",
+            trace.0.get().unwrap().lock().unwrap().token
+        );
+        for session in [id, SessionId::new()] {
+            trace.begin(session);
+            for _ in 0..3 {
+                trace.first_content(session, false);
+                trace.first_content(session, true);
+            }
+        }
+        let lines = crate::testing::logging::matching(&prefix);
+        for stage in ["stage=first_asr_text", "stage=first_polish_text"] {
+            assert_eq!(lines.iter().filter(|line| line.contains(stage)).count(), 2);
+        }
+        assert!(lines
+            .iter()
+            .all(|line| line.contains("recording_us=") && !line.contains(&id.to_string())));
     }
 }

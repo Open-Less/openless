@@ -22,6 +22,7 @@ pub(in crate::api) struct ActiveTextInsertion {
     composition_input: bool,
     state: Mutex<ActiveTextInsertionState>,
     drained: tokio::sync::Notify,
+    flush_now: tokio::sync::Notify,
     task_spawner: Arc<dyn TaskSpawner>,
     cancel_token: crate::CancellationToken,
     _resources: Mutex<Option<Arc<crate::voice_session::VoiceResourceHold>>>,
@@ -44,6 +45,7 @@ struct ActiveTextInsertionState {
     /// A native write may have landed. No reconciliation or clipboard fallback is safe.
     uncertain_write: Option<BackendError>,
     scheduled: bool,
+    stream_closed: bool,
     /// Newest transcript partial not yet sent as a composition update.
     partial_pending: Option<String>,
     partial_running: bool,
@@ -96,6 +98,7 @@ impl ActiveTextInsertion {
                 ..Default::default()
             }),
             drained: tokio::sync::Notify::new(),
+            flush_now: tokio::sync::Notify::new(),
             task_spawner,
             cancel_token,
             _resources: Mutex::new(Some(resources)),
@@ -193,9 +196,10 @@ impl ActiveTextInsertion {
         operation: &str,
     ) -> Result<crate::ports::InsertWriteResult, BackendError> {
         let attempt = self.begin_insert_attempt(operation, &text);
+        let started = std::time::Instant::now();
         let result = self.platform.write(text).await;
         log::info!(
-            "[insert-diagnostics] session_id={} attempt={} operation={} result={:?}",
+            "[insert-diagnostics] session_id={} attempt={} operation={} result={:?} elapsed_us={}",
             self.session_id,
             attempt,
             operation,
@@ -203,6 +207,7 @@ impl ActiveTextInsertion {
                 .as_ref()
                 .map(|written| written.written_chars)
                 .map_err(|error| error.code),
+            started.elapsed().as_micros(),
         );
         result
     }
@@ -214,13 +219,15 @@ impl ActiveTextInsertion {
             "insert_final"
         };
         let attempt = self.begin_insert_attempt(operation, &text);
+        let started = std::time::Instant::now();
         let result = self.platform.finish(text).await;
         log::info!(
-            "[insert-diagnostics] session_id={} attempt={} operation={} result={:?}",
+            "[insert-diagnostics] session_id={} attempt={} operation={} result={:?} elapsed_us={}",
             self.session_id,
             attempt,
             operation,
             result.as_ref().map_err(|error| error.code),
+            started.elapsed().as_micros(),
         );
         result
     }
@@ -233,7 +240,7 @@ impl ActiveTextInsertion {
             crate::streaming_insert::apply_chinese_script_preference(&delta.text, self.script);
         let should_spawn = {
             let mut state = self.state.lock().expect("text insertion lock poisoned");
-            if state.corrections.waits_for_final() {
+            if state.stream_closed || state.corrections.waits_for_final() {
                 return;
             }
             state.stream.push_delta(delta.offset, &text);
@@ -253,10 +260,13 @@ impl ActiveTextInsertion {
 
     async fn flush_loop(self: Arc<Self>) {
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(
-                crate::streaming_insert::STREAMING_FLUSH_INTERVAL_MS,
-            ))
-            .await;
+            tokio::select! {
+                biased;
+                _ = self.flush_now.notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_millis(
+                    crate::streaming_insert::STREAMING_FLUSH_INTERVAL_MS,
+                )) => {}
+            }
             let delta = {
                 let mut state = self.state.lock().expect("text insertion lock poisoned");
                 if state.stream.failed.is_some() {
@@ -440,6 +450,13 @@ impl ActiveTextInsertion {
         allow_auto_enter: bool,
         session_still_current: impl Fn() -> bool,
     ) -> Result<InsertOutcome, BackendError> {
+        // Seal admission under the same lock as push. notify_one retains a
+        // permit even when the worker has not yet entered its batching delay.
+        self.state
+            .lock()
+            .expect("text insertion lock poisoned")
+            .stream_closed = true;
+        self.flush_now.notify_one();
         self.wait_for_stream_drain().await;
         // The final text must replace the composition only after the last
         // partial update has landed, or that update would overwrite it.
@@ -647,8 +664,10 @@ impl ActiveTextInsertion {
             self.platform.request_cancel();
             self.close_partials();
             let mut state = self.state.lock().expect("text insertion lock poisoned");
+            state.stream_closed = true;
             state.stream.pending.clear();
             state.stream.failed = Some("text insertion session was cancelled".to_string());
+            self.flush_now.notify_one();
         }
     }
 

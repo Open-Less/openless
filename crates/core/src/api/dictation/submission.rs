@@ -185,6 +185,13 @@ impl OpenLessBackend {
             }
         };
 
+        self.main_dictation_trace.record(
+            session_id,
+            format_args!(
+                "stage=engine_complete asr_ms={:?} polish_ms={:?}",
+                engine_result.asr_ms, engine_result.polish_ms
+            ),
+        );
         if context.pipeline_mode == crate::shared_types::PipelineMode::Multimodal {
             if let Some(commands) = context.voice_activation.as_ref() {
                 engine_result.raw_text = commands.clean(&engine_result.raw_text);
@@ -279,6 +286,8 @@ impl OpenLessBackend {
         }
 
         let insert_outcome = if context.insertion.enabled {
+            self.main_dictation_trace
+                .record(session_id, format_args!("stage=delivery_begin"));
             log::info!(
                 "[insert-diagnostics] session_id={} phase=finalizing raw_bytes={} final_bytes={} polish_failed={}",
                 session_id,
@@ -354,6 +363,10 @@ impl OpenLessBackend {
             None
         };
         if let Some(outcome) = insert_outcome {
+            self.main_dictation_trace.record(
+                session_id,
+                format_args!("stage=delivery_end outcome={outcome:?}"),
+            );
             log::info!(
                 "[insert-diagnostics] session_id={} phase=completed outcome={:?}",
                 session_id,

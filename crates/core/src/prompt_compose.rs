@@ -73,12 +73,17 @@ pub const POLISH_TRANSLATE_SRC_MARKER: &str = "[[OPENLESS_POLISHED_SOURCE]]";
 pub const POLISH_TRANSLATE_TGT_MARKER: &str = "[[OPENLESS_TRANSLATION]]";
 
 const MAX_GLOSSARY_ENTRIES: usize = 120;
-const MAX_RECENT_TURNS: usize = 2;
-const MAX_RECENT_CHARS: usize = 240;
+pub(crate) const MAX_RECENT_TURNS: usize = 2;
+pub(crate) const MAX_RECENT_CHARS: usize = 240;
 const MAX_SCENE_INLINE_CHARS: usize = 640;
 
 const RECENT_ENVELOPE_TAGS: &[&str] = &[
     "recent",
+    "insert_here",
+    "before",
+    "after",
+    "scene",
+    "selection",
     "glossary",
     "glossary_extra",
     "document",
@@ -89,6 +94,19 @@ const RECENT_ENVELOPE_TAGS: &[&str] = &[
 
 /// Compiles a 2-plane `(system, user)` prompt with strict conditional injection gating.
 pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPrompt {
+    let cursor = match req.input_kind {
+        PromptInputKind::SpeechTranscript | PromptInputKind::AudioStream => {
+            req.cursor_context.and_then(prompts::parse_cursor_context)
+        }
+        _ => None,
+    };
+    compile_with_cursor(req, cursor)
+}
+
+pub(crate) fn compile_with_cursor(
+    req: &PromptCompileRequest<'_>,
+    parsed_cursor: Option<prompts::ParsedCursorContext>,
+) -> CompiledPrompt {
     if req.input_kind == PromptInputKind::EditPlan {
         let mut system = req.style_system_prompt.trim().to_string();
         if let Some(lang_block) = language_policy_block(
@@ -218,12 +236,6 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
         }
     }
 
-    let parsed_cursor = if req.input_kind == PromptInputKind::SelectedText {
-        None
-    } else {
-        req.cursor_context.and_then(prompts::parse_cursor_context)
-    };
-
     let (cursor_before, cursor_after) = parsed_cursor
         .as_ref()
         .map(|c| (c.before.as_str(), c.after.as_str()))
@@ -290,13 +302,7 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
     }
 
     let target_block = match req.input_kind {
-        PromptInputKind::SpeechTranscript => {
-            if materials_active {
-                prompts::material_user_prompt(req.input_text)
-            } else {
-                prompts::user_prompt(req.input_text)
-            }
-        }
+        PromptInputKind::SpeechTranscript => prompts::dictation_user_prompt(req.input_text),
         PromptInputKind::SelectedText => prompts::selection_user_prompt(req.input_text),
         PromptInputKind::AudioStream => prompts::omni_audio_user_prompt(
             req.translation_target_language
@@ -304,11 +310,6 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
                 .filter(|s| !s.is_empty()),
         ),
         PromptInputKind::EditPlan | PromptInputKind::DirectSystem => unreachable!(),
-    };
-    let target_block = if req.input_text.contains('<') && req.input_text.contains('_') {
-        prompts::escape_xml_envelope(&target_block, "glossary_extra")
-    } else {
-        target_block
     };
     user_parts.push(target_block);
 
@@ -565,7 +566,7 @@ fn render_scene_block(input_scene: Option<&str>, front_app: Option<&str>) -> Opt
     None
 }
 
-fn clip_tail_chars(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip_tail_chars(text: &str, max_chars: usize) -> String {
     let total = text.chars().count();
     if total <= max_chars {
         return text.to_string();

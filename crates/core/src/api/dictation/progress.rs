@@ -78,6 +78,10 @@ impl EngineProgressSink for BackendEngineProgress {
                         .record(session_id, format_args!("stage=audio_frame"));
                 }
                 if let Some(decision) = silence_decision {
+                    self.trace.record(
+                        session_id,
+                        format_args!("stage=endpoint decision={decision:?} audio_ms={elapsed_ms}"),
+                    );
                     let action = match decision {
                         crate::silence_auto_stop::SilenceDecision::Stop => {
                             crate::events::RecordingControlAction::Stop
@@ -161,6 +165,8 @@ impl EngineProgressSink for BackendEngineProgress {
                     EngineStage::Transcribing => DictationPhase::Transcribing,
                     EngineStage::Polishing => DictationPhase::Polishing,
                 };
+                self.trace
+                    .record(session_id, format_args!("stage=engine phase={phase:?}"));
                 if state.session(session_id).unwrap().phase != phase {
                     state.retire_dictation_style(session_id);
                     state.session_mut(session_id).unwrap().phase = phase;
@@ -247,6 +253,9 @@ impl EngineProgressSink for BackendEngineProgress {
                     };
                 let transcript = state.transcripts.entry(session_id).or_default();
                 transcript.apply(&delta)?;
+                if self.trace.enabled() && !delta.text.trim().is_empty() {
+                    self.trace.first_content(session_id, false);
+                }
                 let references = self.text_inserter.dictation_references(session_id);
                 if !references.is_empty() {
                     delta.text =
@@ -309,6 +318,9 @@ impl EngineProgressSink for BackendEngineProgress {
                     ));
                 }
                 drop(state);
+                if self.trace.enabled() && !delta.text.trim().is_empty() {
+                    self.trace.first_content(session_id, true);
+                }
                 if let Some(insertion) = self
                     .text_insertions
                     .lock()

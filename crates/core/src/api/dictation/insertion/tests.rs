@@ -1078,3 +1078,54 @@ async fn confirmed_stream_survives_a_lost_optional_clipboard_receipt_in_history(
     )
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn finalization_wakes_the_coalescer_and_never_accepts_late_deltas() {
+    use crate::testing::{FixtureInsertionAction, FixtureTextInserter};
+    let id = SessionId::new();
+    let gate = Arc::new(crate::voice_session::VoiceSessionGate::default());
+    gate.acquire(id, crate::voice_session::VoiceSessionKind::Dictation)
+        .unwrap();
+    let host = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+    let context = DictationContext::default();
+    let platform = host.begin(id, Arc::new(context.clone())).await.unwrap();
+    let mut insertion = ActiveTextInsertion::new(
+        id,
+        platform,
+        &context,
+        Arc::new(TokioTaskSpawner),
+        gate.hold_resources(id).unwrap(),
+    );
+    Arc::get_mut(&mut insertion).unwrap().streaming = true;
+    let push = |offset, text: &str| {
+        insertion.push(&crate::types::PolishDelta {
+            offset,
+            text: text.into(),
+            is_final: false,
+        })
+    };
+    push(0, "中🙂");
+    tokio::task::yield_now().await;
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        insertion.finish("中🙂尾".into()).await.unwrap(),
+        InsertOutcome::Inserted
+    );
+    assert_eq!(
+        start.elapsed(),
+        std::time::Duration::ZERO,
+        "stop must interrupt the pending batch timer"
+    );
+    push(2, "尾");
+    insertion.wait_for_stream_drain().await;
+    let written: String = host
+        .actions()
+        .into_iter()
+        .filter_map(|action| match action {
+            FixtureInsertionAction::Write { text, .. }
+            | FixtureInsertionAction::Insert { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written, "中🙂尾");
+}

@@ -740,10 +740,36 @@ impl DictationContext {
         } else {
             None
         };
-        let recent_polished = if include_history {
-            self.active_prior_turns()
+        // The compiler never emits history alongside a document, a selection
+        // or an EditPlan. Avoid serializing the same cursor a second time and
+        // cloning every historical transcript for two small fallback hints.
+        let parsed_cursor = (input_kind
+            == crate::prompt_compose::PromptInputKind::SpeechTranscript)
+            .then(|| {
+                cursor_context
+                    .as_deref()
+                    .and_then(crate::prompts::parse_cursor_context)
+            })
+            .flatten();
+        let window = self.polish.context_window_minutes;
+        let recent_polished = if include_history
+            && input_kind == crate::prompt_compose::PromptInputKind::SpeechTranscript
+            && window > 0
+            && self.llm.history_window(window) >= window
+            && parsed_cursor.is_none()
+        {
+            self.polish
+                .prior_turns
                 .iter()
-                .map(|turn| turn.polished_text.clone())
+                .map(|turn| turn.polished_text.trim())
+                .filter(|turn| !turn.is_empty())
+                .take(crate::prompt_compose::MAX_RECENT_TURNS)
+                .map(|turn| {
+                    crate::prompt_compose::clip_tail_chars(
+                        turn,
+                        crate::prompt_compose::MAX_RECENT_CHARS,
+                    )
+                })
                 .collect()
         } else {
             Vec::new()
@@ -752,7 +778,7 @@ impl DictationContext {
             .polish
             .translation_active
             .then_some(self.polish.translation_target_language.as_str());
-        crate::prompt_compose::compile_dictation_prompt(
+        crate::prompt_compose::compile_with_cursor(
             &crate::prompt_compose::PromptCompileRequest {
                 input_kind,
                 input_text: raw_text,
@@ -769,6 +795,7 @@ impl DictationContext {
                 has_materials: self.polish.has_materials,
                 translation_target_language: translation_target,
             },
+            parsed_cursor,
         )
     }
 

@@ -47,6 +47,10 @@ impl OpenLessBackend {
             .stop_recording(session_id)
             .await
             .unwrap_or(false);
+        self.main_dictation_trace.record(
+            session_id,
+            format_args!("stage=capture_stop released={capture_released}"),
+        );
         // Claim the strict FIFO delivery ticket at submission order so
         // concurrent Stage A ASR completions can never overtake an earlier
         // segment during polishing, text insertion, or history persistence.
