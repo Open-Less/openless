@@ -18,8 +18,11 @@ pub(crate) fn capture(
         {
             return Err("range changed".into());
         }
-        let total =
-            copy_index_attr(control, b"AXNumberOfCharacters\0").ok_or("length unavailable")?;
+        let length_now = || {
+            copy_index_attr(control, b"AXNumberOfCharacters\0")
+                .or_else(|| with_text_value(control, |_, length| Some(length)))
+        };
+        let total = length_now().ok_or("length unavailable")?;
         let end = start
             .checked_add(length)
             .filter(|end| *end <= total)
@@ -45,7 +48,7 @@ pub(crate) fn capture(
             .collect();
         let after: String = after.chars().take(after_budget).collect();
         if copy_selected_range(control) != Some(range)
-            || copy_index_attr(control, b"AXNumberOfCharacters\0") != Some(total)
+            || length_now() != Some(total)
             || [&before, &after, &selection]
                 .iter()
                 .any(|text| openless_core::expression_observation::contains_sensitive_content(text))
@@ -73,7 +76,19 @@ pub(super) unsafe fn read_exact(
     if length == 0 {
         return Ok(String::new());
     }
-    let value = copy_string_for_range(control, start, length).ok_or("range unavailable")?;
+    let value = copy_string_for_range(control, start, length)
+        .filter(|text| text.encode_utf16().count() == length)
+        .or_else(|| {
+            copy_value_range(
+                control,
+                copy_index_attr(control, b"AXNumberOfCharacters\0"),
+                crate::selection::bound_native::TextRange {
+                    start: start as u64,
+                    length: length as u64,
+                },
+            )
+        })
+        .ok_or("range unavailable")?;
     if value.encode_utf16().count() != length {
         return Err("incomplete range".into());
     }

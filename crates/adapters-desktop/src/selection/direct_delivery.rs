@@ -75,8 +75,17 @@ pub fn recover_with_paste(
     fallback: impl FnOnce() -> Result<InsertOutcome, BackendError>,
 ) -> Result<InsertOutcome, BackendError> {
     use openless_core::shared_types::InsertStatus;
-    if error.code == BackendErrorCode::OutcomeUnknown && confirmed() {
-        return Ok(InsertOutcome::Inserted);
+    // A failed setter may still commit asynchronously. The only safe
+    // recovery is observation of the same control, never another edit.
+    if error.code == BackendErrorCode::OutcomeUnknown {
+        return if confirmed() {
+            Ok(InsertOutcome::Inserted)
+        } else {
+            Err(error)
+        };
+    }
+    if error.code != BackendErrorCode::Platform || error.message != Failure::Unavailable.message() {
+        return fallback();
     }
     match paste() {
         InsertStatus::Inserted => Ok(InsertOutcome::Inserted),

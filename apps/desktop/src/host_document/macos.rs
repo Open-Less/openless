@@ -70,6 +70,9 @@ extern "C" {
     fn CFGetTypeID(cf: CFTypeRef) -> CFTypeId;
     fn CFStringGetTypeID() -> CFTypeId;
     fn CFNumberGetTypeID() -> CFTypeId;
+    fn CFArrayGetTypeID() -> CFTypeId;
+    fn CFArrayGetCount(array: CFTypeRef) -> isize;
+    fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
     fn CFStringCreateWithCString(
         allocator: CFAllocatorRef,
         cstr: *const c_char,
@@ -98,14 +101,8 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     if !crate::permissions::accessibility_allows(front_bundle.as_deref()) {
         return GatedElement::Unavailable("application access is not granted");
     }
-    let application = AXUIElementCreateApplication(front_pid);
-    if application.is_null() {
-        return GatedElement::Unavailable("application AX element unavailable");
-    }
-    AXUIElementSetMessagingTimeout(application, AX_MESSAGING_TIMEOUT_SECS);
-    let focused = copy_element_attr(application, b"AXFocusedUIElement\0");
-    CFRelease(application as CFTypeRef);
-
+    // Use the same PID-checked focus resolver as target capture and dispatch.
+    let focused = crate::selection::retained_focus(front_pid).map(|raw| raw.cast::<OpaqueAxRef>());
     let Some(focused) = focused else {
         return GatedElement::Unavailable("no focused UI element (AX permission or no focus)");
     };
@@ -216,8 +213,7 @@ fn caret_offset_from_location(location: isize) -> Option<usize> {
     (location >= 0).then_some(location as usize)
 }
 
-unsafe fn copy_selected_range(focused: AxUiElementRef) -> Option<CFRange> {
-    let value = copy_attr(focused, b"AXSelectedTextRange\0")?;
+unsafe fn decode_ax_range(value: CFTypeRef) -> Option<CFRange> {
     let range = crate::selection::bound_native::checked_range(
         || CFGetTypeID(value) == AXValueGetTypeID(),
         || AXValueGetType(value as AxValueRef) == K_AX_VALUE_CF_RANGE_TYPE,
@@ -231,8 +227,64 @@ unsafe fn copy_selected_range(focused: AxUiElementRef) -> Option<CFRange> {
                 .then_some(range)
         },
     );
-    CFRelease(value);
-    range
+    range.filter(|r| r.location >= 0 && r.length >= 0 && r.location.checked_add(r.length).is_some())
+}
+
+fn reconcile_ranges(primary: Option<CFRange>, ranges: &[CFRange]) -> Result<Option<CFRange>, ()> {
+    match ranges {
+        [] => Ok(primary),
+        [only] if primary.is_none_or(|single| single == *only) => Ok(Some(*only)),
+        _ => Err(()),
+    }
+}
+
+#[test]
+fn plural_ax_range_can_supply_a_missing_caret_but_never_override_a_conflict() {
+    let caret = CFRange {
+        location: 2,
+        length: 0,
+    };
+    let selected = CFRange {
+        location: 2,
+        length: 5,
+    };
+    assert_eq!(reconcile_ranges(None, &[caret]), Ok(Some(caret)));
+    assert_eq!(reconcile_ranges(Some(caret), &[]), Ok(Some(caret)));
+    assert_eq!(reconcile_ranges(Some(caret), &[caret]), Ok(Some(caret)));
+    assert!(reconcile_ranges(Some(caret), &[selected]).is_err());
+    assert!(reconcile_ranges(None, &[caret, selected]).is_err());
+}
+
+// Distinguish unsupported selection APIs from multiple carets or an AX tree
+// that changed between the two reads. Only the former permits value-only proof.
+unsafe fn checked_selection(focused: AxUiElementRef) -> Result<Option<CFRange>, ()> {
+    let primary = copy_attr(focused, b"AXSelectedTextRange\0")
+        .map(|value| {
+            let range = decode_ax_range(value);
+            CFRelease(value);
+            range.ok_or(())
+        })
+        .transpose()?;
+    let Some(array) = copy_attr(focused, b"AXSelectedTextRanges\0") else {
+        return Ok(primary);
+    };
+    let result = if CFGetTypeID(array) != CFArrayGetTypeID() {
+        Err(())
+    } else {
+        match CFArrayGetCount(array) {
+            0 => reconcile_ranges(primary, &[]),
+            1 => decode_ax_range(CFArrayGetValueAtIndex(array, 0))
+                .ok_or(())
+                .and_then(|range| reconcile_ranges(primary, &[range])),
+            _ => Err(()),
+        }
+    };
+    CFRelease(array);
+    result
+}
+
+unsafe fn copy_selected_range(focused: AxUiElementRef) -> Option<CFRange> {
+    checked_selection(focused).ok().flatten()
 }
 
 /// # Safety
@@ -256,19 +308,6 @@ pub(crate) unsafe fn captured_input_position(
         range.location.try_into().ok()?,
         range.length.try_into().ok()?,
     ))
-}
-
-pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
-    unsafe {
-        let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate())
-        else {
-            return None;
-        };
-        let range = copy_selected_range(element);
-        CFRelease(element as CFTypeRef);
-        let range = range.filter(|range| range.location >= 0 && range.length >= 0)?;
-        Some((range.location as u64, range.length as u64))
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -544,8 +583,9 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
     ) -> Result<crate::selection::bound_native::TextRange, crate::selection::bound_native::Failure>
     {
         use crate::selection::bound_native::{Failure, TextRange};
-        let range =
-            unsafe { copy_selected_range((*control).cast()) }.ok_or(Failure::Unavailable)?;
+        let range = unsafe { checked_selection((*control).cast()) }
+            .map_err(|_| Failure::SelectionChanged)?
+            .ok_or(Failure::Unavailable)?;
         Ok(TextRange {
             start: u64::try_from(range.location).map_err(|_| Failure::Unavailable)?,
             length: u64::try_from(range.length).map_err(|_| Failure::Unavailable)?,
@@ -667,36 +707,54 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
     }
 }
 
-/// Used only before any clipboard mutation or keyboard event. A failed
-/// acknowledgement after AX submission must never be retried as Cmd+V.
-pub(crate) fn insert_at_caret(
+/// A setter that returns an error can still have committed. Only the
+/// capability check may authorize a clipboard fallback. Reuse one receipt
+/// for the last preflight, the write and every subsequent observation.
+pub(crate) fn try_direct_dictation(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
     epoch: Option<u64>,
-) -> Result<(), crate::selection::bound_native::Failure> {
-    use crate::selection::bound_native::{self, Binding, Failure, TextRange};
+    proof: &PasteReceipt,
+) -> Result<bool, crate::selection::bound_native::Failure> {
+    use crate::selection::bound_native::{Failure, Native};
     if !crate::selection::has_frozen_ax_binding(target)
+        || text.is_empty()
         || crate::selection::is_terminal_target_metadata(
             crate::selection::bundle_id_for_target(target).as_deref(),
             crate::selection::front_app_for_target(target).as_deref(),
         )
     {
-        return Err(Failure::Unavailable);
+        return Ok(false);
     }
-    crate::selection::borrow_frozen_macos_target(target, |lease| {
+    let _lock = crate::insertion::clipboard_delivery::lock();
+    let result = crate::selection::borrow_frozen_macos_target(target, |lease| {
         let (control, window) = unsafe { lease.ax_objects() };
-        let Some((start, 0)) = lease.range() else {
-            return Ok(Err(Failure::Unavailable));
-        };
-        let binding = Binding { control, window, range: TextRange { start, length: 0 } };
-        Ok(bound_native::insert_at_caret(
-            &FrozenSelectionNative { lease },
-            &binding,
-            text,
-            || openless_core::dictation_references::observed_input_epoch() == epoch,
-        ))
+        let native = FrozenSelectionNative { lease };
+        if !crate::selection::dictation_destination_is_current(target)
+            || native.guard(&control, &window).is_err()
+        {
+            return Ok(Err(Failure::TargetChanged));
+        }
+        if native.writable(&control).is_err() {
+            return Ok(Ok(false));
+        }
+        if !proof.unchanged(&native, &control)
+            || !lease.owns_keyboard_focus()
+            || openless_core::dictation_references::observed_input_epoch() != epoch
+        {
+            return Ok(Err(Failure::TargetChanged));
+        }
+        // AXSelectedText mutates just the bound selection. Never replace
+        // the entire document with AXValue, even for a collapsed caret.
+        let _acknowledgement = native.submit(&control, text);
+        Ok(Ok(true))
     })
-    .unwrap_or(Err(Failure::Unavailable))
+    .unwrap_or(Err(Failure::TargetChanged))?;
+    drop(_lock);
+    if result && !observe_paste_receipt(target, text, proof, epoch) {
+        return Err(Failure::WriteUnconfirmed);
+    }
+    Ok(result)
 }
 
 pub(super) fn replace_selection_direct(
@@ -788,6 +846,17 @@ pub(crate) fn paste_baseline(
     })
     .ok()
     .flatten()
+}
+
+pub(crate) fn unchanged_before_write(
+    target: &crate::selection::SelectionInsertionTarget,
+    receipt: &PasteReceipt,
+) -> bool {
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        let (control, _) = unsafe { lease.ax_objects() };
+        Ok(receipt.unchanged(&FrozenSelectionNative { lease }, &control))
+    })
+    .unwrap_or(false)
 }
 
 pub(crate) fn dictation_paste_confirmed(
@@ -1078,3 +1147,6 @@ mod tests {
         assert_eq!(caret_offset_from_location(isize::MIN), None);
     }
 }
+
+#[cfg(test)]
+mod live_editor;

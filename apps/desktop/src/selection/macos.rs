@@ -367,6 +367,7 @@ pub(crate) fn insert_selection_result(
     target: &SelectionInsertionTarget,
     source_text: &str,
     text: &str,
+    inserter: &crate::insertion::TextInserter,
 ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
     if target.read_only_target {
         return selection_result_fallback(target, text);
@@ -374,16 +375,13 @@ pub(crate) fn insert_selection_result(
 
     let paste = |native: bool| {
         let expected = *target.original_clipboard.lock();
-        let status = crate::insertion::TextInserter::new().insert_selection_guarded(
-            text,
-            expected,
-            || {
-                if native {
-                    selection_insertion_target_is_current(target)
-                } else {
-                    non_native_paste_is_current(target)
-                }
-            });
+        let status = inserter.insert_selection_guarded(text, expected, || {
+            if native {
+                selection_insertion_target_is_current(target)
+            } else {
+                non_native_paste_is_current(target)
+            }
+        });
         map_selection_paste_status(status, || selection_result_fallback(target, text))
     };
     if !target.is_native_bound() {
@@ -415,15 +413,12 @@ fn after_selection_rejection(
     paste: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
     backup: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
 ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
+    if error.code != openless_core::BackendErrorCode::Platform {
         // AX may still be processing the write. The caller can read the
         // original control again, but must never post Cmd+V here.
         return Err(error);
     }
-    if matches!(
-        error.message.as_str(),
-        "selectionPolishTargetChanged" | "selectionPolishSelectionChanged"
-    ) {
+    if error.message != bound_native::Failure::Unavailable.message() {
         return backup();
     }
     // A rejected preflight has made no edit. Send exactly one guarded paste.
@@ -483,7 +478,7 @@ pub(crate) fn validate_target(
         let Some(captured) = target.dictation_position else {
             return Validation::Unavailable;
         };
-        let Some(current) = crate::host_document::focused_input_position() else {
+        let Some(current) = target.current_position() else {
             return Validation::Unavailable;
         };
         if !target_position::unchanged(Some(captured), Some(current)) {
@@ -693,12 +688,14 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     }
     // A process and window cannot distinguish two editors in the same app.
     // A user who pinned the recording-time field must still have that field.
-    if !app.bound_at_delivery && !target.is_native_bound() {
-        return false;
-    }
-    if !target_position::matches_if_captured(target.dictation_position, || {
-        target.current_position()
-    }) {
+    if (!app.bound_at_delivery && !target.is_native_bound())
+        || target.read_only_target
+        || !app
+            .dictation_element
+            .as_ref()
+            .is_some_and(|element| element.accepts_text())
+        || target.dictation_position != target.current_position()
+    {
         return false;
     }
     if !delivery_focus_is_current(target) {
@@ -721,25 +718,17 @@ pub(crate) fn delivery_focus_is_current(target: &SelectionInsertionTarget) -> bo
     let Some(app) = target.macos.as_ref() else {
         return false;
     };
-    if app.dictation_element.is_some() && app.dictation_ax_window.is_some() {
-        native_input_target_is_current(target)
-    } else {
-        app.dictation_window.is_some()
-            && app
-                .dictation_element
-                .as_ref()
-                .is_none_or(|element| element.is_current())
-            && material_insertion_target_is_current(target)
-    }
+    app.dictation_element.is_some()
+        && app.dictation_ax_window.is_some()
+        && native_input_target_is_current(target)
 }
 
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.is_native_bound() {
         native_input_target_is_current(target)
-            && target_position::matches_if_captured(
-                target.dictation_position,
-                crate::host_document::focused_input_position,
-            )
+            && target_position::matches_if_captured(target.dictation_position, || {
+                target.current_position()
+            })
     } else {
         material_insertion_target_is_current(target)
     }
@@ -755,10 +744,7 @@ pub(crate) fn selection_insertion_target_is_current(target: &SelectionInsertionT
         return false;
     }
 
-    if !target_position::unchanged(
-        target.dictation_position,
-        crate::host_document::focused_input_position(),
-    ) {
+    if !target_position::unchanged(target.dictation_position, target.current_position()) {
         return false;
     }
 
@@ -863,14 +849,20 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     let Some(captured) = target.macos.as_ref() else {
         return false;
     };
-    if !non_native_paste_flags_allowed(
-        target.cancelled.load(std::sync::atomic::Ordering::Acquire),
-        target.read_only_target,
-        crate::insertion::unicode_keystroke::is_secure_input_enabled(),
-        false,
-        false,
-        captured.bundle_id.as_deref(),
-    ) {
+    if !delivery_focus_is_current(target)
+        || !captured
+            .dictation_element
+            .as_ref()
+            .is_some_and(|el| el.accepts_text())
+        || !non_native_paste_flags_allowed(
+            target.cancelled.load(std::sync::atomic::Ordering::Acquire),
+            target.read_only_target,
+            crate::insertion::unicode_keystroke::is_secure_input_enabled(),
+            false,
+            false,
+            captured.bundle_id.as_deref(),
+        )
+    {
         return false;
     }
     if !material_insertion_target_is_current(target) {
@@ -902,10 +894,7 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
         }
     }
     if target.dictation_position.is_some()
-        && !target_position::unchanged(
-            target.dictation_position,
-            crate::host_document::focused_input_position(),
-        )
+        && !target_position::unchanged(target.dictation_position, target.current_position())
     {
         return false;
     }
@@ -1043,6 +1032,24 @@ fn selection_text_matches(expected: &str, actual: Option<&str>) -> bool {
     actual.is_some_and(|actual| actual == expected)
 }
 
+// A settable AXValue alone is not text input (sliders expose it too).
+fn input_role(role: &str, selected_text_settable: bool, editable: Option<bool>) -> bool {
+    if editable == Some(false) {
+        return false;
+    }
+    match role {
+        "AXTextField" | "AXSearchField" | "AXTextArea" | "AXComboBox" => true,
+        "AXWindow" | "AXSecureTextField" | "AXButton" | "AXSlider" => false,
+        "AXWebArea" | "AXGroup" => editable == Some(true) || selected_text_settable,
+        _ => selected_text_settable,
+    }
+}
+
+pub(crate) fn retained_focus(pid: i32) -> Option<*mut std::ffi::c_void> {
+    let element = macos_ax::capture_app_focus(pid)?;
+    Some(element.retained_raw())
+}
+
 fn resolve_front_focus<T>(
     pid: i32,
     read: impl Fn(bool) -> Option<(i32, T)>,
@@ -1097,6 +1104,8 @@ mod macos_ax {
         fn CFRetain(value: CFTypeRef) -> CFTypeRef;
         fn CFGetTypeID(value: CFTypeRef) -> usize;
         fn CFStringGetTypeID() -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(value: CFTypeRef) -> u8;
         fn CFRelease(cf: CFTypeRef);
         fn CFStringCreateWithCString(
             allocator: CFAllocatorRef,
@@ -1284,6 +1293,39 @@ mod macos_ax {
         pub(super) fn raw(&self) -> *mut c_void {
             self.0 as *mut c_void
         }
+        pub(super) fn retained_raw(&self) -> *mut c_void {
+            unsafe { CFRetain(self.0 as CFTypeRef).cast_mut() }
+        }
+
+        pub(super) fn accepts_text(&self) -> bool {
+            let raw = self.raw() as AxUiElementRef;
+            unsafe {
+                let flag = |name| {
+                    let value = attribute(raw, name)?;
+                    let result = (CFGetTypeID(value) == CFBooleanGetTypeID())
+                        .then(|| CFBooleanGetValue(value) != 0);
+                    CFRelease(value);
+                    result
+                };
+                let Some(role) = self.role() else {
+                    return false;
+                };
+                if flag(b"AXEnabled\0") == Some(false)
+                    || flag(b"AXReadOnly\0") == Some(true)
+                    || string_attribute(raw, b"AXSubrole\0").as_deref() == Some("AXSecureTextField")
+                {
+                    return false;
+                }
+                let editable = flag(b"AXEditable\0");
+                super::input_role(&role, false, editable)
+                    || super::input_role(
+                        &role,
+                        is_attribute_settable(raw, b"AXSelectedText\0"),
+                        editable,
+                    )
+            }
+        }
+
         pub(super) fn role(&self) -> Option<String> {
             unsafe { string_attribute(self.0 as AxUiElementRef, b"AXRole\0") }
         }
@@ -1418,16 +1460,42 @@ mod macos_ax {
             }
             let focused = element_attribute(root, b"AXFocusedUIElement\0");
             CFRelease(root as CFTypeRef);
-            let elem = FocusedElement(focused? as usize);
-            if AXUIElementSetMessagingTimeout(elem.raw() as AxUiElementRef, 0.2) != AX_ERROR_SUCCESS
-            {
-                return None;
+            let mut elem = FocusedElement(focused? as usize);
+            // Follow explicit focus links only. A search for the first editable
+            // descendant can silently choose a sibling input in a web view.
+            for _ in 0..4 {
+                let raw = elem.raw() as AxUiElementRef;
+                let mut owner = 0;
+                if !super::ax_read_allowed()
+                    || AXUIElementGetPid(raw, &mut owner) != AX_ERROR_SUCCESS
+                {
+                    return None;
+                }
+                if owner != pid {
+                    return Some((owner, elem));
+                }
+                let role = elem.role();
+                if !matches!(
+                    role.as_deref(),
+                    None | Some("AXWindow" | "AXGroup" | "AXWebArea" | "AXScrollArea")
+                ) {
+                    return Some((owner, elem));
+                }
+                if let Some(inner) = element_attribute(raw, b"AXFocusedUIElement\0") {
+                    let inner = FocusedElement(inner as usize);
+                    if !elem.same_as(&inner) {
+                        elem = inner;
+                        continue;
+                    }
+                }
+                // An app may return its window before the accessibility tree
+                // is ready. Let the scoped resolver try system focus in that case.
+                if role.is_none() || role.as_deref() == Some("AXWindow") {
+                    return None;
+                }
+                return Some((owner, elem));
             }
-            let mut owner = 0;
-            if AXUIElementGetPid(elem.raw() as AxUiElementRef, &mut owner) != AX_ERROR_SUCCESS {
-                return None;
-            }
-            Some((owner, elem))
+            None
         };
         super::resolve_front_focus(
             pid,
@@ -1712,25 +1780,24 @@ fn current_front_app_snapshot() -> (Option<String>, Option<String>, Option<i32>)
     use objc2::runtime::{AnyClass, AnyObject};
 
     unsafe {
-        let Some(cls) = AnyClass::get("NSWorkspace") else {
+        let Some(pid) = current_front_app_pid() else {
             return (None, None, None);
         };
-        let workspace: *mut AnyObject = msg_send![cls, sharedWorkspace];
-        if workspace.is_null() {
+        let Some(cls) = AnyClass::get("NSRunningApplication") else {
             return (None, None, None);
-        }
-        let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        };
+        let app: *mut AnyObject = msg_send![cls, runningApplicationWithProcessIdentifier: pid];
         if app.is_null() {
             return (None, None, None);
         }
         let name_obj: *mut AnyObject = msg_send![app, localizedName];
         let bundle_obj: *mut AnyObject = msg_send![app, bundleIdentifier];
-        let pid: i32 = msg_send![app, processIdentifier];
-        (
-            ns_string_to_rust(name_obj),
-            ns_string_to_rust(bundle_obj),
-            (pid > 0).then_some(pid),
-        )
+        let name = ns_string_to_rust(name_obj);
+        let bundle = ns_string_to_rust(bundle_obj);
+        if current_front_app_pid() != Some(pid) {
+            return (None, None, None);
+        }
+        (name, bundle, Some(pid))
     }
 }
 
@@ -1832,7 +1899,26 @@ unsafe fn ns_string_to_rust(ns_string: *mut objc2::runtime::AnyObject) -> Option
 }
 
 pub(crate) fn current_front_app_pid() -> Option<i32> {
-    current_front_app_snapshot().2
+    // NSWorkspace.frontmostApplication may still name the previous app
+    // until the main run loop drains. A blocking delivery worker must see
+    // switches immediately, even when the UI thread is busy. Query the
+    // Process Manager without reading any other application's AX contents.
+    #[repr(C)]
+    struct ProcessSerialNumber {
+        high: u32,
+        low: u32,
+    }
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        fn GetFrontProcess(process: *mut ProcessSerialNumber) -> i16;
+        fn GetProcessPID(process: *const ProcessSerialNumber, pid: *mut i32) -> i32;
+    }
+    let mut process = ProcessSerialNumber { high: 0, low: 0 };
+    let mut pid = 0;
+    unsafe {
+        (GetFrontProcess(&mut process) == 0 && GetProcessPID(&process, &mut pid) == 0 && pid > 0)
+            .then_some(pid)
+    }
 }
 
 #[cfg(test)]
@@ -2145,6 +2231,13 @@ mod tests {
             ),
             Ok(InsertOutcome::CopiedFallback)
         );
+        let cancelled = BackendError::new(BackendErrorCode::Cancelled, "cancelled");
+        assert!(after_selection_rejection(
+            cancelled,
+            || panic!("cancellation cannot authorize a paste"),
+            || panic!("cancellation cannot authorize a copy"),
+        )
+        .is_err());
         let unavailable = BackendError::new(
             BackendErrorCode::Platform,
             "selectionPolishTargetUnavailable",
@@ -2300,5 +2393,30 @@ mod tests {
         assert!(!is_read_only_target(&target));
         assert!(!has_non_empty_captured_selection(&target));
         assert!(!has_frozen_ax_binding(&target));
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    #[test]
+    fn require_text_input_evidence_not_just_a_front_window_or_editable_value() {
+        for (role, selected_text_settable, editable, expected) in [
+            ("AXWindow", false, None, false),
+            ("AXButton", false, None, false),
+            ("AXSlider", false, Some(true), false),
+            ("AXTextArea", false, Some(false), false),
+            ("AXTextField", true, Some(false), false),
+            ("AXTextField", false, None, true),
+            ("AXWebArea", false, None, false),
+            ("AXWebArea", false, Some(true), true),
+            ("AXGroup", true, None, true),
+            ("AXSecureTextField", true, None, false),
+        ] {
+            assert_eq!(
+                super::input_role(role, selected_text_settable, editable),
+                expected,
+                "{role}"
+            );
+        }
     }
 }

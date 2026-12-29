@@ -124,8 +124,8 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
             if expected.is_none() || !crate::selection::verified_caret(target) {
                 return crate::selection::selection_result_fallback(target, replacement_text);
             }
-            return apply_with_receipt(target, source_text, replacement_text, || {
-                map_insert_status(crate::insertion::TextInserter::new().insert_guarded(
+            return apply_with_receipt(target, source_text, replacement_text, |inserter| {
+                map_insert_status(inserter.insert_guarded(
                     replacement_text,
                     prefs.restore_clipboard_after_paste,
                     prefs.paste_shortcut,
@@ -138,8 +138,14 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
         if validation.error_code().is_some() {
             return crate::selection::selection_result_fallback(target, replacement_text);
         }
-        let result = apply_with_receipt(target, source_text, replacement_text, || {
-            crate::selection::insert_selection_result(target, source_text, replacement_text)
+        let result = apply_with_receipt(target, source_text, replacement_text, |_inserter| {
+            crate::selection::insert_selection_result(
+                target,
+                source_text,
+                replacement_text,
+                #[cfg(target_os = "macos")]
+                _inserter,
+            )
         });
         match result {
             Err(error) if error.code == BackendErrorCode::OutcomeUnknown => {
@@ -167,37 +173,48 @@ fn apply_with_receipt(
     target: &crate::selection::SelectionInsertionTarget,
     _source: &str,
     text: &str,
-    write: impl FnOnce() -> Result<InsertOutcome, BackendError>,
+    write: impl FnOnce(&crate::insertion::TextInserter) -> Result<InsertOutcome, BackendError>,
 ) -> Result<InsertOutcome, BackendError> {
     let epoch = openless_core::dictation_references::observed_input_epoch();
     let current = || {
         !crate::selection::selection_insertion_target_is_cancelled(target)
             && openless_core::dictation_references::observed_input_epoch() == epoch
     };
-    let guarded_write = || {
+    let guarded_write = |inserter: &crate::insertion::TextInserter| {
         if !current() {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "selectionPolishTargetChanged",
             ));
         }
-        write()
+        write(inserter)
     };
     #[cfg(target_os = "macos")]
     let (result, confirmed) = {
-        let baseline = crate::host_document::macos::paste_baseline(target, _source, text);
-        let result = guarded_write();
-        let confirmed = needs_receipt(&result)
-            && baseline.as_ref().is_some_and(|proof| {
-                crate::host_document::macos::observe_paste_receipt(target, text, proof, epoch)
-            });
+        let Some(proof) = crate::host_document::macos::paste_baseline(target, _source, text)
+            .filter(|proof| crate::host_document::macos::unchanged_before_write(target, proof))
+            .map(Arc::new)
+        else {
+            return crate::selection::selection_result_fallback(target, text);
+        };
+        let inserter = crate::insertion::TextInserter::for_selection(target, epoch, proof.clone());
+        let result = guarded_write(&inserter);
+        let reported_success = matches!(result, Ok(InsertOutcome::Inserted));
+        let confirmed = (reported_success || needs_receipt(&result))
+            && crate::host_document::macos::observe_paste_receipt(target, text, &proof, epoch);
+        if reported_success && (!confirmed || !current()) {
+            return Err(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "selectionPolishWriteUnconfirmed",
+            ));
+        }
         (result, confirmed)
     };
     #[cfg(windows)]
     let (result, confirmed) = {
         let (result, caret) =
             crate::host_document::insert_with_delivery_check(target, text, current, || {
-                let result = guarded_write();
+                let result = guarded_write(&crate::insertion::TextInserter::new());
                 let verify = needs_receipt(&result);
                 (result, verify)
             });

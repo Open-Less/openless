@@ -10,13 +10,18 @@ pub(crate) enum PasteReceipt {
         initial: TextRange,
         retained: u64,
         previous: Option<Zeroizing<String>>,
+        edges: Edges,
     },
     ValueOnly {
         before: Zeroizing<String>,
         source: Zeroizing<String>,
     },
     /// Editors exposing a range but no length require an exact match.
-    Exact(PasteBaseline),
+    Exact {
+        proof: PasteBaseline,
+        initial: Option<TextRange>,
+        previous: Option<Zeroizing<String>>,
+    },
 }
 
 impl PasteReceipt {
@@ -33,15 +38,22 @@ impl PasteReceipt {
         }
         let range = match (initial, native.selected_range(control)) {
             (Some(expected), Ok(current)) if current == expected => current,
-            (None, Ok(current)) => current,
+            // A range that appeared after capture was never bound to the
+            // original operation. In particular it may select unrelated text.
+            (None, Ok(_)) => return None,
             (None, Err(Failure::Unavailable)) => {
                 let before = short_value(native, control)?;
                 if before.is_empty()
                     && source.is_empty()
                     && text.encode_utf16().count() > MAX_SHORT_FIELD_UNITS as usize
                 {
-                    return PasteBaseline::capture(native, control, window, None, text)
-                        .map(Self::Exact);
+                    return PasteBaseline::capture(native, control, window, None, text).map(
+                        |proof| Self::Exact {
+                            proof,
+                            initial: None,
+                            previous: None,
+                        },
+                    );
                 }
                 let retained = before
                     .encode_utf16()
@@ -60,12 +72,27 @@ impl PasteReceipt {
             }
             _ => return None,
         };
-        if !source.is_empty() && range.length == 0 {
+        if !source.is_empty()
+            && (range.length != source.encode_utf16().count() as u64
+                || native.text(control, range).ok()?.as_str() != source)
+        {
             return None;
         }
         let Some(total) = native.text_length(control) else {
-            return PasteBaseline::capture(native, control, window, Some(range), text)
-                .map(Self::Exact);
+            let previous = if range.length == 0 {
+                None
+            } else if range.length <= super::FULL_TEXT_MAX_UTF16 as u64 {
+                Some(Zeroizing::new(native.text(control, range).ok()?))
+            } else {
+                return None;
+            };
+            return PasteBaseline::capture(native, control, window, Some(range), text).map(
+                |proof| Self::Exact {
+                    proof,
+                    initial: Some(range),
+                    previous,
+                },
+            );
         };
         let retained = total.checked_sub(range.length)?;
         if range.start > retained || native.selected_range(control) != Ok(range) {
@@ -76,18 +103,72 @@ impl PasteReceipt {
         } else {
             None
         };
+        let edges = Edges::capture(native, control, range, total)?;
+        if native.selected_range(control) != Ok(range) || native.text_length(control) != Some(total)
+        {
+            return None;
+        }
         Some(Self::Anchored {
             initial: range,
             retained,
             previous,
+            edges,
         })
+    }
+
+    /// Revalidate just before the physical event. The caller separately
+    /// checks focus, clipboard ownership and the observed input epoch.
+    pub(super) fn unchanged<N: Native>(&self, native: &N, control: &N::Control) -> bool {
+        match self {
+            Self::Anchored {
+                initial,
+                retained,
+                previous,
+                edges,
+            } => {
+                native.text_length(control) == retained.checked_add(initial.length)
+                    && edges.matches(native, control, *initial)
+                    && (initial.length == 0
+                        || previous.as_ref().is_some_and(|old| {
+                            native
+                                .text(control, *initial)
+                                .is_ok_and(|value| Zeroizing::new(value) == *old)
+                        }))
+                    && native.selected_range(control) == Ok(*initial)
+            }
+            Self::ValueOnly { before, source } => {
+                // A nonempty range-less document cannot tell us which text
+                // would be overwritten. Only a known empty field is safe.
+                before.is_empty()
+                    && source.is_empty()
+                    && short_value(native, control).as_ref() == Some(before)
+                    && native.selected_range(control) == Err(Failure::Unavailable)
+            }
+            // Exact is issued for a native range without a reported total,
+            // or for a long paste into a proven empty, range-less field.
+            Self::Exact {
+                initial: Some(initial),
+                previous,
+                ..
+            } => {
+                previous.as_ref().is_none_or(|old| {
+                    native
+                        .text(control, *initial)
+                        .is_ok_and(|value| Zeroizing::new(value) == *old)
+                }) && native.selected_range(control) == Ok(*initial)
+            }
+            Self::Exact { initial: None, .. } => {
+                native.text_length(control) == Some(0)
+                    && native.selected_range(control) == Err(Failure::Unavailable)
+            }
+        }
     }
 
     pub(crate) fn permits_return(&self) -> bool {
         match self {
             Self::Anchored { .. } => true,
             Self::ValueOnly { .. } => false,
-            Self::Exact(proof) => proof.permits_return(),
+            Self::Exact { proof, .. } => proof.permits_return(),
         }
     }
 
@@ -99,8 +180,8 @@ impl PasteReceipt {
         text: &str,
         next: impl FnMut() -> bool,
     ) -> bool {
-        let (initial, retained, previous) = match self {
-            Self::Exact(proof) => return proof.confirm(native, control, window, text, next),
+        let (initial, retained, previous, edges) = match self {
+            Self::Exact { proof, .. } => return proof.confirm(native, control, window, text, next),
             Self::ValueOnly { before, source } => {
                 return observe_until(
                     || confirm_short_value(native, control, window, before, source, text),
@@ -111,7 +192,8 @@ impl PasteReceipt {
                 initial,
                 retained,
                 previous,
-            } => (*initial, *retained, previous),
+                edges,
+            } => (*initial, *retained, previous, edges),
         };
         let max_units = (text.encode_utf16().count() as u64).saturating_mul(4);
         let mut furthest = initial.start;
@@ -146,7 +228,8 @@ impl PasteReceipt {
             {
                 return Ok(false);
             }
-            if native.selected_range(control)? != current
+            if !edges.matches(native, control, inserted)
+                || native.selected_range(control)? != current
                 || native.text_length(control) != Some(total)
             {
                 return Ok(false);
@@ -155,6 +238,65 @@ impl PasteReceipt {
             Ok(true)
         };
         observe_until(observe, next)
+    }
+}
+
+// Length, caret and inserted text alone cannot detect a same-size edit
+// on either side. Keep only bounded, ephemeral evidence from this control.
+pub(crate) struct Edges {
+    left: Zeroizing<String>,
+    right: Zeroizing<String>,
+}
+
+impl Edges {
+    fn capture<N: Native>(
+        native: &N,
+        control: &N::Control,
+        range: TextRange,
+        total: u64,
+    ) -> Option<Self> {
+        let end = range.start.checked_add(range.length)?;
+        let limit = if total <= MAX_SHORT_FIELD_UNITS {
+            total
+        } else {
+            64
+        };
+        let read = |position: u64, available: u64, left: bool| {
+            if available == 0 {
+                return Some(Zeroizing::new(String::new()));
+            }
+            let units = available.min(limit);
+            // A bounded probe may split a UTF-16 surrogate at the outer edge.
+            // Shrink only that edge, never the boundary next to the edit.
+            let probe = |length| {
+                let start = if left { position - length } else { position };
+                let value = Zeroizing::new(native.text(control, TextRange { start, length }).ok()?);
+                (value.encode_utf16().count() as u64 == length).then_some(value)
+            };
+            probe(units).or_else(|| (available > limit).then(|| probe(units - 1)).flatten())
+        };
+        Some(Self {
+            left: read(range.start, range.start, true)?,
+            right: read(end, total.checked_sub(end)?, false)?,
+        })
+    }
+
+    fn matches<N: Native>(&self, native: &N, control: &N::Control, range: TextRange) -> bool {
+        let matches = |start, expected: &str| {
+            let length = expected.encode_utf16().count() as u64;
+            length == 0
+                || native
+                    .text(control, TextRange { start, length })
+                    .is_ok_and(|value| Zeroizing::new(value).as_str() == expected)
+        };
+        range
+            .start
+            .checked_sub(self.left.encode_utf16().count() as u64)
+            .is_some_and(|start| matches(start, &self.left))
+            && range
+                .start
+                .checked_add(range.length)
+                .is_some_and(|end| matches(end, &self.right))
     }
 }
 

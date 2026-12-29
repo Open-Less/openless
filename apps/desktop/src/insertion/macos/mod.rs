@@ -6,6 +6,25 @@ pub(crate) mod owned_clipboard;
 pub(super) struct DictationDestination {
     target: crate::selection::SelectionInsertionTarget,
     epoch: Option<u64>,
+    selection: bool,
+    receipt: Option<std::sync::Arc<crate::host_document::macos::PasteReceipt>>,
+}
+
+impl super::TextInserter {
+    pub(crate) fn for_selection(
+        target: &crate::selection::SelectionInsertionTarget,
+        epoch: Option<u64>,
+        receipt: std::sync::Arc<crate::host_document::macos::PasteReceipt>,
+    ) -> Self {
+        Self {
+            destination: Some(DictationDestination {
+                target: target.clone(),
+                epoch,
+                selection: true,
+                receipt: Some(receipt),
+            }),
+        }
+    }
 }
 
 impl DictationDestination {
@@ -13,7 +32,11 @@ impl DictationDestination {
         let unchanged =
             || openless_core::dictation_references::observed_input_epoch() == self.epoch;
         unchanged()
-            && crate::selection::dictation_destination_is_current(&self.target)
+            && (if self.selection {
+                crate::selection::delivery_focus_is_current(&self.target)
+            } else {
+                crate::selection::dictation_destination_is_current(&self.target)
+            })
             && unchanged()
     }
 
@@ -30,6 +53,9 @@ impl DictationDestination {
             || {
                 macos::post_bound_paste(pid, || {
                     current()
+                        && self.receipt.as_deref().is_none_or(|proof| {
+                            crate::host_document::macos::unchanged_before_write(&self.target, proof)
+                        })
                         && owns_clipboard()
                         && !crate::selection::selection_insertion_target_is_cancelled(&self.target)
                         && openless_core::dictation_references::observed_input_epoch() == self.epoch
@@ -48,11 +74,14 @@ pub(crate) fn paste_dictation(
     shortcut: PasteShortcut,
     target: &crate::selection::SelectionInsertionTarget,
     epoch: Option<u64>,
+    receipt: Option<std::sync::Arc<crate::host_document::macos::PasteReceipt>>,
 ) -> Option<super::clipboard_delivery::PasteDeliveryResult> {
     let mut clipboard = super::NativeClipboardDelivery::new(shortcut);
     let destination = DictationDestination {
         target: target.clone(),
         epoch,
+        selection: false,
+        receipt,
     };
     clipboard.destination = Some(destination.clone());
     let result = super::clipboard_delivery::insert_with_certainty(
@@ -77,6 +106,8 @@ pub(crate) fn paste_materials(
     clipboard.destination = Some(DictationDestination {
         target: target.clone(),
         epoch,
+        selection: false,
+        receipt: None,
     });
     let continuity = super::material_delivery::TargetContinuity::from_epoch(
         target.initial_position(),

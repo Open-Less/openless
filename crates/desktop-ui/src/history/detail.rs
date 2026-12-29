@@ -2,6 +2,18 @@ use super::*;
 use crate::actions::MenuEntry;
 use gpui_component::text::TextView;
 
+fn empty_transcript_error(lang: Language, code: Option<&str>) -> Option<SharedString> {
+    code.and_then(|code| match code {
+        "insertOutcomeUnknown" | "selectionPolishWriteUnconfirmed" => {
+            Some(lang.t("desktop.insertUnconfirmed"))
+        }
+        "insertTargetChanged" => Some(lang.t("history.failedHint.insertTargetChanged")),
+        "insertAccessRequired" => Some(lang.t("desktop.insertBlocked")),
+        "insertClipboardProtected" => Some(lang.t("desktop.clipboardProtected")),
+        other => lang.find(&format!("history.failedStatus.{other}")),
+    })
+}
+
 fn copy_payload(record: &DictationSession, tab: Tab, displayed: &SharedString) -> SharedString {
     if tab == Tab::Result && !record.final_text.trim().is_empty() && !record.references.is_empty() {
         record.final_text.clone().into()
@@ -254,15 +266,7 @@ impl Render for HistoryDocumentView {
                 }
                 Some(failed.into_any_element())
             } else if text.trim().is_empty() {
-                let error = r.error_code.as_deref().and_then(|code| match code {
-                    "insertOutcomeUnknown" | "selectionPolishWriteUnconfirmed" => {
-                        Some(lang.t("history.pasteSent"))
-                    }
-                    "insertTargetChanged" | "insertAccessRequired" | "insertClipboardProtected" => {
-                        Some(lang.t("history.failedStatus.insertFailed"))
-                    }
-                    other => lang.find(&format!("history.failedStatus.{other}")),
-                });
+                let error = empty_transcript_error(lang, r.error_code.as_deref());
                 let mut empty = s
                     .empty_state(
                         "history-empty-transcript",
@@ -1262,6 +1266,31 @@ fn record_content_hash(r: &DictationSession) -> u64 {
 mod tests {
     use super::{pipeline_identity, record_content_hash};
     use openless_core::{HistoryReference, HistoryReferenceKind, HistorySource};
+
+    #[test]
+    fn empty_history_identifies_the_specific_recovery_step() {
+        for lang in ["en", "zh-CN", "zh-TW", "fr", "ja", "es", "ko", "de"] {
+            let lang = super::Language::new(lang);
+            for (code, key) in [
+                (
+                    "insertTargetChanged",
+                    "history.failedHint.insertTargetChanged",
+                ),
+                ("insertAccessRequired", "desktop.insertBlocked"),
+                ("insertClipboardProtected", "desktop.clipboardProtected"),
+                ("insertOutcomeUnknown", "desktop.insertUnconfirmed"),
+                (
+                    "selectionPolishWriteUnconfirmed",
+                    "desktop.insertUnconfirmed",
+                ),
+            ] {
+                assert_eq!(
+                    super::empty_transcript_error(lang, Some(code)),
+                    Some(lang.t(key))
+                );
+            }
+        }
+    }
 
     #[test]
     fn model_truncation_keeps_the_provider_and_its_separator_outside_the_model() {

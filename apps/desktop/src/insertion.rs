@@ -63,7 +63,10 @@ pub(crate) fn clipboard_sequence() -> Option<u64> {
     owned_clipboard::sequence()
 }
 
-pub struct TextInserter;
+pub struct TextInserter {
+    #[cfg(target_os = "macos")]
+    destination: Option<native::DictationDestination>,
+}
 
 impl TextInserter {
     #[cfg(windows)]
@@ -79,7 +82,10 @@ impl TextInserter {
     }
 
     pub fn new() -> Self {
-        Self
+        Self {
+            #[cfg(target_os = "macos")]
+            destination: None,
+        }
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -128,6 +134,10 @@ impl TextInserter {
         still_current: impl FnMut() -> bool,
     ) -> clipboard_delivery::PasteDeliveryResult {
         let mut clipboard = NativeClipboardDelivery::new(shortcut);
+        #[cfg(target_os = "macos")]
+        {
+            clipboard.destination = self.destination.clone();
+        }
         clipboard_delivery::insert_with_certainty(
             &mut clipboard,
             text,

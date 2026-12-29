@@ -6,6 +6,7 @@ struct Editor {
     range: Cell<Option<TextRange>>,
     focused: Cell<bool>,
     readable: Cell<bool>,
+    reports_length: Cell<bool>,
 }
 
 fn span(start: u64, length: u64) -> TextRange {
@@ -19,6 +20,7 @@ impl Editor {
             range: Cell::new(range),
             focused: Cell::new(true),
             readable: Cell::new(true),
+            reports_length: Cell::new(true),
         }
     }
 
@@ -43,8 +45,7 @@ impl Native for Editor {
     }
 
     fn text_length(&self, _: &()) -> Option<u64> {
-        self.readable
-            .get()
+        (self.readable.get() && self.reports_length.get())
             .then(|| self.value.borrow().encode_utf16().count() as u64)
     }
 
@@ -184,4 +185,70 @@ pub(crate) fn assert_appkit_receipt(text: &str, actual: &str, location: u64, len
         "AppKit reported selection ({location}, {length}) after a {}-unit write",
         text.encode_utf16().count()
     );
+}
+
+#[test]
+fn matching_length_caret_and_inserted_span_do_not_hide_collateral_edits() {
+    for after in ["错🙂新尾", "前🙂新错", "前🙂新尾"] {
+        let editor = Editor::new("前🙂旧尾", Some(span(3, 1)));
+        let proof = editor.capture("新");
+        editor.value.replace(after.into());
+        editor.range.set(Some(span(4, 0)));
+        assert_eq!(
+            proof.confirm(&editor, &(), &(), "新", || false),
+            after == "前🙂新尾",
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn selection_source_and_position_must_agree_before_dispatch() {
+    let editor = Editor::new("前甲尾", Some(span(1, 1)));
+    assert!(PasteReceipt::capture(&editor, &(), &(), editor.range.get(), "乙", "新").is_none());
+    assert!(PasteReceipt::capture(&editor, &(), &(), None, "", "新").is_none());
+}
+
+#[test]
+fn long_document_receipt_checks_both_edges_without_splitting_surrogate_pairs() {
+    let prefix = "🙂".repeat(15_000);
+    let editor = Editor::new(&format!("{prefix}左尾"), Some(span(30_001, 0)));
+    let proof = editor.capture("段落\n第二行");
+    for (left, right, ok) in [("左", "尾", true), ("变", "尾", false), ("左", "改", false)] {
+        editor
+            .value
+            .replace(format!("{prefix}{left}段落\n第二行{right}"));
+        editor.range.set(Some(span(30_007, 0)));
+        assert_eq!(
+            proof.confirm(&editor, &(), &(), "段落\n第二行", || false),
+            ok
+        );
+    }
+}
+
+#[test]
+fn final_preflight_blocks_same_length_edits_and_new_selections_during_clipboard_wait() {
+    for range in [Some(span(1, 1)), None] {
+        let original = if range.is_some() { "前旧尾" } else { "" };
+        let editor = Editor::new(original, range);
+        let proof = editor.capture("新");
+        assert!(proof.unchanged(&editor, &()));
+        editor.value.replace("前错尾".into());
+        assert!(!proof.unchanged(&editor, &()));
+        editor.value.replace(original.into());
+        editor.range.set(Some(span(2, 0)));
+        assert!(!proof.unchanged(&editor, &()));
+    }
+}
+
+#[test]
+fn missing_document_length_never_waives_the_final_range_check() {
+    let editor = Editor::new("abcdef", Some(span(1, 0)));
+    editor.reports_length.set(false);
+    let proof = editor.capture("字");
+    assert!(proof.unchanged(&editor, &()));
+    editor.range.set(Some(span(2, 0)));
+    assert!(!proof.unchanged(&editor, &()));
+    editor.range.set(None);
+    assert!(!proof.unchanged(&editor, &()));
 }

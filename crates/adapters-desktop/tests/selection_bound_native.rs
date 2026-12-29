@@ -24,6 +24,7 @@ struct Desktop {
     switch_after_submit: Cell<bool>,
     submit_error_after_write: Cell<bool>,
     submit_noop: Cell<bool>,
+    paste_only: Cell<bool>,
     move_caret_only: Cell<bool>,
     reads: RefCell<Vec<u32>>,
     writes: RefCell<Vec<u32>>,
@@ -56,6 +57,7 @@ impl Desktop {
                 switch_after_submit: Cell::new(false),
                 submit_error_after_write: Cell::new(false),
                 submit_noop: Cell::new(false),
+                paste_only: Cell::new(false),
                 move_caret_only: Cell::new(false),
                 reads: RefCell::new(Vec::new()),
                 writes: RefCell::new(Vec::new()),
@@ -118,6 +120,9 @@ impl Native for Desktop {
     }
     fn writable(&self, control: &u32) -> Result<(), Failure> {
         assert_eq!(*control, 1, "capabilities must belong to the frozen object");
+        if self.paste_only.get() {
+            return Err(Failure::Unavailable);
+        }
         Ok(())
     }
     fn submit(&self, control: &u32, replacement: &str) -> Result<(), Failure> {
@@ -543,9 +548,9 @@ fn recover(
 }
 
 #[test]
-fn unconfirmed_ax_noop_recovers_with_one_guarded_paste_and_no_post_success_copy() {
+fn unsupported_ax_setter_allows_one_guarded_paste_without_post_success_copy() {
     let (desktop, binding, original) = Desktop::fixture();
-    desktop.submit_noop.set(true);
+    desktop.paste_only.set(true);
     let clipboard = RefCell::new(RecoveryClipboard {
         desktop: &desktop, text: original.clone(), revision: 1,
         writes: Vec::new(), pastes: 0, accept_paste: true,
@@ -591,7 +596,7 @@ fn changed_focus_or_window_copies_result_without_native_write_or_paste() {
 #[test]
 fn unconfirmed_paste_retains_result_reports_unknown_and_never_retries() {
     let (desktop, binding, original) = Desktop::fixture();
-    desktop.submit_noop.set(true);
+    desktop.paste_only.set(true);
     let clipboard = RefCell::new(RecoveryClipboard {
         desktop: &desktop, text: original.clone(), revision: 1,
         writes: Vec::new(), pastes: 0, accept_paste: false,
@@ -602,7 +607,10 @@ fn unconfirmed_paste_retains_result_reports_unknown_and_never_retries() {
     assert_eq!(error.details.unwrap()["result_copied"], true);
     assert_eq!(clipboard.borrow().pastes, 1);
     assert_eq!(clipboard.borrow().writes, ["replacement😀"]);
-    assert_eq!(*desktop.writes.borrow(), [1], "only the original AX attempt was made");
+    assert!(
+        desktop.writes.borrow().is_empty(),
+        "no AX setter was attempted"
+    );
 }
 
 #[test]
@@ -615,7 +623,7 @@ fn recovery_respects_a_newer_user_clipboard_revision() {
     });
     let error = recover(&desktop, &binding, &original, &clipboard).unwrap_err();
     assert_eq!(error.code, openless_core::BackendErrorCode::OutcomeUnknown);
-    assert_eq!(error.details.unwrap()["result_copied"], false);
+    assert!(error.details.is_none());
     assert_eq!(clipboard.borrow().text, "user copy");
     assert_eq!(clipboard.borrow().pastes, 0);
     assert!(clipboard.borrow().writes.is_empty());
@@ -665,4 +673,22 @@ fn short_range_less_editors_need_one_exact_insertion_and_never_authorize_return(
         assert!(!baseline.confirm(&desktop, &1, &10, pasted, || panic!("focus changed")));
         assert!(desktop.writes.borrow().is_empty());
     }
+}
+
+#[test]
+fn lost_native_ack_is_not_permission_to_replay_even_if_the_field_still_looks_unchanged() {
+    let error = openless_core::BackendError::new(
+        openless_core::BackendErrorCode::OutcomeUnknown,
+        Failure::WriteUnconfirmed.message(),
+    );
+    let result = direct_delivery::recover_with_paste(
+        error,
+        || false,
+        || panic!("must not paste a second time while AX can still commit"),
+        || panic!("must not replace the clipboard on a lost acknowledgement"),
+    );
+    assert_eq!(
+        result.unwrap_err().code,
+        openless_core::BackendErrorCode::OutcomeUnknown
+    );
 }

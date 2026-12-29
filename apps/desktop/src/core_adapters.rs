@@ -30,6 +30,8 @@ mod capture;
 mod native;
 mod selection_runtime;
 mod services;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use native::finish_live_fixture_twice;
 pub(crate) use native::VocabPlacementState;
 use selection_runtime::NativeSelectionRuntime;
 use services::{NativePlatformApi, NativeRemoteInputRuntimeAdapter};

@@ -6,10 +6,7 @@ mod uia_text;
 mod windows;
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{
-    focused_input_position,
-    KeyboardDelivery, KeyboardDeliveryOutcome,
-};
+pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome};
 #[cfg(windows)]
 pub(crate) use windows::{
     focused_edit_position, focused_input_identity, focused_input_position, focused_is_password_or_readonly,
