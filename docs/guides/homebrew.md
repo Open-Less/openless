@@ -6,6 +6,8 @@ macOS 14 及以上用户可先安装 [Homebrew](https://brew.sh/)，然后添加
 brew tap Open-Less/openless https://github.com/Open-Less/openless
 ~~~
 
+若 Homebrew 提示 `untrusted tap`，先用 `brew tap-info open-less/openless` 确认来源为上面的仓库。确认后按需信任单个配方，正式版用 `brew trust --cask open-less/openless/openless`，Beta 用 `brew trust --cask open-less/openless/openless@beta`，再重试原命令。
+
 | 操作 | 正式版 | Beta |
 | --- | --- | --- |
 | 安装 | `brew install --cask openless` | `brew install --cask openless@beta` |
