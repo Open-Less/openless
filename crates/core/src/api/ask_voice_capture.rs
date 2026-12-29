@@ -128,6 +128,8 @@ impl OpenLessBackend {
         notify: Arc<dyn Fn(Progress) + Send + Sync>,
     ) -> Result<Capture, BackendError> {
         let resources = self.voice_sessions.hold_resources(reservation.id)?;
+        self.authorize_voice_capture(DictationAudioSource::Microphone, &resources)
+            .await?;
         let options = DictationStartOptions {
             insert_text: false,
             ..Default::default()

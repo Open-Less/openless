@@ -8,10 +8,12 @@ impl OpenLessBackend {
         press: Option<(u64, std::time::Instant)>,
         audio_source: DictationAudioSource,
         resources: Arc<crate::voice_session::VoiceResourceHold>,
-    ) -> Option<ReservedCapture> {
-        let (press_id, pressed_at) = press?;
+    ) -> Result<Option<ReservedCapture>, BackendError> {
+        let Some((press_id, pressed_at)) = press else {
+            return Ok(None);
+        };
         if audio_source != DictationAudioSource::Microphone || resources.cancel.is_cancelled() {
-            return None;
+            return Ok(None);
         }
         let preferences = self.get_preferences();
         let feedback = crate::CaptureFeedback::microphone(
@@ -19,7 +21,7 @@ impl OpenLessBackend {
             preferences.mute_during_recording,
         );
         if !feedback.allows_early_capture(preferences.low_latency_dictation_enabled) {
-            return None;
+            return Ok(None);
         }
         let request = CaptureStartRequest {
             press_id,
@@ -54,18 +56,24 @@ impl OpenLessBackend {
             |capture| capture.discard(),
         );
         match armed.await {
-            Ok(capture) => Some(self.reserve_capture(capture, resources)),
+            Ok(capture) => Ok(Some(self.reserve_capture(capture, resources))),
+            Err(error) if error.code == BackendErrorCode::PermissionDenied => {
+                if !resources.cancel.is_cancelled() {
+                    self.guide_microphone_access();
+                }
+                Err(error)
+            }
             Err(error)
                 if matches!(
                     error.code,
                     BackendErrorCode::Unsupported | BackendErrorCode::Cancelled
                 ) =>
             {
-                None
+                Ok(None)
             }
             Err(error) => {
                 log::warn!("provisional dictation capture unavailable: {error}");
-                None
+                Ok(None)
             }
         }
     }
@@ -250,6 +258,7 @@ impl OpenLessBackend {
             destination,
             capture_generation,
             hotkey_press: None,
+            feedback_requested: false,
             pending_capture,
         })
     }
@@ -390,6 +399,63 @@ impl OpenLessBackend {
             .await
     }
 
+    pub(in crate::api) fn request_recording_feedback(
+        &self,
+        id: SessionId,
+    ) -> Result<(), BackendError> {
+        let result = {
+            let state = self.state.read().expect("backend state lock poisoned");
+            if state.dictation.session_id != Some(id)
+                || state.dictation.phase != DictationPhase::Starting
+            {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            self.deps
+                .host_actions
+                .request(HostAction::ShowDictationFeedback)
+        };
+        if let Err(error) = result {
+            self.mark_dictation_failed(id, &error);
+            self.reset_dictation_session(id);
+            return Err(error);
+        }
+        self.main_dictation_trace
+            .record(id, format_args!("stage=feedback_requested"));
+        Ok(())
+    }
+
+    async fn authorize_dictation_microphone(
+        &self,
+        id: SessionId,
+        source: DictationAudioSource,
+        resources: &crate::voice_session::VoiceResourceHold,
+    ) -> Result<(), BackendError> {
+        let permission = self.authorize_voice_capture(source, resources);
+        tokio::pin!(permission);
+        if let std::task::Poll::Ready(result) = futures_util::poll!(permission.as_mut()) {
+            return result;
+        }
+        {
+            let mut state = self.state.write().expect("backend state lock poisoned");
+            if state.dictation.session_id != Some(id)
+                || state.dictation.phase != DictationPhase::Starting
+            {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            state.microphone_authorization = Some(resources.cancel.clone());
+            self.phase_changed.notify_waiters();
+        }
+        let result = permission.await;
+        let mut state = self.state.write().expect("backend state lock poisoned");
+        if state.dictation.session_id == Some(id) {
+            state.microphone_authorization = None;
+        }
+        if resources.cancel.is_cancelled() {
+            return Err(VoiceCaptureLifecycle::cancelled_error());
+        }
+        result
+    }
+
     async fn start_reserved_dictation_policy(
         &self,
         reservation: DictationReservation,
@@ -411,6 +477,7 @@ impl OpenLessBackend {
                 },
             mut capture_generation,
             hotkey_press,
+            feedback_requested,
             mut pending_capture,
         } = reservation;
         if options.output_target == DictationOutputTarget::CloudNote {
@@ -419,15 +486,23 @@ impl OpenLessBackend {
                 return Err(error);
             }
         }
+        if !feedback_requested {
+            self.request_recording_feedback(session_id)?;
+        }
         if let Err(error) = self
-            .deps
-            .host_actions
-            .request(HostAction::ShowDictationFeedback)
+            .authorize_dictation_microphone(session_id, options.audio_source, &starting_resources)
+            .await
         {
-            self.mark_dictation_failed(session_id, &error);
-            self.reset_dictation_session(session_id);
+            if !starting_resources.cancel.is_cancelled()
+                && self.mark_dictation_failed(session_id, &error)
+            {
+                let _ = self.hide_dictation_feedback(session_id);
+                self.reset_dictation_session(session_id);
+            }
             return Err(error);
         }
+        self.main_dictation_trace
+            .record(session_id, format_args!("stage=permission_ready"));
         // Publish Starting and request the pill before opening a device.
         // Fixed destinations have already been bound on the foreground worker.
         let arm = self.arm_reserved_audio_capture(
@@ -448,17 +523,17 @@ impl OpenLessBackend {
         );
         // Dropping the join discards even an already-ready arm while context
         // is pending. An in-flight native open is owned by own_voice_start.
-        let (armed, captured) = tokio::select! {
+        let captured = tokio::select! {
             biased;
             _ = starting_resources.cancel.cancelled() => return Err(VoiceCaptureLifecycle::cancelled_error()),
-            pair = async { tokio::join!(arm, context) } => pair,
+            pair = async { tokio::try_join!(arm, context) } => pair,
         };
-        if let Some(capture) = armed {
-            capture_generation = hotkey_press.map(|(press_id, _)| press_id);
-            pending_capture = Some(capture);
-        }
         let context = match captured {
-            Ok(mut context) => {
+            Ok((armed, mut context)) => {
+                if let Some(capture) = armed {
+                    capture_generation = hotkey_press.map(|(press_id, _)| press_id);
+                    pending_capture = Some(capture);
+                }
                 if let Some(cue) = terminal_cue {
                     context.recording.silence_after_ms = Some(15_000);
                     if context.audio_source == DictationAudioSource::Microphone {

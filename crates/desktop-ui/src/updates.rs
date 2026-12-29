@@ -162,18 +162,19 @@ impl Workspace {
         .action(crate::notifications::NotifAction::primary(
             action_label,
             Rc::new(|s, w, cx| {
+                let pending = s.updates.pending_release.as_ref().map(|(rel, ch)| {
+                    (
+                        Release {
+                            version: rel.version.clone(),
+                            notes: rel.notes.clone(),
+                            package: rel.package.clone(),
+                        },
+                        *ch,
+                    )
+                });
                 if s.has_dialog() || s.updates.transfer.is_some() {
-                    if let Some((rel, ch)) = s.updates.pending_release.take() {
-                        s.updates.offer = Some((
-                            Release {
-                                version: rel.version.clone(),
-                                notes: rel.notes.clone(),
-                                package: rel.package.clone(),
-                            },
-                            false,
-                            ch,
-                        ));
-                        s.notify_available_update(rel, ch, cx);
+                    if let Some((rel, ch)) = pending {
+                        s.updates.offer = Some((rel, false, ch));
                     }
                     s.toast_status(
                         s.t("desktop.updateBusy"),
@@ -182,8 +183,10 @@ impl Workspace {
                     );
                     return;
                 }
-                if let Some((rel, ch)) = s.updates.pending_release.take() {
+                if let Some((rel, ch)) = pending {
                     s.present_update_dialog(rel, ch, w, cx);
+                } else {
+                    s.resolve_notification("app-update", cx);
                 }
             }),
         ));
@@ -287,6 +290,8 @@ impl Workspace {
                 s.stage_update(package.clone(), release.version.clone(), w, cx)
             } else {
                 cx.open_url("https://github.com/Open-Less/openless/releases");
+                s.updates.pending_release = None;
+                s.resolve_notification("app-update", cx);
                 s.confirmed(cx)
             }
         });
@@ -393,6 +398,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.updates.pending_release = None;
         self.resolve_notification("app-update", cx);
         let action = Rc::new(RefCell::new(Some(finalize)));
         let ready_title = self.t("settings.about.updateDialog.downloaded.title");
@@ -484,6 +490,7 @@ fn update_ready_notification_spec(
                 return;
             }
             let Some(finish) = cb_action.borrow_mut().take() else {
+                s.resolve_notification("app-update-ready", cx);
                 return;
             };
             match finish() {
@@ -495,6 +502,7 @@ fn update_ready_notification_spec(
                     cx.quit();
                 }
                 Err(_) => {
+                    s.resolve_notification("app-update-ready", cx);
                     s.toast_status(
                         s.t("settings.about.updateError"),
                         crate::toast::ToastTone::Error,

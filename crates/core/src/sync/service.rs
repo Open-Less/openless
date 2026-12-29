@@ -74,6 +74,20 @@ fn load(dir: &Path) -> SyncResult<Settings> {
     })
 }
 
+impl SyncStatus {
+    // A not-yet-enrolled device can still receive a new approval. An established
+    // binding that lost its grant must disconnect before pairing again.
+    fn revoked_binding(&self) -> bool {
+        self.state == SyncState::Revoked && self.remote_pin.is_some()
+    }
+
+    fn lock_on_close(&mut self) {
+        if self.passphrase_required && self.device_id.is_some() && !self.revoked_binding() {
+            self.state = SyncState::Locked;
+        }
+    }
+}
+
 impl SyncService {
     pub(crate) fn new(
         dir: &Path,
@@ -98,9 +112,7 @@ impl SyncService {
                 ..Default::default()
             })
         };
-        if status.passphrase_required && status.device_id.is_some() {
-            status.state = SyncState::Locked
-        }
+        status.lock_on_close();
         Self {
             path: dir.to_owned(),
             mobile,
@@ -170,9 +182,7 @@ impl SyncService {
         self.cancel();
         let _writer = self.writer.lock().await;
         self.seed.lock().take();
-        if self.status().passphrase_required {
-            self.status.lock().state = SyncState::Locked;
-        }
+        self.status.lock().lock_on_close();
     }
     // Box before creating the outer future. Native executors have small
     // stacks, and protocol work must leave room for signature verification.
@@ -186,6 +196,9 @@ impl SyncService {
                 return Err(error("service_unavailable"));
             }
             let _writer = self.writer.try_lock().map_err(|_| error("busy"))?;
+            if self.status.lock().revoked_binding() {
+                return Err(error("device_revoked"));
+            }
             self.execute(task).await
         }
     }
@@ -252,8 +265,13 @@ impl SyncService {
                 _ if status.state == SyncState::Locked => SyncState::Locked,
                 _ => SyncState::Error,
             };
-            if status.probe == ProbeState::Failed {
-                let _ = self.save(status.clone());
+            if status.revoked_binding() {
+                self.seed.lock().take();
+            }
+            if (status.revoked_binding() || status.probe == ProbeState::Failed)
+                && self.save(status.clone()).is_err()
+            {
+                status.warning_code = Some("local_storage_unavailable".into());
             }
             *self.status.lock() = status;
         }

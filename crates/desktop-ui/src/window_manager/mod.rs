@@ -154,10 +154,7 @@ pub(crate) fn main_window_options(saved: Option<WindowBounds>, cx: &mut App) -> 
     let window_bounds = saved.unwrap_or(WindowBounds::Windowed(bounds));
     WindowOptions {
         window_bounds: Some(window_bounds),
-        window_min_size: Some(size(
-            bounds.size.width.min(px(980.)),
-            bounds.size.height.min(px(640.)),
-        )),
+        window_min_size: Some(main_minimum_size(bounds.size)),
         titlebar: Some(TitlebarOptions {
             title: Some("OpenLess".into()),
             appears_transparent: cfg!(target_os = "macos"),
@@ -168,6 +165,13 @@ pub(crate) fn main_window_options(saved: Option<WindowBounds>, cx: &mut App) -> 
         app_id: Some("OpenLess".into()),
         ..Default::default()
     }
+}
+
+fn main_minimum_size(available: Size<Pixels>) -> Size<Pixels> {
+    size(
+        available.width.min(px(760.)),
+        available.height.min(px(520.)),
+    )
 }
 
 /// Opens a non-activating floating overlay popup (`WindowKind::PopUp`) on `display` using
@@ -539,8 +543,19 @@ impl<T: Render> ToolWindow<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::overlay_reusable;
+    use super::{main_minimum_size, overlay_reusable};
     use gpui::{px, size};
+
+    #[test]
+    fn main_window_can_reach_single_column_history_at_every_scale() {
+        let min = main_minimum_size(size(px(1400.), px(900.)));
+        assert_eq!(min, size(px(760.), px(520.)));
+        for scale in [0.9, 1., 1.1] {
+            assert!(f32::from(min.width) / scale - crate::shell::SIDEBAR_WIDTH_DP - 48. < 680.);
+        }
+        let small = size(px(740.), px(500.));
+        assert_eq!(main_minimum_size(small), small);
+    }
 
     #[test]
     fn overlay_reusable_requires_matching_display_size_and_scale() {

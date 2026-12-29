@@ -1,4 +1,5 @@
 use crate::active_window::{x11_focus, x11_keyboard_owner, X11Window};
+use crate::insertion_receipt::{self, Position};
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
@@ -849,12 +850,6 @@ impl NativeTarget {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Position {
-    count: i32,
-    caret: i32,
-    selection: Option<(i32, i32)>,
-}
 #[derive(PartialEq, Eq)]
 struct Document {
     text: String,
@@ -1385,11 +1380,6 @@ impl InsertionTarget {
         }
         let bytes = i32::try_from(text.len()).map_err(|_| unavailable())?;
         let chars = i32::try_from(text.chars().count()).map_err(|_| unavailable())?;
-        let end = self
-            .position
-            .caret
-            .checked_add(chars)
-            .ok_or_else(unavailable)?;
         let next_count = self
             .position
             .count
@@ -1406,39 +1396,52 @@ impl InsertionTarget {
                 "Insertion was cancelled before writeback",
             ));
         }
-        if !EditableTarget::insert(&target, self.position.caret, text, bytes)? {
-            return Err(unavailable());
-        }
-        self.check_window().map_err(|_| write_unknown())?;
-        let proxy = target.proxy();
-        let (inserted,): (String,) = proxy
-            .method_call(TEXT, "GetText", (self.position.caret, end))
-            .map_err(|_| write_unknown())?;
-        let position = target.position().map_err(|_| write_unknown())?;
-        if position.count != next_count || position.selection.is_some() || inserted != text {
-            return Err(write_unknown());
-        }
-        target.validate_focus().map_err(|_| write_unknown())?;
-        if position.caret == end {
-            return Ok(());
-        }
-        // Some editable controls insert a range without advancing the caret.
-        // Never move a new selection or a caret the user already moved.
-        if position.caret != self.position.caret || cancelled.load(Ordering::Acquire) {
-            return Err(write_unknown());
-        }
-        self.check_window().map_err(|_| write_unknown())?;
-        let (moved,): (bool,) = proxy
-            .method_call(TEXT, "SetCaretOffset", (end,))
-            .map_err(|_| write_unknown())?;
-        let expected = Position {
-            caret: end,
-            ..position
+        let acknowledged = match EditableTarget::insert(&target, self.position.caret, text, bytes) {
+            Ok(true) => true,
+            Ok(false) => return Err(unavailable()),
+            Err(error) if error.code == BackendErrorCode::OutcomeUnknown => false,
+            Err(error) => return Err(error),
         };
-        if !moved || target.position().map_err(|_| write_unknown())? != expected {
-            return Err(write_unknown());
+        let proxy = target.proxy();
+        let deadline = Instant::now() + TIMEOUT;
+        let current = || {
+            if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return None;
+            }
+            self.check_window().ok()?;
+            target.validate().ok()?;
+            let position = target.position().ok()?;
+            target.validate_focus().ok()?;
+            self.check_window().ok()?;
+            (!cancelled.load(Ordering::Acquire) && Instant::now() < deadline).then_some(position)
+        };
+        let receipt = insertion_receipt::observe(
+            self.position,
+            text,
+            current,
+            |start, end| {
+                let (value,): (String,) = proxy.method_call(TEXT, "GetText", (start, end)).ok()?;
+                Some(value)
+            },
+            || {
+                std::thread::sleep(Duration::from_millis(15));
+                Instant::now() < deadline
+            },
+        )
+        .ok_or_else(write_unknown)?;
+        // Text is already confirmed. A caret adjustment is optional. It may
+        // never replay text or change a fresh selection after a lost reply.
+        if acknowledged
+            && receipt.position.caret != receipt.end
+            && current() == Some(receipt.position)
+        {
+            let moved: Result<(bool,), _> =
+                proxy.method_call(TEXT, "SetCaretOffset", (receipt.end,));
+            if !matches!(moved, Ok((true,))) {
+                log::warn!("[text-target] text confirmed but the editor did not move the caret");
+            }
         }
-        target.validate_focus().map_err(|_| write_unknown())
+        Ok(())
     }
 }
 #[cfg(test)]

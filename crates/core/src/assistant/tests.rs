@@ -90,6 +90,15 @@ impl AskModel for Model {
                     resume: vec![],
                 })),
                 Step::Wait => {
+                    for payload in [
+                        json!({"message":{"usage":{"input_tokens":123,"cache_read_input_tokens":60,
+                            "cache_creation_input_tokens":17}}}),
+                        json!({"usage":{"output_tokens":13}}),
+                    ] {
+                        progress(AskModelProgress::Usage(
+                            ReportedTokens::from_response(&payload).unwrap(),
+                        ));
+                    }
                     self.started.notify_one();
                     std::future::pending().await
                 }
@@ -400,6 +409,10 @@ async fn cancellation_drops_generation_blocks_late_text_and_records_shared_usage
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].outcome, ServiceOutcome::Cancelled);
     assert_eq!(usage[0].input_tokens, Some(123));
+    assert_eq!(usage[0].output_tokens, Some(13));
+    assert_eq!(usage[0].cached_input_tokens, Some(60));
+    assert_eq!(usage[0].cache_write_input_tokens, Some(17));
+    assert_eq!(usage[0].effective_input_tokens(), Some(200));
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
     drop(recorder);
     crate::fs_ops::remove_dir_all(root).unwrap();

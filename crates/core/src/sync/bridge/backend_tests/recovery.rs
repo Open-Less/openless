@@ -224,3 +224,79 @@ async fn first_native_baseline_and_remote_pin_commit_together() {
     reopened.shutdown().await.unwrap();
     a.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_password_preflight_preserves_binding_and_reset_keeps_native_data() {
+    let dav = Dav::start().await;
+    let device = Device::new().await;
+    let backend = &device.backend;
+    let word = backend.add_vocabulary("my word".into(), None).unwrap();
+    let mut style = backend.get_style_pack("builtin.light").unwrap();
+    style.id = "my-style".into();
+    style.name = "My style".into();
+    let style = backend.create_style_pack(style).unwrap();
+    backend.activate_style_pack(&style.id).unwrap();
+    seed_sensitive_data(&device);
+    configure(backend, &dav).await;
+    let vault = backend
+        .sync_create_vault(Some("forgotten-passphrase".into()))
+        .await
+        .unwrap();
+    let locked = backend.sync_lock().await.unwrap();
+    let other = openless_sync_client::RecoveryRoot::generate().unwrap();
+    for phrase in ["incomplete", &other.phrase()] {
+        assert_eq!(
+            locked.check_recovery_key(phrase, None).unwrap_err().message,
+            "invalid_recovery_phrase"
+        );
+    }
+    assert_eq!(
+        locked
+            .check_recovery_key(&vault.recovery_phrase, Some("{}"))
+            .unwrap_err()
+            .message,
+        "invalid_receipt"
+    );
+    locked
+        .check_recovery_key(&vault.recovery_phrase, None)
+        .unwrap();
+    assert_eq!(backend.sync_status().unwrap(), locked);
+    assert!(device
+        .credentials
+        .secrets
+        .lock()
+        .contains_key("sync.device_seed"));
+
+    let before = dav.uploads.lock().len();
+    let reset = backend.sync_disconnect(true).await.unwrap();
+    assert_eq!(reset, crate::sync::SyncStatus::default());
+    assert_eq!(dav.uploads.lock().len(), before);
+    assert!(device.credentials.secrets.lock().is_empty());
+    assert_eq!(backend.list_vocabulary().unwrap(), [word]);
+    assert_eq!(backend.get_preferences().active_style_pack_id, style.id);
+    assert_eq!(backend.get_style_pack(&style.id).unwrap().name, style.name);
+    assert_eq!(backend.list_history().unwrap()[0].final_text, HISTORY);
+    assert!(provider_received(&device));
+    assert_eq!(
+        fs_ops::read(device.dir.path().join("recordings/session.wav")).unwrap(),
+        b"local-audio-fixture"
+    );
+
+    configure(backend, &dav).await;
+    let fresh = backend.sync_create_vault(None).await.unwrap();
+    assert_ne!(fresh.status.vault_address, locked.vault_address);
+    assert_ne!(fresh.status.device_id, locked.device_id);
+    assert_eq!(fresh.status.state, SyncState::Ready);
+
+    let restored = Device::new().await;
+    configure(&restored.backend, &dav).await;
+    let original = restored
+        .backend
+        .sync_recover_with_phrase(vault.recovery_phrase.clone(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(original.vault_address, locked.vault_address);
+    assert_private(&device, &vault.recovery_phrase);
+    backend.shutdown().await.unwrap();
+    restored.backend.shutdown().await.unwrap();
+}

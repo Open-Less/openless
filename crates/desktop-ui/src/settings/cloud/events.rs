@@ -28,11 +28,34 @@ pub(super) fn can_sync(status: &SyncStatus) -> bool {
         )
 }
 
+pub(super) fn attention_cleared(status: &SyncStatus) -> bool {
+    matches!(status.state, SyncState::Ready | SyncState::Unconfigured)
+        && status.conflict_count == 0
+        && status.error_code.is_none()
+        && !matches!(
+            status.warning_code.as_deref(),
+            Some("cleanup_pending" | "session_revocation_unconfirmed")
+        )
+}
+
 impl Workspace {
     pub(in crate::settings) fn cloud_on_focus(&mut self, cx: &mut Context<Self>) {
         self.refresh_preferences();
         self.refresh_cloud(cx);
-        self.resolve_notification("cloud-sync-attention", cx);
+        self.load_trusted_devices(cx);
+    }
+
+    pub(super) fn load_trusted_devices(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Settings
+            && !self.has_dialog()
+            && self.settings.section == "cloudServices"
+            && self.desktop.core.sync_status().is_ok_and(|s| {
+                matches!(s.state, SyncState::Ready | SyncState::Conflict)
+                    && self.settings.cloud.screen(&s) == Screen::Manage
+            })
+        {
+            self.run_sync_command(Command::Devices, cx);
+        }
     }
 
     pub fn refresh_cloud(&mut self, cx: &mut Context<Self>) {
@@ -96,6 +119,14 @@ impl Workspace {
                 self.settings.cloud.conflicts.clear();
                 if *count > 0 && !visible {
                     self.notify_sync_attention(self.t("desktop.syncConflictBody"), cx);
+                } else if *count == 0
+                    && self
+                        .desktop
+                        .core
+                        .sync_status()
+                        .is_ok_and(|status| attention_cleared(&status))
+                {
+                    self.resolve_notification("cloud-sync-attention", cx);
                 }
                 cx.notify();
             }
@@ -105,7 +136,10 @@ impl Workspace {
                     SyncState::Locked | SyncState::Revoked | SyncState::NeedsRecovery
                 ) || status.mode == SyncMode::Disabled
                 {
-                    self.settings.cloud.leave();
+                    self.settings.cloud.clear_view();
+                    if status.mode == SyncMode::Disabled {
+                        self.settings.cloud.custom_origin = None;
+                    }
                 }
                 if status.state != SyncState::Syncing
                     && self.settings.cloud.last_sync != status.last_synced_at
@@ -125,7 +159,7 @@ impl Workspace {
                     }
                 }
                 match status.state {
-                    SyncState::Ready | SyncState::Unconfigured => {
+                    _ if attention_cleared(status) => {
                         self.resolve_notification("cloud-sync-attention", cx)
                     }
                     SyncState::Locked if !visible => {

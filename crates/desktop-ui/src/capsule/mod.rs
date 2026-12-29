@@ -1,3 +1,4 @@
+mod answer;
 mod auxiliary;
 pub(crate) mod cards;
 mod control;
@@ -119,6 +120,7 @@ fn theme(prefs: &UserPreferences) -> ThemeMode {
 
 #[derive(Default)]
 pub struct Overlay {
+    answers: answer::Answers,
     cards: cards::Cards,
     selection: Option<selection::Preview>,
     selection_request: u64,
@@ -137,6 +139,7 @@ pub struct Overlay {
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
     transcript_through: u64,
+    polish: PolishedCaption,
     caption_hidden: Option<SessionId>,
     caption_seeded: Option<SessionId>,
     jobs: Vec<State>,
@@ -199,6 +202,7 @@ impl Overlay {
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
         self.transcript_through = 0;
+        self.polish = PolishedCaption::default();
     }
     #[cfg(target_os = "macos")]
     fn take_parked(&mut self) -> Option<ParkedOverlay> {
@@ -486,13 +490,14 @@ fn waiting_for_audio(state: &State) -> bool {
 }
 
 fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
+    let warming = waiting_for_audio(state);
     CapsulePayload {
         state: phase(state.phase),
         session_id: state.session_id.map(|id| id.to_string()),
-        level: state.level,
+        level: if warming { 0. } else { state.level },
         elapsed_ms: state.elapsed_ms,
         message: state.message.clone(),
-        warming: waiting_for_audio(state),
+        warming,
         operating: false,
         selection_polish: false,
         qa: false,
@@ -708,6 +713,9 @@ impl Workspace {
         {
             return false;
         }
+        if current.warming {
+            return true;
+        }
         if current.translation_active
             && self
                 .desktop
@@ -857,6 +865,7 @@ impl Workspace {
             if session != self.overlay.owner {
                 self.overlay.transcript = TranscriptAccumulator::default();
                 self.overlay.transcript_through = 0;
+                self.overlay.polish = PolishedCaption::default();
                 self.overlay.caption_seeded = None;
                 self.overlay.owner = session;
             }
@@ -903,10 +912,7 @@ impl Workspace {
                 && !frame.transcript_hidden
                 && !matches!(state, Phase::Done | Phase::Error | Phase::Cancelled)
             {
-                frame.transcript = transcript_tail(
-                    self.overlay.transcript.text(),
-                    rail::tail_limit(frame.transcript_style),
-                );
+                frame.transcript = self.overlay.caption_tail(&frame);
             }
             project_jobs(&mut frame, &self.overlay.jobs);
         }
@@ -943,6 +949,7 @@ impl Workspace {
 
     pub(crate) fn sync_live_capsule(&mut self, sequence: u64, cx: &mut Context<Self>) {
         if !self.prefs.show_capsule {
+            self.overlay.answers.close(cx);
             self.overlay.discard_parked(cx);
         }
         if !self.overlay.preview && self.overlay.audio.is_none() && self.overlay.jobs.is_empty() {
@@ -1111,6 +1118,20 @@ impl Workspace {
     }
 
     pub fn capsule_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+        match &event.kind {
+            Event::QaState(state) => {
+                self.answer_event(event.session_id, event.sequence, state, cx);
+                return;
+            }
+            Event::BackendStopping | Event::InsertFallback(_) => self.overlay.answers.close(cx),
+            Event::DictationStateChanged(state)
+                if matches!(state.phase, D::Starting | D::Recording)
+                    && self.overlay.audio != state.session_id =>
+            {
+                self.overlay.answers.close(cx);
+            }
+            _ => {}
+        }
         let had_selection_preview = match &event.kind {
             Event::SelectionStateChanged(snapshot) => self
                 .overlay
@@ -1312,6 +1333,22 @@ impl Workspace {
                 status.elapsed_ms = result.duration_ms;
                 self.present_capsule(status, event.sequence, cx);
             }
+            Event::PolishDelta(delta)
+                if event.session_id.is_some()
+                    && event.session_id == self.overlay.owner
+                    && self.prefs.capsule_transcript_enabled
+                    && self.overlay.frame.as_ref().is_some_and(|frame| {
+                        frame.state.phase == "polishing"
+                            && !frame.state.selection_polish
+                            && !frame.state.qa
+                            && !frame.leaving
+                            && frame.show_transcript
+                    }) =>
+            {
+                if self.overlay.polish.apply(event.sequence, delta) {
+                    self.refresh_caption(event.sequence, cx);
+                }
+            }
             Event::TranscriptDelta(delta)
                 if event.session_id.is_some()
                     && event.session_id == self.overlay.owner
@@ -1325,29 +1362,7 @@ impl Workspace {
                 } else {
                     self.overlay.transcript_through = event.sequence;
                 }
-                if event.session_id == self.overlay.caption_hidden {
-                    return;
-                }
-                if let Some(frame) = self.overlay.frame.as_mut().filter(|f| {
-                    !f.leaving
-                        && !f.state.selection_polish
-                        && matches!(
-                            f.state.phase.as_str(),
-                            "recording" | "transcribing" | "polishing"
-                        )
-                }) {
-                    let text = transcript_tail(
-                        self.overlay.transcript.text(),
-                        rail::tail_limit(frame.transcript_style),
-                    );
-                    if frame.transcript == text {
-                        return;
-                    }
-                    let frame = Rc::make_mut(frame);
-                    frame.transcript = text;
-                    frame.sequence = event.sequence;
-                    self.overlay.refresh(self.lang, cx);
-                }
+                self.refresh_caption(event.sequence, cx);
             }
             Event::VoiceActivationStateChanged(status) => {
                 if let Some(enabled) = self
@@ -1618,6 +1633,71 @@ fn project_jobs(frame: &mut Frame, jobs: &[State]) {
     frame.processing_translation = first.is_some_and(|j| j.translation_active);
     frame.processing_session_id = first.and_then(|j| j.session_id).map(|id| id.to_string());
 }
+#[derive(Default)]
+struct PolishedCaption {
+    text: TranscriptAccumulator,
+    through: u64,
+}
+
+impl PolishedCaption {
+    fn apply(&mut self, sequence: u64, delta: &openless_core::PolishDelta) -> bool {
+        // A non-streaming completion immediately closes the rail. Do not
+        // replace the transcript for just one frame in that case.
+        if sequence <= self.through || (self.through == 0 && delta.is_final) {
+            return false;
+        }
+        let update = openless_core::TranscriptDelta {
+            text: delta.text.clone(),
+            offset: delta.offset,
+            is_final: delta.is_final,
+        };
+        if self.text.apply(&update).is_err() {
+            return false;
+        }
+        self.through = sequence;
+        true
+    }
+}
+
+impl Overlay {
+    fn caption_tail(&self, frame: &Frame) -> String {
+        let polished = self.polish.text.text();
+        let text = if frame.state.phase == "polishing" && !polished.is_empty() {
+            polished
+        } else {
+            self.transcript.text()
+        };
+        transcript_tail(text, rail::tail_limit(frame.transcript_style))
+    }
+}
+
+impl Workspace {
+    fn refresh_caption(&mut self, sequence: u64, cx: &mut Context<Self>) {
+        let Some(frame) = self.overlay.frame.as_ref().filter(|f| {
+            !f.leaving
+                && !f.state.selection_polish
+                && !f.state.qa
+                && f.show_transcript
+                && !f.transcript_hidden
+                && matches!(
+                    f.state.phase.as_str(),
+                    "recording" | "transcribing" | "polishing"
+                )
+        }) else {
+            return;
+        };
+        let text = self.overlay.caption_tail(frame);
+        if frame.transcript != text
+            && let Some(frame) = &mut self.overlay.frame
+        {
+            let frame = Rc::make_mut(frame);
+            frame.transcript = text;
+            frame.sequence = frame.sequence.max(sequence);
+            self.overlay.refresh(self.lang, cx);
+        }
+    }
+}
+
 fn transcript_tail(value: &str, limit: usize) -> String {
     let value = value.trim();
     let start = value
@@ -1873,6 +1953,46 @@ mod tests {
         prefs.capsule_transcript_style = CapsuleTranscriptStyle::Default;
         let default_frame = make_frame(payload(&State::default()), 4, &prefs);
         assert!(!uses_aurora_stage(&default_frame));
+    }
+
+    #[test]
+    fn polish_caption_accepts_unicode_revisions_and_ignores_duplicate_or_missing_chunks() {
+        let mut caption = super::PolishedCaption::default();
+        let delta = |offset, text: &str, is_final| openless_core::PolishDelta {
+            offset,
+            text: text.into(),
+            is_final,
+        };
+        assert!(!caption.apply(1, &delta(0, "one shot", true)));
+        assert!(!caption.apply(2, &delta(20, "gap", false)));
+        assert!(caption.apply(3, &delta(0, "你好", false)));
+        assert!(caption.apply(4, &delta(2, "🌙", false)));
+        assert_eq!(caption.text.text(), "你好🌙");
+        assert!(!caption.apply(4, &delta(0, "duplicate", false)));
+        assert!(caption.apply(5, &delta(1, "们好", false)));
+        assert_eq!(caption.text.text(), "你们好");
+        assert!(caption.apply(6, &delta(0, "完成", true)));
+        assert_eq!(caption.text.text(), "完成");
+    }
+
+    #[test]
+    fn startup_ignores_stale_levels_until_pcm_even_if_the_provider_is_still_connecting() {
+        for phase in [super::D::Starting, super::D::Recording] {
+            let mut state = State {
+                phase,
+                level: 0.75,
+                recording_ready: false,
+                ..Default::default()
+            };
+            let idle = make_frame(payload(&state), 1, &UserPreferences::default());
+            assert_eq!(idle.state.phase, "recording");
+            assert!(idle.state.warming && idle.interactive);
+            assert_eq!(idle.state.audio_level, Some(0.));
+            state.recording_ready = true;
+            let live = make_frame(payload(&state), 2, &UserPreferences::default());
+            assert!(!live.state.warming && live.interactive);
+            assert_eq!(live.state.audio_level, Some(0.75));
+        }
     }
 
     #[test]

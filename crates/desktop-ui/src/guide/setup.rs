@@ -112,17 +112,16 @@ impl Workspace {
                     ),
             )
             .child(
-                col()
-                    .id(if editing {
+                crate::ui::OverlayScroll::new(
+                    if editing {
                         "setup-editor"
                     } else {
                         "setup-content"
-                    })
-                    .overflow_y_scroll()
-                    .px(dp(20.))
-                    .pb(dp(16.))
-                    .flex_auto()
-                    .child(body.flex_shrink_0()),
+                    },
+                    p,
+                    col().px(dp(20.)).pb(dp(16.)).child(body.flex_shrink_0()),
+                )
+                .flex_1(),
             )
             .when(model, |d| {
                 let setup_docs_url = self.guide_setup_docs_url();

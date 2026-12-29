@@ -79,6 +79,144 @@ enum HotkeyBadgeTone {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PermissionAction {
+    Manage,
+    Request,
+    OpenSettings,
+    Retry,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NetworkCheck {
+    Unchecked,
+    Checking,
+    Online(u64),
+    Failed,
+}
+
+impl Privacy {
+    fn network_check(&self) -> NetworkCheck {
+        match (self.testing, self.network) {
+            (true, _) => NetworkCheck::Checking,
+            (false, None) => NetworkCheck::Unchecked,
+            (false, Some((_, Some(ms)))) => NetworkCheck::Online(ms),
+            (false, Some((_, None))) => NetworkCheck::Failed,
+        }
+    }
+
+    fn needs_access_restart(&self) -> bool {
+        !self.checking
+            && !self.requesting_access
+            && self.accessibility == Some(Permission::Granted)
+            && self.hotkey.as_ref().is_some_and(|status| {
+                status.state == HotkeyStatusState::Failed
+                    && status
+                        .last_error
+                        .as_ref()
+                        .is_some_and(|err| err.code == "accessibility_denied")
+            })
+    }
+}
+
+fn hotkey_healthy(status: &HotkeyStatus) -> bool {
+    status.state == HotkeyStatusState::Installed && status.last_error.is_none()
+}
+
+#[derive(Clone, Copy)]
+struct PermissionColumns {
+    status: f32,
+    actions: f32,
+}
+
+fn permission_group(
+    columns: Option<PermissionColumns>,
+    badge: impl IntoElement,
+    actions: Div,
+) -> Div {
+    let actions = actions.gap(dp(8.)).flex_wrap().justify_end();
+    row()
+        .flex_wrap()
+        .gap(dp(8.))
+        .min_w_0()
+        .max_w_full()
+        .child(
+            row()
+                .when_some(columns, |d, c| d.w(dp(c.status)).flex_shrink_0())
+                .child(badge),
+        )
+        .child(actions.when_some(columns, |d, c| d.w(dp(c.actions)).flex_shrink_0()))
+}
+
+#[derive(Clone, Copy)]
+enum StorageLimit {
+    Days,
+    Entries,
+    Minutes,
+}
+
+impl StorageLimit {
+    fn bounds(self) -> std::ops::RangeInclusive<u32> {
+        match self {
+            Self::Days => 0..=365,
+            Self::Entries => 5..=200,
+            Self::Minutes => 0..=60,
+        }
+    }
+
+    fn parse(self, raw: &str) -> Result<Option<u32>, ()> {
+        let raw = raw.trim();
+        if matches!(self, Self::Entries) && raw.is_empty() {
+            return Ok(None);
+        }
+        raw.parse::<u32>()
+            .ok()
+            .filter(|n| self.bounds().contains(n))
+            .map(Some)
+            .ok_or(())
+    }
+}
+
+fn permission_presentation(
+    state: Option<Permission>,
+    checking: bool,
+) -> (&'static str, PermissionAction) {
+    use PermissionAction as Action;
+    match state {
+        Some(Permission::Granted) => ("granted", Action::Manage),
+        Some(Permission::Unsupported) => ("notApplicable", Action::None),
+        Some(Permission::NoDevice) => ("micNoDevice", Action::None),
+        Some(Permission::Denied | Permission::Restricted) => ("denied", Action::OpenSettings),
+        Some(Permission::Unknown) => ("indeterminate", Action::Request),
+        None if checking => ("checking", Action::None),
+        None => ("indeterminate", Action::Retry),
+    }
+}
+
+fn permission_pane(mic: bool) -> &'static str {
+    if mic { "microphone" } else { "accessibility" }
+}
+
+fn input_monitoring_action(
+    status: Option<&HotkeyStatus>,
+    issue: Option<&HotkeyIssue>,
+) -> PermissionAction {
+    match issue {
+        Some(HotkeyIssue::Unavailable {
+            input_monitoring: true,
+            ..
+        }) => PermissionAction::OpenSettings,
+        None if status.is_some_and(|s| {
+            s.adapter == HotkeyAdapterKind::MacEventTap && s.state == HotkeyStatusState::Installed
+        }) =>
+        {
+            PermissionAction::Manage
+        }
+        _ => PermissionAction::None,
+    }
+}
+
 fn non_empty_text(text: &str) -> Option<SharedString> {
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| SharedString::from(trimmed.to_owned()))
@@ -146,11 +284,7 @@ impl Workspace {
         (self.t(title_key), lines, partial)
     }
 
-    pub(super) fn hotkey_issue_banner(
-        &self,
-        in_privacy: bool,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    pub(super) fn hotkey_issue_banner(&self, in_privacy: bool, cx: &Context<Self>) -> Option<Div> {
         let issue = self
             .settings
             .privacy
@@ -160,20 +294,10 @@ impl Workspace {
         let (title, lines, partial) = self.hotkey_issue_copy(&issue);
         let p = self.p;
         let stacked = self.prefs.stacked_row_layout || self.size.width < 830.;
-        let (bg, border, accent) = if partial {
-            let amber_bg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
-            let amber_fg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xb45309 }));
-            (
-                amber_bg.opacity(if p.dark { 0.16 } else { 0.10 }),
-                amber_bg.opacity(0.28),
-                amber_fg,
-            )
+        let (bg, accent) = if partial {
+            (p.amber_bg(), p.amber_fg())
         } else {
-            (
-                p.red.opacity(if p.dark { 0.14 } else { 0.08 }),
-                p.red.opacity(0.24),
-                p.red,
-            )
+            (p.red.opacity(if p.dark { 0.14 } else { 0.08 }), p.red)
         };
         let action = match (&issue, in_privacy) {
             (HotkeyIssue::RegistrationFailed { .. }, true) => Some((
@@ -224,8 +348,6 @@ impl Workspace {
                 .gap(dp(10.))
                 .rounded(radius::inner(radius::CARD, 16.))
                 .bg(bg)
-                .border_1()
-                .border_color(border)
                 .when_else(
                     stacked,
                     |d| d.flex_col().items_start(),
@@ -238,33 +360,32 @@ impl Workspace {
                         .gap(dp(8.))
                         .min_w_0()
                         .when_else(stacked, |d| d.w_full(), |d| d.flex_1())
-                        .child(div().pt(dp(2.)).flex_shrink_0().child(icon("alert", 15., accent)))
+                        .child(
+                            div()
+                                .pt(dp(2.))
+                                .flex_shrink_0()
+                                .child(icon("alert", 15., accent)),
+                        )
                         .child(body),
                 )
                 .when_some(action, |d, (id, label_key, section)| {
-                    d.child(
-                        p.button(id, self.t(label_key))
-                            .flex_shrink_0()
-                            .on_press(self.click(cx, move |s, _, cx| {
-                                s.route_settings(section, "", cx)
-                            })),
-                    )
+                    d.child(p.button(id, self.t(label_key)).flex_shrink_0().on_press(
+                        self.click(cx, move |s, _, cx| s.route_settings(section, "", cx)),
+                    ))
                 }),
         )
     }
 
     pub(super) fn hotkey_status(&mut self, status: HotkeyStatus, cx: &mut Context<Self>) {
-        let installed = status.state == HotkeyStatusState::Installed;
+        let healthy = hotkey_healthy(&status);
         let issue = classify_hotkey_status(&status);
         self.settings.privacy.hotkey = Some(status);
         #[cfg(target_os = "macos")]
         self.settings.privacy.permission_event();
-        if installed {
-            self.resolve_notification("platform-start-failed", cx);
-        }
         match issue {
             None => {
-                if installed {
+                if healthy {
+                    self.resolve_notification("platform-start-failed", cx);
                     self.resolve_notification("hotkey-failed", cx);
                 }
             }
@@ -314,7 +435,12 @@ impl Workspace {
     }
     pub(super) fn privacy_on_focus(&mut self, cx: &mut Context<Self>) {
         self.check_permissions(cx);
-        if self.settings.privacy.network.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30)) {
+        if self
+            .settings
+            .privacy
+            .network
+            .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
+        {
             self.check_network(cx);
         }
     }
@@ -368,9 +494,7 @@ impl Workspace {
                             && values.1 == Permission::Granted
                             && state.accessibility != Some(Permission::Granted)
                             && values.2.as_ref().is_some_and(needs_permission_retry);
-                        let resolved = values.2.as_ref().is_some_and(|v| {
-                            v.state == HotkeyStatusState::Installed && v.last_error.is_none()
-                        });
+                        let resolved = values.2.as_ref().is_some_and(hotkey_healthy);
                         state.microphone = Some(values.0);
                         state.accessibility = Some(values.1);
                         state.hotkey = values.2;
@@ -420,7 +544,9 @@ impl Workspace {
                 _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
             };
             cx.open_url(url);
-            if pane == "accessibility" {
+            if pane == "accessibility"
+                && self.settings.privacy.accessibility != Some(Permission::Granted)
+            {
                 self.desktop.platform.permission_guide()
             }
         }
@@ -431,9 +557,11 @@ impl Workspace {
             "ms-settings:easeofaccess"
         });
         #[cfg(target_os = "linux")]
-        if let Err(error) = self.desktop.core.request_host_action(
-            openless_core::HostAction::OpenSystemSettings(pane.into()),
-        ) {
+        if let Err(error) = self
+            .desktop
+            .core
+            .request_host_action(openless_core::HostAction::OpenSystemSettings(pane.into()))
+        {
             self.toast(error.to_string(), true, cx);
         }
     }
@@ -455,7 +583,9 @@ impl Workspace {
             return;
         }
         if cfg!(windows)
-            || (!mic && prior == Some(Permission::Granted) && self.desktop.platform.scoped_app_access())
+            || (!mic
+                && prior == Some(Permission::Granted)
+                && self.desktop.platform.scoped_app_access())
             || (cfg!(target_os = "macos")
                 && mic
                 && matches!(prior, Some(Permission::Denied | Permission::Restricted)))
@@ -521,8 +651,8 @@ impl Workspace {
         match result {
             Ok(()) => {
                 self.settings.privacy.error = None;
-                self.resolve_notification("hotkey-failed", cx);
-                self.resolve_notification("platform-start-failed", cx);
+                // A restart request can succeed before the listener has finished registering.
+                self.check_permissions(cx);
             }
             Err(e) => {
                 self.settings.privacy.error = Some(e.to_string().into());
@@ -540,11 +670,12 @@ impl Workspace {
             async move {
                 let start = Instant::now();
                 let endpoint = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
-                openless_core::net::http()
+                let response = openless_core::net::http()
                     .get(endpoint)
                     .timeout(Duration::from_secs(8))
                     .send()
                     .await?;
+                anyhow::ensure!(response.status().is_success(), "marketplace unavailable");
                 Ok(start.elapsed().as_millis() as u64)
             },
             |s, result, _| {
@@ -592,16 +723,10 @@ impl Workspace {
     ) -> MorphButton {
         let p = self.p;
         let title = title.into();
-        let amber_bg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
-        let amber_fg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xb45309 }));
         let (fg, bg, lead) = match tone {
             HotkeyBadgeTone::Success => (p.green, p.green.opacity(0.12), Some(("check", p.green))),
             HotkeyBadgeTone::Neutral => (p.secondary, p.surface, None),
-            HotkeyBadgeTone::Warning => (
-                amber_fg,
-                amber_bg.opacity(if p.dark { 0.18 } else { 0.14 }),
-                Some(("alert", amber_fg)),
-            ),
+            HotkeyBadgeTone::Warning => (p.amber_fg(), p.amber_bg(), Some(("alert", p.amber_fg()))),
             HotkeyBadgeTone::Error => (
                 p.red,
                 p.red.opacity(if p.dark { 0.18 } else { 0.12 }),
@@ -610,10 +735,7 @@ impl Workspace {
         };
         let id = ElementId::from("hotkey-status");
         let shell = row()
-            .id(ElementId::NamedChild(
-                Box::new(id.clone()),
-                "pill".into(),
-            ))
+            .id(ElementId::NamedChild(Box::new(id.clone()), "pill".into()))
             .named(title.clone())
             .flex_shrink_0()
             .rounded_full()
@@ -630,53 +752,130 @@ impl Workspace {
             None => morph,
         }
     }
+    fn permission_link(&self, pane: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.p;
+        let title = self.t("settings.permissions.systemSettings");
+        p.control(SharedString::from(format!("manage-{pane}")))
+            .named(title.clone())
+            .text_color(p.secondary)
+            .text_size(dp(12.))
+            .font_weight(FontWeight::NORMAL)
+            .gap(dp(4.))
+            .px(dp(8.))
+            .h(dp(30.))
+            .child(title)
+            .child(icon("external", 12., p.secondary))
+            .on_press(self.click(cx, move |s, _, cx| s.open_permission(pane, cx)))
+    }
+
     pub(crate) fn permission_controls(&self, mic: bool, cx: &Context<Self>) -> Div {
+        self.permission_row(mic, None, cx)
+    }
+
+    fn permission_columns(&self, w: &Window) -> PermissionColumns {
+        let p = self.p;
+        let state = &self.settings.privacy;
+        let mut labels = vec![
+            "settings.permissions.granted",
+            "settings.permissions.denied",
+            "settings.permissions.indeterminate",
+            "settings.permissions.checking",
+            "settings.permissions.hotkeyInstalled",
+            "settings.permissions.hotkeyStarting",
+            "settings.permissions.networkUnchecked",
+            "settings.permissions.networkOk",
+            "settings.permissions.networkOffline",
+        ];
+        if state.microphone == Some(Permission::NoDevice) {
+            labels.push("settings.permissions.micNoDevice");
+        }
+        if [state.microphone, state.accessibility].contains(&Some(Permission::Unsupported)) {
+            labels.push("settings.permissions.notApplicable");
+        }
+        if let Some(issue) = state.hotkey.as_ref().and_then(classify_hotkey_status) {
+            labels.push(match issue {
+                HotkeyIssue::RegistrationFailed { partial: true, .. } => {
+                    "desktop.hotkeyPartialFailed"
+                }
+                HotkeyIssue::RegistrationFailed { partial: false, .. } => {
+                    "desktop.hotkeyRegistrationFailed"
+                }
+                HotkeyIssue::Unavailable { .. } => "settings.permissions.hotkeyFailed",
+            });
+        }
+        let status = labels
+            .into_iter()
+            .map(|key| {
+                let icon = matches!(
+                    key,
+                    "settings.permissions.granted"
+                        | "settings.permissions.hotkeyInstalled"
+                        | "settings.permissions.networkOk"
+                        | "desktop.hotkeyPartialFailed"
+                        | "desktop.hotkeyRegistrationFailed"
+                        | "settings.permissions.hotkeyFailed"
+                );
+                p.text_width(w, self.t(key), 12., FontWeight::NORMAL).ceil()
+                    + if icon { 44. } else { 26. }
+            })
+            .fold(78., f32::max);
+        let actions = [
+            "settings.permissions.systemSettings",
+            "settings.permissions.openSystem",
+            "settings.permissions.grant",
+            "settings.permissions.checkNetwork",
+            "settings.permissions.checking",
+            "common.retry",
+        ]
+        .into_iter()
+        .map(|key| p.text_width(w, self.t(key), 13., FontWeight::MEDIUM).ceil() + 36.)
+        .fold(96., f32::max);
+        PermissionColumns { status, actions }
+    }
+
+    fn permission_row(
+        &self,
+        mic: bool,
+        columns: Option<PermissionColumns>,
+        cx: &Context<Self>,
+    ) -> Div {
         let state = &self.settings.privacy;
         let perm = if mic {
             state.microphone
         } else {
             state.accessibility
         };
-        let (text, button) = match perm {
-            Some(Permission::Granted) if !mic && self.desktop.platform.scoped_app_access() => {
-                ("granted", Some("settings.permissions.openSystem"))
-            }
-            Some(Permission::Granted) => ("granted", None),
-            Some(Permission::Unsupported) => ("notApplicable", None),
-            Some(Permission::NoDevice) => ("micNoDevice", None),
-            Some(Permission::Denied | Permission::Restricted) => (
-                "denied",
-                Some(if cfg!(target_os = "linux") {
-                    "common.retry"
-                } else {
-                    "settings.permissions.openSystem"
-                }),
-            ),
-            Some(Permission::Unknown) => ("indeterminate", Some("settings.permissions.grant")),
-            None if state.checking => ("checking", None),
-            None => ("indeterminate", Some("common.retry")),
+        let (text, action) = permission_presentation(perm, state.checking);
+        let button = match action {
+            PermissionAction::Request => Some("settings.permissions.grant"),
+            PermissionAction::OpenSettings => Some("settings.permissions.openSystem"),
+            PermissionAction::Retry => Some("common.retry"),
+            PermissionAction::Manage | PermissionAction::None => None,
         };
         let p = self.p;
-        let show_restart = !self.guide_open() && cfg!(target_os = "macos")
+        let show_restart = !self.guide_open()
+            && cfg!(target_os = "macos")
             && !mic
-            && matches!(perm, Some(Permission::Denied | Permission::Restricted))
+            && state.needs_access_restart()
             && self.can_restart();
         let requesting = if mic {
             state.requesting_mic
         } else {
             state.requesting_access
         };
-        row()
-            .gap(dp(8.))
-            .child(self.status_badge(
-                if mic {
-                    "perm-mic-status"
-                } else {
-                    "perm-access-status"
-                },
-                self.t(&format!("settings.permissions.{text}")),
-                perm == Some(Permission::Granted),
-            ))
+        let badge = self.status_badge(
+            if mic {
+                "perm-mic-status"
+            } else {
+                "perm-access-status"
+            },
+            self.t(&format!("settings.permissions.{text}")),
+            action == PermissionAction::Manage,
+        );
+        let actions = row()
+            .when(action == PermissionAction::Manage, |d| {
+                d.child(self.permission_link(permission_pane(mic), cx))
+            })
             .when_some(button, |d, name| {
                 let settled = self.t(name);
                 let btn_name = self.t(if requesting {
@@ -693,17 +892,21 @@ impl Workspace {
                 d.child(
                     p.morph(
                         morph_id,
-                        p.control(btn_id).bg(p.surface).named(btn_name).when_else(
+                        p.solid(btn_id, p.ink).named(btn_name).when_else(
                             requesting,
                             |d| d.opacity(0.6).cursor_default(),
                             |d| {
-                                d.on_press(
-                                    self.click(cx, move |s, _, cx| s.request_permission(mic, cx)),
-                                )
+                                d.on_press(self.click(cx, move |s, _, cx| match action {
+                                    PermissionAction::OpenSettings => {
+                                        s.open_permission(permission_pane(mic), cx)
+                                    }
+                                    PermissionAction::Retry => s.check_permissions(cx),
+                                    _ => s.request_permission(mic, cx),
+                                }))
                             },
                         ),
                         settled,
-                        p.text,
+                        p.bg,
                     )
                     .busy(requesting),
                 )
@@ -718,11 +921,12 @@ impl Workspace {
                         s.request_restart(cx);
                     })),
                 )
-            })
+            });
+        permission_group(columns, badge, actions)
     }
-    pub(super) fn privacy_page(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn privacy_page(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let columns = self.permission_columns(w);
         let p = self.p;
-        let v = &self.prefs;
         let profile = self.desktop.core.platform_profile();
         let state = &self.settings.privacy;
         let top = row()
@@ -738,40 +942,46 @@ impl Workspace {
             );
         let mut card = self
             .group_card("")
-            .child(top)
+            .child(top.pb(dp(8.)))
             .child(self.setting(
                 "settings.permissions.micLabel",
                 "settings.permissions.micDesc",
-                self.permission_controls(true, cx),
+                self.permission_row(true, Some(columns), cx),
             ))
             .when(
                 profile.hotkeys.capability.requires_accessibility_permission,
                 |d| {
                     let scoped = self.desktop.platform.scoped_app_access();
-                    d.child(self.setting(
-                        if scoped { "desktop.appAccessLabel" } else { "settings.permissions.accLabel" },
-                        if scoped { "desktop.appAccessHint" } else { "settings.permissions.accDesc" },
-                        self.permission_controls(false, cx),
+                    d.child(p.divider()).child(self.setting(
+                        if scoped {
+                            "desktop.appAccessLabel"
+                        } else {
+                            "settings.permissions.accLabel"
+                        },
+                        if scoped {
+                            "desktop.appAccessHint"
+                        } else {
+                            "settings.permissions.accDesc"
+                        },
+                        self.permission_row(false, Some(columns), cx),
                     ))
                 },
             );
         #[cfg(target_os = "linux")]
         {
-            card = card.child(self.linux_permissions(cx));
+            card = card.child(p.divider()).child(self.linux_permissions(cx));
         }
         if !cfg!(target_os = "linux") {
             let status = state.hotkey.as_ref();
             let issue = status.and_then(classify_hotkey_status);
-            let healthy =
-                status.is_some_and(|s| s.state == HotkeyStatusState::Installed) && issue.is_none();
+            let healthy = status.is_some_and(hotkey_healthy);
             let (trigger, tone) = match &issue {
                 Some(HotkeyIssue::RegistrationFailed { partial: true, .. }) => {
                     ("desktop.hotkeyPartialFailed", HotkeyBadgeTone::Warning)
                 }
-                Some(HotkeyIssue::RegistrationFailed { partial: false, .. }) => (
-                    "desktop.hotkeyRegistrationFailed",
-                    HotkeyBadgeTone::Error,
-                ),
+                Some(HotkeyIssue::RegistrationFailed { partial: false, .. }) => {
+                    ("desktop.hotkeyRegistrationFailed", HotkeyBadgeTone::Error)
+                }
                 Some(HotkeyIssue::Unavailable { .. }) => {
                     ("settings.permissions.hotkeyFailed", HotkeyBadgeTone::Error)
                 }
@@ -800,40 +1010,41 @@ impl Workspace {
                     .and_then(non_empty_text)
                     .unwrap_or_else(|| self.t(adapter))
             };
-            let input_monitoring = matches!(
-                issue,
-                Some(HotkeyIssue::Unavailable {
-                    input_monitoring: true,
-                    ..
-                })
-            );
+            let input_monitoring = input_monitoring_action(status, issue.as_ref());
             card = card
+                .child(p.divider())
                 .child(
                     self.setting_label(
                         self.t("settings.permissions.hotkeyLabel"),
                         hint,
-                        row()
-                            .flex_wrap()
-                            .justify_end()
-                            .gap(dp(9.))
-                            .child(self.hotkey_status_badge(self.t(trigger), tone))
-                            .when(input_monitoring, |d| {
-                                d.child(
-                                    p.button(
-                                        "input-monitoring",
-                                        self.t("settings.permissions.openSystem"),
+                        permission_group(
+                            Some(columns),
+                            self.hotkey_status_badge(self.t(trigger), tone),
+                            row()
+                                .when(input_monitoring == PermissionAction::Manage, |d| {
+                                    d.child(self.permission_link("input_monitoring", cx))
+                                })
+                                .when(input_monitoring == PermissionAction::OpenSettings, |d| {
+                                    d.child(
+                                        p.primary(
+                                            "input-monitoring",
+                                            self.t("settings.permissions.openSystem"),
+                                        )
+                                        .on_press(
+                                            self.click(cx, |s, _, cx| {
+                                                s.open_permission("input_monitoring", cx)
+                                            }),
+                                        ),
                                     )
-                                    .on_press(self.click(cx, |s, _, cx| {
-                                        s.open_permission("input_monitoring", cx)
-                                    })),
-                                )
-                            })
-                            .when(!healthy, |d| {
-                                d.child(
-                                    p.button("retry-keys", self.t("common.retry"))
-                                        .on_press(self.click(cx, |s, _, cx| s.retry_shortcuts(cx))),
-                                )
-                            }),
+                                })
+                                .when(!healthy, |d| {
+                                    d.child(
+                                        p.button("retry-keys", self.t("common.retry")).on_press(
+                                            self.click(cx, |s, _, cx| s.retry_shortcuts(cx)),
+                                        ),
+                                    )
+                                }),
+                        ),
                     ),
                 )
                 .child(crate::motion::Disclosure {
@@ -878,81 +1089,48 @@ impl Workspace {
                     ),
                 )
             });
-            card = card.child(crate::motion::Disclosure {
-                id: "win-ime-row".into(),
-                body: ime_row,
-            });
+            card = card
+                .when(ime_row.is_some(), |d| d.child(p.divider()))
+                .child(crate::motion::Disclosure {
+                    id: "win-ime-row".into(),
+                    body: ime_row,
+                });
         }
-        let latency = state.network.and_then(|(_, ms)| ms);
-        let net = self.t(if state.testing {
-            "settings.permissions.checking"
-        } else if latency.is_some() {
-            "settings.permissions.networkOk"
-        } else {
-            "settings.permissions.networkOffline"
-        });
-        card = card.child(
-            self.setting(
-                "settings.permissions.networkLabel",
-                "settings.permissions.networkDesc",
-                row()
-                    .gap(dp(8.))
-                    .child(
-                        p.numeric(
-                            latency
-                                .map(|ms| format!("{ms}\u{00A0}ms"))
-                                .unwrap_or_default(),
-                            12.,
-                            p.muted,
-                        )
-                        .min_w(dp(56.))
-                        .justify_end()
-                        .flex_shrink_0(),
-                    )
-                    .child(self.status_badge(
-                        "network-status",
-                        net,
-                        !state.testing && latency.is_some(),
-                    )),
+        let network = state.network_check();
+        let (label_key, check_action) = match network {
+            NetworkCheck::Unchecked => (
+                "settings.permissions.networkUnchecked",
+                Some("settings.permissions.checkNetwork"),
             ),
-        );
-        let max = v.history_max_entries;
-        let limit = p
-            .button("history-limit", max.unwrap_or(200).to_string())
-            .on_press(self.click(cx, move |s, w, cx| {
-                let title = s.t("settings.recording.historyMaxEntriesLabel");
-                s.dialog(
-                    crate::actions::DialogSpec::new(
-                        title.clone(),
-                        "5 – 200",
-                        s.t("channelEditor.save"),
-                    )
-                    .fields(vec![crate::actions::Field::new(
-                        title,
-                        max.map(|v| v.to_string()).unwrap_or_default(),
-                    )]),
-                    w,
-                    cx,
-                    |s, values, _, cx| {
-                        let text = values[0].trim();
-                        let next = if text.is_empty() {
-                            serde_json::Value::Null
-                        } else if let Ok(n) = text.parse::<u32>() {
-                            n.clamp(5, 200).into()
-                        } else {
-                            return s.problem(
-                                s.lang.fmt(
-                                    "desktop.numberRangeError",
-                                    &[("min", "5".into()), ("max", "200".into())],
-                                ),
-                                cx,
-                            );
-                        };
-                        s.confirmed(cx);
-                        s.edit("/historyMaxEntries", next, cx);
-                    },
-                );
-            }));
+            NetworkCheck::Checking => ("settings.permissions.checking", None),
+            NetworkCheck::Online(_) => ("settings.permissions.networkOk", None),
+            NetworkCheck::Failed => ("settings.permissions.networkOffline", Some("common.retry")),
+        };
+        let actions = row().when_some(check_action, |d, key| {
+            d.child(
+                p.secondary_on_card("network-check", self.t(key))
+                    .on_press(self.click(cx, |s, _, cx| s.check_network(cx))),
+            )
+        });
+        let actions = match network {
+            NetworkCheck::Online(ms) => {
+                actions.child(p.numeric(format!("{ms}\u{00A0}ms"), 12., p.secondary))
+            }
+            _ => actions,
+        };
+        card = card.child(p.divider()).child(self.setting(
+            "settings.permissions.networkLabel",
+            "settings.permissions.networkProbeHint",
+            permission_group(
+                Some(columns),
+                self.status_badge(
+                    "network-status",
+                    self.t(label_key),
+                    matches!(network, NetworkCheck::Online(_)),
+                ),
+                actions,
+            ),
+        ));
         card = card.child(crate::motion::Disclosure {
             id: "privacy-inline-error".into(),
             body: state
@@ -962,24 +1140,74 @@ impl Workspace {
         });
         col().gap(dp(14.)).child(card).child(
             self.group_card("settings.dataStorage.title")
-                .child(self.number_row(
-                    "/historyRetentionDays",
-                    "settings.recording.historyRetentionLabel",
-                    "",
-                    v.history_retention_days,
-                    0..=365,
-                    cx,
-                ))
-                .child(self.setting("settings.recording.historyMaxEntriesLabel", "", limit))
-                .child(self.number_row(
-                    "/polishContextWindowMinutes",
-                    "settings.recording.polishContextWindowLabel",
-                    "",
-                    v.polish_context_window_minutes,
-                    0..=60,
-                    cx,
-                )),
+                .child(self.storage_limit_row(StorageLimit::Days, cx))
+                .child(self.storage_limit_row(StorageLimit::Entries, cx))
+                .child(self.storage_limit_row(StorageLimit::Minutes, cx)),
         )
+    }
+
+    fn storage_limit_row(&self, setting: StorageLimit, cx: &Context<Self>) -> Div {
+        let v = &self.prefs;
+        let (key, name, hint, value, unit) = match setting {
+            StorageLimit::Days => (
+                "/historyRetentionDays",
+                "settings.recording.historyRetentionLabel",
+                "settings.recording.historyRetentionDesc",
+                Some(v.history_retention_days),
+                "settings.dataStorage.days",
+            ),
+            StorageLimit::Entries => (
+                "/historyMaxEntries",
+                "settings.recording.historyMaxEntriesLabel",
+                "settings.recording.historyMaxEntriesDesc",
+                v.history_max_entries,
+                "settings.dataStorage.entries",
+            ),
+            StorageLimit::Minutes => (
+                "/polishContextWindowMinutes",
+                "settings.recording.polishContextWindowLabel",
+                "settings.recording.polishContextWindowDesc",
+                Some(v.polish_context_window_minutes),
+                "settings.dataStorage.minutes",
+            ),
+        };
+        let p = self.p;
+        let title = self.t(name);
+        let text = self.lang.count(unit, value.unwrap_or(200));
+        let button = p
+            .tabular(p.secondary_on_card(key, text))
+            .described(title.clone())
+            .min_w(dp(94.))
+            .child(icon("pencil", 12., p.muted))
+            .on_press(self.click(cx, move |s, w, cx| {
+                let bounds = setting.bounds();
+                let (min, max) = (*bounds.start(), *bounds.end());
+                let initial = value.map(|n| n.to_string()).unwrap_or_default();
+                s.dialog(
+                    crate::actions::DialogSpec::new(
+                        title.clone(),
+                        format!("{}\n{min} – {max}", s.t(hint)),
+                        s.t("channelEditor.save"),
+                    )
+                    .fields(vec![crate::actions::Field::new(title.clone(), initial)]),
+                    w,
+                    cx,
+                    move |s, values, _, cx| {
+                        let Ok(next) = setting.parse(&values[0]) else {
+                            return s.problem(
+                                s.lang.fmt(
+                                    "desktop.numberRangeError",
+                                    &[("min", min.to_string()), ("max", max.to_string())],
+                                ),
+                                cx,
+                            );
+                        };
+                        s.confirmed(cx);
+                        s.edit(key, next, cx);
+                    },
+                );
+            }));
+        self.setting(name, "", button)
     }
 }
 
@@ -1013,6 +1241,7 @@ impl Workspace {
         cx.notify();
     }
     fn linux_permissions(&self, cx: &Context<Self>) -> Div {
+        use gpui_component::Disableable;
         let p = self.p;
         let state = &self.settings.privacy;
         let data = &state.system;
@@ -1060,13 +1289,7 @@ impl Workspace {
             } else {
                 "settings.channels.enabled"
             };
-            let button = if active {
-                "settings.shortcuts.disable"
-            } else if id == "portal" || id == "global" {
-                "settings.permissions.grant"
-            } else {
-                "settings.shortcuts.enable"
-            };
+            let needs_grant = !active && matches!(id, "global" | "portal");
             let row_controls = row()
                 .gap(dp(7.))
                 .child(self.status_badge(
@@ -1074,36 +1297,49 @@ impl Workspace {
                     self.t(title),
                     active,
                 ))
-                .when(!(id == "portal" && active), |d| {
-                    d.child(p.button(id, self.t(button)).when_else(
-                        !state.updating,
-                        |d| {
-                            d.on_press(self.click(cx, move |s, _, cx| {
-                                s.update_linux_input(Some((id, !active)), cx)
-                            }))
-                        },
-                        |d| d.opacity(0.5),
-                    ))
-                })
-                .when(id == "portal", |d| {
+                .when(needs_grant, |d| {
                     d.child(
-                        p.button("forget", self.t("desktop.forget"))
-                            .on_press(self.click(cx, |s, w, cx| {
-                                s.destructive(
-                                    s.t("desktop.forget"),
-                                    s.t("desktop.linuxPortalHint"),
-                                    s.t("common.confirmAction"),
-                                    w,
-                                    cx,
-                                    |s, _, cx| {
-                                        s.confirmed(cx);
-                                        s.update_linux_input(Some(("portal", false)), cx)
-                                    },
-                                );
-                            })),
+                        p.primary(id, self.t("settings.permissions.grant"))
+                            .when_else(
+                                !state.updating,
+                                |d| {
+                                    d.on_press(self.click(cx, move |s, _, cx| {
+                                        s.update_linux_input(Some((id, true)), cx)
+                                    }))
+                                },
+                                |d| d.opacity(0.5).cursor_default(),
+                            ),
                     )
+                })
+                .when(!needs_grant && id != "portal", |d| {
+                    d.child(
+                        self.switch_control(
+                            id,
+                            self.t(key),
+                            active,
+                            cx,
+                            move |s, enable, _, cx| s.update_linux_input(Some((id, enable)), cx),
+                        )
+                        .disabled(state.updating || data[id].is_null()),
+                    )
+                })
+                .when(id == "portal" && active, |d| {
+                    let forget = self.t("desktop.forget");
+                    d.child(crate::ui::Popconfirm::new(
+                        "forget-portal-access",
+                        p,
+                        p.button("forget", forget.clone()),
+                        self.t("desktop.linuxPortalHint"),
+                        forget,
+                        self.t("common.cancel"),
+                        self.click(cx, |s, _, cx| {
+                            s.update_linux_input(Some(("portal", false)), cx)
+                        }),
+                    ))
                 });
-            body = body.child(self.setting(key, hint, row_controls));
+            body = body
+                .child(self.p.divider())
+                .child(self.setting(key, hint, row_controls));
         }
         body
     }
@@ -1112,12 +1348,154 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        HotkeyIssue, Privacy, classify_hotkey_status, needs_permission_retry,
+        HotkeyIssue, NetworkCheck, Permission, PermissionAction, Privacy, StorageLimit,
+        classify_hotkey_status, hotkey_healthy, input_monitoring_action, needs_permission_retry,
+        permission_pane, permission_presentation,
     };
     use openless_core::{
         HotkeyStatus,
         shared_types::{HotkeyAdapterKind, HotkeyInstallError, HotkeyStatusState},
     };
+
+    #[test]
+    fn probe_does_not_confuse_an_unchecked_or_in_progress_connection_with_a_failure() {
+        let mut state = Privacy::default();
+        assert_eq!(state.network_check(), NetworkCheck::Unchecked);
+        state.testing = true;
+        assert_eq!(state.network_check(), NetworkCheck::Checking);
+        state.network = Some((std::time::Instant::now(), None));
+        state.testing = false;
+        assert_eq!(state.network_check(), NetworkCheck::Failed);
+        state.testing = true;
+        assert_eq!(state.network_check(), NetworkCheck::Checking);
+        state.network = Some((std::time::Instant::now(), Some(0)));
+        state.testing = false;
+        assert_eq!(state.network_check(), NetworkCheck::Online(0));
+        state.testing = true;
+        assert_eq!(state.network_check(), NetworkCheck::Checking);
+    }
+
+    #[test]
+    fn restart_is_only_relevant_if_the_listener_still_reports_denial_after_access_was_granted() {
+        let mut state = Privacy {
+            accessibility: Some(Permission::Denied),
+            hotkey: Some(status(
+                HotkeyStatusState::Failed,
+                None,
+                Some(("accessibility_denied", "")),
+            )),
+            ..Default::default()
+        };
+        assert!(!state.needs_access_restart());
+        state.accessibility = Some(Permission::Granted);
+        assert!(state.needs_access_restart());
+        state.checking = true;
+        assert!(!state.needs_access_restart());
+        state.checking = false;
+        state.hotkey = Some(status(
+            HotkeyStatusState::Failed,
+            None,
+            Some(("input_monitoring_unconfirmed", "")),
+        ));
+        assert!(!state.needs_access_restart());
+        assert!(!hotkey_healthy(&status(
+            HotkeyStatusState::Installed,
+            None,
+            Some(("registration_failed", ""))
+        )));
+        assert!(!hotkey_healthy(&status(
+            HotkeyStatusState::Starting,
+            None,
+            None
+        )));
+        assert!(hotkey_healthy(&status(
+            HotkeyStatusState::Installed,
+            None,
+            None
+        )));
+    }
+
+    #[test]
+    fn storage_limits_preserve_optional_reset_and_reject_out_of_range_edits() {
+        use StorageLimit::*;
+        assert_eq!(Entries.parse(" "), Ok(None));
+        for (setting, low, high) in [(Days, 0, 365), (Entries, 5, 200), (Minutes, 0, 60)] {
+            for value in [low, high] {
+                assert_eq!(setting.parse(&value.to_string()), Ok(Some(value)));
+            }
+            assert!(setting.parse(&(high + 1).to_string()).is_err());
+            assert!(setting.parse("-1").is_err());
+            assert!(setting.parse("5.5").is_err());
+        }
+        assert!(Entries.parse("4").is_err());
+        assert!(Days.parse("").is_err());
+        assert!(Minutes.parse("").is_err());
+    }
+
+    #[test]
+    fn permission_controls_distinguish_management_grant_and_unavailable_states() {
+        use PermissionAction as Action;
+        for (state, text, action) in [
+            (Permission::Granted, "granted", Action::Manage),
+            (Permission::Denied, "denied", Action::OpenSettings),
+            (Permission::Restricted, "denied", Action::OpenSettings),
+            (Permission::Unknown, "indeterminate", Action::Request),
+            (Permission::NoDevice, "micNoDevice", Action::None),
+            (Permission::Unsupported, "notApplicable", Action::None),
+        ] {
+            for checking in [true, false] {
+                assert_eq!(
+                    permission_presentation(Some(state), checking),
+                    (text, action)
+                );
+            }
+        }
+        assert_eq!(
+            permission_presentation(None, true),
+            ("checking", Action::None)
+        );
+        assert_eq!(
+            permission_presentation(None, false),
+            ("indeterminate", Action::Retry)
+        );
+        assert_eq!(permission_pane(true), "microphone");
+        assert_eq!(permission_pane(false), "accessibility");
+    }
+
+    #[test]
+    fn input_monitoring_actions_require_the_right_adapter_or_diagnostic() {
+        let mut hotkey = status(HotkeyStatusState::Installed, None, None);
+        assert_eq!(
+            input_monitoring_action(Some(&hotkey), None),
+            PermissionAction::None
+        );
+        hotkey.adapter = HotkeyAdapterKind::MacEventTap;
+        assert_eq!(
+            input_monitoring_action(Some(&hotkey), None),
+            PermissionAction::Manage
+        );
+        hotkey.state = HotkeyStatusState::Starting;
+        assert_eq!(
+            input_monitoring_action(Some(&hotkey), None),
+            PermissionAction::None
+        );
+        for (code, expected) in [
+            (
+                "input_monitoring_unconfirmed",
+                PermissionAction::OpenSettings,
+            ),
+            ("registration_failed", PermissionAction::None),
+            ("event_tap_unavailable", PermissionAction::None),
+        ] {
+            let mut failed = status(HotkeyStatusState::Failed, None, Some((code, "")));
+            failed.adapter = HotkeyAdapterKind::MacEventTap;
+            let issue = classify_hotkey_status(&failed);
+            assert_eq!(
+                input_monitoring_action(Some(&failed), issue.as_ref()),
+                expected
+            );
+        }
+    }
 
     fn status(
         state: HotkeyStatusState,
@@ -1182,7 +1560,10 @@ mod tests {
         let s = status(
             HotkeyStatusState::Installed,
             Some("Input Monitoring unconfirmed"),
-            Some(("input_monitoring_unconfirmed", "Input Monitoring unconfirmed")),
+            Some((
+                "input_monitoring_unconfirmed",
+                "Input Monitoring unconfirmed",
+            )),
         );
         assert_eq!(
             classify_hotkey_status(&s),

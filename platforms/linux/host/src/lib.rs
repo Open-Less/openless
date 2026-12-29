@@ -38,6 +38,8 @@ mod clipboard_fallback;
 mod portal_picker;
 #[cfg(target_os = "linux")]
 mod text_access;
+#[cfg(any(target_os = "linux", test))]
+mod insertion_receipt;
 #[cfg(target_os = "linux")]
 mod native_insertion;
 #[cfg(target_os = "linux")]

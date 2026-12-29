@@ -531,6 +531,7 @@ type ActivationFaultHandler = Arc<dyn Fn(RecorderError) + Send + Sync>;
 
 struct WarmCaptureSink {
     state: Mutex<WarmCaptureSinkState>,
+    preview: Mutex<Option<openless_desktop_audio::preview::Session>>,
     delivery_gate: Mutex<()>,
     activation_consumer: Mutex<Option<Arc<dyn AudioConsumer>>>,
     activation_consumer_during_capture: AtomicBool,
@@ -638,6 +639,7 @@ impl WarmCaptureSink {
                 pcm: VecDeque::with_capacity(max_bytes),
                 claims: HashMap::new(),
             }),
+            preview: Mutex::new(None),
             delivery_gate: Mutex::new(()),
             activation_consumer: Mutex::new(None),
             activation_consumer_during_capture: AtomicBool::new(false),
@@ -989,6 +991,9 @@ impl AudioConsumer for WarmCaptureSink {
 impl WarmCaptureSink {
     fn publish_level(&self, level: f32) {
         let _delivery = self.delivery_gate.lock();
+        if let Some(meter) = self.preview.lock().as_ref() {
+            meter.publish(level / LEVEL_RMS_GAIN);
+        }
         let level_handlers = {
             let mut state = self.state.lock();
             let WarmCaptureSinkState::Ring { claims, .. } = &mut *state;
@@ -1742,6 +1747,44 @@ impl WarmCaptureHub {
         if let Some((enabled, device_name, processing)) = pending_configuration {
             self.configure_locked(enabled, device_name, processing);
         }
+    }
+
+    pub(crate) fn preview_input(
+        &self,
+        device: Option<&str>,
+        session: &openless_desktop_audio::preview::Session,
+    ) -> Result<(), RecorderError> {
+        let attached = {
+            let _lifecycle = self.lifecycle_gate.lock();
+            if session.cancelled()
+                || self.cold_capture_active.load(Ordering::Acquire)
+                || self.sink.has_claims()
+            {
+                return Err(RecorderError::Cancelled);
+            }
+            if self.recorder.lock().is_some() {
+                // Let a pending preference change reconfigure standby first.
+                // Never tap the previous room or take down voice activation.
+                if self.device_name.lock().as_deref() != device {
+                    return Err(RecorderError::Cancelled);
+                }
+                *self.sink.preview.lock() = Some(session.clone());
+                Some(self.stream_generation.load(Ordering::Acquire))
+            } else {
+                self.preview_active.store(true, Ordering::Release);
+                None
+            }
+        };
+        if let Some(generation) = attached {
+            let result = session.listen(|| {
+                self.stream_generation.load(Ordering::Acquire) == generation
+            });
+            self.sink.preview.lock().take();
+            return result;
+        }
+        let result = session.listen_native(device);
+        self.end_preview();
+        result
     }
 
     pub(crate) fn begin_preview(&self) -> bool {
@@ -2552,16 +2595,18 @@ fn build_input_stream(
     let host = cpal::default_host();
     let selected = select_input_device(&host, microphone_device_name.as_deref())?;
     state.log_startup_phase("device_selected", selecting_at.elapsed());
-    let selected_name = device_name(&selected).ok();
     let start = |device: cpal::Device| {
         start_device_stream(&device, &frame_tx, &state, &stop_flag, &runtime_error_tx)
             .map(|stream| (stream.into(), device))
     };
-    let initial_error = match start(selected) {
-        Ok(stream) => return Ok(stream),
+    let initial_error = match start_device_stream(&selected, &frame_tx, &state, &stop_flag, &runtime_error_tx) {
+        Ok(stream) => return Ok((stream.into(), selected)),
         Err(error) if error.stops_retry() => return Err(error),
         Err(error) => error,
     };
+    // Device descriptions can require a native metadata query. Only the
+    // fallback deduplicator needs the name of the selected input.
+    let selected_name = device_name(&selected).ok();
     log::warn!("[recorder] selected microphone failed: {initial_error}; trying other inputs");
     let default = host
         .default_input_device()
@@ -2668,11 +2713,13 @@ fn start_native_config(
     if !initial_open {
         return Ok(stream);
     }
-    let device_name = device_name(device).ok();
     state.log_startup_phase("stream_playing", playing_at.elapsed());
+    log::debug!(
+        "[recorder] inputDevice={}",
+        device_name(device).ok().as_deref().unwrap_or("<unknown>")
+    );
     log::info!(
-        "[recorder] inputDevice={} inputFormat sampleRate={} channels={} fmt={:?}",
-        device_name.as_deref().unwrap_or("<unknown>"),
+        "[recorder] inputFormat sampleRate={} channels={} fmt={:?}",
         config.sample_rate,
         config.channels,
         supported.sample_format()

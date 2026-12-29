@@ -1,12 +1,16 @@
 use super::*;
 use crate::{
-    motion::{EASE_IN_OUT, Effect, MD, MenuOrigin, MotionKind, Scalar, Surface, chevron, replay_epoch},
+    motion::{
+        EASE_OUT_STRONG, Effect, MD, MENU_DURATION_MS, MenuOrigin, MotionKind, Scalar, Surface,
+        chevron, replay_epoch,
+    },
+    ui::{OverlayScroll, PopupPlacement, radius, space, type_size},
     widgets::{Palette, col, dp, icon, row as hrow},
 };
 use gpui::{
-    AnyElement, BoxShadow, Bounds, Corner, ElementId, Entity, FocusHandle, FontWeight, Hsla,
-    MouseButton, Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored,
-    black, canvas, deferred, div, hsla, point, px, rgb, transparent_black,
+    AnyElement, Bounds, Corner, ElementId, Entity, FocusHandle, FontWeight, Hsla, MouseButton,
+    Pixels, ScrollHandle, SharedString, Stateful, Subscription, WeakEntity, Window, anchored,
+    deferred, div, point, px, size, transparent_black,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use std::{cell::Cell, rc::Rc};
@@ -71,7 +75,8 @@ struct State {
     folded_choices: Vec<(String, Option<String>)>,
     filter_query: String,
     filter_choices_hash: u64,
-    locked_layout: Rc<Cell<Option<(bool, Pixels, Pixels)>>>,
+    option_width: Option<(u64, f32)>,
+    popup_width: Option<Scalar>,
 }
 
 impl Default for State {
@@ -97,7 +102,8 @@ impl Default for State {
             folded_choices: Vec::new(),
             filter_query: String::new(),
             filter_choices_hash: 0,
-            locked_layout: Rc::new(Cell::new(None)),
+            option_width: None,
+            popup_width: None,
         }
     }
 }
@@ -123,7 +129,8 @@ impl State {
     fn close(&mut self, w: &mut Window, cx: &mut App) {
         self.open = false;
         self.highlighted = None;
-        self.locked_layout.set(None);
+        self.select = None;
+        self.popup_width = None;
         if let Some(input) = self.search_input.clone() {
             input.update(cx, |i, cx| {
                 if !i.value().is_empty() {
@@ -178,15 +185,17 @@ impl State {
     }
 }
 
-struct Presented(AnyWindowHandle, Entity<State>);
+struct Presented(AnyWindowHandle, WeakEntity<State>);
 impl Global for Presented {}
 
-pub(crate) fn menu_key(key: &str, w: &mut Window, cx: &mut App) -> bool {
-    let Some(state) = cx
-        .try_global::<Presented>()
+fn presented(w: &Window, cx: &App) -> Option<Entity<State>> {
+    cx.try_global::<Presented>()
         .filter(|p| p.0 == w.window_handle())
-        .map(|p| p.1.clone())
-    else {
+        .and_then(|p| p.1.upgrade())
+}
+
+pub(crate) fn menu_key(key: &str, w: &mut Window, cx: &mut App) -> bool {
+    let Some(state) = presented(w, cx) else {
         return false;
     };
     let (open, searchable) = {
@@ -247,38 +256,23 @@ pub(crate) fn menu_key(key: &str, w: &mut Window, cx: &mut App) -> bool {
             cx.stop_propagation();
             true
         }
-        "enter" => {
+        "enter" | "space" | " " if key == "enter" || !searchable => {
             let chosen = state.update(cx, |s, cx| {
                 let index = s
                     .highlighted
                     .filter(|idx| {
                         s.visible.contains(idx) && !s.disabled.get(*idx).copied().unwrap_or(true)
                     })
-                    .or_else(|| s.first_enabled())?;
+                    .or_else(|| (key == "enter").then(|| s.first_enabled()).flatten())?;
                 let callback = s.select.clone();
                 s.close(w, cx);
                 cx.notify();
                 callback.map(|cb| (index, cb))
             });
             if let Some((index, callback)) = chosen {
-                callback(index, w, cx);
-            }
-            cx.stop_propagation();
-            true
-        }
-        "space" | " " if !searchable => {
-            let chosen = state.update(cx, |s, cx| {
-                let index = s.highlighted?;
-                if s.disabled.get(index).copied().unwrap_or(true) {
-                    return None;
-                }
-                let callback = s.select.clone();
-                s.close(w, cx);
-                cx.notify();
-                callback.map(|cb| (index, cb))
-            });
-            if let Some((index, callback)) = chosen {
-                callback(index, w, cx);
+                // Keyboard events are captured while the owning Workspace is
+                // leased. Its selection callback may update that same entity.
+                w.defer(cx, move |w, cx| callback(index, w, cx));
             }
             cx.stop_propagation();
             true
@@ -292,22 +286,10 @@ pub(crate) fn menu_key(key: &str, w: &mut Window, cx: &mut App) -> bool {
 }
 
 fn dismiss_other(current: &Entity<State>, w: &mut Window, cx: &mut App) {
-    let other = cx
-        .try_global::<Presented>()
-        .filter(|p| p.0 == w.window_handle() && p.1 != *current)
-        .map(|p| p.1.clone());
-    if let Some(other) = other {
+    if let Some(other) = presented(w, cx).filter(|other| other != current) {
         other.update(cx, |s, cx| {
             if s.open {
-                s.open = false;
-                s.highlighted = None;
-                if let Some(input) = s.search_input.clone() {
-                    input.update(cx, |i, cx| {
-                        if !i.value().is_empty() {
-                            i.set_value("", w, cx);
-                        }
-                    });
-                }
+                s.close(w, cx);
                 cx.notify();
             }
         });
@@ -327,6 +309,7 @@ fn open_menu(
     let mut focus_input: Option<Entity<InputState>> = None;
     state.update(cx, |s, cx| {
         s.open = true;
+        s.popup_width = None;
         s.searchable = searchable;
         s.previous = prev;
         s.highlighted = initial_highlight;
@@ -349,9 +332,6 @@ fn open_menu(
             };
             focus_input = Some(input);
         }
-        if let Some(idx) = initial_highlight {
-            s.scroll.scroll_to_item(idx);
-        }
         cx.notify();
     });
     if let Some(input) = focus_input {
@@ -360,44 +340,94 @@ fn open_menu(
             i.focus(w, cx);
         });
     }
-    cx.set_global(Presented(w.window_handle(), state.clone()));
+    cx.set_global(Presented(w.window_handle(), state.downgrade()));
 }
 
-fn menu_shadows(dark: bool) -> Vec<BoxShadow> {
-    if dark {
-        vec![
-            BoxShadow {
-                color: black().opacity(0.56),
-                offset: point(px(0.), px(14.)),
-                blur_radius: px(36.),
-                spread_radius: px(-8.),
-            },
-            BoxShadow {
-                color: black().opacity(0.28),
-                offset: point(px(0.), px(2.)),
-                blur_radius: px(8.),
-                spread_radius: px(0.),
-            },
-        ]
-    } else {
-        vec![
-            BoxShadow {
-                color: hsla(220. / 360., 0.25, 0.08, 0.18),
-                offset: point(px(0.), px(12.)),
-                blur_radius: px(28.),
-                spread_radius: px(-8.),
-            },
-            BoxShadow {
-                color: black().opacity(0.06),
-                offset: point(px(0.), px(2.)),
-                blur_radius: px(6.),
-                spread_radius: px(0.),
-            },
-        ]
+const ROW_HEIGHT: f32 = 32.;
+const MAX_LIST_HEIGHT: f32 = 288.;
+const MAX_WIDTH: f32 = 340.;
+const LABEL_SLACK: f32 = 4.;
+
+// GPUI shapes labels as runs, but its ellipsis pass adds individual glyph
+// advances. Let that same pass check our estimate before committing the width.
+fn option_label_width(p: Palette, text: &SharedString, w: &Window, cx: &App) -> f32 {
+    let rem = w.rem_size();
+    let mut style = w.text_style();
+    style.font_family = p.fonts.ui.into();
+    style.font_weight = FontWeight::MEDIUM;
+    let mut wrapper = cx
+        .text_system()
+        .line_wrapper(style.font(), dp(type_size::CONTROL).to_pixels(rem));
+    let mut width = p
+        .text_width(w, text.clone(), type_size::CONTROL, FontWeight::MEDIUM)
+        .ceil();
+    let mut runs = vec![style.to_run(text.len())];
+    while width < MAX_WIDTH {
+        let measured = wrapper.truncate_line(text.clone(), dp(width).to_pixels(rem), "", &mut runs);
+        if measured.len() == text.len() {
+            break;
+        }
+        width += LABEL_SLACK;
     }
+    width
+}
+
+fn option_width(text: f32, icon: bool, select: bool) -> f32 {
+    let slot = 14. + space::ITEM;
+    text.ceil()
+        + LABEL_SLACK
+        + 2. * (space::CONTROL + space::INSET)
+        + if icon { slot } else { 0. }
+        + if select { slot } else { 0. }
+}
+
+fn menu_width(trigger: Pixels, widest: f32, rem: Pixels) -> Pixels {
+    // The one-pixel stroke is independent of the user's type scale.
+    trigger.max(
+        (dp(widest).to_pixels(rem) + px(2.))
+            .ceil()
+            .min(dp(MAX_WIDTH).to_pixels(rem)),
+    )
+}
+
+fn rows_height(rows: usize, dividers: usize, rem: Pixels) -> Pixels {
+    let items = dp(rows as f32 * ROW_HEIGHT).to_pixels(rem);
+    let rule = dp(space::INSET * 2.).to_pixels(rem) + px(1.);
+    items + rule * dividers as f32
+}
+
+fn list_height(rows: usize, dividers: usize, rem: Pixels) -> Pixels {
+    if rows == 0 {
+        return dp(52.).to_pixels(rem);
+    }
+    rows_height(rows, dividers, rem).min(dp(MAX_LIST_HEIGHT).to_pixels(rem))
 }
 
 impl Menu {
+    pub(crate) const DEFAULT_ANCHOR: Corner = Corner::TopRight;
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    pub(crate) fn assert_open_font_menu(w: &Window, cx: &App, p: Palette) {
+        let presented = presented(w, cx).expect("font menu open");
+        let state = presented.read(cx);
+        let trigger = state.bounds.get();
+        let list = state.scroll.bounds();
+        let rem = w.rem_size();
+        let right = list.right() + dp(space::INSET).to_pixels(rem) + px(1.);
+        let label: SharedString = "PingFang · Microsoft YaHei".into();
+        let required = option_label_width(p, &label, w, cx);
+        let room = list.size.width - dp(2. * space::CONTROL + space::ITEM + 14.).to_pixels(rem);
+        println!(
+            "Font menu right {right:?}, trigger right {:?}, label needs {required}dp in {room:?}",
+            trigger.right()
+        );
+        assert_eq!(right, trigger.right(), "menu drifted from outer border");
+        assert!(
+            room >= dp(required).to_pixels(rem),
+            "premature label truncation"
+        );
+    }
+
     fn build(self, w: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
             id,
@@ -411,9 +441,8 @@ impl Menu {
             choices,
             select,
         } = self;
-        let keyed = |suffix: &'static str| {
-            ElementId::NamedChild(Box::new(id.clone()), suffix.into())
-        };
+        let keyed =
+            |suffix: &'static str| ElementId::NamedChild(Box::new(id.clone()), suffix.into());
         let state = w.use_keyed_state(keyed("state"), cx, |_, _| State::default());
         let shown = state.read(cx).open;
         let trigger_bounds = state.read(cx).bounds.clone();
@@ -439,9 +468,12 @@ impl Menu {
         let visible_indices: Vec<usize> = if shown {
             let mut ch_hasher = DefaultHasher::new();
             choices.len().hash(&mut ch_hasher);
+            empty_label.hash(&mut ch_hasher);
             for c in &choices {
                 c.title.hash(&mut ch_hasher);
                 c.search_text.hash(&mut ch_hasher);
+                c.icon.hash(&mut ch_hasher);
+                c.checked.is_some().hash(&mut ch_hasher);
             }
             let choices_hash = ch_hasher.finish();
             let disabled: Vec<bool> = choices.iter().map(|c| c.disabled).collect();
@@ -482,9 +514,9 @@ impl Menu {
                     s.filter_choices_hash = choices_hash;
                     s.filter_query = query.clone();
                 }
-                if s.highlighted
-                    .is_none_or(|h| !s.visible.contains(&h) || s.disabled.get(h).copied().unwrap_or(true))
-                {
+                if s.highlighted.is_none_or(|h| {
+                    !s.visible.contains(&h) || s.disabled.get(h).copied().unwrap_or(true)
+                }) {
                     s.highlighted = s.first_enabled();
                 }
                 s.visible.clone()
@@ -507,6 +539,7 @@ impl Menu {
                     let mut h = DefaultHasher::new();
                     f32::from(w.rem_size()).to_bits().hash(&mut h);
                     p.fonts.ui.hash(&mut h);
+                    leading_icon.hash(&mut h);
                     choices.len().hash(&mut h);
                     let mut label_in_choices = false;
                     for c in &choices {
@@ -551,12 +584,10 @@ impl Menu {
                         let target = s.width_target;
                         s.width_motion
                             .get_or_insert_with(|| Scalar::at(target))
-                            .value(target, MD, EASE_IN_OUT, w)
+                            .value(target, MD, EASE_OUT_STRONG, w)
                     })
                 });
-                let idle_bg = bg.unwrap_or_else(|| {
-                    p.ink.opacity(if p.dark { 0.08 } else { 0.06 })
-                });
+                let idle_bg = bg.unwrap_or_else(|| p.ink.opacity(if p.dark { 0.08 } else { 0.06 }));
                 let hover_bg = if bg.is_some() {
                     p.surface
                 } else {
@@ -620,158 +651,116 @@ impl Menu {
         let save_bounds = trigger_bounds.clone();
         let toggle_state = state.clone();
         let toggle_placeholder = search_placeholder.clone();
-        let trigger_box = trigger_el
-            .relative()
-            .child(
-                canvas(move |bounds, _, _| save_bounds.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .on_click(move |_, w, cx| {
-                cx.stop_propagation();
-                let opening = !toggle_state.read(cx).open;
-                if opening {
-                    open_menu(
-                        &toggle_state,
-                        searchable,
-                        toggle_placeholder.clone(),
-                        initial_highlight,
-                        w,
-                        cx,
-                    );
-                } else {
-                    toggle_state.update(cx, |s, cx| {
-                        s.close(w, cx);
-                        cx.notify();
-                    });
-                }
-            });
+        let trigger_box = trigger_el.on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            let opening = !toggle_state.read(cx).open;
+            if opening {
+                open_menu(
+                    &toggle_state,
+                    searchable,
+                    toggle_placeholder.clone(),
+                    initial_highlight,
+                    w,
+                    cx,
+                );
+            } else {
+                toggle_state.update(cx, |s, cx| {
+                    s.close(w, cx);
+                    cx.notify();
+                });
+            }
+        });
 
         let popup = if shown {
             let bounds = trigger_bounds.get();
             let viewport = w.viewport_size();
             let rem = w.rem_size();
-            let gap = dp(6.).to_pixels(rem);
-            let margin = dp(10.).to_pixels(rem);
+            let padding = dp(2. * space::INSET).to_pixels(rem) + px(2.);
             let search_h = if searchable {
-                dp(41.).to_pixels(rem)
+                dp(40.).to_pixels(rem) + px(1.)
             } else {
                 px(0.)
             };
-            let pad_v = dp(10.).to_pixels(rem);
-            let divider_count = visible_indices
-                .iter()
-                .filter(|&&idx| choices[idx].divider)
-                .count();
-            let natural_list_h = if visible_indices.is_empty() {
-                dp(52.).to_pixels(rem)
-            } else {
-                dp(visible_indices.len() as f32 * 34. + divider_count as f32 * 7. + 2.)
-                    .to_pixels(rem)
-            };
-            let space_below = (viewport.height - bounds.bottom() - gap - margin).max(px(0.));
-            let space_above = (bounds.top() - gap - margin).max(px(0.));
-            let viewport_max_w = (viewport.width - margin * 2.).max(dp(160.).to_pixels(rem));
-            let min_w = if is_select {
+            // Measure all options, not just a filtered subset. Only placement is
+            // recomputed when the window / trigger moves while search is open.
+            let mut hash = DefaultHasher::new();
+            state.read(cx).filter_choices_hash.hash(&mut hash);
+            p.fonts.ui.hash(&mut hash);
+            f32::from(rem).to_bits().hash(&mut hash);
+            let key = hash.finish();
+            let widest = state.update(cx, |s, cx| {
+                if let Some((cached, width)) = s.option_width
+                    && key == cached
+                {
+                    return width;
+                }
+                let mut width = choices
+                    .iter()
+                    .map(|choice| {
+                        let text = option_label_width(p, &choice.title, w, cx);
+                        option_width(text, choice.icon.is_some(), is_select)
+                    })
+                    .fold(0.0_f32, f32::max);
+                if choices.is_empty() {
+                    width =
+                        p.text_width(w, empty_label.clone(), type_size::SMALL, FontWeight::NORMAL)
+                            + 32.;
+                } else if searchable {
+                    width = width.max(176.);
+                }
+                s.option_width = Some((key, width));
+                width
+            });
+            let desired = size(
+                menu_width(bounds.size.width, widest, rem),
+                list_height(
+                    choices.len(),
+                    choices.iter().filter(|c| c.divider).count(),
+                    rem,
+                ) + search_h
+                    + padding,
+            );
+            let placement = PopupPlacement::fit(
+                bounds,
+                viewport,
+                desired,
                 bounds
                     .size
                     .width
-                    .max(dp(176.).to_pixels(rem))
-                    .min(viewport_max_w)
-            } else {
-                dp(164.).to_pixels(rem).min(viewport_max_w)
-            };
-            let max_w = if trigger_fill {
-                min_w
-            } else {
-                min_w
-                    .max(dp(if is_select { 360. } else { 280. }).to_pixels(rem))
-                    .min(viewport_max_w)
-            };
-
-            let (open_above, max_list_h, scrollable, locked_w) = if searchable {
-                let locked_slot = state.read(cx).locked_layout.clone();
-                let (open_above, locked_list_h, locked_w) =
-                    if let Some(locked) = locked_slot.get() {
-                        locked
-                    } else {
-                        let full_dividers = choices.iter().filter(|c| c.divider).count();
-                        let full_natural_h = if choices.is_empty() {
-                            dp(52.).to_pixels(rem)
-                        } else {
-                            dp(choices.len() as f32 * 34. + full_dividers as f32 * 7. + 2.)
-                                .to_pixels(rem)
-                        };
-                        let desired_total =
-                            (search_h + full_natural_h + pad_v).min(dp(332.).to_pixels(rem));
-                        let open_above =
-                            space_below < desired_total && space_above > space_below;
-                        let avail_h = if open_above { space_above } else { space_below };
-                        let list_cap = (avail_h - search_h - pad_v)
-                            .min(dp(276.).to_pixels(rem))
-                            .max(dp(112.).to_pixels(rem));
-                        let locked_list_h = full_natural_h.min(list_cap);
-                        let locked_w = if trigger_fill {
-                            min_w
-                        } else {
-                            let widest_dp = choices.iter().fold(0.0_f32, |acc, c| {
-                                let text_w =
-                                    p.text_width(w, c.title.clone(), 13., FontWeight::MEDIUM);
-                                let icon_w = if c.icon.is_some() { 22. } else { 0. };
-                                let check_w = if is_select { 22. } else { 0. };
-                                acc.max(text_w + icon_w + check_w + 36.)
-                            });
-                            dp(widest_dp).to_pixels(rem).clamp(min_w, max_w)
-                        };
-                        let locked = (open_above, locked_list_h, locked_w);
-                        locked_slot.set(Some(locked));
-                        locked
-                    };
-                (open_above, locked_list_h, true, Some(locked_w))
-            } else {
-                let desired_total =
-                    (search_h + natural_list_h + pad_v).min(dp(296.).to_pixels(rem));
-                let open_above = space_below < desired_total && space_above > space_below;
-                let avail_h = if open_above { space_above } else { space_below };
-                let max_list_h = (avail_h - search_h - pad_v)
-                    .min(dp(276.).to_pixels(rem))
-                    .max(dp(112.).to_pixels(rem));
-                let scrollable = natural_list_h > max_list_h;
-                (open_above, max_list_h, scrollable, None)
-            };
-
-            let prefer_right =
-                !trigger_fill && matches!(anchor, Corner::TopRight | Corner::BottomRight);
-            let right_aligned = prefer_right && bounds.right() >= locked_w.unwrap_or(min_w) + margin;
-            let (popup_anchor, anchor_pos) = match (open_above, right_aligned) {
-                (false, true) => (Corner::TopRight, point(bounds.right(), bounds.bottom() + gap)),
-                (false, false) => (Corner::TopLeft, point(bounds.left(), bounds.bottom() + gap)),
-                (true, true) => (Corner::BottomRight, point(bounds.right(), bounds.top() - gap)),
-                (true, false) => (Corner::BottomLeft, point(bounds.left(), bounds.top() - gap)),
-            };
-
-            let popover_bg = if p.dark {
-                Hsla::from(rgb(0x252529))
-            } else {
-                Hsla::from(rgb(0xfcfcfd))
-            };
-            let popover_border = if p.dark {
-                hsla(214. / 360., 0.32, 0.91, 0.13)
-            } else {
-                black().opacity(0.10)
-            };
+                    .max(dp(120.).to_pixels(rem).min(desired.width)),
+                anchor,
+                rem,
+            );
+            let popup_anchor = placement.corner;
+            let anchor_pos = placement.position;
+            let min_w = bounds.size.width.min(placement.size.width);
+            let max_list_h = (placement.size.height - search_h - padding).max(px(0.));
+            let width = state.update(cx, |s, _| {
+                if s.popup_width.is_none() {
+                    // On first prepaint GPUI's scroll_to_item still sees the old
+                    // viewport. Reveal the checked row from known row heights.
+                    let bottom = initial_highlight.map_or(px(0.), |idx| {
+                        let rules = choices[..=idx].iter().filter(|c| c.divider).count();
+                        rows_height(idx + 1, rules, rem)
+                    });
+                    scroll.set_offset(point(px(0.), (max_list_h - bottom).min(px(0.))));
+                }
+                let width = s
+                    .popup_width
+                    .get_or_insert_with(|| Scalar::at(min_w.into()));
+                px(width.value(
+                    placement.size.width.into(),
+                    MENU_DURATION_MS,
+                    EASE_OUT_STRONG,
+                    w,
+                ))
+                .clamp(min_w, placement.size.width)
+            });
+            let popover_bg = p.popup_background();
             let hover_bg = p.ink.opacity(if p.dark { 0.08 } else { 0.055 });
             let danger_hover = p.red.opacity(if p.dark { 0.16 } else { 0.10 });
 
-            let mut list = col()
-                .id(keyed("list"))
-                .w_full()
-                .min_h_0()
-                .when(scrollable, |d| d.h(max_list_h))
-                .max_h(max_list_h)
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .gap(dp(2.));
+            let mut list = col().w_full().min_h_0();
 
             if visible_indices.is_empty() {
                 let trimmed = query.trim();
@@ -793,17 +782,6 @@ impl Menu {
             } else {
                 for &i in &visible_indices {
                     let choice = &choices[i];
-                    if choice.divider && query.trim().is_empty() {
-                        list = list.child(
-                            div()
-                                .w_full()
-                                .h(px(1.))
-                                .my(dp(3.))
-                                .px(dp(6.))
-                                .flex_shrink_0()
-                                .child(div().size_full().bg(p.line)),
-                        );
-                    }
                     let is_checked = choice.checked == Some(true);
                     let is_highlighted = highlighted == Some(i) && !choice.disabled;
                     let disabled = choice.disabled;
@@ -833,14 +811,10 @@ impl Menu {
                             i.to_string().into(),
                         ))
                         .w_full()
-                        .min_h(dp(32.))
-                        .px(dp(12.))
-                        .py(dp(8.))
-                        .gap(dp(8.))
-                        .rounded(crate::widgets::radius::inner(
-                            crate::widgets::radius::LG,
-                            4.,
-                        ))
+                        .h(dp(ROW_HEIGHT))
+                        .px(dp(space::CONTROL))
+                        .gap(dp(space::ITEM))
+                        .rounded(radius::inner(radius::LG, space::INSET))
                         .flex_shrink_0()
                         .when(is_highlighted, |d| d.bg(item_hover))
                         .when_else(
@@ -872,14 +846,13 @@ impl Menu {
                             d.child(icon(glyph, 14., if danger { p.red } else { p.secondary }))
                         })
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(dp(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(text_color)
-                                .child(title.clone()),
+                            p.truncated(
+                                title.clone(),
+                                type_size::CONTROL,
+                                FontWeight::MEDIUM,
+                                text_color,
+                            )
+                            .flex_1(),
                         )
                         .when(is_select, |d| {
                             d.child(
@@ -935,32 +908,33 @@ impl Menu {
                         }));
                     }
 
-                    list = list.child(item);
+                    // One scroll child per choice so dividers cannot shift
+                    // the indices used by Home / End / arrow navigation.
+                    list = if choice.divider && query.trim().is_empty() {
+                        list.child(
+                            col()
+                                .w_full()
+                                .flex_shrink_0()
+                                .child(p.divider().my(dp(space::INSET)))
+                                .child(item),
+                        )
+                    } else {
+                        list.child(item)
+                    };
                 }
             }
 
             let out_state = state.clone();
             let out_bounds = trigger_bounds.clone();
-            let mut panel = col()
+            let mut panel = p
+                .popup()
                 .id(keyed("popup"))
                 .occlude()
-                .when_else(
-                    trigger_fill,
-                    |d| d.w(min_w),
-                    |d| {
-                        if let Some(w_px) = locked_w {
-                            d.w(w_px)
-                        } else {
-                            d.min_w(min_w).max_w(max_w)
-                        }
-                    },
-                )
-                .p(dp(4.))
-                .rounded(crate::widgets::radius::lg())
-                .bg(popover_bg)
-                .border_1()
-                .border_color(popover_border)
-                .shadow(menu_shadows(p.dark))
+                .w(width)
+                .min_w(min_w)
+                .max_h(placement.size.height)
+                .overflow_hidden()
+                .p(dp(space::INSET))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(move |event, w, cx| {
                     if out_bounds.get().contains(&event.position) {
@@ -978,24 +952,27 @@ impl Menu {
                 panel = panel.child(
                     div()
                         .w_full()
-                        .pb(dp(4.))
-                        .mb(dp(4.))
+                        .flex_shrink_0()
+                        .pb(dp(space::INSET))
+                        .mb(dp(space::INSET))
                         .border_b_1()
                         .border_color(p.line.opacity(0.75))
                         .child(
                             Input::new(&input_state)
                                 .prefix(icon("search", 13., p.muted))
                                 .cleanable(true)
-                                .rounded(crate::widgets::radius::inner(
-                                    crate::widgets::radius::LG,
-                                    4.,
-                                ))
-                                .text_size(dp(12.5))
-                                .h(dp(30.)),
+                                .rounded(radius::inner(radius::LG, space::INSET))
+                                .text_size(dp(type_size::SMALL))
+                                .h(dp(ROW_HEIGHT)),
                         ),
                 );
             }
-            panel = panel.child(list);
+            panel = panel.child(
+                OverlayScroll::new(keyed("list"), p, list)
+                    .track_scroll(&scroll)
+                    .surface(popover_bg)
+                    .h(max_list_h),
+            );
 
             let replay = replay_epoch(MotionKind::Menu);
             if state.read(cx).last_replay != replay {
@@ -1007,7 +984,7 @@ impl Menu {
                     anchored()
                         .anchor(popup_anchor)
                         .position(anchor_pos)
-                        .snap_to_window_with_margin(px(8.))
+                        .snap_to_window_with_margin(placement.margin)
                         .child(surface.show(
                             (),
                             Effect::Menu(MenuOrigin::from_corner(popup_anchor)),
@@ -1018,9 +995,7 @@ impl Menu {
                 .with_priority(3),
             )
         } else {
-            surface
-                .hide(w)
-                .map(|el| deferred(el).with_priority(3))
+            surface.hide(w).map(|el| deferred(el).with_priority(3))
         };
 
         let container = div()
@@ -1028,6 +1003,13 @@ impl Menu {
             .flex_col()
             .min_w_0()
             .when(trigger_fill, |d| d.w_full())
+            .on_children_prepainted(move |children, w, _| {
+                // The trigger's first-class layout bounds include its border.
+                let current = w.visual_bounds(children[0]);
+                if save_bounds.replace(current) != current && shown {
+                    w.request_animation_frame();
+                }
+            })
             .child(trigger_box)
             .children(popup);
 
@@ -1083,5 +1065,60 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         self.build(window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_LIST_HEIGHT, MAX_WIDTH, Menu, State, fold_query, list_height, matches_folded,
+        menu_width, option_width,
+    };
+    use gpui::{Corner, px};
+
+    #[test]
+    fn all_triggers_start_right_aligned_and_long_labels_only_expand_to_the_cap() {
+        assert_eq!(Menu::DEFAULT_ANCHOR, Corner::TopRight);
+        let rem = px(16.);
+        assert_eq!(menu_width(px(200.), 64., rem), px(200.));
+        assert_eq!(menu_width(px(84.), 64., rem), px(84.));
+        assert_eq!(menu_width(px(144.), 260., rem), px(262.));
+        assert_eq!(menu_width(px(144.), 700., rem), px(MAX_WIDTH));
+        assert_eq!(menu_width(px(490.), 700., rem), px(490.));
+        assert_eq!(menu_width(px(144.), 700., px(20.)), px(MAX_WIDTH * 1.25));
+        assert_eq!(option_width(48., false, false), 84.);
+        assert_eq!(option_width(48., true, true), 128.);
+        assert_eq!(option_width(48.1, false, true), 107.);
+    }
+
+    #[test]
+    fn list_height_counts_dividers_exactly_and_caps_long_menus() {
+        assert_eq!(list_height(0, 0, px(16.)), px(52.));
+        assert_eq!(list_height(4, 1, px(16.)), px(137.));
+        assert_eq!(list_height(30, 4, px(16.)), px(MAX_LIST_HEIGHT));
+        assert_eq!(list_height(4, 1, px(20.)), px(171.));
+    }
+
+    #[test]
+    fn keyboard_navigation_skips_disabled_items_and_follows_filtered_indices() {
+        let mut state = State {
+            visible: vec![0, 2, 3],
+            disabled: vec![false, false, true, false],
+            ..State::default()
+        };
+        state.step(1);
+        assert_eq!(state.highlighted, Some(0));
+        state.step(1);
+        assert_eq!(state.highlighted, Some(3));
+        state.step(1);
+        assert_eq!(state.highlighted, Some(0));
+        state.step(-1);
+        assert_eq!(state.highlighted, Some(3));
+        state.disabled.fill(true);
+        state.step(1);
+        assert_eq!(state.highlighted, None);
+        let tokens = [fold_query("Été"), fold_query("耳机")];
+        assert!(matches_folded("ete", Some("蓝牙耳机"), &tokens));
+        assert!(!matches_folded("ete", None, &tokens));
     }
 }

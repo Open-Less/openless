@@ -177,8 +177,10 @@ impl CaptureLease {
     /// Low-latency staging must never wait behind or interrupt a live capture.
     /// Carry this same reservation into commit so there is no admission gap.
     pub fn try_arm() -> Result<Self, StartError> {
+        let owner = OUTPUT.try_arm().ok_or(StartError::Busy)?;
+        crate::preview::yield_to_capture();
         Ok(Self {
-            _owner: OUTPUT.try_arm().ok_or(StartError::Busy)?,
+            _owner: owner,
             _mute: None,
         })
     }
@@ -202,6 +204,7 @@ impl CaptureLease {
         stop_monitor: impl FnOnce(),
     ) -> Result<Self, StartError> {
         let owner = OUTPUT.capture(&cancelled)?;
+        crate::preview::yield_to_capture();
         stop_monitor();
         let mute = prepare(
             feedback,

@@ -689,15 +689,17 @@ impl Card {
         col()
             .gap(dp(10.))
             .child(
-                col()
-                    .id("fallback")
-                    .max_h(dp(144.))
-                    .overflow_y_scroll()
-                    .child(
+                crate::ui::OverlayScroll::new(
+                    "fallback",
+                    p,
+                    col().child(
                         paragraph(text, 13., p.ink)
                             .line_height(dp(18.))
                             .flex_shrink_0(),
                     ),
+                )
+                .fit_content()
+                .max_h(dp(144.)),
             )
             .child(
                 row()
@@ -807,12 +809,15 @@ impl Card {
                 id: "vocab-card-rows".into(),
                 body: Some(
                     div().w_full().child(
-                        col()
-                            .id("vocabulary")
-                            .hover_group("vocab-float")
-                            .overflow_y_scroll()
-                            .gap(dp(8.))
-                            .children(self.words.iter().map(|w| self.suggestion(w, cx))),
+                        crate::ui::OverlayScroll::new(
+                            "vocabulary",
+                            self.p,
+                            col()
+                                .hover_group("vocab-float")
+                                .gap(dp(8.))
+                                .children(self.words.iter().map(|w| self.suggestion(w, cx))),
+                        )
+                        .fit_content(),
                     ),
                 ),
             })

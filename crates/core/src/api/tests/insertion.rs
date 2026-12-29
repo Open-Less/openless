@@ -438,3 +438,45 @@ async fn cancelling_pending_insertion_joins_preparation_and_native_restore() {
 async fn pending_insertion_cleanup_survives_a_dropped_start_caller() {
     assert_pending_insertion_cleanup(true).await;
 }
+
+#[tokio::test]
+async fn immediate_and_deferred_history_keep_the_editor_receipt_without_replaying() {
+    use crate::testing::{FixtureInsertionAction, FixtureTextInserter};
+    for deferred in [false, true] {
+        for outcome in [
+            InsertOutcome::Inserted,
+            InsertOutcome::PasteSent,
+            InsertOutcome::CopiedFallback,
+        ] {
+            let (mut test, _) = backend();
+            let target = FixtureTextInserter::with_outcome(outcome);
+            test.backend.deps.text_inserter = Arc::new(target.clone());
+            let core = Arc::new(test.backend);
+            core.start().await.unwrap();
+            let id = core.start_dictation().await.unwrap();
+            let result = if deferred {
+                core.stop_dictation_session_fast(id).await.unwrap()
+            } else {
+                core.stop_dictation_session(id).await.unwrap()
+            };
+            core.flush_pending_persistence().await;
+            let row = core.read_history_entry(&id.to_string()).unwrap().unwrap();
+            assert_eq!(result.inserted, outcome.into_status());
+            let status = match outcome {
+                InsertOutcome::Inserted => crate::types::HistoryInsertStatus::Inserted,
+                InsertOutcome::PasteSent => crate::types::HistoryInsertStatus::PasteSent,
+                InsertOutcome::CopiedFallback => crate::types::HistoryInsertStatus::CopiedFallback,
+            };
+            assert_eq!(row.insert_status, status);
+            assert_ne!(row.error_code.as_deref(), Some("insertOutcomeUnknown"));
+            assert_eq!(
+                target
+                    .actions()
+                    .iter()
+                    .filter(|action| matches!(action, FixtureInsertionAction::Insert { .. }))
+                    .count(),
+                1
+            );
+        }
+    }
+}

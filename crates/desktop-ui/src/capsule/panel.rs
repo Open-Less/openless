@@ -371,41 +371,6 @@ fn recording_level(warming: bool, sequence: u64, now: f64, reduced: bool, meter:
     }
 }
 
-pub(super) fn warming_spinner_size(metrics: CapsuleMetrics, is_siri: bool) -> f32 {
-    if is_siri {
-        (14.0 * metrics.scale)
-            .round()
-            .clamp(11.0, metrics.siri_wave_height.min(22.0))
-    } else {
-        (13.0 * metrics.scale)
-            .round()
-            .clamp(10.0, metrics.classic_wave_height.min(20.0))
-    }
-}
-
-fn warming_indicator(
-    wave_w: f32,
-    wave_h: f32,
-    spinner_size: f32,
-    color: Hsla,
-    now: f64,
-    reduced: bool,
-) -> AnyElement {
-    let turns = if reduced {
-        0.
-    } else {
-        (now / 0.9).fract() as f32
-    };
-    row()
-        .id("warming-indicator")
-        .w(px(wave_w))
-        .h(px(wave_h))
-        .justify_center()
-        .flex_shrink_0()
-        .child(draw::spinner(turns, color, spinner_size))
-        .into_any_element()
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct RevealLifecycle {
     generation: u64,
@@ -1132,7 +1097,6 @@ impl Panel {
                 + (1. - motion::TOOLBAR_BUTTON_OPACITY_FROM) * entrance);
         let status = self.motion.status.value(now);
         let sweep_sample = self.motion.sweep.sample(now);
-        let warming = state.warming;
 
         let inner_content = if let Some(sample) = siri_sample {
             let mut inner = div()
@@ -1151,19 +1115,11 @@ impl Panel {
                 ));
             }
             if layer > 0. {
-                let center = if warming {
-                    warming_indicator(
-                        m.siri_wave_width,
-                        m.siri_wave_height,
-                        warming_spinner_size(m, true),
-                        siri::spectrum_at(sample.hue_shift, mood, p.dark),
-                        now,
-                        self.reduced,
-                    )
-                } else {
-                    siri::waveform(sample, p.dark, m).into_any_element()
-                };
-                inner = inner.child(div().opacity(layer).child(center));
+                inner = inner.child(
+                    div()
+                        .opacity(layer)
+                        .child(siri::waveform(sample, p.dark, m)),
+                );
             }
             if controls > 0. {
                 let left_inset = m.siri_control_inset(shift);
@@ -1293,19 +1249,7 @@ impl Panel {
                 pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
             }
             if layer > 0. {
-                let center = if warming {
-                    warming_indicator(
-                        m.classic_wave_width,
-                        m.classic_wave_height,
-                        warming_spinner_size(m, false),
-                        colors.secondary,
-                        now,
-                        self.reduced,
-                    )
-                } else {
-                    draw::waveform(heights, ink, m).into_any_element()
-                };
-                pill = pill.child(div().opacity(layer).child(center));
+                pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink, m)));
             }
             if controls > 0. {
                 let left_inset = m.classic_control_inset(width, shift);
@@ -1935,8 +1879,8 @@ impl Render for Panel {
             || (!self.reduced
                 && (marquee
                     || recording
-                        && (warming
-                            || (!is_siri && self.motion.waveform.settling())
+                        && !warming
+                        && ((!is_siri && self.motion.waveform.settling())
                             || self.frame.sequence == 0)));
         if self.scheduled {
             w.request_animation_frame()
@@ -2376,11 +2320,20 @@ mod tests {
     }
 
     #[test]
-    fn warming_spinner_fits_the_wave_slot_at_every_scale() {
-        for scale in [0.75, 0.80, 0.85, 0.90, 1.00, 1.10, 1.25, 1.50] {
-            let m = super::CapsuleMetrics::for_scale(scale);
-            assert!(super::warming_spinner_size(m, false) <= m.classic_wave_height);
-            assert!(super::warming_spinner_size(m, true) <= m.siri_wave_height);
+    fn both_waveforms_stay_quiet_before_pcm_and_react_on_the_first_frame() {
+        for reduced in [false, true] {
+            let mut classic = openless_capsule::motion::Waveform::default();
+            let mut siri = super::siri::SiriState::default();
+            for now in [0., 0.016, 0.2, 2.] {
+                let level = super::recording_level(true, 1, now, reduced, 0.9);
+                let bars = classic.heights(now, level, false, reduced);
+                assert!(bars.iter().all(|&height| height == bars[0] && height <= 2.));
+                assert!(!classic.settling());
+                assert_eq!(siri.step(now, level, true, true, false, reduced).energy, 0.);
+            }
+            let level = super::recording_level(false, 2, 2.016, reduced, 0.3);
+            assert!(classic.heights(2.016, level, true, reduced)[5] > 2.);
+            assert!(siri.step(2.016, level, true, false, false, reduced).energy > 0.);
         }
     }
 

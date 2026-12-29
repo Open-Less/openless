@@ -279,10 +279,8 @@ pub(crate) fn insert_selection_result(
         },
         |error| {
             if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
-                return direct_delivery::fallback_result(
-                    error,
-                    selection_result_fallback(target, text),
-                );
+                // The caller will read back before attempting a clipboard backup.
+                return Err(error);
             }
             let expected = *target.original_clipboard.lock();
             if expected.is_none() {

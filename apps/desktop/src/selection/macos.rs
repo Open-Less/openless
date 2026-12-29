@@ -372,19 +372,22 @@ pub(crate) fn insert_selection_result(
         return selection_result_fallback(target, text);
     }
 
-    if !target.is_native_bound() {
+    let paste = |native: bool| {
         let expected = *target.original_clipboard.lock();
-        if expected.is_none() {
-            return selection_result_fallback(target, text);
-        }
-        let status = crate::insertion::TextInserter::new().insert_guarded(
+        let status = crate::insertion::TextInserter::new().insert_selection_guarded(
             text,
-            false,
-            crate::types::PasteShortcut::CtrlV,
             expected,
-            || non_native_paste_is_current(target),
-        );
-        return map_selection_paste_status(status, || selection_result_fallback(target, text));
+            || {
+                if native {
+                    selection_insertion_target_is_current(target)
+                } else {
+                    non_native_paste_is_current(target)
+                }
+            });
+        map_selection_paste_status(status, || selection_result_fallback(target, text))
+    };
+    if !target.is_native_bound() {
+        return paste(false);
     }
 
     direct_delivery::deliver(
@@ -398,40 +401,33 @@ pub(crate) fn insert_selection_result(
             ))
         },
         |error| {
-            if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
-                return direct_delivery::recover_with_paste(
-                    error,
-                    || crate::host_document::selection_replacement_confirmed(target, text),
-                    || {
-                        let expected = *target.original_clipboard.lock();
-                        crate::insertion::TextInserter::new().insert_selection_guarded(
-                            text,
-                            expected,
-                            || crate::host_document::selection_paste_is_safe(target, source_text),
-                            || crate::host_document::selection_replacement_confirmed(target, text),
-                        )
-                    },
-                    || selection_result_fallback(target, text),
-                );
-            }
-            if matches!(
-                error.message.as_str(),
-                "selectionPolishTargetChanged" | "selectionPolishSelectionChanged"
-            ) {
-                return selection_result_fallback(target, text);
-            }
-            // Pre-mutation rejection (e.g. AXSelectedText is not settable or AXValue is
-            // unavailable in Chromium/Electron/WebKit): fall back to a single guarded Cmd+V.
-            let expected = *target.original_clipboard.lock();
-            let status = crate::insertion::TextInserter::new().insert_selection_guarded(
-                text,
-                expected,
-                || selection_insertion_target_is_current(target),
-                || crate::host_document::selection_replacement_confirmed(target, text),
-            );
-            map_selection_paste_status(status, || selection_result_fallback(target, text))
+            after_selection_rejection(
+                error,
+                || paste(true),
+                || selection_result_fallback(target, text),
+            )
         },
     )
+}
+
+fn after_selection_rejection(
+    error: openless_core::BackendError,
+    paste: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
+    backup: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
+) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
+        // AX may still be processing the write. The caller can read the
+        // original control again, but must never post Cmd+V here.
+        return Err(error);
+    }
+    if matches!(
+        error.message.as_str(),
+        "selectionPolishTargetChanged" | "selectionPolishSelectionChanged"
+    ) {
+        return backup();
+    }
+    // A rejected preflight has made no edit. Send exactly one guarded paste.
+    paste()
 }
 
 fn opaque_target_token(domain: &str, value: impl std::hash::Hash) -> String {
@@ -2122,6 +2118,45 @@ mod tests {
         assert!(!target.is_native_bound());
         target.captured_via_clipboard = true;
         assert!(!target.is_native_bound());
+    }
+
+    #[test]
+    fn a_lost_selection_ack_only_allows_observation_not_a_second_mutation() {
+        use openless_core::{BackendError, BackendErrorCode, InsertOutcome};
+        let unknown = BackendError::new(
+            BackendErrorCode::OutcomeUnknown,
+            "selectionPolishWriteUnconfirmed",
+        );
+        let result = after_selection_rejection(
+            unknown.clone(),
+            || panic!("the asynchronous AX write may already have succeeded"),
+            || panic!("the caller must check the receipt before copying"),
+        );
+        assert_eq!(result, Err(unknown));
+        let changed = BackendError::new(
+            BackendErrorCode::Platform,
+            "selectionPolishSelectionChanged",
+        );
+        assert_eq!(
+            after_selection_rejection(
+                changed,
+                || panic!("selection changed"),
+                || Ok(InsertOutcome::CopiedFallback)
+            ),
+            Ok(InsertOutcome::CopiedFallback)
+        );
+        let unavailable = BackendError::new(
+            BackendErrorCode::Platform,
+            "selectionPolishTargetUnavailable",
+        );
+        assert_eq!(
+            after_selection_rejection(
+                unavailable,
+                || Ok(InsertOutcome::PasteSent),
+                || panic!("preflight only")
+            ),
+            Ok(InsertOutcome::PasteSent)
+        );
     }
 
     #[test]

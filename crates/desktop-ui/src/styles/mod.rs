@@ -3,7 +3,11 @@ mod editor;
 mod files;
 mod marketplace;
 mod routing;
-use crate::{shell::Workspace, widgets::*};
+use crate::{
+    shell::Workspace,
+    ui::{ListDeleteCollapse, OverlayScroll, Popconfirm, SemanticText},
+    widgets::*,
+};
 use gpui::{prelude::*, *};
 use openless_core::{PolishMode, StylePack, StylePackKind, app_style_routing::AppStyleRouting};
 use std::{
@@ -33,8 +37,13 @@ fn original(pack: &StylePack) -> bool {
         && pack.id == openless_core::builtin_style_pack_id(pack.base_mode)
 }
 
+fn narrow_detail(width: f32) -> bool {
+    width - crate::shell::SIDEBAR_WIDTH_DP - 48. < 680.
+}
+
 #[derive(Default)]
 pub struct Packs {
+    removing: Option<(usize, StylePack)>,
     selection: bool,
     expanded: std::collections::HashSet<String>,
     overflow: std::collections::HashSet<String>,
@@ -50,6 +59,8 @@ pub struct Packs {
     pub(crate) routing: Option<AppStyleRouting>,
     route_revision: u64,
     route_cache: routing::RouteCache,
+    route_removal: Option<(routing::RouteTarget, AppStyleRouting)>,
+    member_scroll: UniformListScrollHandle,
     route_scope: routing::RouteScope,
     route_show_all: bool,
     route_busy: bool,
@@ -185,4 +196,15 @@ pub(crate) fn png_data(url: &str) -> Option<Arc<Image>> {
     }
     let bytes = STANDARD.decode(raw).ok()?;
     Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn narrow_style_editor_and_market_preview_leave_room_for_the_sidebar() {
+        assert!(super::narrow_detail(800.));
+        assert!(super::narrow_detail(953.9));
+        assert!(!super::narrow_detail(954.));
+        assert!(!super::narrow_detail(1200.));
+    }
 }

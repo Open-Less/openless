@@ -500,10 +500,8 @@ impl Workspace {
             .h(dp(28.))
             .px(dp(8.))
             .rounded(radius::inner(radius::LG, 8.))
-            .border_1()
-            .border_color(if muted { p.line } else { p.line_strong() })
             .bg(if muted { p.surface } else { p.bg })
-            .when(!muted, |d| d.shadow_xs())
+            .when(!muted, |d| d.border_1().border_color(p.line))
             .child(
                 label(text, 12.5, if muted { p.muted } else { p.ink })
                     .font_weight(FontWeight::MEDIUM),

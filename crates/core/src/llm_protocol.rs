@@ -739,7 +739,7 @@ impl TextEventStream {
             let event = self.buffer[..end].to_string();
             self.buffer.drain(..end + 2);
             (event, false)
-        } else if self.eof && !self.ask && !self.buffer.trim().is_empty() {
+        } else if self.eof && (!self.ask || self.ask_gemini) && !self.buffer.trim().is_empty() {
             (std::mem::take(&mut self.buffer), true)
         } else {
             return Ok(None);
@@ -755,7 +755,7 @@ impl TextEventStream {
             }
             return Ok(Some(StreamEvent::Ignore));
         }
-        if !self.ask_gemini
+        if (!self.ask_gemini || self.ask_stop)
             && self.format == LlmRequestFormat::ChatCompletions
             && data.trim() == "[DONE]"
         {
@@ -814,6 +814,9 @@ impl TextEventStream {
         }
         if kind == "error" || !value["error"].is_null() {
             return Err(response_error("llmStreamError"));
+        }
+        if self.ask_gemini && self.ask_stop && !value["candidates"][0].is_null() {
+            return Err(response_error("llmResponseIncomplete"));
         }
         if observe(&value, kind)? {
             self.ask_stop = true;
@@ -1109,7 +1112,10 @@ impl TextEventStream {
         if value["promptFeedback"]["blockReason"].as_str().is_some() {
             return Err(response_error("llmContentFiltered"));
         }
-        self.done = self.ask_stop && self.reported_tokens.input.is_some();
+        // STOP ends candidate content. A provider can still send a separate
+        // usageMetadata event, even if the prompt count was reported earlier.
+        // Drain through the HTTP body boundary or an explicit [DONE].
+        self.done = self.ask_stop && self.eof;
         let mut text = String::new();
         let mut thinking = false;
         if let Some(parts) = candidate["content"]["parts"].as_array() {

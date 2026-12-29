@@ -318,6 +318,7 @@ impl LinuxBackendBuilder {
             }
         };
         let settings_runtime = self.settings_runtime.unwrap_or(default_settings_runtime);
+        let interactive = self.platform_state.as_ref().is_some_and(|state| !state.headless);
         let platform_api = match self.platform_state {
             Some(state) => {
                 LinuxPlatformApi::with_live_state(self.config.platform_capabilities().clone(), state)
@@ -334,11 +335,16 @@ impl LinuxBackendBuilder {
             .auxiliary_polisher
             .unwrap_or_else(|| Arc::clone(&self.polisher));
         services.configure_auxiliary_runtime(auxiliary_polisher, Arc::clone(&self.transcription));
-        let traditional: Arc<dyn DictationEngine> = Arc::new(
+        let pipeline =
             PipelineDictationEngine::new(Arc::clone(&recorder), self.transcription, self.polisher)
-                .with_polish_failure_policy(self.polish_failure_policy)
-                .with_local_startup_spawner(Arc::clone(&task_spawner)),
-        );
+                .with_polish_failure_policy(self.polish_failure_policy);
+        let traditional: Arc<dyn DictationEngine> = Arc::new(if interactive {
+            // The desktop can display capture readiness and buffer PCM while
+            // the provider connects. Headless clients retain synchronous errors.
+            pipeline.with_async_startup_spawner(Arc::clone(&task_spawner))
+        } else {
+            pipeline.with_local_startup_spawner(Arc::clone(&task_spawner))
+        });
         let dictation_engine = Arc::new(DictationEngineRouter::new(traditional));
         let omni: Arc<dyn DictationEngine> =
             Arc::new(SharedOmniDictationEngine::with_task_spawner(

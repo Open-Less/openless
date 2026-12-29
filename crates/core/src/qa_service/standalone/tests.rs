@@ -2212,3 +2212,21 @@ async fn host_factory_free_live() {
 async fn host_factory_hybrid_missing_key_live() {
     host_factory_selected_search(crate::web_search::SearchProvider::Hybrid, true).await;
 }
+
+#[test]
+fn ask_and_ledger_share_the_full_prompt_denominator_and_reject_impossible_usage() {
+    let mut ask = usage(Uuid::new_v4(), 20);
+    ask.input_accounting = Some(CacheInputAccounting::ExcludesCache);
+    ask.cached_input = Some(160);
+    ask.cache_write_input = Some(20);
+    assert_eq!(ask.comparable(), Some((160, 200)));
+    ask.input_accounting = Some(CacheInputAccounting::Inclusive);
+    assert_eq!(ask.comparable(), None);
+    ask.input = Some(200);
+    assert_eq!(ask.comparable(), Some((160, 200)));
+    ask.cache_write_input = Some(41);
+    assert_eq!(ask.comparable(), None);
+    ask.input_accounting = Some(CacheInputAccounting::ExcludesCache);
+    ask.input = Some(u64::MAX);
+    assert_eq!(ask.comparable(), Some((160, u128::from(u64::MAX) + 201)));
+}

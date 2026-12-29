@@ -597,18 +597,20 @@ async fn stream_with_tools(
         } else {
             STREAM_WAIT.saturating_sub(start.elapsed())
         };
-        let Some(chunk) = tokio::time::timeout(wait, response.chunk())
+        let chunk = tokio::time::timeout(wait, response.chunk())
             .await
             .map_err(|_| public_model_error(LLMError::Timeout))?
-            .map_err(|error| public_model_error(crate::polish::llm_error_from_reqwest(error)))?
-        else {
-            break;
-        };
-        bytes += chunk.len();
-        if bytes > MAX_SSE_BYTES {
-            return Err(ask_error(BackendErrorCode::Provider, "askStreamTooLarge"));
+            .map_err(|error| public_model_error(crate::polish::llm_error_from_reqwest(error)))?;
+        let eof = chunk.is_none();
+        if let Some(chunk) = chunk {
+            bytes += chunk.len();
+            if bytes > MAX_SSE_BYTES {
+                return Err(ask_error(BackendErrorCode::Provider, "askStreamTooLarge"));
+            }
+            parser.push(&chunk).map_err(public_model_error)?;
+        } else {
+            parser.finish_input().map_err(public_model_error)?;
         }
-        parser.push(&chunk).map_err(public_model_error)?;
         loop {
             let event = parser.next_with_observer(|value, kind| tools.observe(value, kind));
             let reported = parser.reported_tokens();
@@ -625,6 +627,9 @@ async fn stream_with_tools(
                 Some(StreamEvent::Done | StreamEvent::Ignore) => {}
                 None => break,
             }
+        }
+        if eof {
+            break;
         }
     }
     parser.finish().map_err(public_model_error)?;

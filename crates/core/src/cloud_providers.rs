@@ -317,5 +317,6 @@ mod tests {
         assert!(parse_extra_headers(r#"{"Authorization":"secret"}"#).is_err());
     }
 
+    mod loopback_dictation;
     mod omni_startup;
 }

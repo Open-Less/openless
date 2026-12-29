@@ -532,6 +532,7 @@ impl OpenLessBackend {
                 processing_dictations: HashMap::new(),
                 dictation_context: None,
                 dictation_start_output_target: None,
+                microphone_authorization: None,
                 dictation_translation_requested: None,
                 dictation_style_selection: None,
                 dictation_style_epoch: 0,

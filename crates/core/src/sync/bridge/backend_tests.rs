@@ -6,9 +6,13 @@ mod dav;
 #[cfg(test)]
 mod device;
 #[cfg(test)]
+mod local_cloud;
+#[cfg(test)]
 mod official;
 #[cfg(test)]
 mod recovery;
+#[cfg(test)]
+mod revocation;
 
 use crate::{
     credentials::SyncCredentials,

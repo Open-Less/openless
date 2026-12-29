@@ -6,6 +6,7 @@ use crate::{
     overview::local_time,
     playback::Clip,
     shell::{CopyStatus, Page, Workspace},
+    ui::{ListDeleteCollapse, OverlayScroll, Popconfirm, SemanticText},
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -55,14 +56,31 @@ struct PendingOpen {
 pub(crate) enum PendingOpenOutcome {
     None,
     Waiting,
-    Found {
-        index: usize,
-        source: HistorySource,
-    },
-    Missing {
-        id: String,
-    },
+    Found { index: usize, source: HistorySource },
+    Missing { id: String },
 }
+
+const HISTORY_ROW_DP: f32 = 104.;
+const SPLIT_CONTENT_DP: f32 = 680.;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum HistoryLayout {
+    List,
+    Detail,
+    Split,
+}
+
+impl HistoryLayout {
+    fn narrow(window_dp: f32) -> bool {
+        window_dp - crate::shell::SIDEBAR_WIDTH_DP - 2. * 24. < SPLIT_CONTENT_DP
+    }
+}
+
+struct RemovedRecord {
+    record: DictationSession,
+    slot: usize,
+}
+
 #[derive(Default)]
 pub struct History {
     tab: Tab,
@@ -80,7 +98,9 @@ pub struct History {
     pub(crate) missing_open: Option<String>,
     open_seq: u64,
     detail: bool,
-    list: Option<ListState>,
+    layout: Option<HistoryLayout>,
+    list: UniformListScrollHandle,
+    removed: Option<RemovedRecord>,
     reveal: bool,
     playing: Option<Clip>,
     polish: Option<Polishing>,
@@ -121,7 +141,7 @@ struct HistoryListView {
 }
 
 impl Render for HistoryListView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(ws) = self.workspace.upgrade() else {
             return div();
         };
@@ -132,8 +152,8 @@ impl Render for HistoryListView {
             &ws,
             search_state,
             self.search_hint.clone(),
-            self.narrow,
             self.notes,
+            window,
         )
     }
 }
@@ -155,6 +175,27 @@ impl History {
     }
     pub(crate) fn set_detail(&mut self, open: bool) {
         self.detail = open;
+    }
+
+    fn layout(&mut self, width: f32, selected: bool) -> HistoryLayout {
+        let narrow = HistoryLayout::narrow(width);
+        if narrow && self.layout == Some(HistoryLayout::Split) {
+            // A split selection is an anchor, not a request to push a page.
+            self.detail = false;
+            self.reveal = true;
+        }
+        let next = if !narrow {
+            HistoryLayout::Split
+        } else if self.detail && selected {
+            HistoryLayout::Detail
+        } else {
+            HistoryLayout::List
+        };
+        if self.layout == Some(HistoryLayout::Detail) && next != HistoryLayout::Detail {
+            self.reveal = true;
+        }
+        self.layout = Some(next);
+        next
     }
     pub(crate) fn begin_open(&mut self, id: &str, min_revision: u64, already_visible: bool) -> u64 {
         self.open_seq = self.open_seq.wrapping_add(1).max(1);
@@ -186,10 +227,7 @@ impl History {
             self.pending_open = None;
             return PendingOpenOutcome::None;
         }
-        if let Some((index, record)) = records
-            .iter()
-            .enumerate()
-            .find(|(_, r)| r.id == pending.id)
+        if let Some((index, record)) = records.iter().enumerate().find(|(_, r)| r.id == pending.id)
         {
             self.pending_open = None;
             self.missing_open = None;
@@ -198,7 +236,10 @@ impl History {
                 source: record.source,
             };
         }
-        if has_more_refresh || loaded_revision < pending.min_revision || current_revision != loaded_revision {
+        if has_more_refresh
+            || loaded_revision < pending.min_revision
+            || current_revision != loaded_revision
+        {
             return PendingOpenOutcome::Waiting;
         }
         self.pending_open = None;
@@ -213,19 +254,14 @@ impl History {
             && self.pending.is_none()
             && self.learning.is_none()
             && self.originals.is_none()
-            && self.list.as_ref().is_none_or(|list| {
-                let top = list.logical_scroll_top();
-                top.item_ix == 0 && top.offset_in_item == px(0.)
-            })
+            && self.list.0.borrow().base_handle.offset().y >= px(0.)
             && (selected.is_none() || selected == first)
     }
 
     pub(crate) fn show_latest(&mut self) {
         self.reveal = true;
         self.dirty = true;
-        if let Some(list) = &self.list {
-            list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
-        }
+        self.list.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     pub(crate) fn save_selected_for(&mut self, page: Page, selected: Option<String>) {
@@ -272,6 +308,8 @@ impl History {
     pub fn leave(&mut self, core: &openless_core::OpenLessBackend) {
         self.originals = None;
         self.detail = false;
+        self.layout = None;
+        self.removed = None;
         self.reveal = true;
         self.clear_pending_open();
         self.missing_open = None;
@@ -301,17 +339,21 @@ impl History {
     fn filter(&mut self, records: &[DictationSession], query: String, notes: bool) {
         if self.dirty || self.query != query || self.notes != notes {
             let reset = self.query != query || self.notes != notes;
-            let list = self
-                .list
-                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(180.)));
-            let old = list.logical_scroll_top();
-            let anchor_id = (!reset && (old.item_ix > 0 || old.offset_in_item != px(0.)))
-                .then(|| self.visible_ids.get(old.item_ix).cloned())
-                .flatten();
+            let list = self.list.0.borrow().base_handle.clone();
+            let offset = list.offset();
+            let content_height = list.bounds().size.height + list.max_offset().height;
+            let anchor = (!reset
+                && offset.y < px(0.)
+                && !self.visible_ids.is_empty()
+                && content_height > px(0.))
+            .then(|| {
+                let height = content_height / self.visible_ids.len() as f32;
+                let index = (-offset.y / height).floor() as usize;
+                Some((self.visible_ids.get(index)?.clone(), index, height))
+            })
+            .flatten();
             self.dirty = false;
-            self.can_clear = records
-                .iter()
-                .any(|r| r.source != HistorySource::QuickNote);
+            self.can_clear = records.iter().any(|r| r.source != HistorySource::QuickNote);
             self.visible = records
                 .iter()
                 .enumerate()
@@ -338,18 +380,16 @@ impl History {
                 .iter()
                 .map(|&i| records[i].id.clone())
                 .collect();
-            list.reset(self.visible.len());
-            if !reset {
-                if let Some(anchor_id) = anchor_id
-                    && let Some(new_ix) = self.visible_ids.iter().position(|id| id == &anchor_id)
-                {
-                    list.scroll_to(ListOffset {
-                        item_ix: new_ix,
-                        offset_in_item: old.offset_in_item,
-                    });
-                } else if old.item_ix < self.visible.len() {
-                    list.scroll_to(old);
-                }
+            if reset {
+                self.removed = None;
+                list.set_offset(Point::default());
+                self.list.0.borrow_mut().deferred_scroll_to_item = None;
+            } else if let Some((id, old, height)) = anchor
+                && let Some(new) = self.visible_ids.iter().position(|key| *key == id)
+                && old != new
+            {
+                let y = offset.y + height * (old as f32 - new as f32);
+                list.set_offset(point(offset.x, y.min(px(0.))));
             }
             self.query = query;
             self.notes = notes;
@@ -393,12 +433,12 @@ pub(super) fn history_status_badges(
     lang: Language,
     p: Palette,
 ) -> Vec<StatusBadge> {
-    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+    let amber = p.amber_fg();
     let bg_alpha = if p.dark { 0.18 } else { 0.12 };
     let paste_sent_badge = || {
         (
             lang.t("history.pasteSent"),
-            amber.opacity(bg_alpha),
+            p.amber_bg(),
             amber,
             Some(lang.t("history.failedHint.insertOutcomeUnknown")),
         )
@@ -416,7 +456,7 @@ pub(super) fn history_status_badges(
     let primary = match code {
         "llmNotConfigured" => (
             lang.t("history.failedBadge.llmNotConfigured"),
-            amber.opacity(bg_alpha),
+            p.amber_bg(),
             amber,
             Some(lang.t("history.failedHint.llmNotConfigured")),
         ),
@@ -431,7 +471,7 @@ pub(super) fn history_status_badges(
             } else {
                 (
                     lang.t("history.failedBadge.polishFailed"),
-                    amber.opacity(bg_alpha),
+                    p.amber_bg(),
                     amber,
                     Some(polish_failure_hint(r, lang)),
                 )
@@ -458,19 +498,21 @@ pub(super) fn history_status_badges(
         "insertOutcomeUnknown" => paste_sent_badge(),
         "insertTargetChanged" => (
             lang.t("history.failedStatus.insertFailed"),
-            amber.opacity(bg_alpha),
+            p.amber_bg(),
             amber,
             Some(lang.t("history.failedHint.insertTargetChanged")),
         ),
         "insertAccessRequired" | "insertClipboardProtected" => (
             lang.t("history.failedStatus.insertFailed"),
-            amber.opacity(bg_alpha),
+            p.amber_bg(),
             amber,
-            Some(lang.t(if r.error_code.as_deref() == Some("insertAccessRequired") {
-                "desktop.insertBlocked"
-            } else {
-                "desktop.clipboardProtected"
-            })),
+            Some(
+                lang.t(if r.error_code.as_deref() == Some("insertAccessRequired") {
+                    "desktop.insertBlocked"
+                } else {
+                    "desktop.clipboardProtected"
+                }),
+            ),
         ),
         "insertFailed" => (
             lang.t("history.failedStatus.insertFailed"),
@@ -581,9 +623,19 @@ impl Workspace {
             .hash(&mut h);
         self.history.missing_open.hash(&mut h);
         self.history.snapshot_generation.hash(&mut h);
+        self.history
+            .removed
+            .as_ref()
+            .map(|r| &r.record.id)
+            .hash(&mut h);
         if let Some(orig) = &self.history.originals {
             true.hash(&mut h);
-            for id in self.history.visible_ids.iter().filter(|id| orig.contains(*id)) {
+            for id in self
+                .history
+                .visible_ids
+                .iter()
+                .filter(|id| orig.contains(*id))
+            {
                 id.hash(&mut h);
             }
         } else {
@@ -594,6 +646,7 @@ impl Workspace {
         self.history_unavailable.hash(&mut h);
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
+        self.p.scrollbar_visibility.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
         self.size.width.to_bits().hash(&mut h);
         self.size.height.to_bits().hash(&mut h);
@@ -603,7 +656,6 @@ impl Workspace {
     pub fn history_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let notes = self.page == Page::QuickNote;
-        let narrow = self.size.width < 964.;
         let search_key = crate::actions::search_key_for_page(self.page);
         let search_hint = self.lang.fmt(
             if notes {
@@ -627,6 +679,23 @@ impl Workspace {
             self.history.missing_open = None;
         }
         self.history.filter(&self.records, query, notes);
+        if let Some(removed) = &self.history.removed
+            && self.selected.as_ref() == Some(&removed.record.id)
+            && !self.history.visible_ids.contains(&removed.record.id)
+        {
+            self.history.detail = false;
+            self.history.reveal = false;
+            self.selected = self
+                .history
+                .visible_ids
+                .get(removed.slot)
+                .or_else(|| self.history.visible_ids.last())
+                .cloned();
+            self.history.reset_record(&self.desktop.core);
+            if let Some(id) = self.selected.as_deref() {
+                self.history.restore_record_caches(id);
+            }
+        }
         let selected = if let Some(pending) = &self.history.pending_open {
             pending
                 .already_visible
@@ -653,6 +722,22 @@ impl Workspace {
                 .or_else(|| self.history.visible.first().copied())
         };
         let visible = selected.map(|i| self.records[i].id.clone());
+        let layout = self.history.layout(self.size.width, selected.is_some());
+        if let Some(removed) = &self.history.removed
+            && !self.history.visible_ids.contains(&removed.record.id)
+        {
+            let scroll = self.history.list.0.borrow().base_handle.clone();
+            let stride = dp(HISTORY_ROW_DP).to_pixels(window.rem_size());
+            let top = stride * removed.slot + scroll.offset().y;
+            if layout == HistoryLayout::Detail
+                || top + stride <= px(0.)
+                || top >= scroll.bounds().size.height
+            {
+                self.history.removed = None;
+            }
+        }
+        let narrow = layout != HistoryLayout::Split;
+        let detail = layout == HistoryLayout::Detail;
         if visible != self.selected {
             self.history.reset_record(&self.desktop.core);
             self.selected = visible.clone();
@@ -666,7 +751,7 @@ impl Workspace {
             }
         }
         if let Some(i) = selected
-            && (!narrow || self.history.detail)
+            && layout != HistoryLayout::List
         {
             if !self.history.inspected && self.records[i].has_audio_recording == Some(true) {
                 self.inspect_audio(self.records[i].id.clone(), cx);
@@ -687,12 +772,14 @@ impl Workspace {
                 }
             }
         }
-        if std::mem::take(&mut self.history.reveal)
+        if !detail
+            && std::mem::take(&mut self.history.reveal)
             && let Some(selected) = selected
             && let Some(index) = self.history.visible.iter().position(|i| *i == selected)
-            && let Some(list) = &self.history.list
         {
-            list.scroll_to_reveal_item(index);
+            self.history
+                .list
+                .scroll_to_item(index, ScrollStrategy::Center);
         }
         let (title_key, desc_key) = if notes {
             ("quickNote.title", "quickNote.desc")
@@ -709,7 +796,7 @@ impl Workspace {
             .child(self.t("common.clear"))
             .when(!can_clear, |d| d.opacity(0.42).cursor_default())
             .when(can_clear, |d| {
-                d.on_press(self.click(cx, |s, w, cx| s.delete_history(None, w, cx)))
+                d.on_press(self.click(cx, |s, w, cx| s.clear_history(w, cx)))
             });
         let heading = row()
             .items_start()
@@ -718,7 +805,6 @@ impl Workspace {
             .mb(dp(24.))
             .child(p.heading("", title, self.t(desc_key)))
             .when(!notes, |d| d.child(action));
-        let detail = narrow && self.history.detail && selected.is_some();
         let mut panels = div().flex().gap(dp(16.)).flex_1().min_h_0();
         if !detail {
             let weak = cx.weak_entity();
@@ -754,7 +840,11 @@ impl Workspace {
                 }
             });
             let key = self.history_list_cache_key(narrow, notes);
-            if updated_props || key != self.history.list_key || crate::access::is_active() {
+            if updated_props
+                || key != self.history.list_key
+                || self.history.removed.is_some()
+                || crate::access::is_active()
+            {
                 self.history.list_key = key;
                 window.mark_view_dirty_now(list_view.entity_id());
             }
@@ -769,7 +859,7 @@ impl Workspace {
             list_style.min_size.height = Some(px(0.).into());
             panels = panels.child(AnyView::from(list_view).cached(list_style));
         }
-        if !narrow || detail {
+        if layout != HistoryLayout::List {
             panels = if let Some(i) = selected {
                 panels.child(self.history_detail(i, narrow, window, cx))
             } else if self.history.missing_open.is_some() {
@@ -814,8 +904,6 @@ impl Workspace {
                             col()
                                 .flex_1()
                                 .rounded(radius::inner(radius::CARD, 16.))
-                                .border_1()
-                                .border_color(p.line.opacity(0.6))
                                 .bg(p.bg)
                                 .p(dp(16.))
                                 .child(crate::skeleton::document_lines(
@@ -866,7 +954,7 @@ impl Workspace {
                 copy_live.0,
                 copy_live.1,
             ))
-            .child(heading)
+            .when(!detail, |d| d.child(heading))
             .child(panels)
     }
 
@@ -875,8 +963,8 @@ impl Workspace {
         ws: &Entity<Workspace>,
         search_state: Entity<gpui_component::input::InputState>,
         search_hint: SharedString,
-        _narrow: bool,
         notes: bool,
+        window: &mut Window,
     ) -> Div {
         let p = self.p;
         let search = crate::access::input(
@@ -911,28 +999,71 @@ impl Workspace {
             .when(show_originals, |d| {
                 d.child(div().pt(dp(12.)).child(self.original_buttons_for(ws)))
             });
-        if rows > 0 {
-            let ws_rows = ws.clone();
+        let stride = dp(HISTORY_ROW_DP).to_pixels(window.rem_size());
+        if let Some(removed) = self
+            .history
+            .removed
+            .as_ref()
+            .filter(|removed| !self.history.visible_ids.contains(&removed.record.id))
+        {
+            // A uniform list cannot reflow shorter rows. Use the same viewport
+            // and visible slice for the brief interval while one row shrinks.
+            let scroll = self.history.list.0.borrow().base_handle.clone();
+            let slot = removed.slot.min(rows);
+            let start = ((-scroll.offset().y / stride).floor() as usize).min(rows);
+            let count = (scroll.bounds().size.height / stride).ceil() as usize + 2;
+            let end = (start + count).min(rows);
+            let weak = ws.downgrade();
+            let id = removed.record.id.clone();
+            let deleting = ListDeleteCollapse::new(
+                SharedString::from(format!("history-remove-{id}")),
+                true,
+                self.history_row_for(ws, &removed.record),
+                move |_, cx| {
+                    let _ = weak.update(cx, |s, cx| {
+                        if s.history
+                            .removed
+                            .as_ref()
+                            .is_some_and(|r| r.record.id == id)
+                        {
+                            s.history.removed = None;
+                            cx.notify();
+                        }
+                    });
+                },
+            );
+            let row_at = |i: &usize| self.history_row_for(ws, &self.records[*i]);
+            let split = slot.clamp(start, end);
+            let body = col()
+                .child(div().h(stride * start).flex_shrink_0())
+                .children(self.history.visible[start..split].iter().map(row_at))
+                .child(deleting)
+                .children(self.history.visible[split..end].iter().map(row_at))
+                .child(div().h(stride * (rows - end)).flex_shrink_0());
             list = list.child(
-                gpui::list(
-                    self.history.list.clone().expect("filtered list"),
-                    move |position: usize, _, cx| {
-                        let s = ws_rows.read(cx);
-                        s.history
-                            .visible
-                            .get(position)
-                            .and_then(|&i| {
-                                s.records
-                                    .get(i)
-                                    .map(|r| s.history_row_for(&ws_rows, r, i))
-                            })
-                            .map(|row| row.into_any_element())
-                            .unwrap_or_else(|| div().into_any_element())
-                    },
-                )
-                .mt(dp(12.))
-                .flex_1()
-                .min_h_0(),
+                OverlayScroll::new("history-collapse", p, body)
+                    .track_scroll(&scroll)
+                    .surface(p.card)
+                    .mt(dp(12.))
+                    .flex_1(),
+            );
+        } else if rows > 0 {
+            let ws_rows = ws.clone();
+            let records = uniform_list("history-records", rows, move |range, _, cx| {
+                let s = ws_rows.read(cx);
+                range
+                    .filter_map(|position| {
+                        let &i = s.history.visible.get(position)?;
+                        Some(s.history_row_for(&ws_rows, s.records.get(i)?))
+                    })
+                    .collect()
+            })
+            .with_item_height(stride);
+            list = list.child(
+                OverlayScroll::uniform("history-scroll", p, records, self.history.list.clone())
+                    .surface(p.card)
+                    .mt(dp(12.))
+                    .flex_1(),
             );
         } else if self.history_unavailable {
             list = list.child(self.empty_failed(
@@ -941,17 +1072,11 @@ impl Workspace {
                 ErrorScope::History,
                 "",
                 self.loading,
-                Self::ws_click(ws, |s, _, cx| {
-                    s.refresh(crate::shell::Refresh::History, cx)
-                }),
+                Self::ws_click(ws, |s, _, cx| s.refresh(crate::shell::Refresh::History, cx)),
             ));
         } else if !self.ready {
-            let skel_rows = crate::skeleton::fill_rows(
-                (self.size.height - 180.).max(310.),
-                99.,
-                4,
-                14,
-            );
+            let skel_rows =
+                crate::skeleton::fill_rows((self.size.height - 180.).max(310.), 99., 4, 14);
             list = list.child(
                 div()
                     .flex_1()
@@ -1054,7 +1179,9 @@ impl Workspace {
                 .flex_shrink_0()
                 .justify_center()
                 .opacity(alpha)
-                .when(!hint.is_empty(), |d| d.named(hint.clone()).hover_label(hint))
+                .when(!hint.is_empty(), |d| {
+                    d.named(hint.clone()).hover_label(hint)
+                })
                 .child(icon(glyph, 14., color))
         };
         let ok_on_ink = Hsla::from(rgb(if p.dark { 0x15803d } else { 0x4ade80 }));
@@ -1086,6 +1213,11 @@ impl Workspace {
                                 })),
                             toggle_label,
                             p.text,
+                        )
+                        .leading(
+                            if selecting { "x" } else { "textSelect" },
+                            13.,
+                            p.secondary,
                         ),
                     )
                     .child(status_dot),
@@ -1122,15 +1254,9 @@ impl Workspace {
                                     ))
                                 })
                                 .child(
-                                    row()
-                                        .size(dp(14.))
-                                        .flex_shrink_0()
-                                        .justify_center()
-                                        .child(icon(
-                                            copy_originals_icon.0,
-                                            13.,
-                                            copy_originals_icon.1,
-                                        )),
+                                    row().size(dp(14.)).flex_shrink_0().justify_center().child(
+                                        icon(copy_originals_icon.0, 13., copy_originals_icon.1),
+                                    ),
                                 )
                                 .when(!copy_originals_icon.2.is_empty(), |d| {
                                     d.hover_label(copy_originals_icon.2)
@@ -1176,15 +1302,15 @@ impl Workspace {
             })
     }
 
-    fn history_row_for(
-        &self,
-        ws: &Entity<Workspace>,
-        r: &DictationSession,
-        i: usize,
-    ) -> Stateful<Div> {
+    fn history_row_for(&self, ws: &Entity<Workspace>, r: &DictationSession) -> Div {
         let p = self.p;
         let id = r.id.clone();
-        let selected = self.selected.as_ref() == Some(&id);
+        let selected = self.selected.as_ref() == Some(&id)
+            || self
+                .history
+                .removed
+                .as_ref()
+                .is_some_and(|removed| removed.record.id == id);
         let stamp = self.history_stamp(r);
         let raw = if r.references.is_empty() {
             std::borrow::Cow::Borrowed(r.final_text.as_str())
@@ -1215,7 +1341,8 @@ impl Workspace {
             .map(|ids| {
                 let checked = ids.contains(&id);
                 let key = id.clone();
-                p.control(("original", i))
+                p.control("original")
+                    .checkbox(summary.clone(), checked)
                     .rounded(radius::micro())
                     .size(dp(18.))
                     .border_1()
@@ -1232,23 +1359,22 @@ impl Workspace {
                     }))
                     .into_any_element()
             });
-        row()
-            .id(("history", i))
+        let record = row()
+            .id(SharedString::from(format!("history-{id}")))
             .w_full()
-            .mb(dp(4.))
+            .h_full()
             .rounded(radius::inner(radius::CARD, 12.))
-            .border_1()
-            .border_color(transparent_black())
-            .px(dp(12.))
-            .py(dp(12.))
+            .overflow_hidden()
+            .px(dp(10.))
+            .py(dp(8.))
             .when_else(
                 selected,
-                |d| d.bg(p.surface).border_color(p.line),
+                |d| d.bg(p.subtle),
                 |d| d.hover(move |s| s.bg(p.hover.opacity(0.7))),
             )
             .active(move |s| s.bg(p.pressed_bg()))
             .child(crate::motion::RevealX {
-                id: ("original-slot", i).into(),
+                id: "original-slot".into(),
                 open: show_check,
                 width_dp: 26.,
                 body: check,
@@ -1259,11 +1385,15 @@ impl Workspace {
                     .gap(dp(4.))
                     .child(
                         row()
+                            .gap(dp(4.))
                             .justify_between()
-                            .child(p.numeric(stamp, 11., p.secondary).min_w(dp(52.)).flex_shrink_0())
+                            .child(
+                                p.tabular(p.truncated(stamp, 11., FontWeight::NORMAL, p.secondary))
+                                    .flex_1(),
+                            )
                             .child(
                                 p.numeric(
-                                    self.lang.duration(r.duration_ms.unwrap_or_default()),
+                                    self.lang.elapsed_time(r.duration_ms.unwrap_or_default()),
                                     10.,
                                     p.muted,
                                 )
@@ -1277,46 +1407,60 @@ impl Workspace {
                             .line_height(dp(17.4))
                             .line_clamp(2)
                             .text_ellipsis()
-                            .max_h(dp(35.))
+                            .h(dp(35.))
                             .overflow_hidden(),
                     )
                     .child({
-                        let style_label = self.history_style(r);
-                        let status_badges = history_status_badges(r, self.lang, p);
+                        let badges = history_status_badges(r, self.lang, p);
+                        let (label, bg, fg) = if let Some((_, bg, fg, _)) = badges.first() {
+                            let text = badges
+                                .iter()
+                                .map(|(title, ..)| title.as_ref())
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            (SharedString::from(text), *bg, *fg)
+                        } else {
+                            (self.history_style(r), p.bg, p.secondary)
+                        };
                         row()
-                            .min_w_0()
-                            .gap(dp(6.))
-                            .flex_wrap()
+                            .gap(dp(4.))
                             .child(
-                                p.badge(style_label.clone())
+                                row()
+                                    .flex_none()
                                     .max_w_full()
-                                    .min_w_0()
-                                    .truncate()
-                                    .hover_if_truncated_inset(
-                                        p,
+                                    .rounded(radius::sm())
+                                    .bg(bg)
+                                    .px(dp(8.))
+                                    .py(dp(3.))
+                                    .child(p.truncated(label, 11., FontWeight::NORMAL, fg)),
+                            )
+                            .when(badges.len() == 1, |d| {
+                                d.child(
+                                    p.truncated(
+                                        self.history_style(r),
                                         11.,
                                         FontWeight::NORMAL,
-                                        16.,
-                                        style_label,
-                                    ),
-                            )
-                            .children(status_badges.into_iter().map(|(text, bg, fg, _)| {
-                                p.badge(text).bg(bg).text_color(fg)
-                            }))
+                                        p.muted,
+                                    )
+                                    .min_w_0()
+                                    .flex_shrink(),
+                                )
+                            })
                     }),
             )
             .on_press(Self::ws_click(ws, move |s, w, cx| {
-                let target = s
-                    .records
-                    .get(i)
-                    .filter(|r| r.id == id)
-                    .map(|_| i)
-                    .or_else(|| s.records.iter().position(|r| r.id == id));
-                if let Some(index) = target {
+                if let Some(index) = s.records.iter().position(|r| r.id == id) {
                     w.focus(&s.focus);
                     s.select_record(index, false, cx)
                 }
-            }))
+            }));
+        div()
+            .w_full()
+            .h(dp(HISTORY_ROW_DP))
+            .pr(px(16.))
+            .pb(dp(4.))
+            .flex_shrink_0()
+            .child(record)
     }
 
     pub(crate) fn open_recent(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1435,7 +1579,8 @@ impl Workspace {
                     _ => slot,
                 };
                 self.select_record(self.history.visible[next], true, cx);
-                if searching && key != "enter" {
+                if (searching || self.history.layout == Some(HistoryLayout::List)) && key != "enter"
+                {
                     self.show_history_list();
                 }
             }
@@ -1477,7 +1622,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            "escape" if self.history.detail && self.size.width < 964. => {
+            "escape" if self.history.layout == Some(HistoryLayout::Detail) => {
                 self.show_history_list();
                 cx.notify()
             }
@@ -1539,11 +1684,66 @@ fn format_history_stamp(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PendingOpenOutcome, format_history_stamp, original_transcript, source_available,
-    };
+    use super::{PendingOpenOutcome, format_history_stamp, original_transcript, source_available};
     use jiff::{civil::Date, tz::TimeZone};
     use openless_core::{DictationSession, HistoryInsertStatus, HistorySource, PolishMode};
+
+    #[test]
+    fn narrow_history_push_back_and_resize_keep_the_selected_record() {
+        use super::{History, HistoryLayout::*};
+        for page in [super::Page::History, super::Page::QuickNote] {
+            let mut history = History::default();
+            history.save_selected_for(page, Some("second".into()));
+            assert_eq!(history.layout(953.99, true), List);
+            history.set_detail(true);
+            assert_eq!(history.layout(800., true), Detail);
+            history.set_detail(false);
+            assert_eq!(history.layout(800., true), List);
+            assert!(history.reveal);
+            history.reveal = false;
+            history.set_detail(true);
+            assert_eq!(history.layout(953., true), Detail);
+            assert_eq!(history.layout(954., true), Split);
+            assert!(history.reveal);
+            assert_eq!(history.layout(1200., true), Split);
+            assert_eq!(history.layout(900., true), List);
+            assert_eq!(
+                history.restored_selected_for(page).as_deref(),
+                Some("second")
+            );
+            history.set_detail(true);
+            assert_eq!(history.layout(900., false), List);
+        }
+    }
+
+    #[test]
+    fn uniform_list_scrolling_and_queries_control_follow_latest() {
+        let mut history = super::History::default();
+        let records = [test_session("A", HistorySource::Voice, "raw", None, "text")];
+        history.invalidate();
+        history.filter(&records, String::new(), false);
+        history
+            .list
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-20.)));
+        assert!(!history.follows_latest(Some("A"), Some("A")));
+        history.filter(&records, "text".into(), false);
+        assert_eq!(history.list.0.borrow().base_handle.offset().y, gpui::px(0.));
+        assert_eq!(history.visible_ids, ["A"]);
+        history.show_latest();
+        assert_eq!(
+            history
+                .list
+                .0
+                .borrow()
+                .deferred_scroll_to_item
+                .unwrap()
+                .item_index,
+            0
+        );
+    }
 
     pub(super) fn test_session(
         id: &str,
@@ -1611,7 +1811,12 @@ mod tests {
                 record.insert_status = HistoryInsertStatus::PasteSent;
                 record.error_code = Some(code.into());
                 let badges = super::history_status_badges(&record, lang, palette);
-                assert_eq!(badges.len(), 2, "expected both delivery and {code} badges for {}", lang.code);
+                assert_eq!(
+                    badges.len(),
+                    2,
+                    "expected both delivery and {code} badges for {}",
+                    lang.code
+                );
                 assert_eq!(badges[0].0, lang.t("history.pasteSent"));
                 assert!(badges[0].3.is_some());
                 assert_eq!(badges[1].0, lang.t(&format!("history.failedBadge.{code}")));
@@ -1816,7 +2021,11 @@ mod tests {
         assert_eq!(polish.pack, "builtin.formal");
         assert_eq!(polish.results.len(), 1);
         assert_eq!(
-            history.recognition.as_ref().and_then(|r| r.as_ref().ok()).map(|s| s.as_ref()),
+            history
+                .recognition
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.as_ref()),
             Some("Retranscribed")
         );
     }

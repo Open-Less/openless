@@ -18,6 +18,7 @@ mod motion;
 mod notifications;
 mod skeleton;
 mod toast;
+pub mod ui;
 mod widgets;
 
 mod capsule;

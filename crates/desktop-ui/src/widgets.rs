@@ -4,8 +4,12 @@ pub(crate) use crate::empty::{
 };
 pub(crate) use crate::error_map::ErrorScope;
 pub(crate) use crate::hover::{HoverExt, Placement};
+use crate::ui::{ScrollbarVisibility, space, type_size};
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+
+pub(crate) static TABULAR: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
 
 static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
@@ -127,6 +131,7 @@ impl Default for Typefaces {
 pub struct Palette {
     pub fonts: Typefaces,
     pub dark: bool,
+    pub scrollbar_visibility: ScrollbarVisibility,
     pub bg: Hsla,
     pub card: Hsla,
     pub surface: Hsla,
@@ -170,6 +175,7 @@ impl Palette {
         Self {
             fonts: Default::default(),
             dark,
+            scrollbar_visibility: ScrollbarVisibility::System,
             bg: pair(0xffffff, 0x1c1c1f),
             card: pair(0xf8f8f8, 0x242427),
             surface: pair(0xf4f4f5, 0x2a2a2e),
@@ -177,22 +183,32 @@ impl Palette {
             ink: pair(0x09090b, 0xfafafa),
             text: pair(0x3f3f46, 0xd4d4d8),
             secondary: pair(0x52525b, 0xa1a1aa),
-            muted: pair(0x71717a, 0x93939d),
+            muted: pair(0x676771, 0x9a9aa4),
             side: pair(0xf0f0f1, 0x141417),
-            idle: pair(0x85858e, 0x85858e),
-            hover: pair(0xe6e6e7, 0x1c1c1f),
+            idle: pair(0x676771, 0x93939d),
+            hover: pair(0xededef, 0x1c1c1f),
             active: pair(0xdededf, 0x2c2c2e),
             blue: pair(0x2563eb, 0x74b7ff),
             subtle: pair(0xeff4ff, 0x74b7ff).opacity(if dark { 0.16 } else { 1. }),
-            green: pair(0x47965c, 0x71cd89),
+            green: pair(0x1f6b36, 0x71cd89),
             red: pair(0xdc353e, 0xfd8187),
         }
     }
 
     pub fn text_width(self, w: &Window, text: SharedString, font: f32, weight: FontWeight) -> f32 {
+        Self::text_width_for(self.fonts.ui, w, text, font, weight)
+    }
+
+    pub(crate) fn text_width_for(
+        family: &'static str,
+        w: &Window,
+        text: SharedString,
+        font: f32,
+        weight: FontWeight,
+    ) -> f32 {
         let rem = f32::from(w.rem_size());
         let key = TextWidthKey {
-            font_ptr: self.fonts.ui.as_ptr() as usize,
+            font_ptr: family.as_ptr() as usize,
             weight_bits: weight.0.to_bits(),
             size_bits: font.to_bits(),
             rem_bits: rem.to_bits(),
@@ -202,7 +218,7 @@ impl Palette {
             return width;
         }
         let mut style = w.text_style();
-        style.font_family = self.fonts.ui.into();
+        style.font_family = family.into();
         style.font_weight = weight;
         let run = style.to_run(text.len());
         let size = dp(font).to_pixels(w.rem_size());
@@ -219,19 +235,10 @@ impl Palette {
     }
 
     pub fn numeric(self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
-        let mut value = label(text, size, color).font_family(self.fonts.numbers);
-        value
-            .text_style()
-            .get_or_insert_with(Default::default)
-            .font_features = Some(TABULAR.clone());
-        value
+        self.tabular(label(text, size, color).font_family(self.fonts.numbers))
     }
     /// Applies tabular numeral OpenType features (`tnum`) to any GPUI element.
     pub fn tabular<E: Styled>(self, mut el: E) -> E {
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
         el.text_style()
             .get_or_insert_with(Default::default)
             .font_features = Some(TABULAR.clone());
@@ -250,7 +257,7 @@ impl Palette {
         color: Hsla,
     ) -> Div {
         let text = text.into();
-        crate::access::text(div(), &text, size >= 18.)
+        crate::access::text(div(), &text, size >= type_size::HEADING)
             .block()
             .min_w_0()
             .truncate()
@@ -283,7 +290,7 @@ impl Palette {
     }
 
     pub fn card(self) -> Div {
-        col().rounded(radius::card()).bg(self.card).p(dp(16.))
+        self.tinted_group()
     }
 
     /// Crisp flat pressed background distinct from `hover` and selected `active` states.
@@ -323,12 +330,12 @@ impl Palette {
         row()
             .id(id)
             .justify_center()
-            .gap(dp(8.))
+            .gap(dp(space::ITEM))
             .rounded(radius::md())
             .cursor_pointer()
             .flex_shrink_0()
             .whitespace_nowrap()
-            .text_size(dp(13.))
+            .text_size(dp(type_size::CONTROL))
             .text_color(self.text)
             .font_weight(FontWeight::MEDIUM)
             .hover(move |s| s.bg(self.hover).text_color(self.ink))
@@ -336,25 +343,37 @@ impl Palette {
     }
 
     pub fn button(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        self.secondary_on_card(id, label)
+    }
+
+    pub fn secondary_on_card(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
         let label = label.into();
+        self.secondary_control(id).named(label.clone()).child(label)
+    }
+
+    fn secondary_control(self, id: impl Into<ElementId>) -> Stateful<Div> {
         self.control(id)
-            .named(label.clone())
-            .px(dp(12.))
+            .px(dp(space::CONTROL))
             .h(dp(33.))
-            .bg(self.surface)
-            .child(label)
+            .bg(self.secondary_fill())
+            .border_1()
+            .border_color(self.secondary_border())
     }
 
     pub fn solid(self, id: impl Into<ElementId>, color: Hsla) -> Stateful<Div> {
         row()
             .id(id)
             .justify_center()
-            .gap(dp(8.))
+            .gap(dp(space::ITEM))
             .rounded(radius::md())
             .cursor_pointer()
             .whitespace_nowrap()
             .flex_shrink_0()
-            .text_size(dp(13.))
+            .text_size(dp(type_size::CONTROL))
             .font_weight(FontWeight::MEDIUM)
             .bg(color)
             .text_color(if color == self.ink { self.bg } else { white() })
@@ -371,6 +390,29 @@ impl Palette {
             .named(label.clone())
             .px(dp(16.))
             .h(dp(33.))
+            .child(label)
+    }
+
+    pub fn disabled_primary(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        row()
+            .id(id)
+            .named(label.clone())
+            .justify_center()
+            .gap(dp(space::ITEM))
+            .rounded(radius::md())
+            .whitespace_nowrap()
+            .flex_shrink_0()
+            .px(dp(16.))
+            .h(dp(33.))
+            .text_size(dp(type_size::CONTROL))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(self.disabled_fill())
+            .text_color(self.disabled_text())
             .child(label)
     }
 
@@ -414,12 +456,9 @@ impl Palette {
         copied: bool,
     ) -> Stateful<Div> {
         let label = label.into();
-        self.control(id)
+        self.secondary_control(id)
             .named(label.clone())
-            .px(dp(12.))
-            .h(dp(33.))
             .gap(dp(6.))
-            .bg(self.surface)
             .child(
                 row()
                     .size(dp(14.))
@@ -450,15 +489,13 @@ impl Palette {
             .hover_label_in(group, placement, hint)
     }
     pub fn badge(self, label: impl Into<SharedString>) -> Div {
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
         let mut el = row()
             .whitespace_nowrap()
             .flex_shrink_0()
             .rounded(radius::sm())
             .px(dp(8.))
             .py(dp(4.))
-            .text_size(dp(11.))
+            .text_size(dp(type_size::CAPTION))
             .text_color(self.text)
             .bg(self.bg)
             .child(label.into());
@@ -476,7 +513,7 @@ impl Palette {
     }
     pub fn header(self, name: impl Into<SharedString>) -> Div {
         row().justify_between().gap(dp(12.)).flex_shrink_0().child(
-            paragraph(name, 26., self.ink)
+            paragraph(name, type_size::TITLE, self.ink)
                 .w_auto()
                 .flex_1()
                 .min_w_0()
@@ -564,7 +601,7 @@ pub fn col() -> Div {
 }
 pub fn label(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
     let text = text.into();
-    crate::access::text(div(), &text, size >= 18.)
+    crate::access::text(div(), &text, size >= type_size::HEADING)
         .flex()
         .whitespace_nowrap()
         .text_color(color)
@@ -612,7 +649,7 @@ pub fn drag_bar() -> Div {
 
 pub fn paragraph(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
     let text = text.into();
-    crate::access::text(div(), &text, size >= 18.)
+    crate::access::text(div(), &text, size >= type_size::HEADING)
         .w_full()
         .min_w_0()
         .whitespace_normal()
@@ -635,12 +672,12 @@ impl Palette {
         col()
             .flex_auto()
             .min_w_0()
-            .gap(dp(7.))
+            .gap(dp(space::ITEM))
             .when(!kicker.is_empty(), |d| {
                 d.child(label(kicker, 11., self.muted).font_weight(FontWeight::SEMIBOLD))
             })
             .child(
-                paragraph(title, 26., self.ink)
+                paragraph(title, type_size::TITLE, self.ink)
                     .text_wrap_balance()
                     .font_family(self.fonts.title)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -694,7 +731,7 @@ impl Indicator {
         if t >= 1. {
             return (self.target, false);
         }
-        let f = crate::motion::EASE_IN_OUT.at(t);
+        let f = crate::motion::EASE_OUT_STRONG.at(t);
         (
             Bounds::new(
                 self.from.origin + (self.target.origin - self.from.origin) * f,
@@ -716,11 +753,9 @@ impl Segments {
         let p = self.palette;
         row()
             .relative()
-            .p(dp(4.))
-            .gap(dp(4.))
-            .bg(p.bg)
-            .border_1()
-            .border_color(p.line_strong())
+            .p(dp(space::INSET))
+            .gap(dp(space::INSET))
+            .bg(p.ink.opacity(if p.dark { 0.075 } else { 0.055 }))
             .rounded(radius::md())
             .flex_shrink_0()
             .max_w_full()
@@ -767,8 +802,9 @@ impl Segments {
                         });
                         pose.origin += bounds.origin;
                         w.paint_quad(
-                            fill(pose, p.surface)
-                                .corner_radii(radius::inner(radius::MD, 4.).to_pixels(w.rem_size())),
+                            fill(pose, if p.dark { p.line_strong() } else { p.bg }).corner_radii(
+                                radius::inner(radius::MD, space::INSET).to_pixels(w.rem_size()),
+                            ),
                         );
                     },
                 )
@@ -833,9 +869,9 @@ impl Segments {
             .whitespace_nowrap()
             .h(dp(26.))
             .gap(dp(4.))
-            .px(dp(12.))
-            .text_size(dp(12.))
-            .rounded(radius::inner(radius::MD, 4.))
+            .px(dp(space::CONTROL))
+            .text_size(dp(type_size::SMALL))
+            .rounded(radius::inner(radius::MD, space::INSET))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if selected { p.ink } else { p.muted })
             .when_else(
@@ -985,8 +1021,6 @@ impl MorphButton {
 impl RenderOnce for MorphButton {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
         use gpui_component::{Sizable, Size, spinner::Spinner};
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
 
         let Self {
             state_id,
@@ -1171,6 +1205,17 @@ impl RenderOnce for MorphButton {
 #[cfg(test)]
 mod tests {
     use super::{Palette, label, radius};
+
+    #[test]
+    fn restore_uses_an_undo_arrow_distinct_from_copy() {
+        let glyphs = &*super::GLYPHS;
+        assert_ne!(glyphs["restore"], glyphs["copy"]);
+        let svg = roxmltree::Document::parse(&glyphs["restore"]).unwrap();
+        let root = svg.root_element();
+        assert_eq!(root.attribute("viewBox"), Some("0 0 24 24"));
+        assert_eq!(root.attribute("stroke-width"), Some("1.75"));
+        assert!(root.children().any(|node| node.has_tag_name("path")));
+    }
 
     #[test]
     fn radius_tokens_follow_4px_grid_and_concentric_inset_rule() {

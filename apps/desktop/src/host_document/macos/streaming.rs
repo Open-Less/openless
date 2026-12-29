@@ -435,11 +435,25 @@ impl KeyboardDelivery {
         self.progress.emitted.chars().count()
     }
 
-    pub(crate) fn finish(mut self) -> KeyboardDeliveryOutcome {
+    pub(crate) fn finish(self) -> KeyboardDeliveryOutcome {
         if !self.progress.posted {
             return KeyboardDeliveryOutcome::Delivered;
         }
-        self.wait_for_receipt(true, false)
+        if !matches!(self.progress.expected(), DeliveryExpectation::Caret { .. }) {
+            return KeyboardDeliveryOutcome::Unavailable;
+        }
+        let started = Instant::now();
+        let ops = LiveRollbackAxOps { delivery: &self };
+        crate::selection::with_ax_deadline(started + DELIVERY_TOTAL_BUDGET, || {
+            wait_for_committed_text(
+                &self.baseline,
+                &self.progress.emitted,
+                &ops,
+                || self.verify_original_target(true),
+                || started.elapsed(),
+                || std::thread::sleep(Duration::from_millis(16)),
+            )
+        })
     }
 
     pub(crate) fn abort_and_rollback(mut self) -> RollbackOutcome {
@@ -600,6 +614,68 @@ impl KeyboardDeliveryProgress {
             _ => DeliveryExpectation::Unavailable,
         }
     }
+}
+
+// A terminal receipt cannot authorize another edit. It may wait longer than
+// inter-keystroke preflight and compare a canonically normalized span. The
+// rollback path still requires the exact posted bytes and original offsets.
+fn wait_for_committed_text(
+    baseline: &StreamingBaseline,
+    emitted: &str,
+    ops: &impl RollbackAxOps,
+    current: impl Fn() -> bool,
+    elapsed: impl Fn() -> Duration,
+    mut pause: impl FnMut(),
+) -> KeyboardDeliveryOutcome {
+    let mut furthest = baseline.anchor_utf16;
+    let maximum = emitted.encode_utf16().count().saturating_mul(4);
+    while elapsed() < DELIVERY_TOTAL_BUDGET {
+        if !current() {
+            return KeyboardDeliveryOutcome::Unavailable;
+        }
+        if let Some(range) = ops.selected_range() {
+            let Some(caret) = caret_offset_from_location(range.location) else {
+                return KeyboardDeliveryOutcome::Unavailable;
+            };
+            if range.length != 0 || caret < furthest || caret - baseline.anchor_utf16 > maximum {
+                return KeyboardDeliveryOutcome::Unavailable;
+            }
+            furthest = caret;
+            let growth = caret - baseline.anchor_utf16;
+            let total = baseline.initial_total_utf16.checked_add(growth);
+            if growth > 0 && total.is_some() && ops.number_of_characters() == total {
+                let length =
+                    caret - baseline.window_start() + baseline.after_text.encode_utf16().count();
+                let matched = ops
+                    .text_window(baseline.window_start(), length)
+                    .is_some_and(|value| {
+                        value.encode_utf16().count() == length
+                            && value
+                                .strip_prefix(&baseline.before_text)
+                                .and_then(|rest| rest.strip_suffix(&baseline.after_text))
+                                .is_some_and(|actual| {
+                                    openless_core::host_document::same_inserted_text(
+                                        emitted, actual,
+                                    )
+                                })
+                    });
+                if matched
+                    && ops.selected_range() == Some(range)
+                    && ops.number_of_characters() == total
+                {
+                    return if !current() {
+                        KeyboardDeliveryOutcome::Unavailable
+                    } else if elapsed() >= DELIVERY_TOTAL_BUDGET {
+                        KeyboardDeliveryOutcome::TimedOut
+                    } else {
+                        KeyboardDeliveryOutcome::Delivered
+                    };
+                }
+            }
+        }
+        pause();
+    }
+    KeyboardDeliveryOutcome::TimedOut
 }
 
 fn wait_for_echo_delivery(

@@ -2,6 +2,29 @@ use super::*;
 use crate::actions::MenuEntry;
 use gpui_component::text::TextView;
 
+fn copy_payload(record: &DictationSession, tab: Tab, displayed: &SharedString) -> SharedString {
+    if tab == Tab::Result && !record.final_text.trim().is_empty() && !record.references.is_empty() {
+        record.final_text.clone().into()
+    } else {
+        displayed.clone()
+    }
+}
+
+fn pipeline_identity(
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> (Option<SharedString>, SharedString) {
+    let provider = provider.map(str::trim).filter(|name| !name.is_empty());
+    let model = model.map(str::trim).filter(|name| !name.is_empty());
+    match (provider, model) {
+        (Some(provider), Some(model)) if provider != model => (
+            Some(format!("{provider} · ").into()),
+            model.to_owned().into(),
+        ),
+        _ => (None, model.or(provider).unwrap_or("—").to_owned().into()),
+    }
+}
+
 fn is_raw_only_entry(r: &DictationSession) -> bool {
     let orig = original_transcript(r);
     orig.trim().is_empty() || r.final_text.trim().is_empty() || r.final_text == orig
@@ -51,6 +74,67 @@ fn build_record_tabs(
     tabs
 }
 
+fn document_tabs(
+    p: Palette,
+    ws: &Entity<Workspace>,
+    tabs: Vec<(Tab, SharedString)>,
+    selected: Tab,
+) -> Div {
+    let segments = p.segments();
+    segments
+        .track()
+        .flex_shrink()
+        .hover_group("history-tabs")
+        .children(tabs.into_iter().map(|(value, title)| {
+            let active = value == selected;
+            segments
+                .option(("content", value as usize), title.clone(), active)
+                .min_w_0()
+                .flex_shrink()
+                .max_w(dp(186.))
+                .px(dp(8.))
+                .child(p.truncated(
+                    title,
+                    12.,
+                    FontWeight::MEDIUM,
+                    if active { p.ink } else { p.muted },
+                ))
+                .on_press(Workspace::ws_click(ws, move |s, _, cx| {
+                    s.history.tab_dir = if (value as usize) >= (s.history.tab as usize) {
+                        1
+                    } else {
+                        -1
+                    };
+                    s.history.tab = value;
+                    s.history.content.set_offset(Point::default());
+                    cx.notify()
+                }))
+        }))
+}
+
+fn document_panel(p: Palette, tabs: Div, content: AnyElement, copy: Stateful<Div>) -> Div {
+    col()
+        .gap(dp(8.))
+        .child(
+            row()
+                .id("record-tabs")
+                .w_full()
+                .flex_none()
+                .justify_between()
+                .gap(dp(8.))
+                .child(tabs)
+                .child(copy),
+        )
+        .child(
+            col()
+                .flex_1()
+                .rounded(radius::inner(radius::CARD, 16.))
+                .bg(p.bg)
+                .overflow_hidden()
+                .child(content),
+        )
+}
+
 pub(super) struct HistoryDocumentView {
     workspace: WeakEntity<Workspace>,
     record_index: usize,
@@ -84,27 +168,7 @@ impl Render for HistoryDocumentView {
         let style = s.history_style(&r);
         let tabs = build_record_tabs(s, &r, style, &recognition, pending);
         let latest = s.history.polish.as_ref().and_then(|v| v.results.first());
-        let segments = p.segments();
-        let controls = segments
-            .track()
-            .hover_group("history-tabs")
-            .children(tabs.into_iter().map(|(value, title)| {
-                segments
-                    .option(("content", value as usize), title.clone(), value == tab)
-                    .max_w(dp(186.))
-                    .child(div().truncate().min_w_0().child(title.clone()))
-                    .hover_label_in("history-tabs", Placement::Bottom, title)
-                    .on_press(Workspace::ws_click(&ws, move |s, _, cx| {
-                        s.history.tab_dir = if (value as usize) >= (s.history.tab as usize) {
-                            1
-                        } else {
-                            -1
-                        };
-                        s.history.tab = value;
-                        s.history.content.set_offset(Point::default());
-                        cx.notify()
-                    }))
-            }));
+        let controls = document_tabs(p, &ws, tabs, tab);
         let text: SharedString = match tab {
             Tab::Original => original_transcript(&r).to_owned().into(),
             Tab::Result => {
@@ -121,13 +185,16 @@ impl Render for HistoryDocumentView {
                 .cloned()
                 .unwrap_or_default(),
         };
+        let copy_text = copy_payload(&r, tab, &text);
         let materials_el = (!r.references.is_empty() && matches!(tab, Tab::Original | Tab::Result))
             .then(|| s.materials_for(&ws, &r));
-        let copy_hint = s.t(if tab == Tab::Original && !original_transcript(&r).is_empty() {
-            "history.copyOriginal"
-        } else {
-            "common.copy"
-        });
+        let copy_hint = s.t(
+            if tab == Tab::Original && !original_transcript(&r).is_empty() {
+                "history.copyOriginal"
+            } else {
+                "common.copy"
+            },
+        );
         let cached_html = if tab == Tab::Original && !text.trim().is_empty() {
             let text_hash = {
                 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -180,9 +247,7 @@ impl Render for HistoryDocumentView {
                         EmptyAction::new(
                             "retry-retranscribe",
                             s.t("emptyStates.tryAgain"),
-                            Workspace::ws_click(&ws, move |s, _, cx| {
-                                s.retranscribe(&retry_id, cx)
-                            }),
+                            Workspace::ws_click(&ws, move |s, _, cx| s.retranscribe(&retry_id, cx)),
                         )
                         .retry(busy),
                     );
@@ -229,10 +294,6 @@ impl Render for HistoryDocumentView {
         let failed_hint = s.t("insertFallbackCard.copyFailed");
         let document_surface = s.history.document.clone();
         let mut body = col()
-            .id("detail-content")
-            .flex_1()
-            .overflow_y_scroll()
-            .track_scroll(&content_scroll)
             .text_size(dp(13.5))
             .line_height(dp(22.5))
             .gap(dp(16.))
@@ -253,59 +314,33 @@ impl Render for HistoryDocumentView {
         if let Some(mats) = materials_el {
             body = body.child(mats);
         }
-        col()
-            .size_full()
-            .rounded(radius::inner(radius::CARD, 16.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.bg)
-            .overflow_hidden()
-            .child(
-                row()
-                    .id("record-tabs")
-                    .overflow_x_scroll()
-                    .px(dp(12.))
-                    .py(dp(8.))
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(controls),
-            )
-            .child(document_surface.show(
-                (&r.id, tab),
-                crate::motion::Effect::Section(tab_dir),
-                body,
-                w,
-            ))
-            .child(
-                row()
-                    .justify_end()
-                    .flex_shrink_0()
-                    .px(dp(12.))
-                    .py(dp(8.))
-                    .border_t_1()
-                    .border_color(p.line)
-                    .child(
-                        copy_icon_feedback(
-                            p,
-                            "copy-result",
-                            copy_status,
-                            copy_hint,
-                            copied_hint,
-                            failed_hint,
-                        )
-                        .rounded(radius::sm())
-                        .when_else(
-                            text.trim().is_empty(),
-                            |d| d.opacity(0.35).cursor_default(),
-                            |d| {
-                                d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
-                                    s.copy_for_key_quiet(copy_key.clone(), text.to_string(), cx)
-                                }))
-                            },
-                        ),
-                    ),
-            )
+        let content = document_surface.show(
+            (&r.id, tab),
+            crate::motion::Effect::Section(tab_dir),
+            OverlayScroll::new("detail-content", p, body)
+                .track_scroll(&content_scroll)
+                .flex_1(),
+            w,
+        );
+        let copy = copy_icon_feedback(
+            p,
+            "copy-result",
+            copy_status,
+            copy_hint,
+            copied_hint,
+            failed_hint,
+        )
+        .rounded(radius::sm())
+        .when_else(
+            text.trim().is_empty(),
+            |d| d.opacity(0.35).cursor_default(),
+            |d| {
+                d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
+                    s.copy_for_key_quiet(copy_key.clone(), copy_text.to_string(), cx)
+                }))
+            },
+        );
+        document_panel(p, controls, content, copy).size_full()
     }
 }
 
@@ -316,7 +351,6 @@ enum Action {
     Transcribe,
     Polish,
     Learn,
-    Delete,
     Directory,
     Reset,
 }
@@ -368,7 +402,6 @@ impl Workspace {
                 self.t("historyLearning.title"),
             ));
         }
-        menu.push(MenuEntry::new(Action::Delete, "trash", self.t("common.delete")).disabled(busy));
         if notes {
             let configured = !self.prefs.quick_note_export_directory.is_empty();
             menu.push(
@@ -391,6 +424,9 @@ impl Workspace {
                 ));
             }
         }
+        if menu.is_empty() {
+            return div().into_any_element();
+        }
         self.action_menu(
             "recording-actions",
             self.t("history.actionMenu"),
@@ -405,7 +441,6 @@ impl Workspace {
                     Action::Export => s.export_audio(&id, notes, cx),
                     Action::Transcribe => s.retranscribe(&id, cx),
                     Action::Learn => s.learn(&id, w, cx),
-                    Action::Delete => s.delete_history(Some(id.clone()), w, cx),
                     Action::Directory => s.select_recording_directory(cx),
                     Action::Reset => s.edit("/quickNoteExportDirectory", "", cx),
                     Action::Polish => {
@@ -442,6 +477,7 @@ impl Workspace {
         provider: &Option<String>,
         model: &Option<String>,
         ms: Option<u64>,
+        w: &Window,
     ) -> Option<Stateful<Div>> {
         if provider.is_none() && model.is_none() && ms.is_none() {
             return None;
@@ -452,17 +488,7 @@ impl Workspace {
         } else {
             "history.stepPolish"
         });
-        let channel = match (provider.as_deref(), model.as_deref()) {
-            (Some(a), Some(b)) if a != b && !b.is_empty() => format!("{a} · {b}"),
-            (_, Some(b)) if !b.is_empty() => b.to_owned(),
-            (Some(a), _) => a.to_owned(),
-            _ => "—".into(),
-        };
-        let hint = if asr {
-            format!("{}\n{channel}", self.t("history.stepAsrHint")).into()
-        } else {
-            SharedString::from(channel.clone())
-        };
+        let (prefix, model) = pipeline_identity(provider.as_deref(), model.as_deref());
         let time = ms.map(|n| {
             if n < 1000 {
                 self.lang
@@ -471,35 +497,61 @@ impl Workspace {
                 self.lang.duration(n)
             }
         });
+        let text_width = |text: &SharedString, size| {
+            p.text_width(w, text.clone(), size, FontWeight::NORMAL)
+                .ceil()
+        };
+        let natural_width = 24.
+            + 8.
+            + text_width(&title, 11.5)
+            + prefix.as_ref().map_or(0., |name| text_width(name, 11.5))
+            + text_width(&model, 11.5)
+            + time.as_ref().map_or(0., |time| 8. + text_width(time, 11.))
+            + 4.;
         Some(
             row()
                 .id(if asr { "asr-chip" } else { "polish-chip" })
                 .px(dp(12.))
-                .py(dp(8.))
-                .min_h(dp(32.))
+                .py(dp(4.))
+                .min_h(dp(26.))
                 .gap(dp(8.))
-                .flex_1()
-                .border_1()
-                .border_color(p.line)
-                .rounded(radius::inner(radius::CARD, 16.))
-                .bg(p.bg)
-                .child(label(title, 11.5, p.muted).flex_shrink_0())
+                .flex_grow()
+                .flex_basis(dp(natural_width))
+                .min_w_0()
                 .child(
-                    div()
+                    label(title, 11.5, p.muted)
+                        .flex_shrink_0()
+                        .when(asr, |d| d.hover_label(self.t("history.stepAsrHint"))),
+                )
+                .child(
+                    row()
                         .flex_1()
-                        .text_size(dp(11.5))
-                        .font_family(p.fonts.code)
-                        .text_color(p.text)
-                        .truncate()
-                        .child(channel),
+                        .min_w_0()
+                        .when_some(prefix, |d, provider| {
+                            d.child(
+                                p.truncated(provider, 11.5, FontWeight::NORMAL, p.text)
+                                    .flex_shrink()
+                                    .min_w_0(),
+                            )
+                        })
+                        .child(
+                            SemanticText::model(model)
+                                .label(p, 11.5, FontWeight::NORMAL, p.text)
+                                .flex_1()
+                                .min_w(dp(24.)),
+                        ),
                 )
                 .when_some(time, |d, v| {
                     d.child(p.numeric(v, 11., p.muted).flex_shrink_0())
-                })
-                .hover_label_in("history-pipeline", Placement::Bottom, hint),
+                }),
         )
     }
-    fn history_doc_cache_key(&self, r: &DictationSession, tab: Tab, has_audio: bool) -> (u64, bool) {
+    fn history_doc_cache_key(
+        &self,
+        r: &DictationSession,
+        tab: Tab,
+        has_audio: bool,
+    ) -> (u64, bool) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         self.history.snapshot_generation.hash(&mut h);
@@ -530,6 +582,7 @@ impl Workspace {
         self.history.materials_revision.hash(&mut h);
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
+        self.p.scrollbar_visibility.hash(&mut h);
         self.p.fonts.body.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
         self.size.width.to_bits().hash(&mut h);
@@ -561,7 +614,7 @@ impl Workspace {
                 _ => None,
             };
             if let Some(label) = label {
-                status_badges.push((self.t(label), p.subtle, p.secondary, None));
+                status_badges.push((self.t(label), p.subtle, p.blue, None));
             }
         }
         let fallback_notice = (!r.final_text.trim().is_empty())
@@ -569,7 +622,7 @@ impl Workspace {
             .flatten()
             .and_then(|code| match code {
                 "llmNotConfigured" => {
-                    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+                    let amber = p.amber_fg();
                     Some(
                         row()
                             .flex_shrink_0()
@@ -577,9 +630,7 @@ impl Workspace {
                             .px(dp(12.))
                             .py(dp(8.))
                             .rounded(radius::inner(radius::CARD, 12.))
-                            .bg(amber.opacity(if p.dark { 0.14 } else { 0.10 }))
-                            .border_1()
-                            .border_color(amber.opacity(0.28))
+                            .bg(p.amber_bg())
                             .child(icon("info", 14., amber))
                             .child(
                                 paragraph(
@@ -603,7 +654,7 @@ impl Workspace {
                     )
                 }
                 "polishFailed" if !original_transcript(&r).is_empty() => {
-                    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+                    let amber = p.amber_fg();
                     let repolish_id = r.id.clone();
                     Some(
                         row()
@@ -612,9 +663,7 @@ impl Workspace {
                             .px(dp(12.))
                             .py(dp(8.))
                             .rounded(radius::inner(radius::CARD, 12.))
-                            .bg(amber.opacity(if p.dark { 0.14 } else { 0.10 }))
-                            .border_1()
-                            .border_color(amber.opacity(0.28))
+                            .bg(p.amber_bg())
                             .child(icon("alert", 14., amber))
                             .child(
                                 paragraph(super::polish_failure_hint(&r, self.lang), 12., p.text)
@@ -654,66 +703,101 @@ impl Workspace {
                 _ => None,
             });
         let has_audio = r.has_audio_recording == Some(true) && !self.history.audio_missing;
-        let meta = row()
-            .gap(dp(10.))
-            .flex_wrap()
-            .flex_1()
-            .when(narrow, |d| {
-                d.child(
-                    p.tool("hist-back", "chevLeft", self.t("history.backToList"))
-                        .on_press(self.click(cx, |s, _, cx| {
-                            s.show_history_list();
-                            cx.notify()
-                        })),
+        let meta =
+            row()
+                .gap(dp(10.))
+                .flex_wrap()
+                .flex_1()
+                .when(narrow, |d| {
+                    d.child(
+                        p.control("hist-back")
+                            .named(self.t("history.backToList"))
+                            .h(dp(32.))
+                            .px(dp(8.))
+                            .gap(dp(4.))
+                            .child(icon("chevLeft", 14., p.text))
+                            .child(self.t("history.backToList"))
+                            .on_press(self.click(cx, |s, _, cx| {
+                                s.show_history_list();
+                                cx.notify()
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(dp(16.)).bg(p.hairline()))
+                })
+                .child(p.numeric(self.history_stamp(&r), 13., p.secondary))
+                .child(
+                    p.badge(style.clone())
+                        .max_w(dp(180.))
+                        .min_w_0()
+                        .truncate()
+                        .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., style.clone()),
                 )
-            })
-            .child(p.numeric(self.history_stamp(&r), 13., p.secondary))
-            .child(
-                p.badge(style.clone())
-                    .max_w(dp(180.))
-                    .min_w_0()
-                    .truncate()
-                    .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., style.clone()),
-            )
-            .children(
-                status_badges
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, (text, bg, fg, hint))| {
+                .children(status_badges.into_iter().enumerate().map(
+                    |(idx, (text, bg, fg, hint))| {
                         let badge = div()
                             .id(("history-detail-status-badge", idx))
                             .child(p.badge(text).bg(bg).text_color(fg));
                         badge.when_some(hint, |el, tip| el.hover_label(tip))
-                    }),
-            )
-            .when(r.pipeline_mode.as_deref() == Some("multimodal"), |d| {
-                d.child(
-                    p.badge(self.t("history.multimodalPipeline"))
-                        .bg(p.subtle)
-                        .text_color(p.blue),
-                )
-            })
-            .child(p.numeric(
-                self.lang.fmt(
-                    "history.recorded",
-                    &[(
-                        "duration",
-                        self.lang
-                            .duration(r.duration_ms.unwrap_or_default())
-                            .to_string(),
-                    )],
-                ),
-                11.5,
-                p.muted,
-            ));
+                    },
+                ))
+                .when(r.pipeline_mode.as_deref() == Some("multimodal"), |d| {
+                    d.child(
+                        p.badge(self.t("history.multimodalPipeline"))
+                            .bg(p.subtle)
+                            .text_color(p.blue),
+                    )
+                })
+                .child(
+                    p.numeric(
+                        self.lang.fmt(
+                            "history.recorded",
+                            &[(
+                                "duration",
+                                self.lang
+                                    .duration(r.duration_ms.unwrap_or_default())
+                                    .to_string(),
+                            )],
+                        ),
+                        11.5,
+                        p.muted,
+                    ),
+                );
+        let delete = p.tool("delete-record", "trash", self.t("common.delete"));
+        let delete = if self.history.pending.is_some() || self.history.removed.is_some() {
+            delete.opacity(0.42).cursor_default().into_any_element()
+        } else {
+            let target = r.id.clone();
+            let message = self.t("history.confirmDeleteLocal");
+            let title = message
+                .split_inclusive(['?', '？'])
+                .next()
+                .unwrap_or(&message);
+            let hint = message[title.len()..].trim();
+            let confirm = Popconfirm::new(
+                SharedString::from(format!("delete-record-{target}")),
+                p,
+                delete,
+                title.to_owned(),
+                self.t("common.delete"),
+                self.t("common.cancel"),
+                self.click(cx, move |s, _, cx| s.delete_history_record(&target, cx)),
+            );
+            if hint.is_empty() {
+                confirm
+            } else {
+                confirm.description(hint.to_owned())
+            }
+            .into_any_element()
+        };
         let header = row()
             .px(dp(2.))
             .gap(dp(8.))
             .flex_shrink_0()
             .child(meta)
+            .child(delete)
             .child(self.recording_menu(&r, has_audio, cx));
-        let asr = self.pipeline_step(true, &r.asr_provider, &r.asr_model, r.asr_ms);
-        let polish = self.pipeline_step(false, &r.llm_provider, &r.llm_model, r.polish_ms);
+        let asr = self.pipeline_step(true, &r.asr_provider, &r.asr_model, r.asr_ms, w);
+        let polish = self.pipeline_step(false, &r.llm_provider, &r.llm_model, r.polish_ms, w);
         let raw_only = is_raw_only_entry(&r);
         let tab = match self.history.tab {
             Tab::Polish if self.history.polish.is_some() => Tab::Polish,
@@ -735,33 +819,9 @@ impl Workspace {
                 self.history.pending,
             );
             let latest = self.history.polish.as_ref().and_then(|v| v.results.first());
-            let segments = p.segments();
-            let controls = segments
-                .track()
-                .hover_group("history-tabs")
-                .children(tabs.into_iter().map(|(value, title)| {
-                    segments
-                        .option(("content", value as usize), title.clone(), value == tab)
-                        .max_w(dp(186.))
-                        .child(div().truncate().min_w_0().child(title.clone()))
-                        .hover_label_in("history-tabs", Placement::Bottom, title)
-                        .on_press(self.click(cx, move |s, _, cx| {
-                            s.history.tab_dir = if (value as usize) >= (s.history.tab as usize) {
-                                1
-                            } else {
-                                -1
-                            };
-                            s.history.tab = value;
-                            s.history.content.set_offset(Point::default());
-                            cx.notify()
-                        }))
-                }));
+            let controls = document_tabs(p, &cx.entity(), tabs, tab);
             let text: SharedString = latest.map(|v| v.text.clone()).unwrap_or_default();
             let body = col()
-                .id("detail-content")
-                .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(&self.history.content)
                 .text_size(dp(13.5))
                 .line_height(dp(22.5))
                 .gap(dp(16.))
@@ -772,59 +832,34 @@ impl Workspace {
                 self.history.polish.as_ref().map_or(0, |p| p.results.len())
             );
             let copy_status = self.copy_status(&copy_key);
-            col()
+            let content = self.history.document.show(
+                (id, tab),
+                crate::motion::Effect::Section(self.history.tab_dir),
+                OverlayScroll::new("detail-content", p, body)
+                    .track_scroll(&self.history.content)
+                    .flex_1(),
+                w,
+            );
+            let copy = copy_icon_feedback(
+                p,
+                "copy-result",
+                copy_status,
+                self.t("common.copy"),
+                self.t("common.copied"),
+                self.t("insertFallbackCard.copyFailed"),
+            )
+            .rounded(radius::sm())
+            .when_else(
+                text.trim().is_empty(),
+                |d| d.opacity(0.35).cursor_default(),
+                |d| {
+                    d.on_press(self.click(cx, move |s, _, cx| {
+                        s.copy_for_key_quiet(copy_key.clone(), text.to_string(), cx)
+                    }))
+                },
+            );
+            document_panel(p, controls, content, copy)
                 .flex_1()
-                .rounded(radius::inner(radius::CARD, 16.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.bg)
-                .overflow_hidden()
-                .child(
-                    row()
-                        .id("record-tabs")
-                        .overflow_x_scroll()
-                        .px(dp(12.))
-                        .py(dp(8.))
-                        .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(p.line)
-                        .child(controls),
-                )
-                .child(self.history.document.show(
-                    (id, tab),
-                    crate::motion::Effect::Section(self.history.tab_dir),
-                    body,
-                    w,
-                ))
-                .child(
-                    row()
-                        .justify_end()
-                        .flex_shrink_0()
-                        .px(dp(12.))
-                        .py(dp(8.))
-                        .border_t_1()
-                        .border_color(p.line)
-                        .child(
-                            copy_icon_feedback(
-                                p,
-                                "copy-result",
-                                copy_status,
-                                self.t("common.copy"),
-                                self.t("common.copied"),
-                                self.t("insertFallbackCard.copyFailed"),
-                            )
-                            .rounded(radius::sm())
-                            .when_else(
-                                text.trim().is_empty(),
-                                |d| d.opacity(0.35).cursor_default(),
-                                |d| {
-                                    d.on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for_key_quiet(copy_key.clone(), text.to_string(), cx)
-                                    }))
-                                },
-                            ),
-                        ),
-                )
                 .into_any_element()
         } else {
             let weak = cx.weak_entity();
@@ -885,16 +920,27 @@ impl Workspace {
             .child(crate::motion::Disclosure {
                 id: "history-pipeline-slot".into(),
                 body: (asr.is_some() || polish.is_some()).then(|| {
-                    row()
+                    div()
+                        .flex()
+                        .min_w_0()
                         .hover_group("history-pipeline")
-                        .pt(dp(12.))
+                        .flex_wrap()
+                        .pt(dp(8.))
                         .flex_shrink_0()
                         .gap(dp(8.))
                         .children(asr)
                         .children(polish)
                 }),
             })
-            .child(div().flex().flex_col().flex_1().min_h_0().pt(dp(12.)).child(content))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .pt(dp(12.))
+                    .child(content),
+            )
             .child(crate::motion::Disclosure {
                 id: "history-learning-slot".into(),
                 body: learning.map(|el| div().pt(dp(12.)).child(el)),
@@ -1039,12 +1085,19 @@ impl Workspace {
                 ),
             )
         });
-        let mut content = col().flex_shrink_0().gap(dp(12.)).child(
-            col().flex_shrink_0().child(bar).child(crate::motion::Disclosure {
-                id: "repolish-error".into(),
-                body: error_card,
-            }),
-        );
+        let mut content =
+            col()
+                .flex_shrink_0()
+                .gap(dp(12.))
+                .child(
+                    col()
+                        .flex_shrink_0()
+                        .child(bar)
+                        .child(crate::motion::Disclosure {
+                            id: "repolish-error".into(),
+                            body: error_card,
+                        }),
+                );
         if !has_packs && state.results.is_empty() && state.error.is_none() {
             content = content.child(
                 self.empty_state(
@@ -1097,7 +1150,10 @@ impl Workspace {
                     .child(
                         row()
                             .gap(dp(8.))
-                            .child(p.truncated(title, 13., FontWeight::NORMAL, p.secondary).flex_1())
+                            .child(
+                                p.truncated(title, 13., FontWeight::NORMAL, p.secondary)
+                                    .flex_1(),
+                            )
                             .when(!copy.is_empty(), |d| {
                                 let copy_key = format!("history-version:{}:{key}", r.id);
                                 let version_status = self.copy_status(&copy_key);
@@ -1111,9 +1167,16 @@ impl Workspace {
                                         self.t("insertFallbackCard.copyFailed"),
                                     )
                                     .rounded(radius::sm())
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for_key_quiet(copy_key.clone(), copy.to_string(), cx)
-                                    })),
+                                    .on_press(self.click(
+                                        cx,
+                                        move |s, _, cx| {
+                                            s.copy_for_key_quiet(
+                                                copy_key.clone(),
+                                                copy.to_string(),
+                                                cx,
+                                            )
+                                        },
+                                    )),
                                 )
                             })
                             .when(
@@ -1197,12 +1260,63 @@ fn record_content_hash(r: &DictationSession) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::record_content_hash;
+    use super::{pipeline_identity, record_content_hash};
     use openless_core::{HistoryReference, HistoryReferenceKind, HistorySource};
 
     #[test]
+    fn model_truncation_keeps_the_provider_and_its_separator_outside_the_model() {
+        let (provider, model) = pipeline_identity(Some("deepseek"), Some("deepseek-chat"));
+        assert_eq!(provider, Some("deepseek · ".into()));
+        assert_eq!(model.as_str(), "deepseek-chat");
+        assert_eq!(
+            pipeline_identity(Some("same"), Some("same")),
+            (None, "same".into())
+        );
+        assert_eq!(pipeline_identity(Some(" "), Some("m")), (None, "m".into()));
+        assert_eq!(pipeline_identity(Some("p"), None), (None, "p".into()));
+    }
+
+    #[test]
+    fn result_copy_preserves_the_source_token_and_whitespace() {
+        let mut record = super::super::tests::test_session(
+            "copy",
+            HistorySource::QuickNote,
+            " original  ",
+            None,
+            "  text [source]  ",
+        );
+        record.references.push(HistoryReference {
+            sequence: 1,
+            kind: HistoryReferenceKind::Image,
+            image_index: Some(1),
+            name: None,
+            text: None,
+            url: None,
+            stored_file: None,
+            rendered_token: Some("[source]".into()),
+            size_bytes: None,
+        });
+        let displayed = super::display_text(&record, super::Language::new("en")).into();
+        assert_eq!(
+            super::copy_payload(&record, super::Tab::Result, &displayed).as_ref(),
+            "  text [source]  "
+        );
+        let original = record.raw_transcript.clone().into();
+        assert_eq!(
+            super::copy_payload(&record, super::Tab::Original, &original),
+            original
+        );
+    }
+
+    #[test]
     fn record_content_hash_detects_same_length_edits_and_reference_changes() {
-        let base = super::super::tests::test_session("id-1", HistorySource::Voice, "abcd", Some("wxyz"), "1234");
+        let base = super::super::tests::test_session(
+            "id-1",
+            HistorySource::Voice,
+            "abcd",
+            Some("wxyz"),
+            "1234",
+        );
         let base_hash = record_content_hash(&base);
 
         let mut awaiting_confirmation = base.clone();
@@ -1244,18 +1358,33 @@ mod tests {
 
     #[test]
     fn raw_only_entry_collapses_only_when_no_distinct_original_exists() {
-        let mut raw_pack_edited =
-            super::super::tests::test_session("raw-1", HistorySource::Voice, "hello", None, "hello!");
+        let mut raw_pack_edited = super::super::tests::test_session(
+            "raw-1",
+            HistorySource::Voice,
+            "hello",
+            None,
+            "hello!",
+        );
         raw_pack_edited.style_pack_id = Some("builtin.raw".to_owned());
         assert!(!super::is_raw_only_entry(&raw_pack_edited));
 
-        let mut raw_pack_same =
-            super::super::tests::test_session("raw-1b", HistorySource::Voice, "hello", None, "hello");
+        let mut raw_pack_same = super::super::tests::test_session(
+            "raw-1b",
+            HistorySource::Voice,
+            "hello",
+            None,
+            "hello",
+        );
         raw_pack_same.style_pack_id = Some("builtin.raw".to_owned());
         assert!(super::is_raw_only_entry(&raw_pack_same));
 
-        let same_text =
-            super::super::tests::test_session("raw-2", HistorySource::Voice, "hello", None, "hello");
+        let same_text = super::super::tests::test_session(
+            "raw-2",
+            HistorySource::Voice,
+            "hello",
+            None,
+            "hello",
+        );
         assert!(super::is_raw_only_entry(&same_text));
         for changed in ["    hello", "hello\n", "\thello\n"] {
             let mut formatted = same_text.clone();
@@ -1267,8 +1396,13 @@ mod tests {
             super::super::tests::test_session("raw-3", HistorySource::Voice, "hello", None, "   ");
         assert!(super::is_raw_only_entry(&empty_final));
 
-        let polished =
-            super::super::tests::test_session("pol-1", HistorySource::Voice, "um hello", None, "Hello.");
+        let polished = super::super::tests::test_session(
+            "pol-1",
+            HistorySource::Voice,
+            "um hello",
+            None,
+            "Hello.",
+        );
         assert!(!super::is_raw_only_entry(&polished));
 
         let no_raw =

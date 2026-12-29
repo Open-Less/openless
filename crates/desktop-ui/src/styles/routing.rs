@@ -9,6 +9,46 @@ const CANDIDATE_PREVIEW_LIMIT: usize = 50;
 const ROW_HEIGHT_DP: f32 = 56.;
 const MEMBER_ROW_STRIDE_DP: f32 = 44.;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RouteTarget {
+    App(String),
+    Category(String),
+}
+
+impl RouteTarget {
+    fn assignment(&self, style_pack_id: Option<String>) -> Assignment {
+        match self {
+            Self::App(app_id) => Assignment::App {
+                app_id: app_id.clone(),
+                style_pack_id,
+            },
+            Self::Category(category) => Assignment::Category {
+                category: category.clone(),
+                style_pack_id,
+            },
+        }
+    }
+
+    fn current<'a>(&self, routes: &'a AppStyleRouting) -> Option<&'a String> {
+        match self {
+            Self::App(id) => routes
+                .apps
+                .iter()
+                .find(|e| e.app.id == *id)?
+                .style_pack_id
+                .as_ref(),
+            Self::Category(id) => routes.categories.get(id),
+        }
+    }
+
+    fn key(&self) -> SharedString {
+        match self {
+            Self::App(id) => format!("route-app-{id}").into(),
+            Self::Category(id) => format!("route-category-{id}").into(),
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RouteScope {
     #[default]
@@ -416,19 +456,100 @@ impl Workspace {
         );
     }
 
+    fn finish_route_removal(&mut self, target: &RouteTarget, cx: &mut Context<Self>) {
+        if !self
+            .packs
+            .route_removal
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == target)
+        {
+            return;
+        }
+        if let Some((_, routes)) = self.packs.route_removal.take() {
+            self.packs.route_busy = false;
+            self.show_routes(routes, cx);
+            if let Some(network) = self.packs.route_pending.take() {
+                self.routing(network, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn remove_route(&mut self, target: RouteTarget, expected: &str, cx: &mut Context<Self>) {
+        if self.packs.route_busy
+            || self
+                .packs
+                .routing
+                .as_ref()
+                .and_then(|routes| target.current(routes))
+                .map(String::as_str)
+                != Some(expected)
+        {
+            return;
+        }
+        self.packs.route_busy = true;
+        self.packs.route_revision = self.packs.route_revision.wrapping_add(1);
+        let core = self.desktop.core.clone();
+        let clear = target.assignment(None);
+        self.work(
+            cx,
+            async move { Ok(core.set_app_style_assignment(clear)?) },
+            move |s, result, cx| {
+                match result {
+                    Ok(routes) => {
+                        s.packs.route_removal = Some((target.clone(), routes));
+                        s.toast(s.t("common.deleted"), false, cx);
+                        // A scope or page change can unmount the source row mid-collapse.
+                        let duration =
+                            crate::motion::config().scale_ms(crate::motion::DURATION_MD_EXIT_MS);
+                        cx.spawn(async move |view, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(duration as u64 + 80))
+                                .await;
+                            let _ = view.update(cx, |s, cx| s.finish_route_removal(&target, cx));
+                        })
+                        .detach();
+                    }
+                    Err(error) => {
+                        s.packs.route_busy = false;
+                        s.toast(error.to_string(), true, cx);
+                        if let Some(network) = s.packs.route_pending.take() {
+                            s.routing(network, cx);
+                        }
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn mapped_row(&self, target: RouteTarget, body: Div, cx: &Context<Self>) -> ListDeleteCollapse {
+        let deleting = self
+            .packs
+            .route_removal
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == &target);
+        let weak = cx.weak_entity();
+        ListDeleteCollapse::new(target.key(), deleting, body, move |_, cx| {
+            let _ = weak.update(cx, |s, cx| s.finish_route_removal(&target, cx));
+        })
+    }
+
     fn assignment_picker(
         &self,
         id: ElementId,
         accessible_name: SharedString,
         current: Option<&String>,
-        assignment: impl Fn(Option<String>) -> Assignment + 'static,
+        target: RouteTarget,
         inherit: SharedString,
         cx: &Context<Self>,
     ) -> AnyElement {
         let mut choices = Vec::with_capacity(self.styles.len() + 1);
         let mut ids = Vec::with_capacity(self.styles.len() + 1);
-        choices.push((inherit, current.is_none()));
-        ids.push(None);
+        if current.is_none() {
+            choices.push((inherit.clone(), true));
+            ids.push(None);
+        }
         for pack in &self.styles {
             if pack.enabled {
                 choices.push((self.style_label(pack), current == Some(&pack.id)));
@@ -439,20 +560,52 @@ impl Workspace {
             .iter()
             .find(|(_, yes)| *yes)
             .map_or_else(|| self.t("appStyles.missingPack"), |(name, _)| name.clone());
-        self.picker_select(
-            id,
-            accessible_name,
-            label,
+        let update = target.clone();
+        let picker = self.picker_select(
+            id.clone(),
+            accessible_name.clone(),
+            label.clone(),
             true,
             Some(self.p.bg),
             choices,
             cx,
             move |s, i, _, cx| {
-                let style_pack_id = ids[i].clone();
-                let assignment = assignment(style_pack_id);
-                s.assign(Some(assignment), cx);
+                if let Some(Some(pack)) = ids.get(i) {
+                    s.assign(Some(update.assignment(Some(pack.clone()))), cx);
+                }
             },
-        )
+        );
+        let Some(expected) = current.cloned() else {
+            return picker;
+        };
+        let verb = self.t("common.delete");
+        let trigger = self.p.tool(
+            ElementId::NamedChild(Box::new(id.clone()), "remove".into()),
+            "trash",
+            verb.clone(),
+        );
+        let delete = if self.packs.route_busy {
+            trigger.opacity(0.42).cursor_default().into_any_element()
+        } else {
+            Popconfirm::new(
+                ElementId::NamedChild(Box::new(id), target.key()),
+                self.p,
+                trigger,
+                format!("{verb} · {accessible_name}\n{label} → {inherit}"),
+                verb,
+                self.t("common.cancel"),
+                self.click(cx, move |s, _, cx| {
+                    s.remove_route(target.clone(), &expected, cx)
+                }),
+            )
+            .into_any_element()
+        };
+        row()
+            .w_full()
+            .gap(dp(4.))
+            .child(div().flex_1().min_w_0().child(picker))
+            .child(delete)
+            .into_any_element()
     }
 
     fn default_style_bar(&self, narrow: bool, cx: &Context<Self>) -> Div {
@@ -493,8 +646,6 @@ impl Workspace {
                 .flex_shrink_0()
                 .rounded(radius::sm())
                 .bg(p.bg)
-                .border_1()
-                .border_color(p.line.opacity(0.65))
                 .justify_center();
             match pack_icon {
                 Some(image) => base.child(img(image).size(dp(18.))),
@@ -528,7 +679,14 @@ impl Workspace {
                     .w_full()
                     .gap(dp(12.))
                     .justify_between()
-                    .child(row().flex_1().min_w_0().gap(dp(12.)).child(tile).child(meta))
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(dp(12.))
+                            .child(tile)
+                            .child(meta),
+                    )
                     .child(picker_slot),
             )
         }
@@ -552,9 +710,7 @@ impl Workspace {
                 .child(leading)
                 .child(div().w(dp(PICKER_WIDTH_DP)).flex_shrink_0().child(picker))
         };
-        base.when(!is_last, |d| {
-            d.border_b_1().border_color(p.line.opacity(0.65))
-        })
+        base.when(!is_last, |d| d.border_b_1().border_color(p.hairline()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -596,8 +752,6 @@ impl Workspace {
             .flex_shrink_0()
             .rounded(radius::sm())
             .bg(p.bg)
-            .border_1()
-            .border_color(p.line.opacity(0.6))
             .justify_center()
             .when_else(
                 self.packs.apps.contains_key(&app.id),
@@ -608,15 +762,21 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .gap(dp(6.))
-            .child(p.truncated(app.name.clone(), 13.5, FontWeight::MEDIUM, p.ink).flex_1())
-            .when(show_configured_badge && entry.style_pack_id.is_some(), |d| {
-                d.child(
-                    p.badge(self.t("appStyles.configuredBadge"))
-                        .text_color(p.blue)
-                        .bg(p.subtle)
-                        .py(dp(2.)),
-                )
-            });
+            .child(
+                p.truncated(app.name.clone(), 13.5, FontWeight::MEDIUM, p.ink)
+                    .flex_1(),
+            )
+            .when(
+                show_configured_badge && entry.style_pack_id.is_some(),
+                |d| {
+                    d.child(
+                        p.badge(self.t("appStyles.configuredBadge"))
+                            .text_color(p.blue)
+                            .bg(p.subtle)
+                            .py(dp(2.)),
+                    )
+                },
+            );
         let leading = row()
             .flex_1()
             .min_w_0()
@@ -638,7 +798,7 @@ impl Workspace {
             (slot, entry_idx).into(),
             a11y_name,
             entry.style_pack_id.as_ref(),
-            move |style_pack_id| Assignment::App { app_id: key.clone(), style_pack_id },
+            RouteTarget::App(key),
             inherited,
             cx,
         );
@@ -678,15 +838,16 @@ impl Workspace {
             .flex_shrink_0()
             .rounded(radius::sm())
             .bg(p.bg)
-            .border_1()
-            .border_color(p.line.opacity(0.6))
             .justify_center()
             .child(icon(category_icon_name(&id), 16., p.secondary));
         let title_row = row()
             .w_full()
             .min_w_0()
             .gap(dp(6.))
-            .child(p.truncated(title.clone(), 13.5, FontWeight::MEDIUM, p.ink).flex_1())
+            .child(
+                p.truncated(title.clone(), 13.5, FontWeight::MEDIUM, p.ink)
+                    .flex_1(),
+            )
             .when(show_configured_badge && assigned.is_some(), |d| {
                 d.child(
                     p.badge(self.t("appStyles.configuredBadge"))
@@ -704,7 +865,10 @@ impl Workspace {
             .size(dp(28.))
         } else {
             p.control((member_btn_slot, cat_idx))
-                .named(self.lang.fmt("appStyles.appsFor", &[("name", title_str.clone())]))
+                .named(
+                    self.lang
+                        .fmt("appStyles.appsFor", &[("name", title_str.clone())]),
+                )
                 .h(dp(28.))
                 .px(dp(10.))
                 .text_size(dp(12.))
@@ -712,6 +876,7 @@ impl Workspace {
                 .child(choose_label)
         }
         .on_press(self.click(cx, move |s, _, cx| {
+            s.packs.member_scroll.scroll_to_item(0, ScrollStrategy::Top);
             s.packs.member = Some(open_id.clone());
             cx.notify();
         }));
@@ -726,22 +891,21 @@ impl Workspace {
                     .min_w_0()
                     .gap(dp(2.))
                     .child(title_row)
-                    .child(
-                        p.numeric(self.lang.count("appStyles.selectedApps", count), 12., p.muted)
-                            .min_w_0()
-                            .truncate(),
-                    ),
+                    .child(p.tabular(p.truncated(
+                        self.lang.count("appStyles.selectedApps", count),
+                        12.,
+                        FontWeight::NORMAL,
+                        p.muted,
+                    ))),
             )
             .child(manage_btn);
-        let a11y_name = self
-            .lang
-            .fmt("appStyles.selectFor", &[("name", title_str)]);
+        let a11y_name = self.lang.fmt("appStyles.selectFor", &[("name", title_str)]);
         let key = category.id.clone();
         let picker = self.assignment_picker(
             (picker_slot, cat_idx).into(),
             a11y_name,
             assigned,
-            move |style_pack_id| Assignment::Category { category: key.clone(), style_pack_id },
+            RouteTarget::Category(key),
             use_current.clone(),
             cx,
         );
@@ -777,7 +941,13 @@ impl Workspace {
                     .gap(dp(8.))
                     .flex_shrink_0()
                     .child(
-                        p.tool("back-member", "chevLeft", self.t("appStyles.backToRules"))
+                        p.control("back-member")
+                            .named(self.t("appStyles.backToRules"))
+                            .h(dp(32.))
+                            .px(dp(8.))
+                            .gap(dp(4.))
+                            .child(icon("chevLeft", 14., p.text))
+                            .child(self.t("modal.back"))
                             .on_press(self.click(cx, |s, _, cx| {
                                 s.packs.member = None;
                                 s.reset_input("members");
@@ -789,10 +959,14 @@ impl Workspace {
                             .flex_1(),
                     )
                     .child(
-                        p.numeric(self.lang.count("appStyles.selectedApps", count), 12., p.secondary)
-                            .min_w(dp(56.))
-                            .justify_end()
-                            .flex_shrink_0(),
+                        p.numeric(
+                            self.lang.count("appStyles.selectedApps", count),
+                            12.,
+                            p.secondary,
+                        )
+                        .min_w(dp(56.))
+                        .justify_end()
+                        .flex_shrink_0(),
                     ),
             )
             .child(member_search);
@@ -855,11 +1029,40 @@ impl Workspace {
                                 .then_some(member.category.as_deref())
                                 .flatten()
                                 .map(|v| s.packs.route_cache.category_label(v));
+                            let apply = move |s: &mut Workspace, cx: &mut Context<Workspace>| {
+                                let revert_category = prev_category.clone();
+                                let member_id = member_id.clone();
+                                let app_name = app_name.clone();
+                                let target_name = target_name.clone();
+                                s.assign_with(
+                                    Some(assignment.clone()),
+                                    move |s, cx| {
+                                        if !checked && revert_category.is_some() {
+                                            let revert = Assignment::Membership {
+                                                member_id,
+                                                category: revert_category,
+                                            };
+                                            let msg = s.lang.fmt(
+                                                "desktop.appMoved",
+                                                &[("app", app_name), ("target", target_name)],
+                                            );
+                                            s.toast_undo(
+                                                msg,
+                                                std::rc::Rc::new(move |s, _, cx| {
+                                                    s.assign(Some(revert.clone()), cx);
+                                                }),
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                    cx,
+                                );
+                            };
+                            let row_action = apply.clone();
                             Some(
                                 div().w_full().pb(dp(4.)).child(
                                     row()
                                         .id(("member", i))
-                                        .checkbox(member.name.clone(), checked)
                                         .h(dp(40.))
                                         .w_full()
                                         .rounded(radius::inner(radius::CARD, 16.))
@@ -868,7 +1071,6 @@ impl Workspace {
                                         .gap(dp(10.))
                                         .hover(move |d| d.bg(p.surface))
                                         .active(move |d| d.bg(p.pressed_bg()))
-                                        .child(p.check(checked))
                                         .child(
                                             p.truncated(
                                                 member.name.clone(),
@@ -888,44 +1090,30 @@ impl Workspace {
                                                 156.
                                             };
                                             d.child(
-                                                p.badge(name)
+                                                p.badge(name.clone())
                                                     .max_w(dp(max_w))
-                                                    .overflow_hidden()
+                                                    .truncate()
+                                                    .hover_if_truncated_inset(
+                                                        p,
+                                                        11.,
+                                                        FontWeight::NORMAL,
+                                                        16.,
+                                                        name,
+                                                    )
                                                     .text_color(p.muted),
                                             )
                                         })
-                                        .on_press(s.click(cx, move |s, _, cx| {
-                                            let revert_category = prev_category.clone();
-                                            let member_id = member_id.clone();
-                                            let app_name = app_name.clone();
-                                            let target_name = target_name.clone();
-                                            s.assign_with(
-                                                Some(assignment.clone()),
-                                                move |s, cx| {
-                                                    if !checked && revert_category.is_some() {
-                                                        let revert = Assignment::Membership {
-                                                            member_id,
-                                                            category: revert_category,
-                                                        };
-                                                        let msg = s.lang.fmt(
-                                                            "desktop.appMoved",
-                                                            &[
-                                                                ("app", app_name),
-                                                                ("target", target_name),
-                                                            ],
-                                                        );
-                                                        s.toast_undo(
-                                                            msg,
-                                                            std::rc::Rc::new(move |s, _, cx| {
-                                                                s.assign(Some(revert.clone()), cx);
-                                                            }),
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                                cx,
-                                            );
-                                        })),
+                                        .child(s.switch_control(
+                                            SharedString::from(format!(
+                                                "member-toggle-{}",
+                                                member.id
+                                            )),
+                                            member.name.clone().into(),
+                                            checked,
+                                            cx,
+                                            move |s, _, _, cx| apply(s, cx),
+                                        ))
+                                        .on_click(s.click(cx, move |s, _, cx| row_action(s, cx))),
                                 ),
                             )
                         })
@@ -935,7 +1123,11 @@ impl Workspace {
             .with_item_height(dp(MEMBER_ROW_STRIDE_DP).to_pixels(w.rem_size()))
             .flex_1()
             .min_h_0();
-            card = card.child(list);
+            card = card.child(
+                OverlayScroll::uniform("member-scroll", p, list, self.packs.member_scroll.clone())
+                    .surface(p.card)
+                    .flex_1(),
+            );
         }
         card
     }
@@ -976,39 +1168,45 @@ impl Workspace {
             .flex_shrink_0()
             .child(p.heading("", self.t("appStyles.title"), self.t("appStyles.priority")))
             .child(
-                row()
-                    .hover_group("routing-toolbar")
-                    .flex_shrink_0()
-                    .child(
-                        p.tool_in(
-                            "clear-apps",
-                            "trash",
-                            self.t("appStyles.clearHistory"),
-                            "routing-toolbar",
-                            Placement::Bottom,
-                        )
-                        .on_press(self.click(cx, |s, w, cx| {
-                            let title = s.t("appStyles.clearHistory");
-                            s.destructive(
-                                title.clone(),
-                                s.t("appStyles.clearConfirm"),
-                                title,
-                                w,
-                                cx,
-                                |s, _, cx| {
-                                    s.confirmed(cx);
-                                    s.assign(None, cx);
-                                },
-                            );
-                        })),
-                    ),
+                row().hover_group("routing-toolbar").flex_shrink_0().child(
+                    p.tool_in(
+                        "clear-apps",
+                        "trash",
+                        self.t("appStyles.clearHistory"),
+                        "routing-toolbar",
+                        Placement::Bottom,
+                    )
+                    .on_press(self.click(cx, |s, w, cx| {
+                        let title = s.t("appStyles.clearHistory");
+                        s.destructive(
+                            title.clone(),
+                            s.t("appStyles.clearConfirm"),
+                            title,
+                            w,
+                            cx,
+                            |s, _, cx| {
+                                s.confirmed(cx);
+                                s.assign(None, cx);
+                            },
+                        );
+                    })),
+                ),
             );
 
         let mut page = col().size_full().gap(dp(16.)).child(header);
+        if self.packs.route_cache.member_key.1 != member_query {
+            self.packs
+                .member_scroll
+                .scroll_to_item(0, ScrollStrategy::Top);
+        }
         if self.packs.routing.is_none() {
             if self.packs.route_busy {
-                let add_rows =
-                    crate::skeleton::fill_rows((self.size.height - 460.).max(168.), ROW_HEIGHT_DP, 3, 8);
+                let add_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 460.).max(168.),
+                    ROW_HEIGHT_DP,
+                    3,
+                    8,
+                );
                 return page
                     .child(
                         p.card().flex_shrink_0().h(dp(64.)).justify_center().child(
@@ -1081,22 +1279,26 @@ impl Workspace {
                             )),
                     );
             }
-            return page.child(self.empty_failed(
-                "routing-initial-failed",
-                EmptySize::Page,
-                ErrorScope::AppRouting,
-                self.packs
-                    .route_initial_error
-                    .as_ref()
-                    .map(|e| e.as_ref())
-                    .unwrap_or(""),
-                self.packs.route_busy,
-                self.click(cx, |s, _, cx| s.routing(true, cx)),
-            ));
+            return page.child(
+                self.empty_failed(
+                    "routing-initial-failed",
+                    EmptySize::Page,
+                    ErrorScope::AppRouting,
+                    self.packs
+                        .route_initial_error
+                        .as_ref()
+                        .map(|e| e.as_ref())
+                        .unwrap_or(""),
+                    self.packs.route_busy,
+                    self.click(cx, |s, _, cx| s.routing(true, cx)),
+                ),
+            );
         }
 
         // Tier 1: 当前默认 (pinned so precedence baseline is always anchored)
-        page = page.child(self.default_style_bar(narrow, cx));
+        if self.packs.member.is_none() || !narrow {
+            page = page.child(self.default_style_bar(narrow, cx));
+        }
 
         {
             let r = self.packs.routing.as_ref().unwrap();
@@ -1182,8 +1384,6 @@ impl Workspace {
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(p.bg)
-                    .border_1()
-                    .border_color(p.line.opacity(0.65))
                     .px(dp(8.))
                     .py(dp(1.)),
             );
@@ -1202,9 +1402,10 @@ impl Workspace {
                 .child(scope_control)
         };
 
-        let mut mapped_card = p.card().flex_shrink_0().gap(dp(4.)).child(
-            div().pb(dp(6.)).child(mapped_header),
-        );
+        let mut mapped_card = p
+            .card()
+            .flex_shrink_0()
+            .child(div().pb(dp(6.)).child(mapped_header));
         if shown_mapped == 0 {
             mapped_card = mapped_card.child(self.empty_state(
                 "routing-mapped-empty",
@@ -1227,7 +1428,11 @@ impl Workspace {
                         idx == shown_mapped,
                         cx,
                     ) {
-                        mapped_card = mapped_card.child(el);
+                        mapped_card = mapped_card.child(self.mapped_row(
+                            RouteTarget::App(r.apps[app_i].app.id.clone()),
+                            el,
+                            cx,
+                        ));
                     }
                 }
             }
@@ -1245,7 +1450,11 @@ impl Workspace {
                         idx == shown_mapped,
                         cx,
                     ) {
-                        mapped_card = mapped_card.child(el);
+                        mapped_card = mapped_card.child(self.mapped_row(
+                            RouteTarget::Category(r.catalog.categories[cat_i].id.clone()),
+                            el,
+                            cx,
+                        ));
                     }
                 }
             }
@@ -1285,8 +1494,6 @@ impl Workspace {
                             p.numeric(total_candidates.to_string(), 12., p.secondary)
                                 .rounded_full()
                                 .bg(p.bg)
-                                .border_1()
-                                .border_color(p.line.opacity(0.65))
                                 .px(dp(8.))
                                 .py(dp(1.)),
                         )
@@ -1347,16 +1554,17 @@ impl Workspace {
                 }
             }
             if hidden_apps_count > 0 {
-                let expand_label = self
-                    .lang
-                    .fmt("appStyles.showMoreApps", &[("count", hidden_apps_count.to_string())]);
+                let expand_label = self.lang.fmt(
+                    "appStyles.showMoreApps",
+                    &[("count", hidden_apps_count.to_string())],
+                );
                 list_box = list_box.child(
                     row()
                         .w_full()
                         .justify_center()
                         .py(dp(8.))
                         .when(!cand_cats.is_empty(), |d| {
-                            d.border_b_1().border_color(p.line.opacity(0.65))
+                            d.border_b_1().border_color(p.hairline())
                         })
                         .child(
                             p.control("show-more-candidates")
@@ -1392,10 +1600,6 @@ impl Workspace {
         }
 
         let scroll_body = col()
-            .id("routing-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .gap(dp(16.))
             .pr(dp(2.))
             .child(crate::motion::Disclosure {
@@ -1405,13 +1609,17 @@ impl Workspace {
             .child(mapped_card)
             .child(add_card);
 
-        page.child(scroll_body)
+        page.child(OverlayScroll::new("routing-scroll", p, scroll_body).flex_1())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AppStyleRouting, BTreeMap, CANDIDATE_PREVIEW_LIMIT, ClientIdentifiers, RouteCache, RouteScope, StylePack, candidate_slice, is_narrow_layout, resolve_default_pack, visible_mapped_counts};
+    use super::{
+        AppStyleRouting, BTreeMap, CANDIDATE_PREVIEW_LIMIT, ClientIdentifiers, RouteCache,
+        RouteScope, StylePack, candidate_slice, is_narrow_layout, resolve_default_pack,
+        visible_mapped_counts,
+    };
     use openless_core::app_catalog::{AppCatalog, CatalogCategory, CatalogClient};
     use openless_core::app_style_routing::{AppStyleEntry, InputApp};
 
@@ -1511,6 +1719,32 @@ mod tests {
     }
 
     #[test]
+    fn route_delete_is_scoped_to_one_application_or_one_category() {
+        use super::{Assignment, RouteTarget};
+        let mut routing = sample_routing();
+        let app = RouteTarget::App(routing.apps[0].app.id.clone());
+        let category = RouteTarget::Category("coding".into());
+        assert_eq!(app.current(&routing).unwrap(), "builtin.formal");
+        assert_eq!(category.current(&routing).unwrap(), "builtin.intent");
+        assert_ne!(RouteTarget::App("coding".into()).key(), category.key());
+        let Assignment::App {
+            app_id,
+            style_pack_id,
+        } = app.assignment(None)
+        else {
+            panic!("clearing an application must preserve the category");
+        };
+        assert_eq!(app_id, routing.apps[0].app.id);
+        assert!(style_pack_id.is_none());
+        routing.apps[0].style_pack_id = style_pack_id;
+        assert!(app.current(&routing).is_none());
+        assert_eq!(category.current(&routing).unwrap(), "builtin.intent");
+        assert!(
+            matches!(category.assignment(None), Assignment::Category { category, style_pack_id: None } if category == "coding")
+        );
+    }
+
+    #[test]
     fn splits_mapped_and_unmapped_without_redundancy_when_query_is_empty() {
         let routing = sample_routing();
         let mut cache = RouteCache::default();
@@ -1598,20 +1832,28 @@ mod tests {
             ..base
         };
         let styles = vec![a, b, disabled];
-        assert_eq!(resolve_default_pack(&styles, "a").map(|p| p.id.as_str()), Some("a"));
-        assert_eq!(resolve_default_pack(&styles, "c").map(|p| p.id.as_str()), Some("b"));
-        assert_eq!(resolve_default_pack(&styles, "missing").map(|p| p.id.as_str()), Some("b"));
+        assert_eq!(
+            resolve_default_pack(&styles, "a").map(|p| p.id.as_str()),
+            Some("a")
+        );
+        assert_eq!(
+            resolve_default_pack(&styles, "c").map(|p| p.id.as_str()),
+            Some("b")
+        );
+        assert_eq!(
+            resolve_default_pack(&styles, "missing").map(|p| p.id.as_str()),
+            Some("b")
+        );
         assert!(resolve_default_pack(&[], "missing").is_none());
     }
 
     #[test]
     fn category_icons_are_distinct_for_all_six_groups() {
-        let icons: std::collections::HashSet<_> = [
-            "coding", "chat", "email", "writing", "office", "browser",
-        ]
-        .into_iter()
-        .map(super::category_icon_name)
-        .collect();
+        let icons: std::collections::HashSet<_> =
+            ["coding", "chat", "email", "writing", "office", "browser"]
+                .into_iter()
+                .map(super::category_icon_name)
+                .collect();
         assert_eq!(icons.len(), 6);
         assert!(!icons.contains("folder"));
         assert_eq!(super::category_icon_name("unknown"), "folder");

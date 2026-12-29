@@ -43,7 +43,8 @@ impl SyncService {
     }
 
     pub(crate) fn can_resume(&self) -> SyncResult<bool> {
-        if self.status().state == SyncState::Locked {
+        let status = self.status();
+        if status.state == SyncState::Locked || status.revoked_binding() {
             return Ok(false);
         }
         Ok(self.pending_projection()?.is_some())

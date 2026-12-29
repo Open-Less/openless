@@ -93,8 +93,6 @@ impl Render for AudioPlayerView {
             .py(dp(4.))
             .rounded(radius::inner(radius::CARD, 16.))
             .bg(p.bg)
-            .border_1()
-            .border_color(p.line)
             .child(
                 p.tool_in(
                     "audio-play",
@@ -113,7 +111,7 @@ impl Render for AudioPlayerView {
                 })),
             )
             .child(
-                p.numeric(stamp(ms), 12., p.muted)
+                crate::ui::OdometerNumber::live(p, stamp(ms), stamp(total.max(ms)), 12., p.muted)
                     .min_w(dp(48.))
                     .justify_end()
                     .flex_shrink_0(),
@@ -185,71 +183,87 @@ impl Render for AudioPlayerView {
 }
 
 impl Workspace {
-    pub(super) fn delete_history(
-        &mut self,
+    fn delete_recordings(
+        &self,
         id: Option<String>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let single = id.is_some();
-        let title = self.t(if single {
-            "common.delete"
-        } else {
-            "common.clear"
-        });
+    ) -> impl Future<Output = anyhow::Result<()>> + Send + 'static + use<> {
+        use openless_core::recording_retention::{
+            HistoryDeleteError, delete_history_with_recordings,
+        };
+        let core = self.desktop.core.clone();
+        let active = self.t("desktop.stopRecordingFirst");
+        let missing = self.t("desktop.entryUnavailable");
+        async move {
+            tokio::task::spawn_blocking(move || {
+                delete_history_with_recordings(&core, id.as_deref()).map_err(|error| match error {
+                    HistoryDeleteError::ActiveRecording => anyhow::anyhow!("{active}"),
+                    HistoryDeleteError::EntryUnavailable => anyhow::anyhow!("{missing}"),
+                    HistoryDeleteError::Storage(error) => anyhow::Error::from(error),
+                })
+            })
+            .await?
+        }
+    }
+
+    pub(super) fn clear_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let title = self.t("common.clear");
         self.destructive(
             title.clone(),
-            self.t(if single {
-                "history.confirmDeleteLocal"
-            } else {
-                "history.confirmClearLocal"
-            }),
+            self.t("history.confirmClearLocal"),
             title,
             w,
             cx,
-            move |s, _, cx| {
-                let core = s.desktop.core.clone();
-                let id = id.clone();
-                let err_recording = s.t("desktop.stopRecordingFirst").to_string();
-                let err_missing = s.t("desktop.entryUnavailable").to_string();
+            |s, _, cx| {
                 s.history.playing = None;
-                s.save_dialog(
-                    cx,
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            openless_core::recording_retention::delete_history_with_recordings(
-                                &core,
-                                id.as_deref(),
-                            )
-                            .map_err(|error| match error {
-                                openless_core::recording_retention::HistoryDeleteError::ActiveRecording => {
-                                    anyhow::anyhow!("{err_recording}")
-                                }
-                                openless_core::recording_retention::HistoryDeleteError::EntryUnavailable => {
-                                    anyhow::anyhow!("{err_missing}")
-                                }
-                                openless_core::recording_retention::HistoryDeleteError::Storage(error) => {
-                                    anyhow::Error::from(error)
-                                }
-                            })
-                        })
-                        .await?
-                    },
-                    move |s, _, cx| {
-                        s.history.detail = false;
-                        s.toast(
-                            s.t(if single {
-                                "history.deleted"
-                            } else {
-                                "history.cleared"
-                            }),
-                            false,
-                            cx,
-                        );
-                    },
-                );
+                s.save_dialog(cx, s.delete_recordings(None), |s, _, cx| {
+                    s.history.detail = false;
+                    s.toast(s.t("history.cleared"), false, cx);
+                });
             },
         );
+    }
+
+    pub(super) fn delete_history_record(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() != Some(id)
+            || self.history.pending.is_some()
+            || self.history.removed.is_some()
+        {
+            return;
+        }
+        let Some(slot) = self.history.visible_ids.iter().position(|key| key == id) else {
+            return;
+        };
+        let Some(record) = self.records.iter().find(|record| record.id == id).cloned() else {
+            return;
+        };
+        self.history.playing = None;
+        self.history.removed = Some(RemovedRecord { record, slot });
+        let id = id.to_owned();
+        self.work(
+            cx,
+            self.delete_recordings(Some(id.clone())),
+            move |s, result, cx| match result {
+                Ok(()) => {
+                    s.history.saved_polishes.remove(&id);
+                    s.history.saved_recognitions.remove(&id);
+                    s.toast(s.t("history.deleted"), false, cx);
+                    if !s.loading && s.records.iter().any(|r| r.id == id) {
+                        s.refresh(crate::shell::Refresh::History, cx);
+                    }
+                }
+                Err(error) => {
+                    if s.history
+                        .removed
+                        .as_ref()
+                        .is_some_and(|r| r.record.id == id)
+                    {
+                        s.history.removed = None;
+                    }
+                    s.toast(error.to_string(), true, cx);
+                }
+            },
+        );
+        cx.notify();
     }
 
     pub(super) fn inspect_audio(&mut self, id: String, cx: &mut Context<Self>) {
@@ -305,11 +319,7 @@ impl Workspace {
             id: id.into(),
             controls: controls.clone(),
         });
-        let player_weak = self
-            .history
-            .audio_view
-            .as_ref()
-            .map(Entity::downgrade);
+        let player_weak = self.history.audio_view.as_ref().map(Entity::downgrade);
         let key = id.to_string();
         let state = controls.clone();
         let job = tokio::task::spawn_blocking(move || {
@@ -472,9 +482,7 @@ impl Workspace {
             .await;
             let _ = view.update(cx, |s, cx| match exported {
                 Ok(Ok(())) => {
-                    let msg = s
-                        .lang
-                        .fmt("desktop.exported", &[("name", display.clone())]);
+                    let msg = s.lang.fmt("desktop.exported", &[("name", display.clone())]);
                     let path_display = reveal_path.display().to_string();
                     let reveal = crate::toast::ToastAction {
                         label: s.t("desktop.revealInFiles"),
@@ -496,10 +504,12 @@ impl Workspace {
                             path_display,
                             crate::notifications::NotifKind::Success,
                         )
-                        .action(crate::notifications::NotifAction::primary(
-                            reveal.label,
-                            reveal.callback,
-                        ));
+                        .action(
+                            crate::notifications::NotifAction::primary(
+                                reveal.label,
+                                reveal.callback,
+                            ),
+                        );
                         s.notify(spec, cx);
                     }
                 }
@@ -595,10 +605,12 @@ impl Workspace {
                                 SharedString::default(),
                                 crate::notifications::NotifKind::Success,
                             )
-                            .action(crate::notifications::NotifAction::primary(
-                                open_action.label,
-                                open_action.callback,
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    open_action.label,
+                                    open_action.callback,
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                         Err(error) => {
@@ -622,12 +634,14 @@ impl Workspace {
                                 detail,
                                 crate::notifications::NotifKind::Error,
                             )
-                            .action(crate::notifications::NotifAction::primary(
-                                s.t("desktop.viewRecord"),
-                                std::rc::Rc::new(move |s, _, cx| {
-                                    s.open_record_by_id(&open_id, cx);
-                                }),
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    s.t("desktop.viewRecord"),
+                                    std::rc::Rc::new(move |s, _, cx| {
+                                        s.open_record_by_id(&open_id, cx);
+                                    }),
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                     }
@@ -680,8 +694,14 @@ mod tests {
     fn audio_duration_falls_back_to_record_duration_before_inspection_resolves() {
         assert_eq!(resolve_audio_duration_ms(0, None, Some(14_200)), 14_200);
         assert_eq!(resolve_audio_duration_ms(0, Some(0), Some(14_200)), 14_200);
-        assert_eq!(resolve_audio_duration_ms(0, Some(15_000), Some(14_200)), 15_000);
-        assert_eq!(resolve_audio_duration_ms(15_123, Some(15_000), Some(14_200)), 15_123);
+        assert_eq!(
+            resolve_audio_duration_ms(0, Some(15_000), Some(14_200)),
+            15_000
+        );
+        assert_eq!(
+            resolve_audio_duration_ms(15_123, Some(15_000), Some(14_200)),
+            15_123
+        );
         assert_eq!(resolve_audio_duration_ms(0, None, None), 0);
     }
 }

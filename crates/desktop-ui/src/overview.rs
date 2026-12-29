@@ -1,13 +1,46 @@
 mod calendar;
 use crate::{
     locale::Language,
-    shell::{Page, Workspace},
+    shell::{Page, SIDEBAR_WIDTH_DP, Workspace},
+    ui::{OdometerNumber, OverlayScroll, space},
     widgets::*,
 };
 use gpui::{prelude::*, *};
 use jiff::{Span, ZonedDateTime, civil::Date};
 use openless_core::{DictationSession, OpenLessBackend, shared_types::PipelineMode};
 use std::{collections::HashMap, sync::Arc, time::Instant};
+
+const RECENT_ROW_HEIGHT: f32 = 75.;
+
+fn recent_preview(text: &str) -> String {
+    let trimmed = text.trim();
+    let first = trimmed.lines().next().unwrap_or_default().trim_end();
+    let mut preview: String = first.chars().take(180).collect();
+    if preview.len() < trimmed.len() {
+        preview.push('…');
+    }
+    preview
+}
+
+pub(crate) fn format_compact_count(n: u128) -> String {
+    if n >= 1000 {
+        if n >= 999_950_000_000_000 {
+            return format!("{:.1e}", n as f64);
+        }
+        let (factor, unit) = if n >= 999_950_000_000 {
+            (1e12, "T")
+        } else if n >= 999_950_000 {
+            (1e9, "B")
+        } else if n >= 999_950 {
+            (1e6, "M")
+        } else {
+            (1e3, "K")
+        };
+        let val = format!("{:.1}", n as f64 / factor);
+        return format!("{}{unit}", val.strip_suffix(".0").unwrap_or(&val));
+    }
+    n.to_string()
+}
 
 pub fn local_time(record: &DictationSession) -> Option<ZonedDateTime> {
     openless_core::timestamps::local_timestamp(&record.created_at)
@@ -220,9 +253,9 @@ impl Overview {
     }
     fn number(&self, n: u64, l: Language) -> SharedString {
         if self.metric != 2 || n == 0 {
-            return l.number(n).into();
+            return format_compact_count(n.into()).into();
         }
-        let secs = (n + 500) / 1000;
+        let secs = n.saturating_add(500) / 1000;
         if secs < 60 {
             return l.fmt("common.durationSeconds", &[("value", secs.to_string())]);
         }
@@ -238,15 +271,23 @@ impl Overview {
             ],
         )
     }
+
+    fn exact(&self, n: u64) -> String {
+        if self.metric == 2 {
+            format!("{n} ms")
+        } else {
+            n.to_string()
+        }
+    }
 }
 
 impl Workspace {
     pub(crate) fn check_date(&mut self, cx: &mut Context<Self>) {
         if self
-                .overview
-                .buckets
-                .last()
-                .is_some_and(|(day, _)| *day != ZonedDateTime::now().date())
+            .overview
+            .buckets
+            .last()
+            .is_some_and(|(day, _)| *day != ZonedDateTime::now().date())
         {
             self.refresh(crate::shell::Refresh::History, cx);
         }
@@ -329,11 +370,7 @@ impl Workspace {
         o.month.hash(&mut h);
         o.metric.hash(&mut h);
         o.failed.hash(&mut h);
-        o.buckets.len().hash(&mut h);
-        if let Some((d, vals)) = o.buckets.last() {
-            d.hash(&mut h);
-            vals.hash(&mut h);
-        }
+        o.buckets.hash(&mut h);
         self.history.snapshot_generation.hash(&mut h);
         self.copied.hash(&mut h);
         self.loading.hash(&mut h);
@@ -346,6 +383,8 @@ impl Workspace {
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
+        self.p.fonts.numbers.hash(&mut h);
+        self.p.scrollbar_visibility.hash(&mut h);
         self.size.width.to_bits().hash(&mut h);
         self.size.height.to_bits().hash(&mut h);
         let bar_dur_ms = crate::motion::config().scale_ms(crate::motion::DURATION_SM_MS);
@@ -356,10 +395,14 @@ impl Workspace {
         (h.finish(), animating)
     }
 
+    fn stack_overview(&self) -> bool {
+        self.prefs.stacked_row_layout || self.size.width < 860. || self.size.height < 576.
+    }
+
     pub fn overview_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let compact = self.size.height < 661.;
         let narrow = self.size.width < 1229.;
-        let stacked = self.prefs.stacked_row_layout || self.size.width < 860.;
+        let stacked = self.stack_overview();
         if stacked {
             let ws = cx.entity();
             let upper = self.render_overview_upper(&ws, w, cx);
@@ -370,13 +413,11 @@ impl Workspace {
                 .when(self.prefs.show_overview_activity_heatmap, |d| {
                     d.child(self.heatmap(compact, narrow, w, cx))
                 });
-            return col().size_full().child(
-                col()
-                    .id("overview-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(content.flex_none()),
-            );
+            return col().size_full().child(OverlayScroll::new(
+                "overview-scroll",
+                self.p,
+                col().child(content.flex_none()),
+            ));
         }
         let weak = cx.weak_entity();
         let upper_view = self
@@ -417,19 +458,29 @@ impl Workspace {
             (
                 "hash",
                 "overview.metricChars",
-                SharedString::from(l.number(o.chars)),
-                l.count("overview.metricSegments", o.segments),
+                SharedString::from(format_compact_count(o.chars.into())),
+                o.chars.to_string(),
+                l.count(
+                    "overview.metricSegments",
+                    format_compact_count(o.segments.into()),
+                ),
             ),
             (
                 "mic",
                 "overview.metricDuration",
                 l.elapsed_time(o.duration),
-                " ".into(),
+                format!("{} ms", o.duration),
+                if o.duration > 0 {
+                    l.count("overview.activityCount", o.segments)
+                } else {
+                    self.t("overview.metricNoData")
+                },
             ),
             (
                 "clock",
                 "overview.metricAvg",
                 l.elapsed_time(avg),
+                format!("{avg} ms"),
                 self.t(if o.segments > 0 {
                     "overview.metricAvgTrend"
                 } else {
@@ -439,7 +490,8 @@ impl Workspace {
             (
                 "bolt",
                 "overview.metricTotal",
-                l.number(self.records.len()).into(),
+                format_compact_count(self.records.len() as u128).into(),
+                self.records.len().to_string(),
                 self.t("overview.metricTotalTrend"),
             ),
         ];
@@ -469,13 +521,21 @@ impl Workspace {
                     s.open_settings("services", key, cx)
                 }))
         };
-        let stacked = self.prefs.stacked_row_layout || self.size.width < 860.;
-        let tile_columns = if stacked { 2 } else { 4 };
-        let tile_width = (self.size.width - 226. - 48. + 16.) / tile_columns as f32 - 16.;
+        let stacked = self.stack_overview();
+        let pane_width = self.size.width - SIDEBAR_WIDTH_DP - 2. * space::SECTION;
+        let tile_columns = if pane_width < 300. {
+            1
+        } else if stacked {
+            2
+        } else {
+            4
+        };
+        let tile_gap = if stacked { space::ITEM } else { space::CONTROL };
+        let tile_width = (pane_width + tile_gap) / tile_columns as f32 - tile_gap;
         let compact_labels = tile_width < 164.;
         let label_size = if compact_labels { 12. } else { 13. };
         let tile_inner = tile_width - if compact { 24. } else { 32. };
-        let wrap_titles = metrics.iter().any(|(_, key, _, _)| {
+        let wrap_titles = metrics.iter().any(|(_, key, _, _, _)| {
             p.text_width(w, self.t(key), label_size, FontWeight::NORMAL) > tile_inner - 19.
         });
         let services = row()
@@ -504,12 +564,11 @@ impl Workspace {
                     .grid_cols(tile_columns)
                     .w_full()
                     .min_w_0()
-                    .gap(dp(if stacked { 10. } else { 16. }))
+                    .gap(dp(tile_gap))
                     .flex_shrink_0()
-                    .children(metrics.into_iter().map(|(glyph, key, value, sub)| {
+                    .children(metrics.into_iter().map(|(glyph, key, value, exact, sub)| {
                         p.card()
                             .w_full()
-                            .h_full()
                             .min_h(dp(if compact { 92. } else { 116. }))
                             .justify_between()
                             .when(compact, |d| d.py(dp(8.)).px(dp(12.)))
@@ -534,39 +593,52 @@ impl Workspace {
                                             ),
                                     )
                                     .child(
-                                        p.numeric(value, 22., p.ink)
-                                            .line_height(dp(26.4))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden(),
+                                        OdometerNumber::new(
+                                            key,
+                                            p,
+                                            value,
+                                            if compact_labels { 20. } else { 22. },
+                                            p.ink,
+                                        )
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .exact(exact),
                                     ),
                             )
-                            .child(
+                            .child(if key == "overview.metricChars" {
+                                OdometerNumber::new(
+                                    "overview-segments",
+                                    p,
+                                    sub,
+                                    if compact { 11. } else { 12. },
+                                    p.muted,
+                                )
+                                .exact(o.segments.to_string())
+                                .into_any_element()
+                            } else {
                                 paragraph(sub, if compact { 11. } else { 12. }, p.muted)
                                     .line_height(dp(if compact { 14. } else { 17. }))
-                                    .mt(dp(if compact { 3. } else { 6. }))
                                     .line_clamp(2)
-                                    .text_ellipsis(),
-                            )
+                                    .text_ellipsis()
+                                    .into_any_element()
+                            })
                     })),
             )
             .child(
                 div()
                     .flex()
-                    .gap(dp(if stacked { 10. } else { 16. }))
+                    .gap(dp(tile_gap))
                     .when_else(
                         stacked,
                         |d| d.flex_col().flex_none(),
                         |d| d.flex_1().min_h_0(),
                     )
                     .child(
-                        self.period(ws, compact && !stacked, narrow, w)
-                            .when(stacked, |d| d.w_full().h(dp(255.)).flex_none()),
+                        self.period(ws, !stacked && self.size.height < 760., narrow, w)
+                            .when(stacked, |d| d.w_full().h(dp(300.)).flex_none()),
                     )
-                    .child(
-                        self.recent(ws, w.rem_size())
-                            .when(stacked, |d| d.w_full().h(dp(236.)).flex_none()),
-                    ),
+                    .child(self.recent(ws, w.rem_size()).when(stacked, |d| {
+                        d.w_full().h(dp(236.)).flex_basis(dp(236.)).flex_none()
+                    })),
             )
     }
     fn period(&self, ws: &Entity<Workspace>, compact: bool, narrow: bool, w: &Window) -> Div {
@@ -575,8 +647,8 @@ impl Workspace {
         let dense = o.month;
         let l = self.lang;
         let total = o.points().iter().map(|(_, v)| v[o.metric]).sum::<u64>();
-
         let n = o.points().len().max(1) as u64;
+        let average = o.number(total.saturating_add(n / 2) / n, l);
         let segments = p.segments();
         let buttons = segments
             .track()
@@ -624,10 +696,12 @@ impl Workspace {
         let bars = o.bars();
         let points = o.points();
         let dates = row()
-            .h(dp(15.))
-            .flex_shrink_0()
+            .w_full()
+            .h(dp(18.))
+            .flex_none()
             .justify_between()
-            .mt(dp(8.))
+            .when(!dense, |d| d.gap(dp(8.)))
+            .mt(dp(if compact { 1. } else { 6. }))
             .children(points.iter().enumerate().filter_map(|(i, (date, _))| {
                 if dense && !matches!(i, 0 | 14 | 29) {
                     return None;
@@ -646,7 +720,10 @@ impl Workspace {
                     ];
                     l.t(WEEK_KEYS[date.weekday().to_sunday_zero_offset() as usize])
                 };
-                Some(p.numeric(s, 10., p.muted))
+                Some(
+                    p.numeric(s, 10., p.muted)
+                        .when(!dense, |d| d.flex_1().justify_center()),
+                )
             }));
         p.card()
             .w(relative(if compact {
@@ -670,28 +747,39 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .when_else(compact, |d| d.items_center().gap(dp(10.)), |d| d.flex_col())
-                    .child(
-                        p.numeric(o.number(total, l), if compact { 21. } else { 26. }, p.ink)
-                            .when(compact, |d| d.min_w(dp(84.)))
-                            .font_weight(FontWeight::SEMIBOLD),
+                    .when_else(
+                        compact,
+                        |d| d.items_center().flex_wrap().gap(dp(8.)),
+                        |d| d.flex_col(),
                     )
-                    .child(p.numeric(
-                        l.fmt(
-                            "overview.period.dailyAverage",
-                            &[("value", o.number((total + n / 2) / n, l).to_string())],
-                        ),
-                        12.,
-                        p.muted,
-                    )),
+                    .child(
+                        OdometerNumber::new(
+                            "overview-period-total",
+                            p,
+                            o.number(total, l),
+                            if compact { 21. } else { 26. },
+                            p.ink,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .exact(o.exact(total)),
+                    )
+                    .child(
+                        OdometerNumber::new(
+                            "overview-period-average",
+                            p,
+                            l.fmt(
+                                "overview.period.dailyAverage",
+                                &[("value", average.to_string())],
+                            ),
+                            12.,
+                            p.muted,
+                        )
+                        .exact(format!("{} / {n}", o.exact(total))),
+                    ),
             )
             .child(if o.buckets.is_empty() && (self.loading || !self.ready) {
-                crate::skeleton::chart_bars(
-                    "overview-period-skel",
-                    p,
-                    if o.month { 15 } else { 7 },
-                )
-                .into_any_element()
+                crate::skeleton::chart_bars("overview-period-skel", p, if o.month { 15 } else { 7 })
+                    .into_any_element()
             } else if o.failed && total == 0 {
                 div()
                     .flex_1()
@@ -750,7 +838,7 @@ impl Workspace {
                             let last = i + 1 == points.len();
                             let color = if last { p.blue } else { p.muted };
                             let caption = o.number(value, l);
-                            let desc = SharedString::from(format!("{date} · {caption}"));
+                            let desc = SharedString::from(format!("{date} · {}", o.exact(value)));
                             col()
                                 .id(("bar", i))
                                 .flex_1()
@@ -778,26 +866,20 @@ impl Workspace {
                                     )
                                 })
                                 .child(
-                                    div()
-                                        .flex()
-                                        .flex_1()
-                                        .w_full()
-                                        .min_h_0()
-                                        .items_end()
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .h(relative(height))
-                                                .min_h(dp(2.))
-                                                .rounded(dp(if dense { 2. } else { 4. }))
-                                                .bg(color.opacity(if value == 0 {
-                                                    0.15
-                                                } else if last {
-                                                    1.
-                                                } else {
-                                                    0.85
-                                                })),
-                                        ),
+                                    div().flex().flex_1().w_full().min_h_0().items_end().child(
+                                        div()
+                                            .w_full()
+                                            .h(relative(height))
+                                            .min_h(dp(2.))
+                                            .rounded(dp(if dense { 2. } else { 4. }))
+                                            .bg(color.opacity(if value == 0 {
+                                                0.15
+                                            } else if last {
+                                                1.
+                                            } else {
+                                                0.85
+                                            })),
+                                    ),
                                 )
                                 .hover_label_in("overview-period", Placement::Top, desc)
                         },
@@ -805,8 +887,7 @@ impl Workspace {
                     .into_any_element()
             })
             .when(
-                !compact
-                    && !(o.buckets.is_empty() && (self.loading || !self.ready))
+                !(o.buckets.is_empty() && (self.loading || !self.ready))
                     && !(o.failed && total == 0)
                     && !(total == 0 && self.records.is_empty() && self.ready),
                 |d| d.child(dates),
@@ -826,7 +907,7 @@ impl Workspace {
                     .h(dp(51.))
                     .px(dp(16.))
                     .border_b_1()
-                    .border_color(p.line.opacity(0.7))
+                    .border_color(p.hairline())
                     .justify_between()
                     .child(
                         label(self.t("overview.recentTitle"), 13., p.text)
@@ -835,9 +916,12 @@ impl Workspace {
                             .truncate(),
                     )
                     .child(
-                        p.button("all", self.t("overview.recentAll"))
-                            .when(self.size.width < 1020., |d| d.px(dp(4.)).text_size(dp(12.)))
-                            .bg(gpui::transparent_black())
+                        p.control("all")
+                            .h(dp(30.))
+                            .px(dp(4.))
+                            .text_size(dp(12.))
+                            .named(self.t("overview.recentAll"))
+                            .child(self.t("overview.recentAll"))
                             .on_press(Self::ws_click(ws, |s, _, cx| s.go(Page::History, cx))),
                     ),
             )
@@ -873,7 +957,7 @@ impl Workspace {
                     } else if self.loading || !self.ready {
                         let skel_rows = crate::skeleton::fill_rows(
                             (self.size.height * 0.42).max(225.),
-                            75.,
+                            RECENT_ROW_HEIGHT,
                             3,
                             10,
                         );
@@ -885,7 +969,7 @@ impl Workspace {
                                 "overview-recent-skel",
                                 p,
                                 skel_rows,
-                                75.,
+                                RECENT_ROW_HEIGHT,
                                 0.,
                                 false,
                             ))
@@ -918,16 +1002,21 @@ impl Workspace {
                 },
                 |d| {
                     d.child(
-                        uniform_list(
-                            "recent",
-                            self.records.len(),
-                            move |range: std::ops::Range<usize>, _, cx| {
-                                let s = ws_list.read(cx);
-                                range.map(|i| s.recent_row(&ws_list, i)).collect::<Vec<_>>()
-                            },
+                        OverlayScroll::uniform(
+                            "overview-recent-scroll",
+                            p,
+                            uniform_list(
+                                "recent",
+                                self.records.len(),
+                                move |range: std::ops::Range<usize>, _, cx| {
+                                    let s = ws_list.read(cx);
+                                    range.map(|i| s.recent_row(&ws_list, i)).collect::<Vec<_>>()
+                                },
+                            )
+                            .with_item_height(dp(RECENT_ROW_HEIGHT).to_pixels(rem)),
+                            self.recent_scroll.clone(),
                         )
-                        .track_scroll(self.recent_scroll.clone())
-                        .with_item_height(dp(75.).to_pixels(rem))
+                        .surface(p.card)
                         .flex_1()
                         .min_h_0(),
                     )
@@ -940,82 +1029,70 @@ impl Workspace {
         let copy = id.clone();
         let copied = self.copied.as_deref() == Some(id.as_str());
         let p = self.p;
-        let time = self.history_stamp(r);
-        row()
+        let metadata = format!(
+            "{} · {} · {}",
+            self.history_stamp(r),
+            self.lang.duration(r.duration_ms.unwrap_or_default()),
+            self.history_style(r),
+        );
+        let preview = recent_preview(&r.final_text);
+        let copy_button = p
+            .copy_icon(
+                ("copy", i),
+                "copy",
+                copied,
+                self.t(if copied {
+                    "common.copied"
+                } else {
+                    "common.copy"
+                }),
+            )
+            .size(dp(26.))
+            .when_else(
+                preview.is_empty(),
+                |d| d.opacity(0.35).cursor_default(),
+                |d| d.on_press(Self::ws_click(ws, move |s, _, cx| s.copy_record(&copy, cx))),
+            );
+        col()
             .id(("record", i))
             .w_full()
-            .h(dp(75.))
-            .gap(dp(12.))
-            .px(dp(16.))
-            .py(dp(10.))
-            .items_start()
+            .h(dp(RECENT_ROW_HEIGHT))
+            .justify_center()
+            .gap(dp(3.))
+            .px(dp(14.))
             .border_b_1()
-            .border_color(p.line.opacity(0.35))
+            .border_color(p.hairline())
             .hover(move |s| s.bg(p.hover.opacity(0.65)))
             .active(move |s| s.bg(p.pressed_bg()))
             .cursor_pointer()
             .child(
-                col()
-                    .min_w(dp(86.))
-                    .flex_shrink_0()
+                row()
+                    .w_full()
                     .gap(dp(6.))
                     .items_start()
-                    .child(p.numeric(time, 12., p.muted))
-                    .child({
-                        let badge_text = self.history_style(r);
-                        p.badge(badge_text.clone())
-                            .max_w(dp(86.))
-                            .truncate()
-                            .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., badge_text)
-                    }),
-            )
-            .child(
-                p.body(
-                    r.final_text
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(180)
-                        .collect::<String>(),
-                    14.,
-                    p.text,
-                )
-                .flex_1()
-                .line_height(dp(22.))
-                .max_h(dp(45.))
-                .overflow_hidden(),
-            )
-            .child(
-                col()
-                    .min_w(dp(56.))
-                    .flex_shrink_0()
-                    .items_end()
-                    .child(p.numeric(
-                        self.lang.duration(r.duration_ms.unwrap_or_default()),
-                        12.,
-                        p.muted,
-                    ))
                     .child(
-                        p.copy_icon(
-                            ("copy", i),
-                            "copy",
-                            copied,
-                            self.t(if copied {
-                                "common.copied"
-                            } else {
-                                "common.copy"
-                            }),
-                        )
-                        .on_press(Self::ws_click(ws, move |s, _, cx| s.copy_record(&copy, cx))),
-                    ),
+                        p.body(preview, 13., p.text)
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(dp(18.))
+                            .line_clamp(2)
+                            .text_ellipsis(),
+                    )
+                    .child(copy_button),
             )
+            .child(p.tabular(p.truncated(metadata, 11., FontWeight::NORMAL, p.muted)))
             .on_press(Self::ws_click(ws, move |s, _, cx| {
                 s.open_recent(&id, cx);
             }))
     }
 
-    fn heatmap(&mut self, compact: bool, narrow: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn heatmap(
+        &mut self,
+        compact: bool,
+        narrow: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let cfg = crate::motion::config();
         let target = f32::from(u8::from(self.overview.expanded));
         let duration = if self.overview.expanded {
@@ -1030,7 +1107,7 @@ impl Workspace {
         let o = &self.overview;
         let l = self.lang;
         let p = self.p;
-        let stacked = self.size.width < 860. || self.prefs.stacked_row_layout;
+        let stacked = self.stack_overview();
         let large = !compact && !narrow && !stacked;
         let card_h: f32 = if large {
             256.
@@ -1051,13 +1128,24 @@ impl Workspace {
         } else {
             o.year
         };
-        let title = p
-            .numeric(
-                format!("{} · {year}", l.count("overview.activityCount", o.total)),
-                if large { 16. } else { 14. },
-                p.ink,
+        let title_size = if large { 16. } else { 14. };
+        let title = row()
+            .gap(dp(space::ITEM))
+            .child(
+                OdometerNumber::new(
+                    "overview-year-total",
+                    p,
+                    l.count(
+                        "overview.activityCount",
+                        format_compact_count(o.total.into()),
+                    ),
+                    title_size,
+                    p.ink,
+                )
+                .font_weight(FontWeight::MEDIUM)
+                .exact(o.total.to_string()),
             )
-            .font_weight(FontWeight::MEDIUM);
+            .child(p.numeric(year.to_string(), title_size, p.muted));
         let stats = div()
             .flex()
             .when_else(
@@ -1067,7 +1155,7 @@ impl Workspace {
                         .w(dp(168.))
                         .pl(dp(18.))
                         .border_l_1()
-                        .border_color(p.line)
+                        .border_color(p.hairline())
                         .ml(dp(14.))
                         .justify_between()
                 },
@@ -1088,19 +1176,35 @@ impl Workspace {
             )
             .children(
                 [
-                    ("overview.activityActiveDays", l.number(o.active)),
-                    ("overview.activityPeakDay", l.number(o.peak)),
+                    (
+                        "overview.activityActiveDays",
+                        l.number(o.active),
+                        o.active.to_string(),
+                    ),
+                    (
+                        "overview.activityPeakDay",
+                        format_compact_count(o.peak.into()),
+                        o.peak.to_string(),
+                    ),
                     (
                         "overview.activityDailyAverage",
                         l.decimal(o.total as f64 / o.days.max(1) as f64),
+                        format!("{} / {}", o.total, o.days.max(1)),
                     ),
                 ]
                 .into_iter()
-                .map(|(key, value)| {
+                .map(|(key, value, raw)| {
                     col()
                         .child(
-                            p.numeric(value, if large { 22. } else { 16. }, p.ink)
-                                .font_weight(FontWeight::SEMIBOLD),
+                            OdometerNumber::new(
+                                key,
+                                p,
+                                value,
+                                if large { 22. } else { 16. },
+                                p.ink,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .exact(raw),
                         )
                         .child(label(l.t(key), if large { 13. } else { 11. }, p.muted))
                 }),
@@ -1118,7 +1222,7 @@ impl Workspace {
         };
         let top_apps: Vec<_> = o.apps.iter().take(3).collect();
         let avatar_size = if compact { 22. } else { 26. };
-        let avatar_step = if compact { 16. } else { 18. };
+        let avatar_step = avatar_size + 4.;
         let reserved_stack_w = avatar_size + 2. * avatar_step;
         let stack_w = if top_apps.is_empty() {
             0.
@@ -1171,19 +1275,10 @@ impl Workspace {
             .left(dp(12.))
             .right(dp(if large { 197. } else { 12. }))
             .h(dp(panel_h))
-            .bg(p.bg)
-            .border_1()
-            .border_color(p.line)
-            .rounded(radius::inner(radius::CARD, 12.))
+            .bg(p.card)
+            .border_t_1()
+            .border_color(p.hairline())
             .overflow_hidden()
-            .when(progress > 0.02, |d| {
-                d.shadow(vec![BoxShadow {
-                    color: black().opacity(if p.dark { 0.34 } else { 0.08 } * progress),
-                    offset: point(px(0.), px(6. * progress)),
-                    blur_radius: px(18. * progress),
-                    spread_radius: px(-2.),
-                }])
-            })
             .child(
                 row()
                     .id("app-ranking")
@@ -1216,7 +1311,10 @@ impl Workspace {
                                         .child(crate::motion::project(
                                             preview,
                                             1.,
-                                            point(px(0.), dp(-3. * progress).to_pixels(w.rem_size())),
+                                            point(
+                                                px(0.),
+                                                dp(-3. * progress).to_pixels(w.rem_size()),
+                                            ),
                                             preview_alpha,
                                             false,
                                         )),
@@ -1232,11 +1330,9 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                icon("chevDown", 15., p.muted).with_transformation(
-                                    Transformation::rotate(percentage(progress * 0.5)),
-                                ),
-                            ),
+                            .child(icon("chevDown", 15., p.muted).with_transformation(
+                                Transformation::rotate(percentage(progress * 0.5)),
+                            )),
                     )
                     .on_press(self.click(cx, |s, _, cx| {
                         s.overview.expanded = !s.overview.expanded;
@@ -1245,11 +1341,7 @@ impl Workspace {
             );
         if progress > 0.01 {
             let list = col()
-                .id("ranking")
                 .w_full()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
                 .px(dp(8.))
                 .pb(dp(8.))
                 .when(o.apps.is_empty(), |d| {
@@ -1278,7 +1370,7 @@ impl Workspace {
                             l.t("emptyStates.firstUse.overviewActivityTitle"),
                         )
                     };
-                    d.child(div().px(dp(4.)).py(dp(4.)).child(row_empty))
+                    d.child(div().flex_none().px(dp(4.)).py(dp(4.)).child(row_empty))
                 })
                 .children(o.apps.iter().enumerate().map(|(i, (name, count))| {
                     row()
@@ -1322,10 +1414,21 @@ impl Workspace {
                             p.truncated(name.clone(), 13., FontWeight::NORMAL, p.text)
                                 .flex_1(),
                         )
-                        .child(p.numeric(l.number(count), 13., p.secondary))
+                        .child(
+                            OdometerNumber::new(
+                                SharedString::from(format!("overview-app-{name}")),
+                                p,
+                                format_compact_count((*count).into()),
+                                13.,
+                                p.secondary,
+                            )
+                            .exact(count.to_string()),
+                        )
                 }));
             app_list = app_list.child(crate::motion::project(
-                list,
+                OverlayScroll::new("ranking", p, list)
+                    .surface(p.card)
+                    .flex_1(),
                 1.,
                 point(px(0.), dp(8. * (1. - list_alpha)).to_pixels(w.rem_size())),
                 list_alpha,
@@ -1342,8 +1445,6 @@ impl Workspace {
             .rounded(radius::card())
             .h(dp(card_h))
             .bg(p.card)
-            .border_1()
-            .border_color(p.line.opacity(0.45))
             .child(
                 col()
                     .flex_1()
@@ -1358,8 +1459,36 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Date, HashMap, Overview, build_recent_buckets, seconds_until_next_local_day};
+    use super::{
+        Date, HashMap, Language, Overview, build_recent_buckets, seconds_until_next_local_day,
+    };
     use jiff::{Timestamp, tz::TimeZone};
+
+    #[test]
+    fn recent_previews_skip_blank_lines_and_signal_omitted_text() {
+        assert_eq!(super::recent_preview("  \n  Hello  "), "Hello");
+        assert_eq!(
+            super::recent_preview("  明天下午三点\n讨论计划"),
+            "明天下午三点…"
+        );
+        assert_eq!(
+            super::recent_preview(&"字".repeat(181)),
+            format!("{}…", "字".repeat(180))
+        );
+    }
+
+    #[test]
+    fn counters_keep_exact_values_when_the_unit_changes() {
+        let lang = Language::new("en");
+        let mut overview = Overview::default();
+        assert_eq!(overview.number(980, lang), "980");
+        assert_eq!(overview.number(1_234, lang), "1.2K");
+        assert_eq!(overview.exact(1_234), "1234");
+        overview.metric = 2;
+        assert_eq!(overview.number(59_000, lang), "59s");
+        assert_eq!(overview.number(60_100, lang), "1 min");
+        assert_eq!(overview.exact(60_100), "60100 ms");
+    }
 
     #[test]
     fn recent_buckets_cross_year_and_leap_day() {

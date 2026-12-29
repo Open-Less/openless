@@ -606,16 +606,9 @@ impl AskCallUsage {
         self.input_accounting = tokens.input_accounting;
     }
 
-    fn comparable(&self) -> Option<(u64, u64)> {
-        let read = self.cached_input?;
-        let input = self.input?;
-        let total = match self.input_accounting? {
-            CacheInputAccounting::Inclusive => input,
-            CacheInputAccounting::ExcludesCache => input
-                .checked_add(read)?
-                .checked_add(self.cache_write_input?)?,
-        };
-        (total > 0 && read <= total).then_some((read, total))
+    fn comparable(&self) -> Option<(u128, u128)> {
+        self.input_accounting?
+            .comparable(self.input?, self.cached_input?, self.cache_write_input)
     }
 }
 
@@ -2216,8 +2209,8 @@ impl Conversation {
         for usage in self.turns.iter().flat_map(|turn| &turn.snapshot.usage) {
             let entry = totals.entry(usage.model.clone()).or_default();
             if let Some((read, input)) = usage.comparable() {
-                entry.0 += u128::from(read);
-                entry.1 += u128::from(input);
+                entry.0 += read;
+                entry.1 += input;
                 entry.2 += 1;
             }
         }

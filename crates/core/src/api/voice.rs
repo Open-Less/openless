@@ -568,6 +568,59 @@ impl TextStreamSink for DiscardTextStream {
 }
 
 impl OpenLessBackend {
+    pub(super) fn guide_microphone_access(&self) {
+        if let Err(error) = self
+            .deps
+            .host_actions
+            .request(HostAction::OpenSystemSettings("microphone".into()))
+        {
+            log::warn!(
+                "[recording] cannot open microphone settings: {:?}",
+                error.code
+            );
+        }
+    }
+
+    pub(super) async fn authorize_voice_capture(
+        &self,
+        source: DictationAudioSource,
+        resources: &crate::voice_session::VoiceResourceHold,
+    ) -> Result<(), BackendError> {
+        use crate::PermissionState;
+        if source != DictationAudioSource::Microphone {
+            return Ok(());
+        }
+        let decision = tokio::select! {
+            biased;
+            _ = resources.cancel.cancelled() => return Err(VoiceCaptureLifecycle::cancelled_error()),
+            result = self.deps.services.platform.microphone_access_for_recording() => result?,
+        };
+        if resources.cancel.is_cancelled() {
+            return Err(VoiceCaptureLifecycle::cancelled_error());
+        }
+        match decision {
+            None | Some(PermissionState::Granted) => Ok(()),
+            Some(PermissionState::NoDevice) => Err(BackendError::new(
+                BackendErrorCode::Platform,
+                "No microphone is connected",
+            )),
+            Some(PermissionState::Unsupported) => Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "Microphone access is unavailable on this device",
+            )),
+            Some(
+                PermissionState::Denied | PermissionState::Restricted | PermissionState::Unknown,
+            ) => {
+                self.guide_microphone_access();
+                Err(BackendError::new(
+                    BackendErrorCode::PermissionDenied,
+                    "Allow microphone access in System Settings, then try recording again",
+                )
+                .retryable(true))
+            }
+        }
+    }
+
     pub async fn start_selection_voice_capture(
         &self,
         session_id: SessionId,
@@ -595,6 +648,8 @@ impl OpenLessBackend {
                 "selection voice session is not recording",
             ));
         }
+        self.authorize_voice_capture(DictationAudioSource::Microphone, &resources)
+            .await?;
         let mut context = self
             .capture_dictation_context(
                 &DictationStartOptions::default(),

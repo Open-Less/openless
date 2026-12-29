@@ -1,9 +1,11 @@
 use super::*;
+use crate::ui::space;
 
-const STYLE_GRID_SIDEBAR_DP: f32 = 226.;
+const STYLE_GRID_SIDEBAR_DP: f32 = crate::shell::SIDEBAR_WIDTH_DP;
 const STYLE_GRID_SHELL_PAD_X_DP: f32 = 48.;
 const STYLE_GRID_LIST_PAD_X_DP: f32 = 16.;
 const STYLE_GRID_GAP_DP: f32 = 16.;
+const STYLE_CARD_MIN_W_DP: f32 = 300.;
 const STYLE_CARD_PAD_X_DP: f32 = 24.;
 const STYLE_CARD_ICON_DP: f32 = 40.;
 const STYLE_CARD_HEADER_GAP_DP: f32 = 10.;
@@ -21,27 +23,35 @@ struct StyleGridLayout {
     card_min_h_dp: f32,
 }
 
-fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> (bool, u16) {
-    let stacked = stacked_pref || viewport_width_dp <= 680.;
-    let columns = if stacked {
-        1
-    } else if viewport_width_dp <= 1220. {
-        2
-    } else {
-        3
-    };
-    (stacked, columns)
+fn style_grid_width(viewport_width_dp: f32) -> f32 {
+    (viewport_width_dp
+        - STYLE_GRID_SIDEBAR_DP
+        - STYLE_GRID_SHELL_PAD_X_DP
+        - STYLE_GRID_LIST_PAD_X_DP)
+        .max(0.)
+}
+
+fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> u16 {
+    if stacked_pref {
+        return 1;
+    }
+    let available = style_grid_width(viewport_width_dp);
+    ((available + STYLE_GRID_GAP_DP) / (STYLE_CARD_MIN_W_DP + STYLE_GRID_GAP_DP))
+        .floor()
+        .clamp(1., 3.) as u16
 }
 
 fn style_card_inner_width_dp(viewport_width_dp: f32, columns: u16) -> f32 {
-    let cols_f = f32::from(columns.max(1));
-    let available = (viewport_width_dp
-        - STYLE_GRID_SIDEBAR_DP
-        - STYLE_GRID_SHELL_PAD_X_DP
-        - STYLE_GRID_LIST_PAD_X_DP
-        - STYLE_GRID_GAP_DP * (cols_f - 1.))
-        .max(0.);
-    (available / cols_f - STYLE_CARD_PAD_X_DP).max(0.)
+    let cols = f32::from(columns.max(1));
+    let available = style_grid_width(viewport_width_dp) - STYLE_GRID_GAP_DP * (cols - 1.);
+    (available / cols - STYLE_CARD_PAD_X_DP).max(0.)
+}
+
+fn selectable_pack_count(packs: &[StylePack], selection: bool) -> usize {
+    packs
+        .iter()
+        .filter(|pack| !selection || pack.id != "builtin.raw")
+        .count()
 }
 
 fn style_action_row_width_dp(
@@ -64,9 +74,9 @@ fn style_grid_layout(
     reserve_origin_slot: bool,
     max_action_row_w_dp: f32,
 ) -> StyleGridLayout {
-    let (stacked, columns) = style_grid_columns(viewport_width_dp, stacked_pref);
+    let columns = style_grid_columns(viewport_width_dp, stacked_pref);
     let card_inner_w_dp = style_card_inner_width_dp(viewport_width_dp, columns);
-    let wraps_actions = !stacked && max_action_row_w_dp > card_inner_w_dp + 0.5;
+    let wraps_actions = max_action_row_w_dp > card_inner_w_dp + 0.5;
     let actions_min_h_dp = if wraps_actions {
         STYLE_CARD_ACTION_H_DP * 2. + STYLE_CARD_ACTION_GAP_DP
     } else {
@@ -98,10 +108,7 @@ fn normalized_origin_author<'a>(origin: Option<&'a str>, dev_login: &str) -> Opt
         .filter(|author| !author.is_empty() && *author != dev)
 }
 
-fn style_activate_labels(
-    lang: &crate::locale::Language,
-    selection: bool,
-) -> [SharedString; 2] {
+fn style_activate_labels(lang: &crate::locale::Language, selection: bool) -> [SharedString; 2] {
     [
         lang.t(if selection {
             "style.pack.useForSelection"
@@ -161,10 +168,12 @@ impl Workspace {
                                     SharedString::default(),
                                     crate::notifications::NotifKind::Success,
                                 )
-                                .action(crate::notifications::NotifAction::primary(
-                                    use_now.label,
-                                    use_now.callback,
-                                ));
+                                .action(
+                                    crate::notifications::NotifAction::primary(
+                                        use_now.label,
+                                        use_now.callback,
+                                    ),
+                                );
                                 s.notify(spec, cx);
                             }
                         }
@@ -192,15 +201,34 @@ impl Workspace {
     }
 
     pub fn styles_page(&self, w: &Window, cx: &Context<Self>) -> Div {
+        self.styles_page_with_grid(w, cx, std::convert::identity)
+    }
+
+    pub(crate) fn styles_page_with_grid(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+        inspect: impl FnOnce(Div) -> Div,
+    ) -> Div {
         let p = self.p;
         let selection = self.packs.selection;
-        let (stacked, _) = style_grid_columns(self.size.width, self.prefs.stacked_row_layout);
+        let width = style_grid_width(self.size.width);
+        let mode_width = ["style.pack.dictationTab", "style.pack.selectionTab"]
+            .into_iter()
+            .map(|key| p.text_width(w, self.t(key), 13., FontWeight::MEDIUM) + 28.)
+            .sum::<f32>();
+        let stacked = self.prefs.stacked_row_layout || width < mode_width + 340.;
         let raw = self.styles.iter().find(|s| s.id == "builtin.raw");
-        let mut packs = self
-            .styles
-            .iter()
-            .filter(|s| s.id != "builtin.raw")
-            .collect::<Vec<_>>();
+        let mut packs = self.styles.iter().collect::<Vec<_>>();
+        let removed = self
+            .packs
+            .removing
+            .as_ref()
+            .filter(|(_, deleted)| !packs.iter().any(|item| item.id == deleted.id));
+        if let Some((index, pack)) = removed {
+            packs.insert((*index).min(packs.len()), pack);
+        }
+        packs.retain(|s| s.id != "builtin.raw");
         packs.sort_by_key(|s| match s.id.as_str() {
             "builtin.light" => 1,
             "builtin.structured" => 2,
@@ -214,35 +242,27 @@ impl Workspace {
         } else {
             "style.pack.importZip"
         });
+        let import_width = [import_label.clone(), self.t("common.loading")]
+            .into_iter()
+            .map(|label| p.text_width(w, label, 14., FontWeight::MEDIUM))
+            .fold(0., f32::max)
+            .ceil()
+            + 64.;
+        let import = if self.packs.importing {
+            p.disabled_primary("import", import_name)
+        } else {
+            p.primary("import", import_label)
+                .flex_row_reverse()
+                .child(icon("archive", 15., p.bg))
+                .on_press(self.click(cx, |s, _, cx| s.import_pack(cx)))
+        };
         let toolbar = row()
             .flex_shrink_0()
             .gap(dp(8.))
-            .when(stacked, |d| d.flex_col().items_start())
-            .child(p.heading(
-                "",
-                self.t("style.pack.title"),
-                self.t("style.pack.desc"),
-            ))
-            .child(
-                p.morph(
-                    "import-pack-morph",
-                    p.solid("import", p.accent())
-                        .named(import_name)
-                        .rounded(radius::md())
-                        .when_else(
-                            self.packs.importing,
-                            |d| d.opacity(0.55).cursor_default(),
-                            |d| d.on_press(self.click(cx, |s, _, cx| s.import_pack(cx))),
-                        ),
-                    import_label,
-                    white(),
-                )
-                .height(40.)
-                .pad_x(20.)
-                .font_size(14.)
-                .leading("archive", 15., white())
-                .busy(self.packs.importing),
-            );
+            .pr(dp(space::SECTION))
+            .when(width < 480., |d| d.flex_col().items_start())
+            .child(p.heading("", self.t("style.pack.title"), self.t("style.pack.desc")))
+            .child(import.w(dp(import_width)).h(dp(40.)).text_size(dp(14.)));
         let segments = p.segments();
         let modes = segments.track().children(
             [
@@ -265,13 +285,15 @@ impl Workspace {
             .justify_between()
             .items_start()
             .when(stacked, |d| d.flex_col())
-            .p(dp(if stacked { 14. } else { 18. }))
+            .py(dp(if stacked { 10. } else { 14. }))
+            .px(dp(8.))
+            .mr(dp(space::SECTION))
             .border_b_1()
-            .border_color(p.line)
+            .border_color(p.hairline())
             .child(
                 row()
                     .gap(dp(12.))
-                    .flex_1()
+                    .when_else(stacked, |d| d.w_full(), |d| d.flex_1())
                     .min_w_0()
                     .items_start()
                     .child(
@@ -318,8 +340,6 @@ impl Workspace {
                             .control("raw")
                             .named(title.clone())
                             .bg(p.surface)
-                            .border_1()
-                            .border_color(p.line_strong())
                             .text_color(p.ink)
                             .when_else(
                                 pack.active || self.packs.activating,
@@ -334,29 +354,25 @@ impl Workspace {
                             p.morph("raw-style-morph", raw_shell, title, p.ink)
                                 .height(27.)
                                 .pad_x(12.)
-                                .border_inset(2.)
                                 .lock_labels([raw_base, raw_active]),
                         )
                     }),
             )
-            .child(
-                row()
-                    .gap(dp(8.))
-                    .flex_none()
-                    .when(stacked, |d| d.w_full().flex_wrap())
-                    .child(modes)
-                    .child(
-                        p.numeric_badge(
-                            self.lang.count("style.pack.listCount", self.styles.len()),
-                            58.,
-                        )
-                        .bg(p.surface)
-                        .text_color(p.secondary)
-                        .rounded_full()
-                        .px(dp(12.))
-                        .text_size(dp(12.)),
-                    ),
-            );
+            .child(modes)
+            .when(width >= mode_width + 435., |d| {
+                d.child(
+                    p.numeric_badge(
+                        self.lang.count(
+                            "style.pack.listCount",
+                            selectable_pack_count(&self.styles, selection),
+                        ),
+                        58.,
+                    )
+                    .mt(dp(4.))
+                    .text_color(p.secondary)
+                    .text_size(dp(12.)),
+                )
+            });
         let activate_locks = style_activate_labels(&self.lang, selection);
         let activate_w = (activate_locks
             .iter()
@@ -398,14 +414,34 @@ impl Workspace {
             .w_full()
             .gap(dp(STYLE_GRID_GAP_DP))
             .children(packs.into_iter().enumerate().map(|(i, pack)| {
-                let cell = self.style_card(pack, layout, activate_locks.clone(), cx);
-                crate::motion::stagger(i, elapsed, w, cell)
+                let cell = self.style_card(pack, layout, activate_w, cx);
+                let deleting = removed.is_some_and(|(_, old)| old.id == pack.id);
+                let weak = cx.weak_entity();
+                let id = pack.id.clone();
+                // A clipped grid item has zero automatic minimum height. Keep the
+                // clipping inside the cell so every grid row retains its natural height.
+                div().w_full().min_w_0().child(ListDeleteCollapse::new(
+                    card_id(pack, "collapse"),
+                    deleting,
+                    crate::motion::stagger(i, elapsed, w, cell),
+                    move |_, cx| {
+                        let _ = weak.update(cx, |s, cx| {
+                            if s.packs
+                                .removing
+                                .as_ref()
+                                .is_some_and(|(_, old)| old.id == id)
+                            {
+                                s.packs.removing = None;
+                                cx.notify();
+                            }
+                        });
+                    },
+                ))
             }))
             .child(
                 col()
                     .id("new-pack")
                     .w_full()
-                    .h_full()
                     .min_h(dp(layout.card_min_h_dp))
                     .items_center()
                     .justify_center()
@@ -442,20 +478,17 @@ impl Workspace {
                     ),
             );
         col().size_full().gap(dp(24.)).child(toolbar).child(
-            p.card()
-                .p_0()
-                .overflow_hidden()
-                .flex_1()
-                .child(header)
-                .child(
-                    div()
-                        .id("packs")
-                        .flex_1()
-                        .min_h_0()
+            col().overflow_hidden().flex_1().child(header).child(
+                OverlayScroll::new(
+                    "packs",
+                    p,
+                    col()
                         .p(dp(8.))
-                        .overflow_y_scroll()
-                        .child(grid),
-                ),
+                        .pr(dp(space::SECTION + 8.))
+                        .child(inspect(grid.flex_shrink_0())),
+                )
+                .flex_1(),
+            ),
         )
     }
 
@@ -479,27 +512,12 @@ impl Workspace {
             .named(upload.clone())
             .size(dp(40.))
             .rounded(radius::inner(radius::XL, 12.))
-            .border_1()
-            .border_color(p.line_strong())
             .bg(p.surface)
             .relative()
             .when_else(
                 img_url.is_some(),
                 |d| d.child(img(img_url.unwrap().clone()).size(dp(24.))),
                 |d| d.child(icon(glyph, 21., p.ink)),
-            )
-            .child(
-                row()
-                    .absolute()
-                    .right(dp(-3.))
-                    .bottom(dp(-3.))
-                    .size(dp(16.))
-                    .rounded_full()
-                    .bg(p.bg)
-                    .border_1()
-                    .border_color(p.line_strong())
-                    .justify_center()
-                    .child(icon("pencil", 9., p.text)),
             )
             .hover_label(upload)
             .on_press(self.click(cx, move |s, _, cx| s.pick_style_icon(key.clone(), cx)));
@@ -578,14 +596,16 @@ impl RenderOnce for ExpandClip {
                     let target_h = measured.max(collapsed_px);
                     clip = clip.h(collapsed_px + (target_h - collapsed_px) * fraction);
                 }
-                let el = clip.child(content).on_children_prepainted(move |bounds, w, cx| {
-                    let Some(line) = bounds.first() else {
-                        return;
-                    };
-                    full_cell.set(line.size.height);
-                    let long = line.size.height > w.rem_size() * (collapsed_dp / 16.) + px(1.);
-                    on_overflow(long, w, cx);
-                });
+                let el = clip
+                    .child(content)
+                    .on_children_prepainted(move |bounds, w, cx| {
+                        let Some(line) = bounds.first() else {
+                            return;
+                        };
+                        full_cell.set(line.size.height);
+                        let long = line.size.height > w.rem_size() * (collapsed_dp / 16.) + px(1.);
+                        on_overflow(long, w, cx);
+                    });
                 (el, state)
             })
         })
@@ -670,7 +690,7 @@ impl Workspace {
         &self,
         pack: &StylePack,
         layout: StyleGridLayout,
-        activate_locks: [SharedString; 2],
+        activate_width: f32,
         cx: &Context<Self>,
     ) -> Div {
         let p = self.p;
@@ -820,7 +840,6 @@ impl Workspace {
         let activate = pack.id.clone();
         let export = activate.clone();
         let edit = activate.clone();
-        let remove = activate.clone();
         let activation = self.t(if selection {
             "style.pack.useForSelection"
         } else {
@@ -828,27 +847,16 @@ impl Workspace {
         });
         let blocked = self.packs.activating;
         let card_btn_radius = radius::inner(radius::XL, 12.);
-        let action_shell = p
-            .solid(card_id(pack, "activate"), p.accent())
-            .rounded(card_btn_radius)
-            .border_1()
-            .border_color(transparent_black())
-            .named(activation.clone())
-            .when_else(
-                blocked,
-                |d| d.opacity(0.58).cursor_default(),
-                |d| {
-                    d.on_press(
-                        self.click(cx, move |s, _, cx| s.activate_style(activate.clone(), cx)),
-                    )
-                },
-            );
-        let action = p
-            .morph(card_id(pack, "activate"), action_shell, activation, white())
-            .height(STYLE_CARD_ACTION_H_DP)
-            .pad_x(12.)
-            .border_inset(2.)
-            .lock_labels(activate_locks);
+        let action = if blocked {
+            p.disabled_primary(card_id(pack, "activate"), activation)
+        } else {
+            p.primary(card_id(pack, "activate"), activation)
+                .on_press(self.click(cx, move |s, _, cx| s.activate_style(activate.clone(), cx)))
+        }
+        .rounded(card_btn_radius)
+        .h(dp(STYLE_CARD_ACTION_H_DP))
+        .px(dp(12.))
+        .w(dp(activate_width.ceil()));
         let archive = self.t("style.pack.exportShort");
         let edit_title = self.t("style.pack.edit");
         let actions = row()
@@ -890,13 +898,17 @@ impl Workspace {
             .when(!builtin, |d| {
                 let hint = self.t("style.pack.deleteImported");
                 d.child(
-                    p.control(card_id(pack, "delete"))
-                        .named(hint.clone())
-                        .size(dp(27.))
-                        .rounded(card_btn_radius)
-                        .child(icon("trash", 14., p.red))
-                        .hover_label(hint)
-                        .on_press(self.click(cx, move |s, w, cx| s.remove_style(&remove, w, cx))),
+                    self.style_delete_trigger(
+                        "card",
+                        pack,
+                        p.control(card_id(pack, "delete"))
+                            .named(hint.clone())
+                            .size(dp(27.))
+                            .rounded(card_btn_radius)
+                            .child(icon("trash", 14., p.red))
+                            .hover_label(hint),
+                        cx,
+                    ),
                 )
             });
         let footer = col()
@@ -916,12 +928,15 @@ impl Workspace {
             );
         col()
             .w_full()
-            .h_full()
             .p(dp(12.))
             .rounded(radius::inner(radius::CARD, 8.))
             .min_h(dp(layout.card_min_h_dp))
             .justify_between()
-            .bg(if active { p.subtle } else { p.bg })
+            .bg(if active || self.style_editor_pack_id() == Some(&pack.id) {
+                p.subtle
+            } else {
+                p.card
+            })
             .child(
                 col()
                     .w_full()
@@ -956,7 +971,10 @@ mod tests {
         let viewport_dp = 1224.;
         let inner_w = style_card_inner_width_dp(viewport_dp, 3);
         let title_slot_w = inner_w - STYLE_CARD_ICON_DP - STYLE_CARD_HEADER_GAP_DP;
-        assert!(title_slot_w > 200., "dedicated title slot collapsed: {title_slot_w}");
+        assert!(
+            title_slot_w > 200.,
+            "dedicated title slot collapsed: {title_slot_w}"
+        );
 
         let wide_actions = style_action_row_width_dp(110., 100., 90., true);
         let layout = style_grid_layout(viewport_dp, false, true, wide_actions);
@@ -995,12 +1013,25 @@ mod tests {
         assert_eq!(stacked.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
         assert_eq!(stacked.card_min_h_dp, STYLE_CARD_MIN_H_DP);
 
-        let narrow_wrapped = style_grid_layout(800., false, false, single_row_w);
+        let narrow = style_grid_layout(760., false, false, single_row_w);
+        assert_eq!(narrow.columns, 1);
+        assert_eq!(narrow.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
+
+        let narrow_wrapped = style_grid_layout(920., false, false, single_row_w);
         assert_eq!(narrow_wrapped.columns, 2);
         assert_eq!(
             narrow_wrapped.actions_min_h_dp,
             STYLE_CARD_ACTION_H_DP * 2. + STYLE_CARD_ACTION_GAP_DP
         );
+    }
+
+    #[test]
+    fn selection_count_excludes_only_the_separate_raw_entry() {
+        let mut packs = openless_core::builtin_style_packs();
+        assert_eq!(super::selectable_pack_count(&packs, false), 5);
+        assert_eq!(super::selectable_pack_count(&packs, true), 4);
+        packs.retain(|item| item.id != "builtin.raw");
+        assert_eq!(super::selectable_pack_count(&packs, true), 4);
     }
 
     #[test]
@@ -1018,6 +1049,9 @@ mod tests {
     fn action_row_width_accounts_for_optional_delete_button() {
         let builtin = style_action_row_width_dp(80., 84., 70., false);
         let imported = style_action_row_width_dp(80., 84., 70., true);
-        assert_eq!(imported - builtin, STYLE_CARD_ACTION_GAP_DP + STYLE_CARD_ACTION_H_DP);
+        assert_eq!(
+            imported - builtin,
+            STYLE_CARD_ACTION_GAP_DP + STYLE_CARD_ACTION_H_DP
+        );
     }
 }

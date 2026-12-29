@@ -192,7 +192,11 @@ impl OpenLessBackend {
                 drop(_dispatch_guard);
                 match reservation {
                     Some(Ok(mut session)) => {
-                        if let DictationHotkeyEdge::Pressed { at, .. } = edge {
+                        // Modifier-only Toggle is admitted on a clean release.
+                        // It owns the same provisional capture as a key-down start.
+                        if let DictationHotkeyEdge::Pressed { at, .. }
+                        | DictationHotkeyEdge::Released { at, .. } = edge
+                        {
                             session.hotkey_press = Some((press_id, at));
                             self.main_dictation_trace.record(
                                 session.session_id,
@@ -246,6 +250,10 @@ impl OpenLessBackend {
             state.dictation.session_id == Some(id)
                 && state.dictation.phase == DictationPhase::Starting
         };
+        if self.deps.host_actions.nonactivating_dictation_feedback() {
+            self.request_recording_feedback(id)?;
+            reservation.feedback_requested = true;
+        }
         if still_starting() && reservation.destination.preferences.is_some() {
             let destination = reservation.destination;
             let capture = tokio::task::spawn_blocking(move || destination.freeze(id));
@@ -259,6 +267,9 @@ impl OpenLessBackend {
                     Err(_) => {
                         let error = BackendError::new(BackendErrorCode::Internal, "foreground capture failed");
                         self.mark_dictation_failed(id, &error);
+                        if reservation.feedback_requested {
+                            let _ = self.hide_dictation_feedback(id);
+                        }
                         self.reset_dictation_session(id);
                         return Err(error);
                     }

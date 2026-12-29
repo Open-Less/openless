@@ -102,6 +102,10 @@ impl WindowActions {
     }
 }
 impl HostActions for WindowActions {
+    fn nonactivating_dictation_feedback(&self) -> bool {
+        true
+    }
+
     fn request(&self, action: HostAction) -> Result<(), BackendError> {
         if matches!(action, HostAction::HideQa) {
             self.qa.clear();

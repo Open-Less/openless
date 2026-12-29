@@ -12,6 +12,7 @@ use std::sync::{
 };
 use uuid::Uuid;
 
+mod provider_tokens;
 mod retention;
 use retention::{retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
 
@@ -64,159 +65,7 @@ pub struct ReportedTokens {
     pub reasoning: Option<u64>,
 }
 
-fn cache_creation_bucket_tokens(object: &serde_json::Value) -> Option<u64> {
-    let mut found = false;
-    let mut total = 0u64;
-    for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
-        if let Some(value) = object.get(key).and_then(|v| v.as_u64()) {
-            found = true;
-            total = total.saturating_add(value);
-        }
-    }
-    found.then_some(total)
-}
-
 impl ReportedTokens {
-    pub fn from_response(value: &serde_json::Value) -> Option<Self> {
-        let usage = value
-            .get("usage")
-            .filter(|usage| usage.is_object())
-            .or_else(|| {
-                value
-                    .pointer("/response/usage")
-                    .filter(|usage| usage.is_object())
-            })
-            .or_else(|| {
-                value
-                    .pointer("/message/usage")
-                    .filter(|usage| usage.is_object())
-            })
-            .or_else(|| value.get("usageMetadata").filter(|usage| usage.is_object()))?;
-        let top_level_cache_creation = usage
-            .get("cache_creation")
-            .and_then(cache_creation_bucket_tokens);
-        let nested_prompt_cache_creation = usage
-            .pointer("/prompt_tokens_details/cache_creation")
-            .and_then(cache_creation_bucket_tokens);
-        let nested_input_cache_creation = usage
-            .pointer("/input_tokens_details/cache_creation")
-            .and_then(cache_creation_bucket_tokens);
-        let additive = usage.get("cache_read_input_tokens").is_some()
-            || usage.get("cache_creation_input_tokens").is_some()
-            || top_level_cache_creation.is_some();
-        let inclusive = usage.get("prompt_tokens").is_some()
-            || usage.get("promptTokenCount").is_some()
-            || usage
-                .pointer("/input_tokens_details/cached_tokens")
-                .is_some()
-            || usage
-                .pointer("/input_token_details/cached_tokens")
-                .is_some()
-            || usage
-                .pointer("/input_tokens_details/cache_write_tokens")
-                .is_some()
-            || usage
-                .pointer("/input_token_details/cache_write_tokens")
-                .is_some()
-            || usage
-                .pointer("/input_tokens_details/cache_creation_input_tokens")
-                .is_some()
-            || usage
-                .pointer("/input_token_details/cache_creation_input_tokens")
-                .is_some()
-            || usage
-                .pointer("/prompt_tokens_details/cache_creation_input_tokens")
-                .is_some()
-            || usage
-                .pointer("/prompt_tokens_details/cache_write_tokens")
-                .is_some()
-            || usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .is_some()
-            || nested_prompt_cache_creation.is_some()
-            || nested_input_cache_creation.is_some()
-            || usage.get("prompt_cache_hit_tokens").is_some()
-            || usage.get("cachedContentTokenCount").is_some();
-        let input_fields = ["input_tokens", "prompt_tokens", "promptTokenCount"]
-            .iter()
-            .filter(|name| usage.get(**name).is_some())
-            .count();
-        let input_accounting = match (additive, inclusive, input_fields > 1) {
-            (true, false, false) => Some(CacheInputAccounting::ExcludesCache),
-            (false, true, false) => Some(CacheInputAccounting::Inclusive),
-            _ => None,
-        };
-        let tokens = Self {
-            input_accounting,
-            input: usage
-                .get("input_tokens")
-                .or_else(|| usage.get("prompt_tokens"))
-                .or_else(|| usage.get("promptTokenCount"))
-                .and_then(|value| value.as_u64()),
-            output: usage
-                .get("output_tokens")
-                .or_else(|| usage.get("completion_tokens"))
-                .or_else(|| usage.get("candidatesTokenCount"))
-                .and_then(|value| value.as_u64()),
-            cached_input: usage
-                .pointer("/input_tokens_details/cached_tokens")
-                .or_else(|| usage.pointer("/input_token_details/cached_tokens"))
-                .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens"))
-                .or_else(|| usage.get("prompt_cache_hit_tokens"))
-                .or_else(|| usage.get("cache_read_input_tokens"))
-                .or_else(|| usage.get("cachedContentTokenCount"))
-                .and_then(|value| value.as_u64()),
-            cache_write_input: usage
-                .get("cache_creation_input_tokens")
-                .and_then(|value| value.as_u64())
-                .or(top_level_cache_creation)
-                .or_else(|| {
-                    usage
-                        .pointer("/input_tokens_details/cache_write_tokens")
-                        .and_then(|value| value.as_u64())
-                })
-                .or_else(|| {
-                    usage
-                        .pointer("/input_token_details/cache_write_tokens")
-                        .and_then(|value| value.as_u64())
-                })
-                .or_else(|| {
-                    usage
-                        .pointer("/input_tokens_details/cache_creation_input_tokens")
-                        .and_then(|value| value.as_u64())
-                })
-                .or_else(|| {
-                    usage
-                        .pointer("/input_token_details/cache_creation_input_tokens")
-                        .and_then(|value| value.as_u64())
-                })
-                .or_else(|| {
-                    usage
-                        .pointer("/prompt_tokens_details/cache_creation_input_tokens")
-                        .and_then(|value| value.as_u64())
-                })
-                .or_else(|| {
-                    usage
-                        .pointer("/prompt_tokens_details/cache_write_tokens")
-                        .and_then(|value| value.as_u64())
-                })
-                .or(nested_input_cache_creation)
-                .or(nested_prompt_cache_creation),
-            reasoning: usage
-                .pointer("/output_tokens_details/reasoning_tokens")
-                .or_else(|| usage.pointer("/output_token_details/reasoning_tokens"))
-                .or_else(|| usage.pointer("/completion_tokens_details/reasoning_tokens"))
-                .or_else(|| usage.get("thoughtsTokenCount"))
-                .and_then(|value| value.as_u64()),
-        };
-        (tokens.input.is_some()
-            || tokens.output.is_some()
-            || tokens.cached_input.is_some()
-            || tokens.cache_write_input.is_some()
-            || tokens.reasoning.is_some())
-        .then_some(tokens)
-    }
-
     pub fn merge_report(&mut self, newer: Self) {
         // A cache count without a known convention also marks an earlier conflict.
         let ambiguous = |report: &Self| {
@@ -307,16 +156,19 @@ impl UsageRecord {
     /// Full prompt input token denominator for cache hit-rate accounting when
     /// the provider's input accounting convention is unambiguous.
     pub fn effective_input_tokens(&self) -> Option<u128> {
-        match self.input_accounting {
-            Some(CacheInputAccounting::Inclusive) => self.input_tokens.map(u128::from),
-            Some(CacheInputAccounting::ExcludesCache) => {
-                let input = self.input_tokens?;
-                let cached = self.cached_input_tokens?;
-                let write = self.cache_write_input_tokens?;
-                Some(u128::from(input) + u128::from(cached) + u128::from(write))
-            }
-            None => None,
-        }
+        self.input_accounting?.full_input(
+            self.input_tokens?,
+            self.cached_input_tokens,
+            self.cache_write_input_tokens,
+        )
+    }
+
+    fn comparable_cache(&self) -> Option<(u128, u128)> {
+        self.input_accounting?.comparable(
+            self.input_tokens?,
+            self.cached_input_tokens?,
+            self.cache_write_input_tokens,
+        )
     }
 }
 
@@ -399,19 +251,13 @@ impl UsageMetrics {
         self.calls += 1;
         if let Some(n) = record.input_tokens {
             self.input_reported_calls += 1;
-            self.input_tokens += u128::from(n);
+            self.input_tokens += record
+                .effective_input_tokens()
+                .unwrap_or_else(|| u128::from(n));
         }
         if let Some(n) = record.output_tokens {
             self.output_reported_calls += 1;
             self.output_tokens += u128::from(n);
-        }
-        if let Some(n) = record.cached_input_tokens {
-            self.cache_read_reported_calls += 1;
-            self.cached_input_tokens += u128::from(n);
-        }
-        if let Some(n) = record.cache_write_input_tokens {
-            self.cache_write_reported_calls += 1;
-            self.cache_write_input_tokens += u128::from(n);
         }
         if let Some(n) = record.reasoning_tokens {
             self.reasoning_reported_calls += 1;
@@ -426,13 +272,17 @@ impl UsageMetrics {
             return;
         }
         self.eligible_calls += 1;
+        if let Some(n) = record.cached_input_tokens {
+            self.cache_read_reported_calls += 1;
+            self.cached_input_tokens += u128::from(n);
+        }
+        if let Some(n) = record.cache_write_input_tokens {
+            self.cache_write_reported_calls += 1;
+            self.cache_write_input_tokens += u128::from(n);
+        }
 
         if let Some(cached) = record.cached_input_tokens {
-            let cached_u128 = u128::from(cached);
-            if let Some(full) = record
-                .effective_input_tokens()
-                .filter(|&full| full > 0 && cached_u128 <= full)
-            {
+            if let Some((cached_u128, full)) = record.comparable_cache() {
                 self.comparable_calls += 1;
                 self.comparable_cached_tokens += cached_u128;
                 self.comparable_input_tokens += full;
@@ -460,9 +310,11 @@ impl UsageMetrics {
     }
 
     pub fn hit_rate_percent(&self) -> Option<f64> {
-        (self.comparable_input_tokens > 0).then(|| {
-            self.comparable_cached_tokens as f64 * 100.0 / self.comparable_input_tokens as f64
-        })
+        (self.comparable_input_tokens > 0
+            && self.comparable_cached_tokens <= self.comparable_input_tokens)
+            .then(|| {
+                self.comparable_cached_tokens as f64 / self.comparable_input_tokens as f64 * 100.0
+            })
     }
 
     pub fn cache_status(&self) -> CacheCoverageStatus {
@@ -483,7 +335,7 @@ impl UsageMetrics {
                     has_writes,
                 }
             }
-        } else if has_writes {
+        } else if has_writes && self.cache_read_reported_calls == 0 {
             CacheCoverageStatus::WriteOnly
         } else if self.uncomparable_cache_calls > 0 {
             CacheCoverageStatus::Uncomparable
@@ -770,6 +622,8 @@ impl UsageLedger {
 
 #[cfg(test)]
 mod tests {
+    mod providers;
+
     use super::retention::MAX_BYTES;
     use super::*;
 

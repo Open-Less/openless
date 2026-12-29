@@ -11,6 +11,38 @@ fn submit<const N: usize>(form: Form, values: [&str; N]) -> Command {
 }
 
 #[test]
+fn sync_attention_survives_navigation_transient_states_and_partial_resolution() {
+    let mut status = SyncStatus::default();
+    assert!(events::attention_cleared(&status));
+    for state in [SyncState::Ready, SyncState::Unconfigured] {
+        status.state = state;
+        status.conflict_count = 1;
+        assert!(!events::attention_cleared(&status));
+        status.conflict_count = 0;
+        status.error_code = Some("transport_failed".into());
+        assert!(!events::attention_cleared(&status));
+        status.error_code = None;
+        for warning in ["cleanup_pending", "session_revocation_unconfirmed"] {
+            status.warning_code = Some(warning.into());
+            assert!(!events::attention_cleared(&status));
+        }
+        status.warning_code = None;
+        assert!(events::attention_cleared(&status));
+    }
+    for state in [
+        SyncState::Conflict,
+        SyncState::Syncing,
+        SyncState::Locked,
+        SyncState::Error,
+        SyncState::NeedsRecovery,
+        SyncState::Revoked,
+    ] {
+        status.state = state;
+        assert!(!events::attention_cleared(&status));
+    }
+}
+
+#[test]
 fn official_login_is_required_and_disconnect_preserves_it() {
     let mut state = Cloud::default();
     assert!(state.official().is_none());
@@ -294,4 +326,61 @@ fn interrupted_disconnect_replaces_setup_until_cleanup_finishes() {
                 .all(|command| !command.blocked_by_cleanup(&cleared))
         );
     }
+}
+
+#[test]
+fn journey_prioritizes_unacknowledged_keys_and_recovery_over_setup() {
+    use super::Screen;
+    let mut cloud = Cloud::default();
+    let mut status = SyncStatus::default();
+    assert_eq!(cloud.screen(&status), Screen::Method);
+    status.mode = SyncMode::OfficialWebDav;
+    assert_eq!(cloud.screen(&status), Screen::Vault);
+    status.device_id = Some("pending-pair".into());
+    assert_eq!(cloud.screen(&status), Screen::Vault);
+    status.remote_pin = Some("current".into());
+    status.state = SyncState::Ready;
+    assert_eq!(cloud.screen(&status), Screen::Manage);
+    for state in [
+        SyncState::Locked,
+        SyncState::Revoked,
+        SyncState::NeedsRecovery,
+    ] {
+        status.state = state;
+        assert_eq!(cloud.screen(&status), Screen::Blocked);
+    }
+    status.warning_code = Some("cleanup_pending".into());
+    assert_eq!(cloud.screen(&status), Screen::Cleanup);
+    cloud.apply(Outcome::Created(CreatedVault {
+        recovery_phrase: "fixture-only".into(),
+        status: status.clone(),
+    }));
+    cloud.checked = true;
+    cloud.leave();
+    assert_eq!(cloud.screen(&status), Screen::SaveKey);
+    assert!(!cloud.acknowledge());
+    cloud.checked = true;
+    assert!(cloud.acknowledge());
+    assert_eq!(cloud.screen(&status), Screen::Cleanup);
+}
+
+#[test]
+fn restart_clears_old_connection_and_nonsecret_guide_state_only() {
+    let mut cloud = Cloud {
+        marketplace: Some(true),
+        panel: super::Panel::LostKey,
+        custom_origin: Some("https://dav.example".into()),
+        devices: Some(vec!["bound".into()]),
+        ..Default::default()
+    };
+    cloud.apply(Outcome::Restart(None));
+    assert!(cloud.reset);
+    assert!(cloud.devices.is_none() && cloud.custom_origin.is_none());
+    assert!(cloud.official().is_some());
+    assert_eq!(cloud.panel, super::Panel::Closed);
+    assert!(
+        Form::Recover
+            .command(vec!["  ".into(), "".into(), "".into()])
+            .is_err()
+    );
 }

@@ -2,7 +2,10 @@ use super::*;
 use crate::actions::Field;
 use std::time::Duration;
 
-pub(super) fn evict_oldest_cache_entry<V>(map: &mut std::collections::HashMap<String, V>, key: &str) {
+pub(super) fn evict_oldest_cache_entry<V>(
+    map: &mut std::collections::HashMap<String, V>,
+    key: &str,
+) {
     if !map.contains_key(key)
         && map.len() >= 32
         && let Some(evict) = map.keys().next().cloned()
@@ -132,10 +135,12 @@ impl Workspace {
                                 text_preview,
                                 crate::notifications::NotifKind::Success,
                             )
-                            .action(crate::notifications::NotifAction::primary(
-                                s.t("desktop.viewRecord"),
-                                open_cb,
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    s.t("desktop.viewRecord"),
+                                    open_cb,
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                         Err(e) => {
@@ -171,12 +176,14 @@ impl Workspace {
                                 detail,
                                 crate::notifications::NotifKind::Error,
                             )
-                            .action(crate::notifications::NotifAction::primary(
-                                s.t("desktop.viewRecord"),
-                                std::rc::Rc::new(move |s, _, cx| {
-                                    s.open_record_by_id(&open_id, cx);
-                                }),
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    s.t("desktop.viewRecord"),
+                                    std::rc::Rc::new(move |s, _, cx| {
+                                        s.open_record_by_id(&open_id, cx);
+                                    }),
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                     }
@@ -412,58 +419,73 @@ impl Workspace {
                 .when_some(self.history.learning_error.clone(), |d, err| {
                     d.child(paragraph(err, 12.5, p.red))
                 })
-                .child(col().id("learning").overflow_y_scroll().children(
-                    result.candidates.iter().enumerate().map(|(i, candidate)| {
-                        let key = candidate.id.clone();
-                        let token = token.clone();
-                        row()
-                            .gap(dp(8.))
-                            .py(dp(3.))
-                            .child(
-                                p.truncated(
-                                    format!("{} → {}", candidate.pattern, candidate.replacement),
-                                    14.,
-                                    FontWeight::NORMAL,
-                                    p.text,
-                                )
-                                .flex_1(),
-                            )
-                            .children([false, true].into_iter().map(|accept| {
-                                let key = key.clone();
+                .child(
+                    OverlayScroll::new(
+                        "learning",
+                        p,
+                        col().children(result.candidates.iter().enumerate().map(
+                            |(i, candidate)| {
+                                let key = candidate.id.clone();
                                 let token = token.clone();
-                                let title = self.t(if accept {
-                                    "historyLearning.acceptWord"
-                                } else {
-                                    "historyLearning.ignoreWord"
-                                });
-                                let button = if accept {
-                                    p.primary(("accept", i), title)
-                                } else {
-                                    p.button(("ignore", i), title)
-                                };
-                                button.on_press(self.click(cx, move |s, _, cx| {
-                                    s.history.learning_error = None;
-                                    if accept
-                                        && let Err(e) =
-                                            s.desktop.core.accept_history_learning(&token, &key)
-                                    {
-                                        s.history.learning_error = Some(e.to_string().into());
-                                        cx.notify();
-                                        return;
-                                    }
-                                    if let Some((_, _, data)) = &mut s.history.learning {
-                                        data.candidates.retain(|c| c.id != key);
-                                        if data.candidates.is_empty() {
-                                            s.desktop.core.cancel_history_learning(&token);
-                                            s.history.learning = None;
+                                row()
+                                    .flex_shrink_0()
+                                    .gap(dp(8.))
+                                    .py(dp(3.))
+                                    .child(
+                                        p.truncated(
+                                            format!(
+                                                "{} → {}",
+                                                candidate.pattern, candidate.replacement
+                                            ),
+                                            14.,
+                                            FontWeight::NORMAL,
+                                            p.text,
+                                        )
+                                        .flex_1(),
+                                    )
+                                    .children([false, true].into_iter().map(|accept| {
+                                        let key = key.clone();
+                                        let token = token.clone();
+                                        let title = self.t(if accept {
+                                            "historyLearning.acceptWord"
+                                        } else {
+                                            "historyLearning.ignoreWord"
+                                        });
+                                        let button = if accept {
+                                            p.primary(("accept", i), title)
+                                        } else {
+                                            p.button(("ignore", i), title)
+                                        };
+                                        button.on_press(self.click(cx, move |s, _, cx| {
                                             s.history.learning_error = None;
-                                        }
-                                    }
-                                    cx.notify();
-                                }))
-                            }))
-                    }),
-                )),
+                                            if accept
+                                                && let Err(e) = s
+                                                    .desktop
+                                                    .core
+                                                    .accept_history_learning(&token, &key)
+                                            {
+                                                s.history.learning_error =
+                                                    Some(e.to_string().into());
+                                                cx.notify();
+                                                return;
+                                            }
+                                            if let Some((_, _, data)) = &mut s.history.learning {
+                                                data.candidates.retain(|c| c.id != key);
+                                                if data.candidates.is_empty() {
+                                                    s.desktop.core.cancel_history_learning(&token);
+                                                    s.history.learning = None;
+                                                    s.history.learning_error = None;
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                    }))
+                            },
+                        )),
+                    )
+                    .surface(p.card)
+                    .fit_content(),
+                ),
         )
     }
     pub(super) fn inspect_materials(
@@ -507,8 +529,7 @@ impl Workspace {
                         for (sequence, _) in resolved {
                             s.history.verified_materials.insert((id.clone(), sequence));
                         }
-                        s.history.materials_revision =
-                            s.history.materials_revision.wrapping_add(1);
+                        s.history.materials_revision = s.history.materials_revision.wrapping_add(1);
                     }
                 }
             },
@@ -529,9 +550,7 @@ impl Workspace {
             async move {
                 Ok(tokio::task::spawn_blocking(move || {
                     openless_core::recording_retention::locate_history_material(
-                        &root,
-                        &lookup_id,
-                        &file_name,
+                        &root, &lookup_id, &file_name,
                     )
                 })
                 .await?)
@@ -553,7 +572,7 @@ impl Workspace {
             .gap(dp(7.))
             .pt(dp(10.))
             .border_t_1()
-            .border_color(p.line)
+            .border_color(p.hairline())
             .child(label(self.t("history.copiedContent"), 12., p.muted))
             .children(r.references.iter().enumerate().map(|(idx, reference)| {
                 let print = if reference.kind == openless_core::types::HistoryReferenceKind::Image {
@@ -585,12 +604,20 @@ impl Workspace {
                     .p(dp(8.))
                     .rounded(radius::md())
                     .bg(p.surface)
-                    .child(
-                        paragraph(print.clone(), 13., p.text)
-                            .flex_1()
-                            .line_clamp(3)
-                            .text_ellipsis(),
-                    )
+                    .child(match reference.kind {
+                        openless_core::HistoryReferenceKind::File
+                        | openless_core::HistoryReferenceKind::Directory => {
+                            SemanticText::path(print.clone())
+                                .label(p, 13., FontWeight::NORMAL, p.text)
+                                .flex_1()
+                        }
+                        openless_core::HistoryReferenceKind::Text => {
+                            paragraph(print.clone(), 13., p.text).flex_1()
+                        }
+                        _ => p
+                            .truncated(print.clone(), 13., FontWeight::NORMAL, p.text)
+                            .flex_1(),
+                    })
                     .when_some(stored_file, |d, file_name| {
                         let id = r.id.clone();
                         let preview_id = r.id.clone();
@@ -621,59 +648,56 @@ impl Workspace {
                                         )
                                     })),
                                 )
-                                .child(
+                                .child(Popconfirm::new(
+                                    SharedString::from(format!("remove-material-{id}-{seq}")),
+                                    p,
                                     p.tool_in(
                                         ("delete-image", idx),
                                         "trash",
                                         self.t("history.deleteCopiedImage"),
                                         group,
                                         Placement::Top,
-                                    )
-                                    .on_press(Self::ws_click(ws, move |s, w, cx| {
+                                    ),
+                                    self.lang.fmt(
+                                        "history.confirmDeleteCopiedImage",
+                                        &[("label", print.to_string())],
+                                    ),
+                                    self.t("common.delete"),
+                                    self.t("common.cancel"),
+                                    Self::ws_click(ws, move |s, _, cx| {
+                                        if s.selected.as_ref() != Some(&id) {
+                                            return;
+                                        }
+                                        let core = s.desktop.core.clone();
                                         let target = id.clone();
-                                        s.destructive(
-                                            s.t("history.deleteCopiedImage"),
-                                            s.lang.fmt(
-                                                "history.confirmDeleteCopiedImage",
-                                                &[("label", print.to_string())],
-                                            ),
-                                            s.t("common.delete"),
-                                            w,
+                                        let removed = id.clone();
+                                        s.work(
                                             cx,
-                                            move |s, _, cx| {
-                                                let core = s.desktop.core.clone();
-                                                let id = target.clone();
-                                                let removed_id = target.clone();
-                                                s.save_dialog(
-                                                    cx,
-                                                    async move {
-                                                        Ok(tokio::task::spawn_blocking(move || {
-                                                            core.delete_history_reference_image(
-                                                                &id, seq,
-                                                            )
-                                                        })
-                                                        .await??)
-                                                    },
-                                                    move |s, _, cx| {
-                                                        s.history
-                                                            .verified_materials
-                                                            .remove(&(removed_id, seq));
-                                                        s.history.materials_inspected = false;
-                                                        s.history.materials_revision = s
-                                                            .history
-                                                            .materials_revision
-                                                            .wrapping_add(1);
-                                                        s.toast(
-                                                            s.t("common.deleted"),
-                                                            false,
-                                                            cx,
-                                                        )
-                                                    },
-                                                );
+                                            async move {
+                                                Ok(tokio::task::spawn_blocking(move || {
+                                                    core.delete_history_reference_image(
+                                                        &target, seq,
+                                                    )
+                                                })
+                                                .await??)
+                                            },
+                                            move |s, result, cx| match result {
+                                                Ok(_) => {
+                                                    s.history
+                                                        .verified_materials
+                                                        .remove(&(removed, seq));
+                                                    s.history.materials_inspected = false;
+                                                    s.history.materials_revision = s
+                                                        .history
+                                                        .materials_revision
+                                                        .wrapping_add(1);
+                                                    s.toast(s.t("common.deleted"), false, cx);
+                                                }
+                                                Err(error) => s.toast(error.to_string(), true, cx),
                                             },
                                         );
-                                    })),
-                                ),
+                                    }),
+                                )),
                         )
                     })
             }))

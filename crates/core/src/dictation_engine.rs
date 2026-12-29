@@ -53,28 +53,18 @@ pub struct PipelineDictationEngine {
     replay_pacing: bool,
 }
 
-/// Reuses the existing PCM buffer while capture starts ahead of provider
-/// preparation. Preparation still completes before start() reports success,
-/// including stable mode; concurrent finish/attach shares the same result.
+// A partially polled credential read must survive a faster microphone open.
+// All attach/finish callers share this session's single preparation.
+type PreparingTranscription =
+    Shared<BoxFuture<'static, Result<Arc<dyn PreparedTranscription>, BackendError>>>;
+
 struct CaptureFirstPreparation {
-    engine: Arc<dyn TranscriptionEngine>,
-    session_id: SessionId,
-    context: Arc<DictationContext>,
-    result: Arc<tokio::sync::OnceCell<Result<Arc<dyn PreparedTranscription>, BackendError>>>,
+    ready: PreparingTranscription,
 }
 
 impl CaptureFirstPreparation {
-    fn prepare(&self) -> BoxFuture<'static, Result<Arc<dyn PreparedTranscription>, BackendError>> {
-        let engine = Arc::clone(&self.engine);
-        let session_id = self.session_id;
-        let context = Arc::clone(&self.context);
-        let result = Arc::clone(&self.result);
-        Box::pin(async move {
-            result
-                .get_or_init(|| engine.prepare(session_id, context))
-                .await
-                .clone()
-        })
+    fn prepare(&self) -> PreparingTranscription {
+        self.ready.clone()
     }
 }
 
@@ -328,11 +318,15 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             }
 
+            let preparing_context = Arc::clone(&context);
             let preparation = Arc::new(CaptureFirstPreparation {
-                engine: transcription_engine,
-                session_id,
-                context: Arc::clone(&context),
-                result: Arc::new(tokio::sync::OnceCell::new()),
+                ready: async move {
+                    transcription_engine
+                        .prepare(session_id, preparing_context)
+                        .await
+                }
+                .boxed()
+                .shared(),
             });
             let prepared: Arc<dyn PreparedTranscription> = preparation.clone();
             if session.cancelled.load(Ordering::Acquire) {
@@ -409,23 +403,82 @@ impl DictationEngine for PipelineDictationEngine {
             } else {
                 pending
             };
-            let recording = match pending {
-                Some(capture) => {
-                    capture
-                        .commit(
-                            session_id,
-                            Arc::clone(&context),
-                            Arc::clone(&audio_consumer),
-                            Arc::clone(&recording_progress),
-                        )
-                        .await
-                }
-                None => {
-                    recorder
-                        .start(session_id, context, audio_consumer, recording_progress)
-                        .await
-                }
+            let connect = |spawner: &dyn crate::TaskSpawner| {
+                let backup_handles = backup_handles.clone();
+                let started = std::time::Instant::now();
+                let attaching = buffered.attach();
+                let session = Arc::clone(&session);
+                spawner.spawn(Box::pin(async move {
+                    let result = attaching.await;
+                    log::info!("[audio-startup] session={session_id} phase=asr_attached ok={} duration_us={}",
+                        result.is_ok(), started.elapsed().as_micros());
+                    if let Err(error) = result {
+                        if (has_local_fallback || backup_handles(&error))
+                            && !session.cancelled.load(Ordering::Acquire)
+                        {
+                            log::warn!(
+                                "[dictation] cloud ASR startup failed; keeping capture for replay: {error}"
+                            );
+                        } else if !session.cancelled.load(Ordering::Acquire)
+                            && !session.finishing.load(Ordering::Acquire)
+                        {
+                            // Keep capture alive so stop -> finish can retry from the WAV
+                            // archive or persist a recoverable failed history entry instead
+                            // of locking the hotkey in DictationPhase::Failed.
+                            log::warn!(
+                                "[dictation] async ASR startup failed; retaining capture for stop/recovery: {error}"
+                            );
+                        }
+                    }
+                }));
             };
+            let warm_cloud = async_startup_spawner.is_some()
+                && !stable
+                && context.audio_source
+                    == crate::dictation_context::DictationAudioSource::Microphone
+                && crate::SHARED_CLOUD_ASR_PROVIDER_TYPES
+                    .contains(&context.asr.provider_type.as_str());
+            // A staged capture already owns the open microphone. Start its
+            // connection while the recorder installs the archive and sinks.
+            let connecting = warm_cloud
+                && pending.is_some()
+                && context
+                    .recording
+                    .feedback
+                    .allows_early_capture(context.recording.low_latency);
+            let mut opening = match pending {
+                Some(capture) => capture.commit(
+                    session_id,
+                    Arc::clone(&context),
+                    Arc::clone(&audio_consumer),
+                    Arc::clone(&recording_progress),
+                ),
+                None => recorder.start(session_id, context, audio_consumer, recording_progress),
+            };
+            let opening_at = std::time::Instant::now();
+            let recording = if connecting {
+                connect(
+                    async_startup_spawner
+                        .as_deref()
+                        .expect("asynchronous cloud start"),
+                );
+                opening.await
+            } else if warm_cloud {
+                // Cold open gets the first poll. Only the read-only provider
+                // snapshot can overlap it. A failed open never connects.
+                tokio::select! {
+                    biased;
+                    result = &mut opening => result,
+                    _ = preparation.prepare() => opening.await,
+                }
+            } else {
+                opening.await
+            };
+            log::info!(
+                "[audio-startup] session={session_id} phase=capture_open ok={} duration_us={}",
+                recording.is_ok(),
+                opening_at.elapsed().as_micros()
+            );
             let recording = match recording {
                 Ok(recording) => recording,
                 Err(error) => {
@@ -495,28 +548,9 @@ impl DictationEngine for PipelineDictationEngine {
             }
             if let Some(spawner) = async_startup_spawner {
                 if !stable {
-                    let attaching = buffered.attach();
-                    let session = Arc::clone(&session);
-                    spawner.spawn(Box::pin(async move {
-                        if let Err(error) = attaching.await {
-                            if (has_local_fallback || backup_handles(&error))
-                                && !session.cancelled.load(Ordering::Acquire)
-                            {
-                                log::warn!(
-                                    "[dictation] cloud ASR startup failed; keeping capture for replay: {error}"
-                                );
-                            } else if !session.cancelled.load(Ordering::Acquire)
-                                && !session.finishing.load(Ordering::Acquire)
-                            {
-                                // Keep capture alive so stop -> finish can retry from the WAV
-                                // archive or persist a recoverable failed history entry instead
-                                // of locking the hotkey in DictationPhase::Failed.
-                                log::warn!(
-                                    "[dictation] async ASR startup failed; retaining capture for stop/recovery: {error}"
-                                );
-                            }
-                        }
-                    }));
+                    if !connecting {
+                        connect(spawner.as_ref());
+                    }
                 } else {
                     let preparation = Arc::clone(&preparation);
                     spawner.spawn(Box::pin(async move {
@@ -3723,6 +3757,8 @@ impl TextStreamSink for PolishProgressForwarder {
 
 #[cfg(test)]
 mod tests {
+    mod startup;
+
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

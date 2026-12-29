@@ -97,22 +97,14 @@ impl Workspace {
         );
     }
 
-    fn delete_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.destructive(
-            self.t("experimentalAsr.deleteSupportLibrary"),
-            self.t("experimentalAsr.deleteSupportLibraryConfirm"),
-            self.t("localAsr.delete"),
-            w,
+    fn delete_library(&mut self, cx: &mut Context<Self>) {
+        let core = self.desktop.core.clone();
+        self.model_op(
+            "remove-sherpa-library".into(),
+            async move { Ok(core.remove_sherpa_library().await?) },
+            |s, _, cx| s.toast(s.t("common.deleted"), false, cx),
             cx,
-            |s, _, cx| {
-                let core = s.desktop.core.clone();
-                s.save_dialog(
-                    cx,
-                    async move { Ok(core.remove_sherpa_library().await?) },
-                    |s, _, cx| s.toast(s.t("common.deleted"), false, cx),
-                );
-            },
-        )
+        );
     }
 
     pub(super) fn library_controls(&self, support: &Support, cx: &Context<Self>) -> Div {
@@ -157,16 +149,28 @@ impl Workspace {
             self.t("common.retry"),
         ];
         let controls = match phase {
-            Phase::Ready => controls.child(
-                p.tool_in(
+            Phase::Ready => {
+                let trigger = p.tool_in(
                     "sherpa-delete",
                     "trash",
                     self.t("experimentalAsr.deleteSupportLibrary"),
                     "sherpa-links",
                     Placement::Top,
-                )
-                .on_press(self.click(cx, |s, w, cx| s.delete_library(w, cx))),
-            ),
+                );
+                if self.settings.models.busy.contains("remove-sherpa-library") {
+                    controls.child(trigger.opacity(0.45).cursor_default())
+                } else {
+                    controls.child(crate::ui::Popconfirm::new(
+                        "confirm-remove-sherpa-library",
+                        p,
+                        trigger,
+                        self.t("experimentalAsr.deleteSupportLibraryConfirm"),
+                        self.t("localAsr.delete"),
+                        self.t("common.cancel"),
+                        self.click(cx, |s, _, cx| s.delete_library(cx)),
+                    ))
+                }
+            }
             Phase::Loading => controls.child(
                 p.morph(
                     "sherpa-action-morph",

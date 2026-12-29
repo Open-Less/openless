@@ -587,7 +587,7 @@ enum MacInsertionCompletion {
 struct PendingReturn {
     epoch: u64,
     target: crate::selection::SelectionInsertionTarget,
-    baseline: Option<crate::selection::bound_native::PasteBaseline>,
+    baseline: Option<crate::host_document::macos::PasteReceipt>,
     text: zeroize::Zeroizing<String>,
 }
 
@@ -610,39 +610,24 @@ fn observe_mac_paste(
     outcome: InsertOutcome,
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-    baseline: Option<&crate::selection::bound_native::PasteBaseline>,
+    baseline: Option<&crate::host_document::macos::PasteReceipt>,
     epoch: Option<u64>,
     allow_return: bool,
 ) -> (InsertOutcome, Option<u64>) {
-    use std::time::Duration;
     let Some(baseline) = baseline else {
         return (outcome, None);
     };
-    let allow_return = allow_return && baseline.permits_return();
-    let deadline = Instant::now() + Duration::from_millis(if allow_return { 1000 } else { 360 });
     let current = || {
-        Instant::now() < deadline
-            && !crate::selection::selection_insertion_target_is_cancelled(target)
+        !crate::selection::selection_insertion_target_is_cancelled(target)
             && openless_core::dictation_references::observed_input_epoch() == epoch
     };
-    let mut pause = Duration::from_millis(12);
-    let next = || {
-        if !current() {
-            return false;
-        }
-        std::thread::sleep(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(pause),
-        );
-        pause = (pause * 2).min(Duration::from_millis(60));
-        current()
-    };
-    settle_mac_paste(outcome, epoch, allow_return, current, || {
-        crate::selection::with_ax_deadline(deadline, || {
-            crate::host_document::macos::dictation_paste_confirmed(target, text, baseline, next)
-        })
-    })
+    settle_mac_paste(
+        outcome,
+        epoch,
+        allow_return && baseline.permits_return(),
+        current,
+        || crate::host_document::macos::observe_paste_receipt(target, text, baseline, epoch),
+    )
 }
 
 #[derive(Default)]

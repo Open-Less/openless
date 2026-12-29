@@ -1,5 +1,8 @@
 //! Cross-host provider routing and request-shape rules.
 
+mod documentation;
+pub use documentation::provider_docs_url;
+
 use std::collections::HashMap;
 use std::time::Duration;
 

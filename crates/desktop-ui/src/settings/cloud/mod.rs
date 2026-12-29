@@ -1,8 +1,12 @@
 mod account;
+mod conflicts;
+mod devices;
 mod events;
 mod forms;
 mod local_recovery;
 mod operations;
+mod recovery;
+mod setup;
 mod state;
 mod surface;
 #[cfg(test)]
@@ -17,6 +21,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use openless_core::{BackendEventKind as Event, OpenLessBackend, SecretValue, sync::*};
 use operations::{Command, Outcome, WebDav};
+use recovery::PendingRecovery;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,13 +45,38 @@ impl ConnectionView {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    #[default]
+    Closed,
+    Join,
+    Invite,
+    LostKey,
+    Advanced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Method,
+    Vault,
+    SaveKey,
+    Manage,
+    Blocked,
+    Cleanup,
+}
+
 #[derive(Default)]
 pub(super) struct Cloud {
     marketplace: Option<bool>,
     market_loading: bool,
     epoch: u64,
     busy: bool,
+    pending_scopes: Option<Scopes>,
     checked: bool,
+    panel: Panel,
+    pending_recovery: Option<PendingRecovery>,
+    custom_origin: Option<String>,
+    reset: bool,
     error: Option<SharedString>,
     tested: Option<WebDav>,
     created: Option<CreatedVault>,
@@ -64,8 +94,42 @@ pub(super) struct Cloud {
     quarantine_inspection: Option<openless_core::local_store::QuarantinedCandidateSummary>,
 }
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+impl Workspace {
+    pub(crate) fn seed_capture_recovery(&mut self, vault: Option<CreatedVault>) {
+        self.settings.cloud.created = vault;
+    }
+}
+
 impl Cloud {
+    fn screen(&self, status: &SyncStatus) -> Screen {
+        if self.created.is_some() {
+            return Screen::SaveKey;
+        }
+        match ConnectionView::from_status(status) {
+            ConnectionView::RetryDisconnect => Screen::Cleanup,
+            _ if matches!(
+                status.state,
+                SyncState::Locked | SyncState::NeedsRecovery | SyncState::Revoked
+            ) =>
+            {
+                Screen::Blocked
+            }
+            ConnectionView::Configure => Screen::Method,
+            ConnectionView::Manage if status.remote_pin.is_none() => Screen::Vault,
+            ConnectionView::Manage => Screen::Manage,
+        }
+    }
+
     pub(super) fn leave(&mut self) {
+        self.pending_recovery = None;
+        self.reset = false;
+        self.clear_view();
+    }
+
+    fn clear_view(&mut self) {
+        self.panel = Panel::Closed;
+        self.checked = false;
         self.tested = None;
         self.pairing = None;
         self.receipt = None;
@@ -110,12 +174,29 @@ impl Cloud {
     fn apply(&mut self, result: Outcome) {
         match result {
             Outcome::Tested(login) => self.tested = Some(login),
+            Outcome::Connected(origin) => {
+                self.clear_view();
+                self.custom_origin = origin;
+            }
+            Outcome::Restart(recovery) => {
+                self.leave();
+                self.pending_sync = None;
+                self.custom_origin = None;
+                self.reset = recovery.is_none();
+                self.pending_recovery = recovery;
+            }
             Outcome::Created(vault) => {
-                self.checked = false;
+                self.leave();
                 self.created = Some(vault);
             }
-            Outcome::Request(request) => self.pairing = Some(request),
-            Outcome::Receipt(receipt) => self.receipt = Some(receipt),
+            Outcome::Request(request) => {
+                self.panel = Panel::Join;
+                self.pairing = Some(request);
+            }
+            Outcome::Receipt(receipt) => {
+                self.panel = Panel::Invite;
+                self.receipt = Some(receipt);
+            }
             Outcome::Devices(devices) => self.devices = Some(devices),
             Outcome::Conflicts(items) => self.conflicts = items,
             Outcome::Clear => self.leave(),
@@ -163,6 +244,8 @@ fn error_message(lang: Language, reason: &str) -> SharedString {
         "wrong_passphrase" => "vaultSync.wrongPassphrase",
         "invalid_passphrase" => "vaultSync.invalidPassphrase",
         "invalid_recovery_phrase" => "vaultSync.invalidPhrase",
+        "invalid_receipt" => "vaultSync.invalidReceipt",
+        "disconnect_first" | "stale_binding" => "vaultSync.changed",
         "strong_etag_required" | "invalid_url" | "dav_access_denied" => "vaultSync.davError",
         "device_revoked" => "vaultSync.revoked",
         "rollback_detected" | "integrity_failed" | "vault_missing" | "recovery_required" => {

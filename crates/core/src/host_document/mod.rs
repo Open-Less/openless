@@ -4,6 +4,7 @@ mod diff;
 mod context;
 mod observation;
 mod range_observation;
+mod receipt;
 pub(crate) mod permission;
 pub mod target;
 mod window;
@@ -16,6 +17,7 @@ pub use observation::ObservedInsertion;
 pub use range_observation::{
     OwnedRangeChange, OwnedRangeIdentity, OwnedRangeRevision, RangeObservation, SnapshotObservation,
 };
+pub use receipt::same_inserted_text;
 pub use context::CursorContext;
 pub use window::{
     plan_window, utf16_offset_to_char_offset, window_around_cursor, window_from_split, WindowSpan,

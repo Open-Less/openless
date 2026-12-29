@@ -668,18 +668,10 @@ impl Render for Draft {
                     .flex_shrink_0(),
             )
             .child(
-                col()
-                    .id("source")
-                    .max_h(dp(40.))
-                    .flex_shrink_0()
-                    .overflow_y_scroll()
-                    .px(dp(10.))
-                    .py(dp(5.))
-                    .rounded(radius::sm())
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .child(
+                crate::ui::OverlayScroll::new(
+                    "source",
+                    p,
+                    col().px(dp(10.)).py(dp(5.)).child(
                         paragraph(
                             format!(
                                 "{}{}",
@@ -689,8 +681,16 @@ impl Render for Draft {
                             12.,
                             p.muted,
                         )
-                        .line_height(dp(16.)),
+                        .line_height(dp(16.))
+                        .flex_shrink_0(),
                     ),
+                )
+                .fit_content()
+                .surface(p.card)
+                .max_h(dp(40.))
+                .flex_shrink_0()
+                .rounded(radius::sm())
+                .bg(p.card),
             )
             .child(
                 row()
@@ -822,16 +822,17 @@ impl Render for Draft {
                         id: "selection-draft-error".into(),
                         body: self.error.clone().map(|text| {
                             div().child(
-                                div()
-                                    .id("selection-draft-error-scroll")
-                                    .max_h(dp(40.))
-                                    .overflow_y_scroll()
-                                    .pb(dp(6.))
-                                    .child(crate::access::status_text(
+                                crate::ui::OverlayScroll::new(
+                                    "selection-draft-error-scroll",
+                                    p,
+                                    col().pb(dp(6.)).child(crate::access::status_text(
                                         paragraph(text.clone(), 12., p.red).line_height(dp(16.)),
                                         &text,
                                         true,
                                     )),
+                                )
+                                .fit_content()
+                                .max_h(dp(40.)),
                             )
                         }),
                     })

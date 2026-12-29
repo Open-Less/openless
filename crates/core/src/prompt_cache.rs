@@ -599,7 +599,7 @@ fn supports_usage_for(base_url: &str, model: &str, format: LlmRequestFormat) -> 
     match service_id(base_url) {
         "openai" => openai_model(&model_lower),
         "deepseek" => model_lower.starts_with("deepseek-"),
-        "dashscope" => ["qwen-", "qwen2", "qwen3"]
+        "dashscope" => ["qwen-", "qwen2", "qwen3", "qwen4"]
             .iter()
             .any(|prefix| model_lower.starts_with(prefix)),
         "ark" => !matches!(
@@ -1290,6 +1290,10 @@ mod tests {
     #[test]
     fn usage_option_covers_openrouter_groq_gemini_openai_and_omni() {
         for (url, model) in [
+            (
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen4-plus",
+            ),
             ("https://openrouter.ai/api/v1", "openai/gpt-5.4"),
             ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
             (

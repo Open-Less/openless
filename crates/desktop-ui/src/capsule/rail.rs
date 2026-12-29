@@ -1,5 +1,6 @@
 use super::panel::shadow;
 use crate::motion::{self, EASE_IN, EASE_IN_OUT, EASE_OUT, config};
+use crate::ui::StreamingTextBuffer;
 use crate::widgets::{Palette, row};
 use crate::window_manager::CapsuleMetrics;
 use gpui::{prelude::*, *};
@@ -7,14 +8,13 @@ use openless_capsule::{
     TranscriptStyle,
     motion::{EASE_OUT_STRONG, Spring, Tween},
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 const MIN: f32 = 72.;
 const MAX: f32 = 440.;
 const PAD: f32 = 18.;
 const CLIP_PAD: f32 = 8.;
-const FADE: f64 = 0.22;
 pub(super) const TAIL: usize = 64;
 
 pub(super) const AURORA_TAIL: usize = 160;
@@ -33,9 +33,6 @@ const AURORA_CLIP_PAD: f32 = 12.;
 const AURORA_RISE_Y: f32 = 61.;
 const AURORA_OPEN_MS: f32 = 340.;
 const AURORA_CLOSE_MS: f32 = 300.;
-const AURORA_FOCUS_SECS: f64 = 0.36;
-const TYPEWRITER_MAX_STEP_MS: f32 = 75.;
-const TYPEWRITER_CATCH_UP_MS: f32 = 380.;
 const AURORA_POLISH_BLUR_IN: f32 = 0.45;
 const AURORA_POLISH_BLUR_HOLD: f32 = 0.10;
 const AURORA_POLISH_SWEEP: f32 = 1.00;
@@ -79,25 +76,6 @@ pub(super) fn aurora_band_present(
         "transcribing" | "polishing" => true,
         _ => false,
     }
-}
-
-pub(super) fn plan_aurora_birth_delays(born: &[bool]) -> Vec<f32> {
-    let count = born.iter().filter(|&&b| b).count();
-    if count == 0 {
-        return vec![0.; born.len()];
-    }
-    let step = (TYPEWRITER_CATCH_UP_MS / count as f32).min(TYPEWRITER_MAX_STEP_MS);
-    let mut order = 0usize;
-    born.iter()
-        .map(|&is_born| {
-            if !is_born {
-                return 0.;
-            }
-            let delay = (order as f32 * step).min(TYPEWRITER_CATCH_UP_MS);
-            order += 1;
-            delay
-        })
-        .collect()
 }
 
 fn aurora_visible_progress(x_in_track: f32, bleed: f32, visible: f32) -> f32 {
@@ -152,8 +130,29 @@ struct Glyph {
 }
 
 struct Cluster {
-    born: f64,
+    byte: usize,
+    opacity: Cell<f32>,
     target: f32,
+}
+
+fn reveal_clusters(
+    stream: &mut StreamingTextBuffer,
+    text: SharedString,
+    clusters: &[Cluster],
+    now: Instant,
+    reduced: bool,
+) -> bool {
+    stream.set_text(text, now);
+    let active = stream.advance(now, reduced);
+    for cluster in clusters {
+        // A rolling tail can move a retained grapheme to a new byte offset.
+        // Never dim it while the pacing buffer catches up to the new suffix.
+        if cluster.opacity.get() < 1. {
+            let opacity = stream.opacity_at(cluster.byte, now);
+            cluster.opacity.set(cluster.opacity.get().max(opacity));
+        }
+    }
+    active
 }
 
 #[derive(Default)]
@@ -318,41 +317,20 @@ impl Caption {
             }
             _ => Slide::default(),
         };
-        let aurora_delays = aurora.then(|| {
-            let born: Vec<bool> = previous
-                .iter()
-                .map(|prior| prior.and_then(|index| old?.clusters.get(index)).is_none())
-                .collect();
-            plan_aurora_birth_delays(&born)
-        });
-        let mut clusters = Vec::with_capacity(units.len());
-        let mut max_birth_end = now + 0.55;
-        for (i, prior) in previous.into_iter().enumerate() {
-            let old = prior.and_then(|index| old?.clusters.get(index));
-            let born = old.map_or_else(
-                || {
-                    let delay = if let Some(delays) = &aurora_delays {
-                        delays[i]
-                    } else {
-                        ((center(i) - origin).abs() / 2.35 + i.saturating_sub(first) as f32 * 8.)
-                            .min(96.)
-                    };
-                    let at = now + f64::from(delay) * 0.001;
-                    if aurora {
-                        max_birth_end = max_birth_end.max(at + AURORA_FOCUS_SECS + 0.08);
-                    }
-                    at
-                },
-                |c| c.born,
-            );
-            clusters.push(Cluster {
-                target: left(i) - advance,
-                born,
-            });
-        }
+        let clusters = previous
+            .into_iter()
+            .enumerate()
+            .map(|(i, prior)| {
+                let retained = prior.and_then(|index| old?.clusters.get(index));
+                Cluster {
+                    byte: units[i].0,
+                    target: left(i) - advance,
+                    opacity: Cell::new(retained.map_or(0., |c| c.opacity.get())),
+                }
+            })
+            .collect();
         let displacement = slide.slow.abs() + slide.fast.abs();
-        let until = max_birth_end
-            .max(now + 0.1 * f64::from((displacement * 50.).max(1.)).ln());
+        let until = now + 0.1 * f64::from((displacement * 50.).max(1.)).ln();
         Self {
             text,
             font,
@@ -381,15 +359,7 @@ impl Caption {
             if x < track.left() - px(self.font * 2.) || x > track.right() {
                 continue;
             }
-            let age = now - c.born;
-            if !reduced && age <= 0. {
-                continue;
-            }
-            let mut alpha = if reduced || age >= FADE {
-                1.
-            } else {
-                EASE_OUT_STRONG.at((age / FADE) as f32)
-            };
+            let mut alpha = c.opacity.get();
             if overflow {
                 let center = f32::from(x - track.left()) + self.font * 0.45;
                 alpha *= ((center - bleed + offset) / 22.).clamp(0., 1.);
@@ -397,13 +367,7 @@ impl Caption {
             if alpha <= 0. {
                 continue;
             }
-            let lift = if reduced || age > 0.45 {
-                0.
-            } else {
-                let t = age as f32;
-                7. * (40.963 * (-14.037 * t).exp() - 14.037 * (-40.963 * t).exp()) / 26.926
-            };
-            let origin = point(x, baseline + glyph.y + px(lift));
+            let origin = point(x, baseline + glyph.y);
             if glyph.emoji {
                 let tint = (alpha < 1.).then(|| {
                     PaintTransform::new(Point::default(), size(1., 1.), Point::default(), alpha)
@@ -450,22 +414,8 @@ impl Caption {
             if x < track.left() - px(self.font * 2.) || x > track.right() + px(self.font) {
                 continue;
             }
-            let age = now - c.born;
-            if !reduced && age <= 0. {
-                continue;
-            }
-            let mut alpha = if reduced || age >= FADE {
-                1.
-            } else {
-                EASE_OUT.at((age / FADE) as f32)
-            };
-            let focus = if reduced || age >= AURORA_FOCUS_SECS {
-                1.
-            } else {
-                EASE_OUT_STRONG.at((age / AURORA_FOCUS_SECS) as f32)
-            };
-            let mut scale = if reduced { 1. } else { 1. + 0.14 * (1. - focus) };
-            let lift = if reduced { 0. } else { 3. * (1. - focus) };
+            let mut alpha = c.opacity.get();
+            let mut scale = 1_f32;
             if let Some(elapsed) = settled_elapsed.filter(|_| !reduced) {
                 let cluster_x = f32::from(right - track.left()) + c.target + self.font * 0.35;
                 let progress = aurora_visible_progress(cluster_x, bleed, visible);
@@ -480,16 +430,17 @@ impl Caption {
             if alpha <= 0.005 {
                 continue;
             }
-            let origin = point(x, baseline + glyph.y + px(lift));
-            let transform = ((scale - 1.).abs() > 0.002 || (glyph.emoji && alpha < 1.)).then(|| {
-                let pivot = point(x + px(self.font * 0.35), baseline - px(self.font * 0.35));
-                PaintTransform::new(
-                    pivot,
-                    size(scale, scale),
-                    Point::default(),
-                    if glyph.emoji { alpha } else { 1. },
-                )
-            });
+            let origin = point(x, baseline + glyph.y);
+            let transform =
+                ((scale - 1.).abs() > 0.002 || (glyph.emoji && alpha < 1.)).then(|| {
+                    let pivot = point(x + px(self.font * 0.35), baseline - px(self.font * 0.35));
+                    PaintTransform::new(
+                        pivot,
+                        size(scale, scale),
+                        Point::default(),
+                        if glyph.emoji { alpha } else { 1. },
+                    )
+                });
             w.with_paint_transform(transform, |w| {
                 if glyph.emoji {
                     let _ = w.paint_emoji(origin, glyph.font, glyph.id, px(self.font));
@@ -577,6 +528,7 @@ fn aurora_shadows(dark: bool) -> Vec<BoxShadow> {
 }
 
 pub(super) struct Rail {
+    stream: StreamingTextBuffer,
     cached: Option<Rc<Caption>>,
     width: Spring,
     right: Spring,
@@ -591,6 +543,7 @@ pub(super) struct Rail {
 impl Default for Rail {
     fn default() -> Self {
         Self {
+            stream: StreamingTextBuffer::default(),
             cached: None,
             width: Spring::new(MIN, 330., 40., 0.9),
             right: Spring::new(MIN * 0.5, 180., 27., 1.),
@@ -614,6 +567,20 @@ impl Rail {
 
     pub fn aurora_visible(&self, now: f64) -> bool {
         self.aurora_active && (self.aurora_presence.value(now) > 0.001 || !self.aurora_closing)
+    }
+
+    fn reveal(&mut self, reduced: bool) -> bool {
+        let Some(caption) = &self.cached else {
+            self.stream = StreamingTextBuffer::default();
+            return false;
+        };
+        reveal_clusters(
+            &mut self.stream,
+            caption.text.clone(),
+            &caption.clusters,
+            Instant::now(),
+            reduced,
+        )
     }
 
     pub fn update(
@@ -669,8 +636,10 @@ impl Rail {
                 spring.step(dt);
             }
         }
+        let revealing = self.reveal(reduced);
         !reduced
-            && (self.width_at.is_some()
+            && (revealing
+                || self.width_at.is_some()
                 || self.right_at.is_some()
                 || self.width.active()
                 || self.right.active()
@@ -769,6 +738,7 @@ impl Rail {
                 let caption = Caption::shape(w, text, font, old, now, true);
                 self.cached = Some(Rc::new(caption));
             }
+            self.reveal(reduced);
             let first_caption = !had_caption && self.cached.is_some();
 
             let target_w = self.cached.as_ref().map_or(min_w, |caption| {
@@ -943,10 +913,9 @@ impl Rail {
 mod tests {
     use super::{
         AURORA_BAND_HEIGHT, AURORA_BOTTOM, AURORA_GLOW_BLEED, AURORA_POLISH_CYCLE,
-        AURORA_STAGE_HEIGHT, AURORA_TAIL, Spring, TAIL, TYPEWRITER_CATCH_UP_MS,
-        TYPEWRITER_MAX_STEP_MS, TranscriptStyle, aurora_band_present, aurora_max_strip_width,
-        aurora_polish_focus, aurora_shadows, aurora_stage_width, aurora_visible_progress,
-        plan_aurora_birth_delays, step_aurora_center, tail_limit,
+        AURORA_STAGE_HEIGHT, AURORA_TAIL, Spring, TAIL, TranscriptStyle, aurora_band_present,
+        aurora_max_strip_width, aurora_polish_focus, aurora_shadows, aurora_stage_width,
+        aurora_visible_progress, step_aurora_center, tail_limit,
     };
 
     #[test]
@@ -1012,46 +981,63 @@ mod tests {
     }
 
     #[test]
-    fn aurora_birth_delays_stagger_new_glyphs_in_order_and_keep_retained_at_zero() {
-        assert!(plan_aurora_birth_delays(&[]).is_empty());
-        assert_eq!(plan_aurora_birth_delays(&[false, false]), vec![0., 0.]);
-        assert_eq!(plan_aurora_birth_delays(&[false, true]), vec![0., 0.]);
-        assert_eq!(
-            plan_aurora_birth_delays(&[false, true, true, true]),
-            vec![0., 0., TYPEWRITER_MAX_STEP_MS, TYPEWRITER_MAX_STEP_MS * 2.]
-        );
-        let many = plan_aurora_birth_delays(&[true; 20]);
-        assert_eq!(many[0], 0.);
-        assert!(many[1] > 0. && many[1] < TYPEWRITER_MAX_STEP_MS);
-        assert!(many.windows(2).all(|pair| pair[1] > pair[0]));
-        assert!(*many.last().unwrap() <= TYPEWRITER_CATCH_UP_MS);
-        let mixed = plan_aurora_birth_delays(&[true, false, true]);
-        assert_eq!(mixed[0], 0.);
-        assert_eq!(mixed[1], 0.);
-        assert!(mixed[2] > mixed[0]);
-    }
+    fn live_rails_hold_layout_and_only_fade_arrivals_even_on_rolling_tails() {
+        use super::{Cluster, StreamingTextBuffer, match_clusters, reveal_clusters};
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+        use unicode_segmentation::UnicodeSegmentation;
 
-    #[test]
-    fn aurora_birth_delays_cap_large_bursts_within_catch_up_budget() {
-        for count in [50usize, 160, 320] {
-            let delays = plan_aurora_birth_delays(&vec![true; count]);
-            assert_eq!(delays.len(), count);
-            assert_eq!(delays[0], 0.);
-            assert!(delays.windows(2).all(|pair| pair[1] > pair[0]));
-            let last = *delays.last().unwrap();
+        let mut stream = StreamingTextBuffer::default();
+        let now = Instant::now();
+        for (text, old) in [("听写👩‍💻完成", "听写👩‍💻"), ("写👩‍💻完成了", "听写👩‍💻完成")]
+        {
+            let units = text.grapheme_indices(true).collect::<Vec<_>>();
+            let matched = match_clusters(old, &units, 5);
+            let clusters = units
+                .iter()
+                .zip(matched)
+                .enumerate()
+                .map(|(index, ((byte, _), prior))| Cluster {
+                    byte: *byte,
+                    opacity: Cell::new(if prior.is_some() { 1. } else { 0. }),
+                    target: index as f32,
+                })
+                .collect::<Vec<_>>();
+            assert!(reveal_clusters(
+                &mut stream,
+                text.into(),
+                &clusters,
+                now,
+                false
+            ));
+            assert_eq!(clusters[0].opacity.get(), 1.);
+            assert_eq!(clusters.last().unwrap().opacity.get(), 0.);
+            let mid = now + Duration::from_millis(100);
+            assert!(reveal_clusters(
+                &mut stream,
+                text.into(),
+                &clusters,
+                mid,
+                false
+            ));
+            let alpha = clusters.last().unwrap().opacity.get();
+            assert!(alpha > 0. && alpha < 1.);
+            assert!(!reveal_clusters(
+                &mut stream,
+                text.into(),
+                &clusters,
+                mid,
+                true
+            ));
             assert!(
-                last <= TYPEWRITER_CATCH_UP_MS,
-                "burst of {count} graphemes lasted {last}ms, exceeding {TYPEWRITER_CATCH_UP_MS}ms"
+                clusters
+                    .iter()
+                    .enumerate()
+                    .all(|(index, c)| c.target == index as f32 && c.opacity.get() == 1.)
             );
         }
-
-        let mut mixed = vec![false; 40];
-        mixed.extend(std::iter::repeat_n(true, 160));
-        let delays = plan_aurora_birth_delays(&mixed);
-        assert!(delays[..40].iter().all(|&d| d == 0.));
-        assert_eq!(delays[40], 0.);
-        assert!(delays[40..].windows(2).all(|pair| pair[1] > pair[0]));
-        assert!(*delays.last().unwrap() <= TYPEWRITER_CATCH_UP_MS);
     }
 
     #[test]

@@ -85,8 +85,7 @@ impl Workspace {
             ),
             ("Kubai Icons", "https://icons.kubai.design/"),
         ];
-        let more = self
-            .group_card("")
+        let resources = resources
             .child(self.setting(
                 "modal.about.source",
                 "",
@@ -113,6 +112,8 @@ impl Workspace {
                     .gap(dp(12.))
                     .flex_wrap()
                     .py(dp(8.))
+                    .border_t_1()
+                    .border_color(p.line)
                     .child(label(
                         self.t("shell.footer.helpPopover.credits"),
                         14.,
@@ -199,6 +200,6 @@ impl Workspace {
             id: "about-update-error".into(),
             body: update_error,
         });
-        page.child(resources).child(more).child(beta)
+        page.child(resources).child(beta)
     }
 }

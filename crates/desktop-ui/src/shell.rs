@@ -5,6 +5,7 @@ use crate::{
     notifications::{NotifAction, NotifKind, NotificationOverlay, NotificationSpec},
     overview::Overview,
     toast::{ToastAction, ToastCallback, ToastOverlay, ToastRequest, ToastTone},
+    ui::{OverlayScroll, ScrollbarVisibility, space, type_size},
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -32,6 +33,8 @@ pub(crate) const SIDEBAR_BELL_BADGE_MIN_W_DP: f32 = 16.;
 pub(crate) const SIDEBAR_BELL_BADGE_H_DP: f32 = 16.;
 pub(crate) const SIDEBAR_BELL_BADGE_PAD_X_DP: f32 = 3.5;
 
+const NAV_WEIGHT: FontWeight = FontWeight::MEDIUM;
+const NAV_ROW: f32 = 32.;
 const MAIN_SIDEBAR_HEADER_PL_DP: f32 = 12.;
 const MAIN_SIDEBAR_HEADER_GAP_DP: f32 = 8.;
 
@@ -52,7 +55,19 @@ pub(crate) fn sidebar_bell_origin_dp(is_macos: bool) -> (f32, f32) {
 }
 
 pub(crate) fn unread_badge_text(count: usize) -> Option<String> {
-    (count > 0).then(|| count.to_string())
+    match count {
+        0 => None,
+        1..=9 => Some(count.to_string()),
+        _ => Some("9+".into()),
+    }
+}
+
+fn bell_colors(p: Palette, count: usize) -> (Hsla, Option<Hsla>) {
+    if count == 0 {
+        (p.muted, None)
+    } else {
+        (p.ink, Some(p.blue))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -134,20 +149,28 @@ impl Branch {
             cfg.accordion_collapse_ms()
         });
         let raw_t = (ms / dur).clamp(0., 1.);
-        if raw_t >= 1. || crate::capsule::reduced_motion() || crate::capsule::transitions_disabled() {
+        if raw_t >= 1. || crate::capsule::reduced_motion() || crate::capsule::transitions_disabled()
+        {
             return (target, target, 0., false);
         }
-        let eased = motion::EASE_IN_OUT.at(raw_t);
+        let eased = if self.open {
+            motion::EASE_OUT_STRONG
+        } else {
+            motion::EASE_IN
+        }
+        .at(raw_t);
         let height = self.from + (target - self.from) * eased;
         let unscaled = ms * cfg.effective_speed();
         let (alpha, offset) = if self.open {
-            let content_t = ((unscaled - cfg.accordion_delay_ms) / cfg.accordion_duration_ms.max(1.))
-                .clamp(0., 1.);
-            let alpha_t = ((unscaled - cfg.accordion_delay_ms) / (cfg.accordion_duration_ms * 0.6).max(1.))
-                .clamp(0., 1.);
+            let content_t = ((unscaled - cfg.accordion_delay_ms)
+                / cfg.accordion_duration_ms.max(1.))
+            .clamp(0., 1.);
+            let alpha_t = ((unscaled - cfg.accordion_delay_ms)
+                / (cfg.accordion_duration_ms * 0.6).max(1.))
+            .clamp(0., 1.);
             (
-                motion::EASE_OUT.at(alpha_t),
-                -cfg.accordion_offset * (1. - motion::EASE_OUT.at(content_t)),
+                motion::EASE_OUT_STRONG.at(alpha_t),
+                -cfg.accordion_offset * (1. - motion::EASE_OUT_STRONG.at(content_t)),
             )
         } else {
             let fade_t = (unscaled / (cfg.accordion_collapse_ms() * 0.6).max(1.)).clamp(0., 1.);
@@ -302,6 +325,17 @@ fn should_emit_copy_toast(policy: CopyToast, succeeded: bool) -> bool {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct OverlayKey {
+    dark: bool,
+    ui: &'static str,
+    numbers: &'static str,
+    language: &'static str,
+    settings: bool,
+    history: bool,
+    scrollbars: ScrollbarVisibility,
+}
+
 pub struct Workspace {
     pub(crate) hidden: bool,
     pub(crate) tray_active: bool,
@@ -363,7 +397,7 @@ pub struct Workspace {
     page_body_key: u64,
     self_rev: u64,
     last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
-    last_overlay_sync: Option<(bool, &'static str, &'static str, &'static str, bool, bool)>,
+    last_overlay_sync: Option<OverlayKey>,
     copy_state: CopyTracker<CopyRequest>,
     pub size: Size<f32>,
 }
@@ -401,6 +435,10 @@ impl Workspace {
         let data_dir = desktop.core.config().data_dir.clone();
         let mut settings = crate::settings::Settings::default();
         let boot_typography = crate::settings::Typography::load(&data_dir);
+        let groups = boot_typography.sidebar_groups.map(|open| Branch {
+            open,
+            ..Branch::default()
+        });
         settings.appearance.apply(boot_typography, cx);
         let (locale, scale) = crate::settings::InterfaceBoot::load(&data_dir)
             .map(|b| (b.locale, b.scale))
@@ -409,6 +447,7 @@ impl Workspace {
         gpui_component::set_locale(lang.code);
         let mut palette = Palette::new(false);
         palette.fonts = settings.appearance.fonts;
+        palette.scrollbar_visibility = settings.appearance.scrollbar_visibility();
         let weak = cx.weak_entity();
         let close_label = lang.t("common.close");
         let toasts_view =
@@ -463,7 +502,7 @@ impl Workspace {
             tray: Default::default(),
             commands: Default::default(),
             focus: cx.focus_handle(),
-            groups: Default::default(),
+            groups,
             page_dir: 1,
             records: vec![],
             styles: vec![],
@@ -697,7 +736,7 @@ impl Workspace {
             if let Some(index) = page.group()
                 && !self.groups[index].open
             {
-                self.groups[index].set(true);
+                self.set_sidebar_group(index, true, cx);
                 cx.notify();
             }
             return;
@@ -715,7 +754,7 @@ impl Workspace {
             self.ui.refocus = true;
         }
         if let Some(index) = page.group() {
-            self.groups[index].set(true);
+            self.set_sidebar_group(index, true, cx);
         }
         if matches!(self.page, Page::History | Page::QuickNote) {
             self.history.save_selected_for(self.page, self.selected.clone());
@@ -1292,16 +1331,12 @@ impl Workspace {
         let open = self.notification_inbox_open(cx);
         let ws_bell = ws.clone();
         let base_label = self.t("desktop.notifications");
-        let badge_text = unread_badge_text(count);
-        let a11y_label = match badge_text.as_deref() {
-            Some(text) => SharedString::from(format!("{base_label} ({text})")),
-            None => base_label.clone(),
+        let (icon_color, badge_color) = bell_colors(p, count);
+        let a11y_label = if count > 0 {
+            SharedString::from(format!("{base_label} ({count})"))
+        } else {
+            base_label.clone()
         };
-        let blue_base = Hsla::from(rgb(0x2563eb));
-        let blue_hover = Hsla::from(rgb(if p.dark { 0x3b82f6 } else { 0x1d4ed8 }));
-        let blue_active = Hsla::from(rgb(if p.dark { 0x1d4ed8 } else { 0x1e40af }));
-        let ring_col = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0xbfdbfe }));
-        let badge_bg = Hsla::from(rgb(0xdc2626));
         row()
             .id(id)
             .disclosure(a11y_label, open)
@@ -1312,47 +1347,37 @@ impl Workspace {
             .justify_center()
             .rounded_full()
             .cursor_pointer()
-            .bg(if open { blue_active } else { blue_base })
-            .hover(move |s| s.bg(blue_hover))
-            .active(move |s| s.bg(blue_active))
-            .when(open, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(dp(-3.))
-                        .left(dp(-3.))
-                        .right(dp(-3.))
-                        .bottom(dp(-3.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(ring_col),
-                )
-            })
-            .child(icon("bell", 14.5, white()))
-            .when_some(badge_text, |d, badge_text| {
-                d.child(
-                    row()
-                        .absolute()
-                        .top(dp(SIDEBAR_BELL_BADGE_TOP_DP))
-                        .right(dp(SIDEBAR_BELL_BADGE_RIGHT_DP))
-                        .min_w(dp(SIDEBAR_BELL_BADGE_MIN_W_DP))
-                        .h(dp(SIDEBAR_BELL_BADGE_H_DP))
-                        .px(dp(SIDEBAR_BELL_BADGE_PAD_X_DP))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(badge_bg)
-                        .border_1()
-                        .border_color(p.side)
-                        .child(
-                            p.numeric(badge_text, 10., white())
-                                .flex_shrink_0()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(dp(12.)),
-                        ),
-                )
-            })
+            .when(open, |d| d.bg(p.active))
+            .hover(move |s| s.bg(p.hover))
+            .active(move |s| s.bg(p.pressed_bg()))
+            .child(icon("bell", 17., icon_color))
+            .when_some(
+                unread_badge_text(count).zip(badge_color),
+                |d, (badge_text, badge_bg)| {
+                    d.child(
+                        row()
+                            .absolute()
+                            .top(dp(SIDEBAR_BELL_BADGE_TOP_DP))
+                            .right(dp(SIDEBAR_BELL_BADGE_RIGHT_DP))
+                            .min_w(dp(SIDEBAR_BELL_BADGE_MIN_W_DP))
+                            .h(dp(SIDEBAR_BELL_BADGE_H_DP))
+                            .px(dp(SIDEBAR_BELL_BADGE_PAD_X_DP))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(badge_bg)
+                            .border_1()
+                            .border_color(p.side)
+                            .child(
+                                p.numeric(badge_text, 10., p.bg)
+                                    .flex_shrink_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .line_height(dp(12.)),
+                            ),
+                    )
+                },
+            )
             .on_press(move |event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 ws_bell.update(cx, |s, cx| {
@@ -1401,7 +1426,7 @@ impl Workspace {
             if let Some(index) = target.group()
                 && !self.groups[index].open
             {
-                self.groups[index].set(true);
+                self.set_sidebar_group(index, true, cx);
             }
             let search_key = crate::actions::search_key_for_page(target);
             if !self.input_value(search_key, cx).is_empty() || self.history.has_query() {
@@ -1420,7 +1445,7 @@ impl Workspace {
             self.ui.refocus = true;
         }
         if let Some(index) = target.group() {
-            self.groups[index].set(true);
+            self.set_sidebar_group(index, true, cx);
         }
         if matches!(self.page, Page::History | Page::QuickNote) {
             self.history.save_selected_for(self.page, self.selected.clone());
@@ -1728,21 +1753,21 @@ impl Workspace {
         row()
             .id(id)
             .tab(self.t(id), active)
-            .h(dp(33.))
-            .px(dp(12.))
+            .h(dp(NAV_ROW))
+            .px(dp(space::CONTROL))
             .rounded(radius::sm())
-            .gap(dp(8.))
+            .gap(dp(space::ITEM))
             .cursor_pointer()
-            .text_size(dp(15.))
+            .text_size(dp(type_size::NAVIGATION))
             .text_color(color)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(NAV_WEIGHT)
             .when(active, |d| d.bg(p.active))
             .when(!active, |d| {
                 d.hover(move |s| s.bg(p.hover).text_color(p.ink))
             })
             .active(move |s| s.bg(p.active).text_color(p.ink))
             .when_some(glyph, |d, g| d.child(icon(g, 16., color)))
-            .when(glyph.is_none(), |d| d.pl(dp(30.)))
+            .when(glyph.is_none(), |d| d.pl(dp(36.)))
             .when_some(hint, |d, h| {
                 d.hover_label_in("sidebar-nav", Placement::Right, h)
             })
@@ -1751,7 +1776,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .hover_if_truncated(p, 15., FontWeight::MEDIUM, self.t(id))
+                    .hover_if_truncated(p, 15., NAV_WEIGHT, self.t(id))
                     .child(self.t(id)),
             )
             .on_press(move |event: &ClickEvent, window, cx| {
@@ -1765,6 +1790,11 @@ impl Workspace {
                     s.activate_page(page, cx);
                 });
             })
+    }
+
+    fn set_sidebar_group(&mut self, index: usize, open: bool, cx: &mut Context<Self>) {
+        self.groups[index].set(open);
+        self.save_sidebar_groups(self.groups.each_ref().map(|group| group.open), cx);
     }
 
     fn group_for(
@@ -1795,16 +1825,18 @@ impl Workspace {
         let button = row()
             .id(id)
             .disclosure(self.t(id), state.open)
-            .h(dp(33.))
-            .px(dp(12.))
+            .h(dp(NAV_ROW))
+            .px(dp(space::CONTROL))
             .rounded(radius::sm())
-            .gap(dp(8.))
+            .gap(dp(space::ITEM))
             .cursor_pointer()
-            .text_size(dp(15.))
+            .text_size(dp(type_size::NAVIGATION))
             .text_color(color)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(NAV_WEIGHT)
             .when(active, |d| d.bg(p.active))
-            .hover(move |s| s.bg(p.hover).text_color(p.ink))
+            .when(!active, |d| {
+                d.hover(move |s| s.bg(p.hover).text_color(p.ink))
+            })
             .active(move |s| s.bg(p.active).text_color(p.ink))
             .child(icon(glyph, 16., color))
             .child(
@@ -1812,7 +1844,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .hover_if_truncated(p, 15., FontWeight::MEDIUM, self.t(id))
+                    .hover_if_truncated(p, 15., NAV_WEIGHT, self.t(id))
                     .child(self.t(id)),
             )
             .child(
@@ -1823,23 +1855,18 @@ impl Workspace {
                 cx.stop_propagation();
                 ws_click.update(cx, |s, cx| {
                     s.ui.record_trigger(event.position());
-                    let item = &mut s.groups[index];
-                    item.set(!item.open);
-                    cx.notify();
+                    s.set_sidebar_group(index, !s.groups[index].open, cx);
                 });
             });
         col().flex_shrink_0().child(button).when(f > 0., |d| {
-            let list = col()
-                .gap(dp(1.))
-                .pt(dp(1.))
-                .children(
-                    items
-                        .iter()
-                        .map(|page| self.nav_for(ws, *page, None).flex_shrink_0()),
-                );
+            let list = col().gap(dp(space::INSET)).pt(dp(space::INSET)).children(
+                items
+                    .iter()
+                    .map(|page| self.nav_for(ws, *page, None).flex_shrink_0()),
+            );
             d.child(
                 col()
-                    .h(dp((34. * items.len() as f32 + 2.) * f))
+                    .h(dp((NAV_ROW + space::INSET) * items.len() as f32 * f))
                     .overflow_hidden()
                     .child(motion::project(
                         list,
@@ -1854,16 +1881,22 @@ impl Workspace {
 
     fn render_sidebar(&self, ws: Entity<Workspace>, window: &Window, _cx: &App) -> Div {
         let p = self.p;
-        let footer_text = [Page::Settings, Page::Usage]
-            .map(|page| p.text_width(window, self.t(page.label()), 15., FontWeight::SEMIBOLD));
-        let compact_footer =
-            footer_text.iter().sum::<f32>() > 226. - 24. - 4. - 2. * (24. + 16. + 8.);
+        let footer_text = [Page::Settings, Page::Usage].map(|page| {
+            p.text_width(
+                window,
+                self.t(page.label()),
+                type_size::NAVIGATION,
+                NAV_WEIGHT,
+            )
+        });
+        let compact_footer = footer_text.iter().sum::<f32>()
+            > SIDEBAR_WIDTH_DP - SIDEBAR_PAD_X_DP * 2. - 4. - 2. * (24. + 16. + 8.);
         let ws_brand = ws.clone();
         col()
             .size_full()
             .bg(p.side)
             .border_r_1()
-            .border_color(p.line)
+            .border_color(p.hairline())
             .px(dp(SIDEBAR_PAD_X_DP))
             .pb(dp(12.))
             .pt(dp(sidebar_top_pt_dp(cfg!(target_os = "macos"))))
@@ -1880,7 +1913,7 @@ impl Workspace {
                             .id("brand")
                             .named("OpenLess")
                             .min_w_0()
-                            .gap(dp(8.))
+                            .gap(dp(space::ITEM))
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.84))
                             .active(|s| s.opacity(0.68))
@@ -1910,20 +1943,23 @@ impl Workspace {
                     .child(self.bell_button(&ws, "sidebar-bell", _cx)),
             )
             .child(
-                col()
-                    .id("navigation")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(
+                OverlayScroll::new(
+                    "navigation",
+                    p,
+                    col().child(
                         col()
+                            .flex_shrink_0()
                             .hover_group("sidebar-nav")
-                            .gap(dp(1.))
+                            .gap(dp(space::INSET))
                             .child(self.nav_for(&ws, Page::Overview, Some("overview")))
                             .child(self.nav_for(&ws, Page::History, Some("history")))
                             .child(self.nav_for(&ws, Page::Vocab, Some("vocab")))
                             .child(self.group_for(&ws, 0, window))
                             .child(self.group_for(&ws, 1, window)),
                     ),
+                )
+                .surface(p.side)
+                .flex_1(),
             )
             .child(
                 row()
@@ -1955,6 +1991,7 @@ impl Workspace {
         self.groups[1].open.hash(&mut h);
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
+        self.p.scrollbar_visibility.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
         self.scale.hash(&mut h);
         self.unread_notifications.hash(&mut h);
@@ -1971,6 +2008,7 @@ impl Workspace {
         guide.hash(&mut h);
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
+        self.p.scrollbar_visibility.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
         self.p.fonts.code.hash(&mut h);
         self.p.fonts.body.hash(&mut h);
@@ -2027,6 +2065,7 @@ impl Workspace {
                     cx,
                 );
             }
+            self.p.apply_input_theme(Theme::global_mut(cx));
             let rem = px(16. * ratio);
             let current = Theme::global(cx);
             if current.font_size != rem
@@ -2041,6 +2080,14 @@ impl Workspace {
             window.set_rem_size(rem);
         } else {
             self.p.fonts = fonts;
+        }
+        self.p.scrollbar_visibility = self.settings.appearance.scrollbar_visibility();
+        for (branch, open) in self
+            .groups
+            .iter_mut()
+            .zip(self.settings.appearance.sidebar_groups())
+        {
+            branch.set(open);
         }
         let viewport = window.viewport_size();
         self.size = size(
@@ -2138,13 +2185,21 @@ impl Render for Workspace {
                     } else {
                         top
                     }))
-                    .px(dp(if guide {
+                    .pl(dp(if guide {
                         0.
                     } else if settings {
                         28.
                     } else {
                         24.
                     }))
+                    .when(
+                        !guide
+                            && !matches!(
+                                self.page,
+                                Page::Settings | Page::Usage | Page::Styles | Page::Vocab
+                            ),
+                        |d| d.pr(dp(24.)),
+                    )
                     .pb(dp(if settings || guide { 0. } else { 24. }))
                     .overflow_hidden()
                     .child(content),
@@ -2176,15 +2231,16 @@ impl Render for Workspace {
         );
         crate::hover::sync_palette(p, window, cx);
         let in_history = self.page == Page::History;
-        let overlay_key = (
-            p.dark,
-            p.fonts.ui,
-            p.fonts.numbers,
-            self.lang.code,
+        let overlay_key = OverlayKey {
+            dark: p.dark,
+            ui: p.fonts.ui,
+            numbers: p.fonts.numbers,
+            language: self.lang.code,
             settings,
-            in_history,
-        );
-        if self.last_overlay_sync != Some(overlay_key) {
+            history: in_history,
+            scrollbars: p.scrollbar_visibility,
+        };
+        if self.last_overlay_sync.as_ref() != Some(&overlay_key) {
             self.last_overlay_sync = Some(overlay_key);
             let close_label = self.t("common.close");
             let lang = self.lang;
@@ -2365,14 +2421,24 @@ mod tests {
     use crate::locale::{LANGUAGES, Language};
 
     #[test]
-    fn unread_badge_text_shows_exact_counts_and_hides_zero() {
-        use super::unread_badge_text;
-
+    fn hollow_bell_is_quiet_until_unread_and_caps_only_the_visible_count() {
+        use super::{Artwork, Palette, bell_colors, unread_badge_text};
+        use gpui::AssetSource;
+        let svg = Artwork.load("app/bell.svg").unwrap().unwrap();
+        let svg = std::str::from_utf8(&svg).unwrap();
+        assert!(svg.contains(r#"fill="none""#) && svg.contains("stroke="));
         assert_eq!(unread_badge_text(0), None);
-        for count in [1usize, 9, 10, 40, 99, 100, 1234, 12345] {
-            let text = unread_badge_text(count).expect("nonzero count must render badge");
-            assert_eq!(text, count.to_string());
-            assert!(!text.contains('+'));
+        for count in 1..=9 {
+            assert_eq!(unread_badge_text(count), Some(count.to_string()));
+        }
+        for count in [10usize, 40, 100, usize::MAX] {
+            assert_eq!(unread_badge_text(count).as_deref(), Some("9+"));
+        }
+        for dark in [false, true] {
+            let p = Palette::new(dark);
+            assert_eq!(bell_colors(p, 0), (p.muted, None));
+            assert_eq!(bell_colors(p, 1), (p.ink, Some(p.blue)));
+            assert!(crate::widgets::contrast_ratio(p.bg, p.blue) >= 4.5);
         }
     }
 
@@ -2398,7 +2464,7 @@ mod tests {
         assert!(badge_right < inner_right);
         assert!(bell_right + 3. < inner_right);
 
-        // macOS drag_bar occupies [0, 27]dp; badge and open ring must stay cleanly below it.
+        // macOS drag_bar occupies [0, 27]dp; badge must stay cleanly below it.
         assert!(mac_y + SIDEBAR_BELL_BADGE_TOP_DP > 27.);
         assert!(mac_y - 3. > 27.);
         assert!(other_y + SIDEBAR_BELL_BADGE_TOP_DP >= 0.);

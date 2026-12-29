@@ -43,10 +43,18 @@ fn private_pasteboard_delivers_short_and_long_dictation_to_a_separate_appkit_edi
         };
         let output = Command::new(&probe).arg(&name).output().unwrap();
         assert!(output.status.success(), "editor status {}", output.status);
+        let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let value = snapshot["value"].as_str().unwrap();
         assert!(
-            output.stdout == format!("prefix{input}suffix").as_bytes(),
+            value == format!("prefix{input}suffix"),
             "AppKit did not insert the whole {}-byte fixture exactly once",
             input.len()
+        );
+        crate::host_document::macos::assert_appkit_receipt(
+            &input,
+            value,
+            snapshot["location"].as_u64().unwrap(),
+            snapshot["length"].as_u64().unwrap(),
         );
         assert!(owns(&receipt), "a read must not invalidate the writer");
         assert!(matches!(

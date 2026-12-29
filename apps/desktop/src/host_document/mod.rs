@@ -7,7 +7,7 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    focused_input_position, selection_paste_is_safe, selection_replacement_confirmed,
+    focused_input_position,
     KeyboardDelivery, KeyboardDeliveryOutcome,
 };
 #[cfg(windows)]

@@ -102,7 +102,7 @@ pub(super) struct Editor {
     draft: StylePack,
     fields: Vec<(Property, Input)>,
     examples: Vec<Example>,
-    saving: bool,
+    pub(super) saving: bool,
     problem: Option<SharedString>,
     preview: Option<StylePackRuntimeDiagnostics>,
     preview_error: Option<SharedString>,
@@ -365,7 +365,12 @@ impl Workspace {
             self.styles.push(pack.clone());
         }
     }
-    pub(crate) fn open_style_editor(&mut self, pack: StylePack, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_style_editor(
+        &mut self,
+        pack: StylePack,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_style_editor_with_opened(pack, Instant::now(), true, w, cx);
     }
     pub(crate) fn style_editor_pack_id(&self) -> Option<&str> {

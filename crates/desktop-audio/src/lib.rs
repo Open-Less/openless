@@ -2,6 +2,7 @@
 
 pub mod cue;
 pub mod input;
+pub mod preview;
 pub mod playback;
 mod mute;
 mod session;

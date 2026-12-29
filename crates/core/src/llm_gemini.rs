@@ -531,65 +531,64 @@ impl GeminiProvider {
                     cancelled = true;
                     break;
                 }
-                let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
-                let Some(chunk) = chunk_opt else { break };
-                byte_buffer.extend_from_slice(&chunk);
+                let chunk = response.chunk().await.map_err(llm_error_from_reqwest)?;
+                let eof = chunk.is_none();
+                if let Some(chunk) = chunk {
+                    byte_buffer.extend_from_slice(&chunk);
+                } else if !byte_buffer.is_empty() {
+                    // A complete final JSON event may lack the trailing blank line.
+                    byte_buffer.extend_from_slice(b"\n\n");
+                }
 
                 for event in drain_complete_sse_events(&mut byte_buffer) {
-                    for line in event.lines() {
-                        let Some(payload) = line
-                            .strip_prefix("data: ")
-                            .or_else(|| line.strip_prefix("data:"))
-                        else {
-                            continue;
-                        };
-                        let payload = payload.trim();
-                        if payload.is_empty() {
+                    let payload = event
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if payload.trim().is_empty() || payload.trim() == "[DONE]" {
+                        continue;
+                    }
+                    let v: Value = match serde_json::from_str(&payload) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            log::warn!("[llm] gemini SSE parse skip: {e}");
                             continue;
                         }
-                        let v: Value = match serde_json::from_str(payload) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                log::warn!(
-                                    "[llm] gemini SSE parse skip: {e}; payload preview: {}",
-                                    safe_str_slice(payload, 80)
-                                );
+                    };
+                    if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&v) {
+                        reported.merge_report(tokens);
+                    }
+                    saw_thought |= gemini_thoughts_tokens(&v);
+                    if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
+                        for part in parts {
+                            if is_thought_part(part) {
+                                saw_thought = true;
                                 continue;
                             }
-                        };
-                        if let Some(tokens) =
-                            crate::usage_ledger::ReportedTokens::from_response(&v)
-                        {
-                            reported.merge_report(tokens);
-                        }
-                        saw_thought |= gemini_thoughts_tokens(&v);
-                        if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
-                            for part in parts {
-                                if is_thought_part(part) {
-                                    saw_thought = true;
-                                    continue;
-                                }
-                                if let Some(delta) = part["text"].as_str() {
-                                    if !delta.is_empty() {
-                                        full_text.push_str(delta);
-                                        on_delta(delta);
-                                    }
+                            if let Some(delta) = part["text"].as_str() {
+                                if !delta.is_empty() {
+                                    full_text.push_str(delta);
+                                    on_delta(delta);
                                 }
                             }
-                        }
-                        if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
-                            if reason != "STOP" {
-                                if reason == "MAX_TOKENS"
-                                    && saw_thought
-                                    && clean_polish_output(&full_text).trim().is_empty()
-                                {
-                                    return Err(crate::llm_protocol::reasoning_no_text_error());
-                                }
-                                return Err(LLMError::ParseError("llmResponseIncomplete".into()));
-                            }
-                            completed = true;
                         }
                     }
+                    if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
+                        if reason != "STOP" {
+                            if reason == "MAX_TOKENS"
+                                && saw_thought
+                                && clean_polish_output(&full_text).trim().is_empty()
+                            {
+                                return Err(crate::llm_protocol::reasoning_no_text_error());
+                            }
+                            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+                        }
+                        completed = true;
+                    }
+                }
+                if eof {
+                    break;
                 }
             }
 
@@ -1406,7 +1405,7 @@ mod tests {
             (
                 "200 OK",
                 "text/event-stream",
-                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"stream ok\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":220,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":0,\"thoughtsTokenCount\":9}}\n\n",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"stream ok\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":220}}\n\ndata: {\"usageMetadata\":\ndata: {\"candidatesTokenCount\":15,\"cachedContentTokenCount\":0,\"thoughtsTokenCount\":9}}",
             ),
             ("500 Internal Server Error", "application/json", "{\"error\":\"boom\"}"),
         ];

@@ -598,7 +598,11 @@ impl ActiveTextInsertion {
         let outcome = self.finish_platform(String::new()).await?;
         if self.save_streamed_text_to_clipboard {
             if let Err(error) = self.platform.copy(text).await {
-                if error.code == BackendErrorCode::OutcomeUnknown {
+                // The optional clipboard backup is a separate write. Its missing
+                // acknowledgement cannot invalidate an editor receipt.
+                if outcome != InsertOutcome::Inserted
+                    && error.code == BackendErrorCode::OutcomeUnknown
+                {
                     return Err(error);
                 }
                 log::warn!(

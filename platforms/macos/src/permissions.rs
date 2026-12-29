@@ -25,14 +25,13 @@ pub(crate) fn map_capture_authorization(raw: i64) -> PermissionStatus {
 
 fn resolve_microphone_permission(
     audio_app: impl FnOnce() -> Option<PermissionStatus>,
-    capture: PermissionStatus,
+    capture: Option<PermissionStatus>,
 ) -> PermissionStatus {
-    // The capture API is authoritative for this session. An earlier process
-    // grant must not mask revocation or a reset from System Settings.
-    match capture {
-        PermissionStatus::Unknown => audio_app().unwrap_or(PermissionStatus::Unknown),
-        known => known,
-    }
+    // NotDetermined is an authoritative decision to prompt, including after
+    // a privacy reset. Only fall back when the capture API itself is missing.
+    capture
+        .or_else(audio_app)
+        .unwrap_or(PermissionStatus::Unknown)
 }
 
 use std::sync::Mutex;
@@ -229,13 +228,11 @@ mod platform {
         Some(super::map_record_permission(permission))
     }
 
-    fn check_microphone_via_avcapture_device() -> PermissionStatus {
-        let Some(cls) = AnyClass::get("AVCaptureDevice") else {
-            return PermissionStatus::Unknown;
-        };
+    fn check_microphone_via_avcapture_device() -> Option<PermissionStatus> {
+        let cls = AnyClass::get("AVCaptureDevice")?;
         let status: i64 =
             unsafe { msg_send![cls, authorizationStatusForMediaType: AVMediaTypeAudio] };
-        super::map_capture_authorization(status)
+        Some(super::map_capture_authorization(status))
     }
 
     pub async fn request_microphone() -> PermissionStatus {
@@ -363,68 +360,34 @@ mod tests {
     }
 
     #[test]
-    fn known_capture_decisions_skip_audio_application_initialization() {
+    fn capture_decisions_including_privacy_reset_override_stale_audio_grants() {
         use PermissionStatus::*;
-        for decision in [Granted, Denied, Restricted] {
+        for decision in [Granted, Denied, Restricted, Unknown] {
             assert_eq!(
                 resolve_microphone_permission(
                     || panic!("unnecessary audio initialization"),
-                    decision
+                    Some(decision),
                 ),
                 decision
             );
+            for previous in [Granted, Denied, Unknown] {
+                assert_eq!(
+                    resolve_microphone_permission(|| Some(previous), Some(decision)),
+                    decision,
+                );
+            }
         }
+    }
+
+    #[test]
+    fn audio_application_is_only_used_when_capture_api_is_unavailable() {
+        use PermissionStatus::*;
         assert_eq!(
-            resolve_microphone_permission(|| Some(Granted), Unknown),
+            resolve_microphone_permission(|| Some(Granted), None),
             Granted
         );
-        assert_eq!(
-            resolve_microphone_permission(|| Some(Unknown), Unknown),
-            Unknown
-        );
-    }
-
-    #[test]
-    fn capture_revocation_overrides_an_obsolete_record_grant() {
-        for decision in [PermissionStatus::Denied, PermissionStatus::Restricted] {
-            assert_eq!(
-                resolve_microphone_permission(|| Some(PermissionStatus::Granted), decision),
-                decision
-            );
-        }
-        assert_eq!(
-            resolve_microphone_permission(|| None, PermissionStatus::Unknown),
-            PermissionStatus::Unknown
-        );
-    }
-
-    #[test]
-    fn granted_capture_status_is_not_hidden_by_record_permission() {
-        assert_eq!(
-            resolve_microphone_permission(
-                || Some(PermissionStatus::Unknown),
-                PermissionStatus::Granted
-            ),
-            PermissionStatus::Granted
-        );
-        assert_eq!(
-            resolve_microphone_permission(
-                || Some(PermissionStatus::Denied),
-                PermissionStatus::Granted
-            ),
-            PermissionStatus::Granted
-        );
-        assert_eq!(
-            resolve_microphone_permission(|| None, PermissionStatus::Granted),
-            PermissionStatus::Granted
-        );
-        assert_eq!(
-            resolve_microphone_permission(
-                || Some(PermissionStatus::Unknown),
-                PermissionStatus::Denied
-            ),
-            PermissionStatus::Denied
-        );
+        assert_eq!(resolve_microphone_permission(|| Some(Denied), None), Denied);
+        assert_eq!(resolve_microphone_permission(|| None, None), Unknown);
     }
 
     #[test]

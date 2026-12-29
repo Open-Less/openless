@@ -68,7 +68,7 @@ pub(super) fn verifiable(kind: Kind, id: &str) -> bool {
 }
 
 impl Workspace {
-    fn channel_name(&self, kind: Kind, value: &ChannelSummary) -> SharedString {
+    pub(super) fn channel_name(&self, kind: Kind, value: &ChannelSummary) -> SharedString {
         if value.name.trim().is_empty() {
             self.provider_label(provider(kind), &value.provider_type)
         } else {
@@ -77,14 +77,10 @@ impl Workspace {
     }
     fn move_channel(&mut self, kind: Kind, from: &str, to: &str, cx: &mut Context<Self>) {
         let state = &mut self.settings.services;
-        if from == to || state.mutating {
+        if from == to || state.mutating || state.collapsing.is_some() {
             return;
         }
-        let list = if kind == Kind::Llm {
-            &mut state.directory.llm
-        } else {
-            &mut state.directory.asr
-        };
+        let list = state.directory.rows_mut(kind);
         let Some(a) = list.iter().position(|v| v.value.id == from) else {
             return;
         };
@@ -118,14 +114,10 @@ impl Workspace {
     }
     fn toggle_channel(&mut self, kind: Kind, id: String, enabled: bool, cx: &mut Context<Self>) {
         let state = &mut self.settings.services;
-        if state.mutating {
+        if state.mutating || state.collapsing.is_some() {
             return;
         }
-        let list = if kind == Kind::Llm {
-            &mut state.directory.llm
-        } else {
-            &mut state.directory.asr
-        };
+        let list = state.directory.rows_mut(kind);
         let Some(row) = list.iter_mut().find(|v| v.value.id == id) else {
             return;
         };
@@ -161,6 +153,20 @@ impl Workspace {
             thinking_enabled: self.prefs.llm_thinking_enabled,
         };
         let channel = id.clone();
+        let state = &mut self.settings.services;
+        let generation = state.generation;
+        let editing = state.editor.as_mut().is_some_and(|editor| {
+            if editor.scope.kind() != Some(kind)
+                || editor.scope.id() != Some(id.as_str())
+                || editor.scope.provider_id() != provider_id
+            {
+                return false;
+            }
+            editor.test_result = None;
+            editor.pending = true;
+            editor.activity = Some(editor::Activity::Test);
+            true
+        });
         self.work(
             cx,
             async move {
@@ -207,28 +213,40 @@ impl Workspace {
             },
             move |s, result, cx| {
                 s.settings.services.verifying.remove(&(kind, id.clone()));
-                match result {
-                    Ok((false, _, _)) => {}
-                    Ok((true, None, _)) => s.toast(
+                let advanced =
+                    matches!(&result, Ok((true, Some(code), _)) if editor::advanced_failure(code));
+                let notice = match result {
+                    Ok((false, _, _)) => (s.t("settings.channels.errChannelMissing"), true),
+                    Ok((true, None, _)) => (
                         s.t(if kind == Kind::Asr {
                             "settings.providers.validateSuccessAudio"
                         } else {
                             "settings.providers.validateSuccess"
                         }),
                         false,
-                        cx,
                     ),
-                    Ok((true, Some(_), Some(err))) => s.toast(
-                        crate::error_map::format_provider_error(&s.lang, &err),
-                        true,
-                        cx,
-                    ),
-                    Ok((true, Some(code), None)) => s.toast(
+                    Ok((true, Some(_), Some(err))) => {
+                        (crate::error_map::format_provider_error(&s.lang, &err), true)
+                    }
+                    Ok((true, Some(code), None)) => (
                         crate::error_map::format_channel_test_hint(&s.lang, &code),
                         true,
-                        cx,
                     ),
-                    Err(_) => s.toast(s.t("common.operationFailed"), true, cx),
+                    Err(_) => (s.t("common.operationFailed"), true),
+                };
+                let state = &mut s.settings.services;
+                if editing
+                    && state.generation == generation
+                    && let Some(editor) = &mut state.editor
+                    && editor.scope.id() == Some(id.as_str())
+                    && editor.scope.kind() == Some(kind)
+                {
+                    editor.pending = false;
+                    editor.activity = None;
+                    editor.advanced |= advanced;
+                    editor.test_result = Some(notice);
+                } else if !editing {
+                    s.toast(notice.0, notice.1, cx);
                 }
                 s.refresh_channels(cx);
             },
@@ -268,11 +286,11 @@ impl Workspace {
         };
         let mut count = 0;
         let mut items = vec![];
-        for (i, row) in rows.iter().enumerate() {
-            if !supported(row) || first.value.id == row.value.id {
+        for (i, channel) in rows.iter().enumerate() {
+            if !supported(channel) || first.value.id == channel.value.id {
                 continue;
             }
-            let value = &row.value;
+            let value = &channel.value;
             let id = value.id.clone();
             let ty = value.provider_type.clone();
             let checked = approved.iter().any(|v| v.id == id && v.provider_type == ty);
@@ -280,35 +298,48 @@ impl Workspace {
                 count += 1;
             }
             let name = self.channel_name(kind, value);
+            let switch = self.switch_control(
+                ("backup", i),
+                name.clone(),
+                checked,
+                cx,
+                move |s, enabled, _, cx| {
+                    let (key, mut next) = if kind == Kind::Llm {
+                        (
+                            "/llmFailoverChannels",
+                            s.prefs.llm_failover_channels.clone(),
+                        )
+                    } else {
+                        (
+                            "/asrFailoverChannels",
+                            s.prefs.asr_failover_channels.clone(),
+                        )
+                    };
+                    next.retain(|v| v.id != id);
+                    if enabled {
+                        next.push(BackupChannel {
+                            id: id.clone(),
+                            provider_type: ty.clone(),
+                        })
+                    }
+                    s.edit(key, json!(next), cx);
+                },
+            );
             items.push(
-                p.control(("backup", i))
-                    .h(dp(34.))
-                    .px(dp(9.))
-                    .justify_start()
-                    .gap(dp(9.))
-                    .child(p.check(checked))
-                    .child(format!("{}. {name}", i + 1))
-                    .on_press(self.click(cx, move |s, _, cx| {
-                        let (key, mut next) = if kind == Kind::Llm {
-                            (
-                                "/llmFailoverChannels",
-                                s.prefs.llm_failover_channels.clone(),
-                            )
-                        } else {
-                            (
-                                "/asrFailoverChannels",
-                                s.prefs.asr_failover_channels.clone(),
-                            )
-                        };
-                        next.retain(|v| v.id != id);
-                        if !checked {
-                            next.push(BackupChannel {
-                                id: id.clone(),
-                                provider_type: ty.clone(),
-                            })
-                        }
-                        s.edit(key, json!(next), cx);
-                    })),
+                row()
+                    .gap(dp(12.))
+                    .px(dp(8.))
+                    .min_h(dp(36.))
+                    .child(
+                        p.truncated(
+                            format!("{}. {name}", i + 1),
+                            13.,
+                            FontWeight::NORMAL,
+                            p.text,
+                        )
+                        .flex_1(),
+                    )
+                    .child(switch),
             );
         }
         if items.is_empty() {
@@ -394,21 +425,10 @@ impl Workspace {
                 p.primary("new-channel", self.t("settings.channels.add"))
                     .on_press(self.click(cx, add)),
             );
-        let backup = self.backup_channels(kind, active, cx);
-        let mut card = self
-            .group_card("")
-            .child(top)
-            .child(crate::motion::Disclosure {
-                id: ("channels-backup", kind as usize).into(),
-                body: backup.map(|el| div().pt(dp(13.)).child(el)),
-            });
+        let mut card = self.group_card("").child(top);
         if !state.loaded {
-            let skel_rows = crate::skeleton::fill_rows(
-                (self.size.height - 380.).clamp(160., 340.),
-                81.,
-                2,
-                5,
-            );
+            let skel_rows =
+                crate::skeleton::fill_rows((self.size.height - 380.).clamp(160., 340.), 81., 2, 5);
             return card.child(div().pt(dp(13.)).child(crate::skeleton::list_rows_sized(
                 "channels-skel",
                 p,
@@ -446,6 +466,7 @@ impl Workspace {
                 ),
             );
         }
+        let compact = self.prefs.stacked_row_layout || self.size.width < 890.;
         for (i, row_data) in rows.iter().enumerate() {
             let value = &row_data.value;
             let name = self.channel_name(kind, value);
@@ -521,14 +542,14 @@ impl Workspace {
                 .min_w_0()
                 .overflow_hidden()
                 .child(title)
-                .child(
-                    div().pt(dp(4.)).min_w_0().child(p.truncated(
-                        format!("{slug} · {model}"),
+                .child(div().pt(dp(4.)).min_w_0().child(
+                    crate::ui::SemanticText::model(format!("{slug} · {model}")).label(
+                        p,
                         12.,
                         FontWeight::NORMAL,
                         p.muted,
-                    )),
-                )
+                    ),
+                ))
                 .child(crate::motion::Disclosure {
                     id: SharedString::from(format!("channel-test-{id}")).into(),
                     body: last_test,
@@ -565,12 +586,24 @@ impl Workspace {
             let test_id = id.clone();
             let edit = value.clone();
             let enable = id.clone();
+            let sortable = !old
+                && !state.mutating
+                && state.collapsing.is_none()
+                && [prev, next].into_iter().flatten().any(|neighbor| {
+                    neighbor.value.enabled == value.enabled
+                        && !retired(&neighbor.value.provider_type)
+                });
             let mut handle = row()
                 .id(("handle", i))
-                .size(dp(27.))
+                .min_w(dp(35.))
+                .h(dp(30.))
+                .gap(dp(2.))
+                .flex_shrink_0()
+                .rounded(radius::md())
                 .justify_center()
+                .when(sortable, |d| d.child(icon("grip", 13., p.muted)))
                 .child(p.numeric((i + 1).to_string(), 13., p.muted));
-            if !old {
+            if sortable {
                 let ghost = Drag {
                     kind,
                     id: id.clone(),
@@ -580,6 +613,7 @@ impl Workspace {
                 let hint = self.t("uiRefinement.reorderHint");
                 handle = handle
                     .cursor_grab()
+                    .hover(move |style| style.bg(p.hover))
                     .hover_label(hint)
                     .on_drag(ghost, |item, _, _, cx| cx.new(|_| item.clone()));
             }
@@ -603,77 +637,110 @@ impl Workspace {
             } else {
                 "settings.channels.verify"
             });
-            card = card.child(
-                div().pt(dp(13.)).child(
-                    row()
-                        .id(SharedString::from(format!("channel-{id}")))
-                        .p(dp(12.))
-                        .gap(dp(8.))
-                        .rounded(radius::inner(radius::CARD, 16.))
-                        .flex_shrink_0()
-                        .bg(p.bg)
-                        .border_1()
-                        .border_color(p.line.opacity(0.35))
-                        .drag_over::<Drag>(move |s, _, _, _| s.border_color(p.blue))
-                        .on_drop(cx.listener(move |s, drag: &Drag, _, cx| {
-                            if drag.kind == kind {
-                                s.move_channel(kind, &drag.id, &id, cx)
-                            }
-                        }))
-                        .child(handle)
-                        .child(description)
-                        .child(
-                            row()
-                                .hover_group(action_group.clone())
-                                .gap(dp(9.))
-                                .child(tools)
-                                .child(
-                                    p.morph(
-                                        ("verify-morph", i),
-                                        p.control(("verify", i))
-                                            .bg(p.surface)
-                                            .named(verify_name)
-                                            .hover_label_in(
-                                                action_group.clone(),
-                                                Placement::Top,
-                                                verify_hint,
-                                            )
-                                            .when_else(
-                                                can_test && !testing,
-                                                |d| {
-                                                    d.on_press(self.click(cx, move |s, _, cx| {
-                                                        s.check_channel(
-                                                            kind,
-                                                            test_id.clone(),
-                                                            ty.clone(),
-                                                            cx,
-                                                        )
-                                                    }))
-                                                },
-                                                |d| d.opacity(0.42).cursor_default(),
-                                            ),
-                                        verify_label,
-                                        p.text,
-                                    )
-                                    .busy(testing),
-                                )
-                                .child(
-                                    p.tool_in(
-                                        ("edit", i),
-                                        "pencil",
-                                        self.t("settings.channels.edit"),
-                                        action_group,
-                                        Placement::Top,
-                                    )
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        s.open_channel(kind, edit.clone(), false, cx)
-                                    })),
-                                ),
-                        )
-                        .child(toggle),
-                ),
-            )
+            let verify = p
+                .morph(
+                    ("verify-morph", i),
+                    p.control(("verify", i))
+                        .bg(p.surface)
+                        .named(verify_name)
+                        .hover_label_in(action_group.clone(), Placement::Top, verify_hint)
+                        .when_else(
+                            can_test && !testing,
+                            |d| {
+                                d.on_press(self.click(cx, move |s, _, cx| {
+                                    s.check_channel(kind, test_id.clone(), ty.clone(), cx)
+                                }))
+                            },
+                            |d| d.opacity(0.42).cursor_default(),
+                        ),
+                    verify_label,
+                    p.text,
+                )
+                .busy(testing);
+            let edit = p
+                .tool_in(
+                    ("edit", i),
+                    "pencil",
+                    self.t("settings.channels.edit"),
+                    action_group.clone(),
+                    Placement::Top,
+                )
+                .on_press(self.click(cx, move |s, _, cx| {
+                    if !s.settings.services.mutating && s.settings.services.collapsing.is_none() {
+                        s.open_channel(kind, edit.clone(), false, cx)
+                    }
+                }));
+            let delete = self.channel_delete_button(kind, value, false, cx);
+            let secondary = row().gap(dp(9.)).flex_shrink_0().child(tools).child(verify);
+            let primary = row().w_full().gap(dp(8.)).child(handle).child(description);
+            let content = if compact {
+                col()
+                    .gap(dp(6.))
+                    .child(primary.child(edit).child(toggle))
+                    .child(row().justify_end().child(secondary.child(delete)))
+            } else {
+                primary
+                    .child(secondary)
+                    .child(edit)
+                    .child(delete)
+                    .child(toggle)
+            };
+            let entry = content
+                .id(SharedString::from(format!("channel-{id}")))
+                .hover_group(action_group)
+                .py(dp(12.))
+                .flex_shrink_0()
+                .drag_over::<Drag>(move |s, _, _, _| s.bg(p.hover))
+                .on_drop(cx.listener(move |s, drag: &Drag, _, cx| {
+                    if drag.kind == kind {
+                        s.move_channel(kind, &drag.id, &id, cx)
+                    }
+                }));
+            card = card.child(self.channel_collapse(
+                kind,
+                &value.id,
+                col().child(p.divider()).child(entry),
+                cx,
+            ));
         }
-        card
+        card.child(crate::motion::Disclosure {
+            id: ("channels-backup", kind as usize).into(),
+            body: self
+                .backup_channels(kind, active, cx)
+                .map(|el| col().gap(dp(10.)).child(p.divider()).child(el)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Channel, ChannelSummary, Kind, Services};
+
+    fn item(id: &str) -> Channel {
+        Channel {
+            value: ChannelSummary {
+                id: id.into(),
+                name: id.into(),
+                provider_type: "gemini".into(),
+                enabled: true,
+                order: 0,
+                last_test: None,
+            },
+            model: "fixture".into(),
+        }
+    }
+
+    #[test]
+    fn completed_channel_collapse_is_idempotent_and_kind_scoped() {
+        let mut state = Services::default();
+        state.directory.asr = vec![item("one"), item("two")];
+        state.directory.llm = vec![item("two"), item("three")];
+        state.collapsing = Some((Kind::Llm, "two".into()));
+        state.finish_collapse();
+        state.finish_collapse();
+        assert!(state.collapsing.is_none());
+        assert_eq!(state.directory.llm.len(), 1);
+        assert_eq!(state.directory.llm[0].value.id, "three");
+        assert_eq!(state.directory.asr.len(), 2);
     }
 }

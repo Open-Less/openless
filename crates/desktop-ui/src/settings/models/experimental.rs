@@ -19,29 +19,16 @@ impl Workspace {
             cx,
         )
     }
-    fn experimental_delete(&mut self, model: Model, w: &mut Window, cx: &mut Context<Self>) {
-        let title = self.t("localAsr.delete");
-        self.destructive(
-            title.clone(),
-            self.lang
-                .fmt("localAsr.deleteConfirm", &[("name", model.name().into())]),
-            title,
-            w,
+    fn experimental_delete(&mut self, model: Model, cx: &mut Context<Self>) {
+        let Some(service) = self.desktop.core.services().experimental_asr.clone() else {
+            return;
+        };
+        self.model_op(
+            model.model_id().into(),
+            async move { Ok(service.delete_model(model).await?) },
+            |s, _, cx| s.toast(s.t("common.deleted"), false, cx),
             cx,
-            move |s, _, cx| {
-                let Some(service) = s.desktop.core.services().experimental_asr.clone() else {
-                    return;
-                };
-                s.save_dialog(
-                    cx,
-                    async move { Ok(service.delete_model(model).await?) },
-                    |s, _, cx| {
-                        s.fetch_models(cx);
-                        s.toast(s.t("common.deleted"), false, cx)
-                    },
-                );
-            },
-        )
+        );
     }
     fn ready_acknowledged(&mut self, open: bool, cx: &mut Context<Self>) {
         let Some(service) = self.desktop.core.services().experimental_asr.clone() else {
@@ -162,25 +149,31 @@ impl Workspace {
                                     open: show_remove,
                                     width_dp: 38.,
                                     body: show_remove.then(|| {
-                                        div()
-                                            .pl(dp(8.))
-                                            .child(
-                                                p.tool(
-                                                    ("remove", i),
-                                                    "trash",
-                                                    self.t("localAsr.delete"),
-                                                )
-                                                .when_else(
-                                                    busy,
-                                                    |d| d.opacity(0.35).cursor_default(),
-                                                    |d| {
-                                                        d.on_press(self.click(cx, move |s, w, cx| {
-                                                            s.experimental_delete(model, w, cx)
-                                                        }))
-                                                    },
+                                        let verb = self.t("localAsr.delete");
+                                        let trigger = p.tool(("remove", i), "trash", verb.clone());
+                                        let action = if busy {
+                                            trigger
+                                                .opacity(0.35)
+                                                .cursor_default()
+                                                .into_any_element()
+                                        } else {
+                                            crate::ui::Popconfirm::new(
+                                                ("remove-experimental-model", i),
+                                                p,
+                                                trigger,
+                                                self.lang.fmt(
+                                                    "localAsr.deleteConfirm",
+                                                    &[("name", model.name().into())],
                                                 ),
+                                                verb,
+                                                self.t("common.cancel"),
+                                                self.click(cx, move |s, _, cx| {
+                                                    s.experimental_delete(model, cx)
+                                                }),
                                             )
                                             .into_any_element()
+                                        };
+                                        div().pl(dp(8.)).child(action).into_any_element()
                                     }),
                                 }),
                         )

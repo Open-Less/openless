@@ -251,6 +251,17 @@ impl Language {
 }
 
 #[test]
+fn elapsed_time_uses_localized_seconds_and_stable_minute_boundaries() {
+    for (code, _) in LANGUAGES {
+        let language = Language::new(code);
+        assert_eq!(language.elapsed_time(0), language.duration(0));
+        assert_eq!(language.elapsed_time(15_400), language.duration(15_400));
+        assert_eq!(language.elapsed_time(60_000).as_ref(), "1:00");
+        assert_eq!(language.elapsed_time(3_605_000).as_ref(), "60:05");
+    }
+}
+
+#[test]
 fn sync_recovery_is_available_in_every_language() {
     for (code, _) in LANGUAGES {
         let language = Language::new(code);

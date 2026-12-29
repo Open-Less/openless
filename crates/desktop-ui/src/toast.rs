@@ -1,8 +1,9 @@
 use crate::{
     access::{self, Accessible},
     motion::{
-        self, EASE_IN, EASE_OUT, REDUCED, TOAST_DURATION_MS, TOAST_EXIT_MS, TOAST_ICON_SWAP_MS,
-        TOAST_LINE_IN_DELAY_MS, TOAST_LINE_IN_END_MS, TOAST_LINE_OUT_MS, TOAST_OPACITY_MS,
+        self, EASE_IN, EASE_OUT_STRONG, REDUCED, TOAST_DURATION_MS, TOAST_EXIT_MS,
+        TOAST_ICON_SWAP_MS, TOAST_LINE_IN_DELAY_MS, TOAST_LINE_IN_END_MS, TOAST_LINE_OUT_MS,
+        TOAST_OPACITY_MS,
     },
     shell::Workspace,
     widgets::*,
@@ -112,11 +113,9 @@ impl ToastRequest {
 
 pub(crate) fn adaptive_status_ms(message: &str, tone: ToastTone) -> f32 {
     let chars = message.chars().count() as f32;
-    let extra = ((chars - 16.).max(0.) * 45.).min(2000.);
     match tone {
-        ToastTone::Done => (3000. + extra).clamp(3000., 5000.),
-        ToastTone::Warning => (4000. + extra).clamp(4000., 5500.),
-        ToastTone::Error => (4500. + extra).clamp(4500., 5800.),
+        ToastTone::Done => 3000. + ((chars - 16.).max(0.) * 45.).min(1000.),
+        ToastTone::Warning | ToastTone::Error => 4000.,
     }
 }
 
@@ -764,40 +763,6 @@ fn ring_canvas(color: Hsla, track_color: Hsla, mode: RingMode) -> impl IntoEleme
     .flex_shrink_0()
 }
 
-fn toast_shadows(dark: bool) -> Vec<BoxShadow> {
-    if dark {
-        vec![
-            BoxShadow {
-                color: Hsla::from(rgb(0x000000)).opacity(0.42),
-                offset: point(px(0.), px(16.)),
-                blur_radius: px(36.),
-                spread_radius: px(0.),
-            },
-            BoxShadow {
-                color: Hsla::from(rgb(0x000000)).opacity(0.26),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(10.),
-                spread_radius: px(0.),
-            },
-        ]
-    } else {
-        vec![
-            BoxShadow {
-                color: Hsla::from(rgb(0x09090b)).opacity(0.08),
-                offset: point(px(0.), px(16.)),
-                blur_radius: px(36.),
-                spread_radius: px(0.),
-            },
-            BoxShadow {
-                color: Hsla::from(rgb(0x09090b)).opacity(0.05),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(10.),
-                spread_radius: px(0.),
-            },
-        ]
-    }
-}
-
 impl Render for ToastOverlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
@@ -877,7 +842,7 @@ impl Render for ToastOverlay {
             if t < 1. {
                 need_frame = true;
             }
-            EASE_OUT.at(t)
+            EASE_OUT_STRONG.at(t)
         };
 
         // Keep continuous animation frames while spinner or active Undo countdown runs.
@@ -925,7 +890,7 @@ impl Render for ToastOverlay {
 
         let is_exiting = active.exiting.is_some();
         let surface_bg = p.bg;
-        let border_col = if p.dark { p.line_strong() } else { p.line };
+        let border_col = p.hairline();
 
         // Build current line + optional outgoing crossfade line (opacity only, zero displacement).
         let new_line_alpha = morph_ms
@@ -933,12 +898,12 @@ impl Render for ToastOverlay {
                 let t = ((ms - TOAST_LINE_IN_DELAY_MS)
                     / (TOAST_LINE_IN_END_MS - TOAST_LINE_IN_DELAY_MS))
                     .clamp(0., 1.);
-                EASE_OUT.at(t)
+                EASE_OUT_STRONG.at(t)
             })
             .unwrap_or(1.);
 
         let new_icon_t = morph_ms
-            .map(|ms| EASE_OUT.at((ms / TOAST_ICON_SWAP_MS).clamp(0., 1.)))
+            .map(|ms| EASE_OUT_STRONG.at((ms / TOAST_ICON_SWAP_MS).clamp(0., 1.)))
             .unwrap_or(1.);
 
         let current_icon_el = {
@@ -1027,7 +992,7 @@ impl Render for ToastOverlay {
                                     .h(dp(28.))
                                     .px(dp(10.))
                                     .justify_center()
-                                    .rounded(dp(10.))
+                                    .rounded(radius::inner(radius::LG, 8.))
                                     .cursor_pointer()
                                     .text_size(dp(13.))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1054,7 +1019,7 @@ impl Render for ToastOverlay {
                                     .named(close_label)
                                     .size(dp(28.))
                                     .justify_center()
-                                    .rounded(dp(10.))
+                                    .rounded(radius::inner(radius::LG, 8.))
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(p.hover))
                                     .active(move |s| s.bg(p.active))
@@ -1147,7 +1112,7 @@ impl Render for ToastOverlay {
             .bg(surface_bg)
             .border_1()
             .border_color(border_col)
-            .shadow(toast_shadows(p.dark))
+            .shadow(p.popup_shadow())
             .when(!is_exiting, |d| {
                 d.occlude()
                     .on_hover(cx.listener(|s, hovered, _, cx| s.set_hovered(*hovered, cx)))
@@ -1205,9 +1170,9 @@ mod tests {
         );
         let err = adaptive_status_ms("Failed", ToastTone::Error);
 
-        assert!((3000.0..=5000.0).contains(&short_done));
-        assert!(long_done > short_done && long_done <= 5000.0);
-        assert!(err >= 4500.0);
+        assert!((3000.0..=4000.0).contains(&short_done));
+        assert!(long_done > short_done && long_done <= 4000.0);
+        assert_eq!(err, 4000.0);
 
         let undo = ToastRequest::undo("Reset", "Undo", "Restored", Rc::new(|_, _, _| {}));
         assert!(undo.duration_ms.unwrap_or(0.) >= 5000.0);

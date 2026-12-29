@@ -135,7 +135,17 @@ mod platform {
         }
     }
 
+    // The recorder will open the chosen endpoint itself. Do not enumerate
+    // the default device a second time, or reject a valid non-default input.
+    pub fn recording_access() -> PermissionStatus {
+        query_access(false)
+    }
+
     pub fn check_microphone() -> PermissionStatus {
+        query_access(true)
+    }
+
+    fn query_access(check_endpoint: bool) -> PermissionStatus {
         struct Apartment;
         impl Drop for Apartment {
             fn drop(&mut self) {
@@ -148,15 +158,17 @@ mod platform {
             Err(error) if error.code() == RPC_E_CHANGED_MODE => None,
             Err(_) => return privacy_status(Unknown, || Unknown, denied_by_toggle),
         };
-        microphone_status(
-            privacy_status(capability(), device_class, denied_by_toggle),
-            endpoint,
-        )
+        let access = privacy_status(capability(), device_class, denied_by_toggle);
+        if check_endpoint {
+            microphone_status(access, endpoint)
+        } else {
+            access
+        }
     }
 }
 
 #[cfg(windows)]
-pub use platform::check_microphone;
+pub use platform::{check_microphone, recording_access};
 
 pub fn check_accessibility() -> PermissionStatus {
     // Windows has no system-wide AX permission. UIPI is target-specific.

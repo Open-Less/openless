@@ -95,31 +95,6 @@ impl Workspace {
             cx,
         )
     }
-    fn confirm_model_action(
-        &mut self,
-        target: LocalAsrTarget,
-        action: Operation,
-        name: String,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (title, info) = match action {
-            Operation::Clean => ("localAsr.cleanupIncomplete", "localAsr.cleanupScope"),
-            Operation::Cancel => ("localAsr.cancelDownload", "localAsr.cancelDownloadTitle"),
-            _ => ("localAsr.delete", "localAsr.deleteConfirm"),
-        };
-        self.destructive(
-            self.t(title),
-            self.lang.fmt(info, &[("name", name)]),
-            self.t(title),
-            w,
-            cx,
-            move |s, _, cx| {
-                s.confirmed(cx);
-                s.model_action(target.clone(), action, cx)
-            },
-        )
-    }
     fn model_detail(&mut self, target: LocalAsrTarget, cx: &mut Context<Self>) {
         let state = &mut self.settings.models;
         if state.detail.as_ref().is_some_and(|d| d.target == target) {
@@ -254,7 +229,11 @@ impl Workspace {
             .group_card("localAsr.storageTitle")
             .gap(dp(8.))
             .child(paragraph(self.t("localAsr.storageDesc"), 13., p.muted))
-            .child(paragraph(path.display().to_string(), 13., p.text))
+            .child(
+                crate::ui::SemanticText::path(path.display().to_string())
+                    .label(p, 13., FontWeight::NORMAL, p.text)
+                    .w_full(),
+            )
             .child(
                 row()
                     .gap(dp(8.))
@@ -525,59 +504,63 @@ impl Workspace {
         } else {
             None
         };
-        let detail_body = m.detail.as_ref().filter(|d| d.target == *target).map(|detail| {
-            let mut metadata = col()
-                .bg(p.surface)
-                .p(dp(12.))
-                .rounded(radius::sm())
-                .gap(dp(8.));
-            if let Some(repo) = &model.repository {
-                metadata = metadata.child(paragraph(repo.clone(), 13., p.ink))
-            }
-            if detail.loading {
-                metadata = metadata.child(crate::skeleton::detail_lines("model-detail-skel", p))
-            } else if let Some(card) = &detail.card {
-                metadata = metadata
-                    .child(paragraph(
-                        card.description.chars().take(3600).collect::<String>(),
-                        12.,
-                        p.secondary,
-                    ))
-                    .child(p.numeric(
-                        format!(
-                            "↓ {}    ♡ {}",
-                            self.lang.number(card.downloads),
-                            self.lang.number(card.likes)
-                        ),
-                        12.,
-                        p.muted,
-                    ))
-            } else {
-                metadata = metadata.child(label(self.t("localAsr.hfCardFailed"), 12., p.muted))
-            }
-            if let Some(info) = &detail.info {
-                metadata = metadata
-                    .child(p.numeric(bytes(info.total_bytes), 13., p.ink))
-                    .child(
-                        col()
-                            .id(("files", i))
-                            .max_h(dp(156.))
-                            .overflow_y_scroll()
-                            .children(info.files.iter().map(|f| {
-                                row()
-                                    .h(dp(27.))
-                                    .gap(dp(12.))
-                                    .flex_shrink_0()
-                                    .child(
-                                        p.truncated(f.path.clone(), 12., FontWeight::NORMAL, p.text)
-                                            .flex_1(),
-                                    )
-                                    .child(p.numeric(bytes(f.size_bytes), 12., p.muted))
-                            })),
-                    );
-            }
-            div().pt(dp(9.)).child(metadata)
-        });
+        let detail_body = m
+            .detail
+            .as_ref()
+            .filter(|d| d.target == *target)
+            .map(|detail| {
+                let mut metadata = col().gap(dp(8.));
+                if let Some(repo) = &model.repository {
+                    metadata = metadata.child(paragraph(repo.clone(), 13., p.ink))
+                }
+                if detail.loading {
+                    metadata = metadata.child(crate::skeleton::detail_lines("model-detail-skel", p))
+                } else if let Some(card) = &detail.card {
+                    metadata = metadata
+                        .child(paragraph(
+                            card.description.chars().take(3600).collect::<String>(),
+                            12.,
+                            p.secondary,
+                        ))
+                        .child(p.numeric(
+                            format!(
+                                "↓ {}    ♡ {}",
+                                self.lang.number(card.downloads),
+                                self.lang.number(card.likes)
+                            ),
+                            12.,
+                            p.muted,
+                        ))
+                } else {
+                    metadata = metadata.child(label(self.t("localAsr.hfCardFailed"), 12., p.muted))
+                }
+                if let Some(info) = &detail.info {
+                    metadata = metadata
+                        .child(p.numeric(bytes(info.total_bytes), 13., p.ink))
+                        .child(
+                            crate::ui::OverlayScroll::new(
+                                ("files", i),
+                                p,
+                                col().children(info.files.iter().map(|f| {
+                                    row()
+                                        .h(dp(27.))
+                                        .gap(dp(12.))
+                                        .flex_shrink_0()
+                                        .child(
+                                            crate::ui::SemanticText::path(f.path.clone())
+                                                .label(p, 12., FontWeight::NORMAL, p.text)
+                                                .flex_1(),
+                                        )
+                                        .child(p.numeric(bytes(f.size_bytes), 12., p.muted))
+                                })),
+                            )
+                            .surface(p.card)
+                            .fit_content()
+                            .max_h(dp(156.)),
+                        );
+                }
+                div().pt(dp(9.)).child(metadata)
+            });
         let test_body = m.test.as_ref().filter(|t| t.target == *target).map(|test| {
             let timing = self.lang.fmt(
                 "localAsr.testStats",
@@ -591,9 +574,6 @@ impl Workspace {
             div().pt(dp(8.)).child(
                 col()
                     .gap(dp(8.))
-                    .p(dp(12.))
-                    .rounded(radius::sm())
-                    .bg(p.surface)
                     .child(paragraph(
                         format!(
                             "{}  {}",
@@ -616,9 +596,10 @@ impl Workspace {
             )
         });
         let body = col()
-            .p(dp(12.))
-            .rounded(radius::inner(radius::CARD, 16.))
-            .bg(p.bg)
+            .pt(dp(12.))
+            .pb(dp(4.))
+            .border_t_1()
+            .border_color(p.line)
             .flex_shrink_0()
             .child(
                 row()
@@ -670,10 +651,34 @@ impl Workspace {
             });
         let button = |action: Operation, label: &'static str, danger: bool| {
             let target = target.clone();
-            let name = model.display_name.clone();
-            let busy = m.busy.contains(key) && !matches!(action, Operation::Cancel);
+            let busy = if matches!(action, Operation::Cancel) {
+                m.busy.contains(&format!("cancel-{key}"))
+            } else {
+                m.busy.contains(key)
+            };
             let fg = if danger { p.red } else { p.text };
             let settled = self.t(label);
+            let prompt = match action {
+                Operation::Clean => Some("localAsr.cleanupScope"),
+                Operation::Cancel => Some("localAsr.cancelDownloadTitle"),
+                Operation::Remove => Some("localAsr.deleteConfirm"),
+                _ => None,
+            };
+            if let Some(prompt) = prompt.filter(|_| !busy) {
+                return crate::ui::Popconfirm::new(
+                    SharedString::from(format!("{label}-{:?}-{key}", target.runtime)),
+                    p,
+                    p.button((label, i), settled.clone()).text_color(fg),
+                    self.lang
+                        .fmt(prompt, &[("name", model.display_name.clone())]),
+                    settled,
+                    self.t("common.cancel"),
+                    self.click(cx, move |s, _, cx| {
+                        s.model_action(target.clone(), action, cx)
+                    }),
+                )
+                .into_any_element();
+            }
             let acc_name = if busy {
                 self.t("common.loading")
             } else {
@@ -688,15 +693,8 @@ impl Workspace {
                     busy,
                     |d| d.opacity(0.45).cursor_default(),
                     |d| {
-                        d.on_press(self.click(cx, move |s, w, cx| {
-                            if matches!(
-                                action,
-                                Operation::Cancel | Operation::Remove | Operation::Clean
-                            ) {
-                                s.confirm_model_action(target.clone(), action, name.clone(), w, cx)
-                            } else {
-                                s.model_action(target.clone(), action, cx)
-                            }
+                        d.on_press(self.click(cx, move |s, _, cx| {
+                            s.model_action(target.clone(), action, cx);
                         }))
                     },
                 );
@@ -712,7 +710,7 @@ impl Workspace {
                     self.t("localAsr.foundryPrepare"),
                 ]);
             }
-            morph
+            morph.into_any_element()
         };
         let mut actions = row().pt(dp(9.)).gap(dp(6.)).flex_wrap().justify_end();
         if downloading.is_some() {

@@ -173,6 +173,21 @@ impl Workspace {
                     },
                 )
             }));
+        let segments = p.segments();
+        let modes = segments.track().children(
+            [
+                ("toggle", "settings.remoteInput.modeToggle"),
+                ("hold", "settings.remoteInput.modeHold"),
+            ]
+            .into_iter()
+            .map(|(value, key)| {
+                segments
+                    .item(key, self.t(key), v.remote_input_default_mode == value)
+                    .on_press(self.click(cx, move |s, _, cx| {
+                        s.edit("/remoteInputDefaultMode", value, cx)
+                    }))
+            }),
+        );
         let card = self
             .group_card("settings.remoteInput.title")
             .child(self.switch_row(
@@ -183,17 +198,7 @@ impl Workspace {
                 cx,
             ))
             .child(self.setting("settings.remoteInput.portLabel", "", port))
-            .child(self.option_row(
-                "/remoteInputDefaultMode",
-                "settings.remoteInput.defaultModeLabel",
-                "",
-                &v.remote_input_default_mode,
-                &[
-                    ("toggle", "settings.remoteInput.modeToggle"),
-                    ("hold", "settings.remoteInput.modeHold"),
-                ],
-                cx,
-            ));
+            .child(self.setting("settings.remoteInput.defaultModeLabel", "", modes));
         let body = if !v.remote_input_enabled {
             col().child(paragraph(
                 self.t("settings.remoteInput.securityHint"),
@@ -266,10 +271,9 @@ impl Workspace {
                                 ),
                             )
                             .child(
-                                paragraph(formatted, 13., p.text)
-                                    .p(dp(12.))
-                                    .rounded(radius::inner(radius::CARD, 16.))
-                                    .bg(p.bg),
+                                p.tabular(paragraph(formatted, 13., p.text))
+                                    .font_family(p.fonts.code)
+                                    .py(dp(6.)),
                             )
                             .child(
                                 paragraph(

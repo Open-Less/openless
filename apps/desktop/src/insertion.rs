@@ -88,19 +88,16 @@ impl TextInserter {
         text: &str,
         expected_clipboard: Option<u64>,
         still_current: impl FnMut() -> bool,
-        confirm: impl FnOnce() -> bool,
     ) -> InsertStatus {
         if expected_clipboard.is_none() {
             return InsertStatus::NotRequested;
         }
-        let mut clipboard = NativeClipboardDelivery::new(PasteShortcut::CtrlV);
-        clipboard_delivery::insert_with_confirmation(
-            &mut clipboard,
+        self.insert_guarded(
             text,
             false,
+            PasteShortcut::CtrlV,
             expected_clipboard,
             still_current,
-            Some(confirm),
         )
     }
 
@@ -514,7 +511,7 @@ mod tests {
     fn selection_guarded_refuses_blind_write_without_expected_revision() {
         let inserter = TextInserter::new();
         assert_eq!(
-            inserter.insert_selection_guarded("hello", None, || true, || true),
+            inserter.insert_selection_guarded("hello", None, || true),
             InsertStatus::NotRequested
         );
     }

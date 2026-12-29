@@ -67,8 +67,6 @@ impl Workspace {
                 .max_w_full()
                 .overflow_hidden()
                 .bg(p.bg)
-                .border_1()
-                .border_color(if enabled { p.line_strong() } else { p.line })
                 .when(!enabled, |d| d.opacity(0.42).cursor_default())
         };
         let select_all = secondary_btn(
@@ -96,24 +94,25 @@ impl Workspace {
             .min_w(dp(delete_min_w))
             .max_w_full()
             .overflow_hidden()
-            .border_1()
             .text_color(delete_fg)
             .when_else(
                 actions.delete,
-                |d| {
-                    d.bg(delete_bg)
-                        .border_color(p.red.opacity(if p.dark { 0.35 } else { 0.25 }))
-                        .on_press(self.click(cx, |s, w, cx| {
-                            s.remove_words(s.vocabulary.selected.clone(), w, cx)
-                        }))
-                },
-                |d| {
-                    d.bg(p.bg)
-                        .border_color(p.line)
-                        .opacity(0.42)
-                        .cursor_default()
-                },
+                |d| d.bg(delete_bg),
+                |d| d.bg(p.bg).opacity(0.42).cursor_default(),
             );
+        let delete = if selected_len == 1
+            && let Some(word) = v.data.words.iter().find(|w| v.selected.contains(&w.id))
+        {
+            self.word_delete_trigger(word, delete, cx)
+        } else {
+            delete
+                .when(actions.delete, |d| {
+                    d.on_press(self.click(cx, |s, w, cx| {
+                        s.remove_words(s.vocabulary.selected.clone(), w, cx)
+                    }))
+                })
+                .into_any_element()
+        };
         let done = secondary_btn("finish", self.t("vocab.doneSelecting"), actions.done)
             .text_color(p.ink)
             .on_press(self.click(cx, |s, _, cx| {
@@ -131,8 +130,6 @@ impl Workspace {
                     .py(dp(8.))
                     .rounded(radius::md())
                     .bg(p.subtle)
-                    .border_1()
-                    .border_color(p.blue.opacity(0.28))
                     .child(count)
                     .child(
                         row()

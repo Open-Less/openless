@@ -269,6 +269,8 @@ impl OpenLessBackend {
         progress: Arc<dyn crate::ports::RecordingProgressSink>,
     ) -> Result<QaVoiceCaptureSession, BackendError> {
         let resources = self.voice_sessions.hold_resources(session_id)?;
+        self.authorize_voice_capture(options.audio_source, &resources)
+            .await?;
         let mut context = self
             .capture_dictation_context(&options, DictationContextPurpose::QaVoice)
             .await?;

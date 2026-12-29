@@ -831,6 +831,44 @@ impl PlatformApi for LinuxPlatformApi {
         Box::pin(async move { Ok(microphones) })
     }
 
+    #[cfg(target_os = "linux")]
+    fn microphone_preview(
+        &self,
+        device: Option<String>,
+    ) -> Option<openless_core::MicrophoneLevelReader> {
+        use openless_desktop_audio::{input::InputError, preview::InputPreview};
+        if self.state.as_ref()?.headless {
+            return None;
+        }
+        let mut preview = InputPreview::start(move |session| {
+            // A native Linux desktop has no permission switch. Only the audio
+            // server can admit passive capture. Never probe a sandbox (Unknown).
+            if !matches!(
+                crate::permissions::microphone_permission(),
+                PermissionState::Granted | PermissionState::Unsupported
+            ) {
+                return Err(InputError::PermissionDenied);
+            }
+            if session.cancelled() || crate::session_lifecycle::capture_blocked() {
+                return Err(InputError::Cancelled);
+            }
+            let source = session.clone();
+            let monitor = crate::MicrophoneMonitor::start_cancellable(
+                device.clone(),
+                move |rms| source.publish(rms),
+                || session.cancelled(),
+            )
+            .map_err(|error| InputError::EngineFailed(error.message))?;
+            session.listen(|| monitor.renew())
+        })
+        .ok()?;
+        Some(Box::new(move || {
+            preview.read().map_err(|error| {
+                BackendError::new(openless_core::BackendErrorCode::Platform, error.to_string())
+            })
+        }))
+    }
+
     fn permission_snapshot(&self) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
         let snapshot = self.state.clone().unwrap_or_default().permissions();
         Box::pin(async move { Ok(snapshot) })

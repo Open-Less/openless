@@ -148,11 +148,27 @@ pub struct Fonts {
     extra: serde_json::Map<String, Value>,
 }
 
+/// A local display choice. System delegates to the current platform preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollbarVisibility {
+    #[default]
+    System,
+    WhenScrolling,
+    Always,
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Typography {
     version: u8,
     pub fonts: Fonts,
     pub width: String,
+    #[serde(default)]
+    pub scrollbar_visibility: ScrollbarVisibility,
+    /// Expanded sidebar groups in navigation order (Styles, Tools).
+    #[serde(default)]
+    pub sidebar_groups: [bool; 2],
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
 }
@@ -170,6 +186,8 @@ impl Default for Typography {
                 extra: Default::default(),
             },
             width: "comfortable".into(),
+            scrollbar_visibility: ScrollbarVisibility::System,
+            sidebar_groups: [false; 2],
             extra: Default::default(),
         }
     }
@@ -247,5 +265,46 @@ impl InterfaceBoot {
 
     pub fn write(&self, dir: &Path) -> io::Result<()> {
         publish(&dir.join(Self::FILE), &serde_json::to_vec(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_appearance_documents_keep_fonts_and_follow_the_os() {
+        let mut json = serde_json::to_value(Typography::default()).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("scrollbar_visibility");
+        fields.remove("sidebar_groups");
+        json["fonts"]["ui"] = "humanist".into();
+        json["extension"] = true.into();
+        let prefs: Typography = serde_json::from_value(json).unwrap();
+        prefs.validate().unwrap();
+        assert_eq!(prefs.fonts.ui, "humanist");
+        assert_eq!(prefs.scrollbar_visibility, ScrollbarVisibility::System);
+        assert_eq!(prefs.sidebar_groups, [false; 2]);
+        assert_eq!(serde_json::to_value(prefs).unwrap()["extension"], true);
+    }
+
+    #[test]
+    fn appearance_serializes_every_mode_and_both_sidebar_choices() {
+        use ScrollbarVisibility::*;
+        for (mode, wire) in [
+            (System, "system"),
+            (WhenScrolling, "when_scrolling"),
+            (Always, "always"),
+            (Hidden, "hidden"),
+        ] {
+            let prefs = Typography {
+                scrollbar_visibility: mode,
+                sidebar_groups: [true, false],
+                ..Typography::default()
+            };
+            let json = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(json["scrollbar_visibility"], wire);
+            assert_eq!(serde_json::from_value::<Typography>(json).unwrap(), prefs);
+        }
     }
 }

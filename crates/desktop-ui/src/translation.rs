@@ -1,4 +1,4 @@
-use crate::{shell::Workspace, widgets::*};
+use crate::{shell::Workspace, ui::OverlayScroll, widgets::*};
 use gpui::{prelude::*, *};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
@@ -24,6 +24,7 @@ pub(crate) struct TranslationCache {
     extras: Vec<Language>,
     options: Vec<(SharedString, SharedString, String)>,
     filtered: Vec<usize>,
+    scroll: UniformListScrollHandle,
 }
 
 impl TranslationCache {
@@ -71,6 +72,9 @@ impl TranslationCache {
                     item.search_text.clone(),
                 ));
             }
+        }
+        if self.raw_search != search_trimmed {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         if base_changed || self.raw_search != search_trimmed {
             self.raw_search.clear();
@@ -122,6 +126,19 @@ fn instruction_grid_columns(stacked_pref: bool, viewport_width_dp: f32, step_cou
 }
 
 impl Workspace {
+    fn set_working_language(&mut self, name: &str, enabled: bool, cx: &mut Context<Self>) {
+        let mut values = self.prefs.working_languages.clone();
+        if enabled {
+            if values.iter().any(|v| native(v) == name) {
+                return;
+            }
+            values.push(name.to_owned());
+        } else {
+            values.retain(|v| native(v) != name);
+        }
+        self.edit("/workingLanguages", serde_json::json!(values), cx);
+    }
+
     fn language_button(
         &self,
         language: &Language,
@@ -129,82 +146,47 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let p = self.p;
-        let ink = if checked { p.ink } else { p.text };
-        let title = language.label.clone();
         let name = language.native_name.clone();
+        let value = name.clone();
+        let switch = self.switch_control(
+            ElementId::NamedChild(Box::new("working-language-switch".into()), name.clone()),
+            language.label.clone(),
+            checked,
+            cx,
+            move |s, enabled, _, cx| s.set_working_language(&value, enabled, cx),
+        );
         row()
             .id(ElementId::NamedChild(
                 Box::new("working-languages".into()),
                 name.clone(),
             ))
-            .checkbox(title.clone(), checked)
             .w_full()
             .h_full()
             .min_h(dp(58.))
-            .overflow_hidden()
-            .px(dp(12.))
-            .py(dp(8.))
-            .min_w_0()
+            .px(dp(8.))
             .gap(dp(8.))
             .rounded(radius::inner(radius::CARD, 16.))
-            .border_1()
-            .border_color(if checked {
-                p.line_strong()
-            } else {
-                transparent_black()
-            })
-            .bg(if checked {
-                p.surface
-            } else {
-                Hsla::from(rgb(if p.dark { 0x2e2e30 } else { 0xededed }))
-            })
-            .hover(move |d| d.bg(p.surface).border_color(p.line_strong()))
-            .active(move |d| d.bg(p.active))
+            .when(checked, |d| d.bg(p.subtle))
+            .hover(move |d| d.bg(p.surface))
+            .active(move |d| d.bg(p.pressed_bg()))
             .cursor_pointer()
             .child(
                 col()
                     .flex_1()
-                    .min_w_0()
                     .gap(dp(2.))
-                    .child(
-                        paragraph(language.display_name.clone(), 12., ink)
-                            .line_height(dp(16.8))
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_clamp(if language.display_name == name { 2 } else { 1 })
-                            .text_ellipsis(),
-                    )
+                    .child(p.truncated(
+                        language.display_name.clone(),
+                        12.,
+                        FontWeight::MEDIUM,
+                        if checked { p.ink } else { p.text },
+                    ))
                     .when(language.display_name != name, |d| {
-                        d.child(
-                            paragraph(name.clone(), 11., p.muted)
-                                .line_height(dp(14.3))
-                                .line_clamp(1)
-                                .text_ellipsis(),
-                        )
+                        d.child(p.truncated(name.clone(), 11., FontWeight::NORMAL, p.muted))
                     }),
             )
-            .child(
-                row()
-                    .flex_shrink_0()
-                    .size(dp(17.))
-                    .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(p.line_strong())
-                    .when(checked, |d| {
-                        d.bg(p.text)
-                            .border_color(p.secondary)
-                            .child(icon("check", 13., p.bg))
-                    }),
-            )
-            .hover_label_in("translation-langs", Placement::Top, title)
-            .on_press(self.click(cx, move |s, _, cx| {
-                let mut values = s.prefs.working_languages.clone();
-                let count = values.len();
-                values.retain(|v| native(v) != name.as_ref());
-                if values.len() == count {
-                    values.push(name.to_string());
-                }
-                s.edit("/workingLanguages", serde_json::json!(values), cx);
+            .child(switch)
+            .on_click(self.click(cx, move |s, _, cx| {
+                s.set_working_language(&name, !checked, cx);
             }))
     }
 
@@ -309,7 +291,7 @@ impl Workspace {
                 row()
                     .pt(dp(12.))
                     .border_t_1()
-                    .border_color(p.line)
+                    .border_color(p.hairline())
                     .gap(dp(12.))
                     .child(
                         col()
@@ -329,12 +311,7 @@ impl Workspace {
                             .bg(rgb(if p.dark { 0x283344 } else { 0xeff4ff }))
                             .px(dp(8.))
                             .py(dp(4.))
-                            .child(
-                                label(style.clone(), 11.5, p.blue)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            )
-                            .hover_label(style),
+                            .child(p.truncated(style, 11.5, FontWeight::SEMIBOLD, p.blue)),
                     ),
             )
             .child(crate::motion::Disclosure {
@@ -352,8 +329,6 @@ impl Workspace {
                         .rounded(radius::inner(radius::CARD, 16.))
                         .px(dp(12.))
                         .py(dp(8.))
-                        .border_1()
-                        .border_color(warning.opacity(0.24))
                         .bg(warning.opacity(0.08)),
                     )
                 }),
@@ -364,7 +339,7 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> OverlayScroll {
         let p = self.p;
         let l = self.lang;
         let query = self.input_search("search", self.t("translation.searchLanguages"), window, cx);
@@ -378,12 +353,11 @@ impl Workspace {
         );
         let current_len = self.translation_cache.current.len();
         let target = self.translation_cache.target.clone();
-        let redundant = !target.is_empty()
-            && current_len == 1
-            && self.translation_cache.current[0] == target;
+        let redundant =
+            !target.is_empty() && current_len == 1 && self.translation_cache.current[0] == target;
         let shortcut = self.lang.shortcut(&self.prefs.translation_hotkey);
         let stacked = self.prefs.stacked_row_layout || self.size.width <= 880.;
-        let inner = self.size.width - 226. - 48.;
+        let inner = self.size.width - crate::shell::SIDEBAR_WIDTH_DP - 48.;
         let pane = if stacked {
             inner
         } else {
@@ -420,12 +394,8 @@ impl Workspace {
                         "clear-languages",
                         self.t("emptyStates.clearSearch"),
                         self.click(cx, |s, w, cx| {
-                            let input = s.watch_input(
-                                "search",
-                                s.t("translation.searchLanguages"),
-                                w,
-                                cx,
-                            );
+                            let input =
+                                s.watch_input("search", s.t("translation.searchLanguages"), w, cx);
                             input.update(cx, |i, cx| {
                                 i.set_value("", w, cx);
                                 i.focus(w, cx);
@@ -437,7 +407,7 @@ impl Workspace {
         } else {
             let cols = columns as usize;
             let row_count = count.div_ceil(cols);
-            uniform_list(
+            let languages = uniform_list(
                 "languages",
                 row_count,
                 cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
@@ -466,8 +436,14 @@ impl Workspace {
                         .collect::<Vec<_>>()
                 }),
             )
-            .with_item_height(dp(74.).to_pixels(window.rem_size()))
-            .size_full()
+            .with_item_height(dp(74.).to_pixels(window.rem_size()));
+            OverlayScroll::uniform(
+                "language-grid",
+                p,
+                languages,
+                self.translation_cache.scroll.clone(),
+            )
+            .surface(p.card)
             .into_any_element()
         };
         let working = p
@@ -593,56 +569,85 @@ impl Workspace {
                 FontWeight::NORMAL,
             ))
             .ceil();
-        col()
-            .size_full()
-            .id("translator")
-            .gap(dp(12.))
-            .overflow_y_scroll()
-            .child(
-                p.heading("", self.t("translation.title"), self.t("translation.desc"))
-                    .flex_none()
-                    .mb(dp(12.)),
-            )
-            .child(
-                row()
-                    .flex_shrink_0()
-                    .gap(dp(14.))
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex_auto()
-                            .flex_grow()
-                            .min_w_0()
-                            .flex_basis(dp(240.))
-                            .max_w(dp(440.))
-                            .child(query),
-                    )
-                    .child(
-                        p.numeric(selected_label, 12., p.muted)
-                            .min_w(dp(selected_min_w)),
-                    )
-                    .child(
-                        label(self.t("common.saving"), 12., p.muted)
-                            .opacity(if self.saving() { 1. } else { 0. }),
-                    ),
-            )
-            .child(
-                div()
-                    .grid()
-                    .w_full()
-                    .grid_cols(if stacked { 1 } else { 12 })
-                    .gap(dp(16.))
-                    .flex_shrink_0()
-                    .child(working)
-                    .child(target),
-            )
-            .child(instructions)
+        let body =
+            col()
+                .gap(dp(12.))
+                .child(
+                    p.heading("", self.t("translation.title"), self.t("translation.desc"))
+                        .flex_none()
+                        .mb(dp(12.)),
+                )
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .gap(dp(14.))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex_auto()
+                                .flex_grow()
+                                .min_w_0()
+                                .flex_basis(dp(240.))
+                                .max_w(dp(440.))
+                                .child(query),
+                        )
+                        .child(
+                            p.numeric(selected_label, 12., p.muted)
+                                .min_w(dp(selected_min_w)),
+                        )
+                        .child(
+                            label(self.t("common.saving"), 12., p.muted)
+                                .opacity(if self.saving() { 1. } else { 0. }),
+                        ),
+                )
+                .child(
+                    div()
+                        .grid()
+                        .w_full()
+                        .grid_cols(if stacked { 1 } else { 12 })
+                        .gap(dp(16.))
+                        .flex_shrink_0()
+                        .child(working)
+                        .child(target),
+                )
+                .child(instructions);
+        OverlayScroll::new("translator", p, body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::instruction_grid_columns;
+
+    #[test]
+    fn only_a_changed_search_resets_the_language_grid() {
+        let mut cache = super::TranslationCache::default();
+        cache.sync("en", &[], "", "");
+        cache.scroll.scroll_to_item(9, gpui::ScrollStrategy::Top);
+        cache.sync("en", &["English".into()], "French", "");
+        assert_eq!(
+            cache
+                .scroll
+                .0
+                .borrow()
+                .deferred_scroll_to_item
+                .unwrap()
+                .item_index,
+            9
+        );
+        cache.sync("en", &["English".into()], "French", "french");
+        assert_eq!(
+            cache
+                .scroll
+                .0
+                .borrow()
+                .deferred_scroll_to_item
+                .unwrap()
+                .item_index,
+            0
+        );
+        assert!(!cache.filtered.is_empty());
+    }
 
     #[test]
     fn instruction_steps_avoid_orphaned_fourth_step() {

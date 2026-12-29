@@ -4,68 +4,98 @@ use openless_application::desktop_files::read_bounded;
 use std::path::PathBuf;
 
 impl Workspace {
-    pub(super) fn remove_style(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(pack) = self.styles.iter().find(|pack| pack.id == key) else {
+    pub(super) fn style_delete_trigger(
+        &self,
+        scope: &'static str,
+        pack: &StylePack,
+        trigger: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if pack.kind == StylePackKind::Builtin || self.packs.removing.is_some() {
+            return trigger.opacity(0.4).cursor_default().into_any_element();
+        }
+        let id = pack.id.clone();
+        Popconfirm::new(
+            SharedString::from(format!("delete-{scope}-{id}")),
+            self.p,
+            trigger,
+            self.lang.fmt(
+                "style.pack.deleteLocalScope",
+                &[("name", self.style_label(pack).to_string())],
+            ),
+            self.t("style.pack.deleteImported"),
+            self.t("common.cancel"),
+            self.click(cx, move |s, _, cx| s.remove_custom_style(&id, cx)),
+        )
+        .into_any_element()
+    }
+
+    fn remove_custom_style(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.packs.removing.is_some() {
+            return;
+        }
+        let Some((index, pack)) = self
+            .styles
+            .iter()
+            .enumerate()
+            .find(|(_, pack)| pack.id == key && pack.kind != StylePackKind::Builtin)
+        else {
             return;
         };
-        let builtin = pack.kind == StylePackKind::Builtin;
-        let text = self.lang.fmt(
-            if builtin {
-                "style.pack.resetBuiltinScope"
-            } else {
-                "style.pack.deleteLocalScope"
-            },
-            &[("name", self.style_label(pack).to_string())],
-        );
-        let title = self.t(if builtin {
-            "style.pack.resetBuiltin"
-        } else {
-            "style.pack.deleteImported"
-        });
-        let id = key.to_owned();
-        self.destructive(
-            title.clone(),
-            text,
-            title,
-            w,
+        self.packs.removing = Some((index, pack.clone()));
+        let editor_epoch = self.packs.editor_epoch;
+        if self.style_editor_pack_id() == Some(key)
+            && let Some(editor) = self.packs.editor.as_mut()
+        {
+            editor.saving = true;
+        }
+        let desktop = self.desktop.clone();
+        let target = key.to_owned();
+        let id = target.clone();
+        self.work(
             cx,
-            move |s, _, cx| {
-                let desktop = s.desktop.clone();
-                let id = id.clone();
-                s.save_dialog(
-                    cx,
-                    async move {
-                        if builtin {
-                            desktop.core.reset_builtin_style_pack(&id)?;
-                        } else {
-                            let outcome = desktop.core.remove_style_pack(&id)?;
-                            let plan = outcome.effects;
-                            if plan.hotkeys.is_some() {
-                                desktop
-                                    .platform
-                                    .commit(&plan, &mut Default::default())
-                                    .map_err(|e| e.error)?;
-                            }
-                        }
-                        Ok(())
-                    },
-                    move |s, _, cx| {
-                        if !builtin {
+            async move {
+                let plan = desktop.core.remove_style_pack(&target)?.effects;
+                // The store has already committed even if applying hotkeys fails.
+                Ok(if plan.hotkeys.is_some() {
+                    desktop
+                        .platform
+                        .commit(&plan, &mut Default::default())
+                        .err()
+                        .map(|error| error.error.to_string())
+                } else {
+                    None
+                })
+            },
+            move |s, result, cx| {
+                let editing =
+                    s.packs.editor_epoch == editor_epoch && s.style_editor_pack_id() == Some(&id);
+                match result {
+                    Ok(commit_error) => {
+                        if editing {
                             s.finish_style_editor(cx);
                         }
-                        s.toast(
-                            s.t(if builtin {
-                                "common.saved"
-                            } else {
-                                "common.deleted"
-                            }),
-                            false,
-                            cx,
-                        )
-                    },
-                );
+                        s.styles.retain(|pack| pack.id != id);
+                        if s.page != crate::shell::Page::Styles {
+                            s.packs.removing = None;
+                        }
+                        if let Some(message) = commit_error {
+                            s.toast(message, true, cx);
+                        } else {
+                            s.toast(s.t("common.deleted"), false, cx);
+                        }
+                    }
+                    Err(error) => {
+                        s.packs.removing = None;
+                        if editing && let Some(editor) = s.packs.editor.as_mut() {
+                            editor.saving = false;
+                        }
+                        s.toast(error.to_string(), true, cx);
+                    }
+                }
             },
         );
+        cx.notify();
     }
 
     pub(super) fn export_style(&self, id: &str, cx: &mut Context<Self>) {
@@ -112,7 +142,8 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let prev_bytes = prev_icon_path.and_then(|p| read_bounded(p.as_ref(), 1024 * 1024).ok());
+                let prev_bytes =
+                    prev_icon_path.and_then(|p| read_bounded(p.as_ref(), 1024 * 1024).ok());
                 core.set_style_pack_icon(&key, png.as_deref())?;
                 Ok(prev_bytes)
             },

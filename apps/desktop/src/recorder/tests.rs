@@ -697,6 +697,45 @@ fn dropping_a_late_capture_closes_the_native_stream_and_releases_warm_claims() {
 }
 
 #[test]
+fn settings_meter_taps_standby_and_yields_to_press_time_capture_without_restart() {
+    let hub = WarmCaptureHub::new();
+    let stopped = Arc::new(AtomicBool::new(false));
+    *hub.recorder.lock() = Some(Recorder {
+        stop_flag: Arc::clone(&stopped),
+        join_handle: Mutex::new(None),
+        archive_writer: None,
+        raw_archive_writer: None,
+        state: Arc::new(StreamState::new()),
+    });
+    *hub.device_name.lock() = Some("Desk".into());
+    let worker = Arc::clone(&hub);
+    let (released, closed) = channel();
+    let mut meter = openless_desktop_audio::preview::InputPreview::start(move |session| {
+        let result = worker.preview_input(Some("Desk"), session);
+        let _ = released.send(());
+        result
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while meter.read().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "meter did not attach to standby");
+        thread::park_timeout(Duration::from_millis(2));
+    }
+    assert!(!hub.sink.has_claims());
+    hub.sink.publish_level(0.4);
+    let level = meter.read().unwrap().unwrap();
+    assert!(level > 0. && level < 0.4);
+    let capture = openless_desktop_audio::CaptureLease::try_arm().unwrap();
+    closed.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(hub.sink.preview.lock().is_none());
+    assert!(meter.read().unwrap().is_none());
+    assert!(!stopped.load(Ordering::Acquire));
+    drop(meter);
+    drop(capture);
+    drop(hub);
+}
+
+#[test]
 fn warm_promotion_replays_bounded_preroll_to_formal_consumer() {
     let sink = WarmCaptureSink::new(STAGED_CAPTURE_MAX_BYTES);
     let formal = Arc::new(RecordingConsumer::default());

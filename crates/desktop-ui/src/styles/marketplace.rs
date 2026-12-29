@@ -72,7 +72,10 @@ impl OAuthAttempt {
     }
 
     fn take_flow_id(&self) -> Option<String> {
-        self.flow_id.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.flow_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 }
 
@@ -135,7 +138,10 @@ struct OAuthState {
 
 impl OAuthState {
     fn is_active(&self) -> bool {
-        matches!(self.phase, OAuthPhase::Starting | OAuthPhase::Waiting { .. })
+        matches!(
+            self.phase,
+            OAuthPhase::Starting | OAuthPhase::Waiting { .. }
+        )
     }
 
     fn drop_tasks(&mut self) {
@@ -349,6 +355,9 @@ impl OAuthState {
 
 pub struct Market {
     tab: usize,
+    scroll: UniformListScrollHandle,
+    withdrawing: Option<String>,
+    withdrawn: Option<String>,
     request: u64,
     detail_request: u64,
     loading: bool,
@@ -380,6 +389,9 @@ impl Default for Market {
     fn default() -> Self {
         Self {
             tab: 0,
+            scroll: UniformListScrollHandle::default(),
+            withdrawing: None,
+            withdrawn: None,
             request: 0,
             detail_request: 0,
             loading: false,
@@ -582,6 +594,10 @@ impl Market {
 
 impl Workspace {
     pub fn market_search(&mut self, cx: &mut Context<Self>) {
+        self.packs
+            .market
+            .scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
         self.packs.market.invalidate_view();
         if !self.packs.market.has_cached_data() && !self.packs.market.loading {
             self.market_load(cx);
@@ -817,10 +833,12 @@ impl Workspace {
                                 SharedString::default(),
                                 crate::notifications::NotifKind::Success,
                             )
-                            .action(crate::notifications::NotifAction::primary(
-                                use_now.label,
-                                use_now.callback,
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    use_now.label,
+                                    use_now.callback,
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                         s.reload(cx);
@@ -848,10 +866,12 @@ impl Workspace {
                                 msg,
                                 crate::notifications::NotifKind::Error,
                             )
-                            .action(crate::notifications::NotifAction::primary(
-                                retry.label,
-                                retry.callback,
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    retry.label,
+                                    retry.callback,
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                     }
@@ -1045,11 +1065,11 @@ impl Workspace {
                     }
                     if Instant::now() >= expires_at {
                         if matches!(s.packs.market.oauth.phase, OAuthPhase::Waiting { .. }) {
-                            let _ = s
-                                .packs
-                                .market
-                                .oauth
-                                .tick_countdown_inner(epoch, Instant::now(), false);
+                            let _ = s.packs.market.oauth.tick_countdown_inner(
+                                epoch,
+                                Instant::now(),
+                                false,
+                            );
                             s.sync_close_guard(cx);
                             s.dialog_options(440., false, true);
                             cx.notify();
@@ -1163,10 +1183,8 @@ impl Workspace {
                                     s.refresh_cloud(cx);
                                 }
                                 s.toast(
-                                    s.lang.fmt(
-                                        "marketplace.oauth.successAs",
-                                        &[("login", login)],
-                                    ),
+                                    s.lang
+                                        .fmt("marketplace.oauth.successAs", &[("login", login)]),
                                     false,
                                     cx,
                                 );
@@ -1183,11 +1201,7 @@ impl Workspace {
                                     let _ = stop.github_cancel_device_flow(Some(id)).await;
                                 });
                             }
-                            if s.packs
-                                .market
-                                .oauth
-                                .on_poll_error(epoch, &flow_id, message)
-                            {
+                            if s.packs.market.oauth.on_poll_error(epoch, &flow_id, message) {
                                 s.sync_close_guard(cx);
                                 s.dialog_options(440., false, true);
                                 cx.notify();
@@ -1259,7 +1273,11 @@ impl Workspace {
             let inner = match &s.packs.market.oauth.phase {
                 OAuthPhase::Error { kind, message } => col()
                     .gap(dp(12.))
-                    .child(paragraph(oauth_error_text(s.lang, *kind, message), 13., p.red))
+                    .child(paragraph(
+                        oauth_error_text(s.lang, *kind, message),
+                        13.,
+                        p.red,
+                    ))
                     .child(
                         row().child(
                             p.button("oauth-regenerate", s.t("desktop.regenerateCode"))
@@ -1286,10 +1304,9 @@ impl Workspace {
                         "marketplace.oauth.expiresIn",
                         &[("time", format_countdown(rem))],
                     );
-                    let widest_countdown = s.lang.fmt(
-                        "marketplace.oauth.expiresIn",
-                        &[("time", "8:88:88".into())],
-                    );
+                    let widest_countdown = s
+                        .lang
+                        .fmt("marketplace.oauth.expiresIn", &[("time", "8:88:88".into())]);
                     let copy_key = format!("oauth-code:{serial}");
                     let code_copied = s.is_copied(&copy_key);
                     col()
@@ -1311,10 +1328,9 @@ impl Workspace {
                                 .bg(p.surface)
                                 .justify_between()
                                 .child(
-                                    label(code.clone(), 22., p.ink)
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .font_family(p.fonts.code),
+                                    SemanticText::key(code.clone())
+                                        .label(p, 22., FontWeight::MEDIUM, p.ink)
+                                        .flex_1(),
                                 )
                                 .child(
                                     p.copy_icon(
@@ -1328,9 +1344,12 @@ impl Workspace {
                                         }),
                                     )
                                     .flex_shrink_0()
-                                    .on_press(s.click(cx, move |s, _, cx| {
-                                        s.copy_for(copy_key.clone(), code.clone(), cx)
-                                    })),
+                                    .on_press(s.click(
+                                        cx,
+                                        move |s, _, cx| {
+                                            s.copy_for(copy_key.clone(), code.clone(), cx)
+                                        },
+                                    )),
                                 ),
                         )
                         .child(
@@ -1373,7 +1392,11 @@ impl Workspace {
                     )
                     .child(crate::skeleton::document_lines("oauth-wait-skel", p, 1)),
             };
-            col().w_full().min_h(dp(196.)).justify_between().child(inner)
+            col()
+                .w_full()
+                .min_h(dp(196.))
+                .justify_between()
+                .child(inner)
         });
         let stop = service.clone();
         let attempt_for_drop = attempt.clone();
@@ -1543,14 +1566,18 @@ impl Workspace {
         self.dialog_content(move |s, cx| {
             let p = s.p;
             col().child(
-                col()
-                    .id("upload-packs")
-                    .max_h(dp(285.))
-                    .overflow_y_scroll()
-                    .children(choices.iter().enumerate().map(|(index, (id, label_text))| {
+                OverlayScroll::new(
+                    "upload-packs",
+                    p,
+                    col().children(choices.iter().enumerate().map(|(index, (id, label_text))| {
                         let id = id.clone();
                         row()
                             .id(("upload", index))
+                            .checkbox(
+                                label_text.clone(),
+                                s.packs.market.upload.as_ref() == Some(&id),
+                            )
+                            .flex_shrink_0()
                             .px(dp(12.))
                             .h(dp(38.))
                             .gap(dp(8.))
@@ -1559,40 +1586,84 @@ impl Workspace {
                             .hover(move |d| d.bg(p.surface))
                             .active(move |d| d.bg(p.pressed_bg()))
                             .child(p.check(s.packs.market.upload.as_ref() == Some(&id)))
-                            .child(label(label_text.clone(), 13., p.text))
+                            .child(
+                                p.truncated(label_text.clone(), 13., FontWeight::NORMAL, p.text)
+                                    .flex_1(),
+                            )
                             .on_press(s.click(cx, move |s, _, cx| {
                                 s.packs.market.upload = Some(id.clone());
                                 cx.notify();
                             }))
                     })),
+                )
+                .fit_content()
+                .surface(p.card)
+                .max_h(dp(285.)),
             )
         });
     }
-    fn withdraw(&mut self, id: String, name: String, w: &mut Window, cx: &mut Context<Self>) {
-        let title = self.t("marketplace.detail.withdrawBtn");
-        self.destructive(
-            title.clone(),
-            self.lang
-                .fmt("marketplace.detail.withdrawScope", &[("name", name)]),
-            title,
-            w,
+    fn finish_withdrawal(&mut self, id: &str, cx: &mut Context<Self>) {
+        let market = &mut self.packs.market;
+        if market.withdrawn.as_deref() != Some(id) {
+            return;
+        }
+        market.withdrawn = None;
+        market.my_packs.retain(|pack| pack.id != id);
+        market.items.retain(|pack| pack.id != id);
+        market.mine.remove(id);
+        market.liked.remove(id);
+        market.invalidate_view();
+        if self.page == Page::Marketplace {
+            self.market_load(cx);
+        }
+        cx.notify();
+    }
+
+    fn withdraw(&mut self, id: String, cx: &mut Context<Self>) {
+        let market = &mut self.packs.market;
+        if market.withdrawing.is_some()
+            || market.withdrawn.is_some()
+            || !market.signed_in
+            || market.tab != 3
+            || !market.my_packs.iter().any(|pack| pack.id == id)
+        {
+            return;
+        }
+        market.withdrawing = Some(id.clone());
+        let service = self.desktop.core.services().marketplace.clone();
+        let key = id.clone();
+        self.work(
             cx,
-            move |s, _, cx| {
-                let service = s.desktop.core.services().marketplace.clone();
-                let id = id.clone();
-                let removed = id.clone();
-                s.save_dialog(
-                    cx,
-                    async move { Ok(service.delete(id).await?) },
-                    move |s, _, cx| {
-                        s.packs.market.detail_cache.remove(&removed);
-                        s.packs.market.close_detail();
-                        s.market_load(cx);
-                        s.toast(s.t("marketplace.detail.withdrawSuccess"), false, cx);
-                    },
-                );
+            async move { Ok(service.delete(key).await?) },
+            move |s, result, cx| {
+                let market = &mut s.packs.market;
+                market.withdrawing = None;
+                if let Err(error) = result {
+                    s.toast(error.to_string(), true, cx);
+                    return;
+                }
+                market.detail_cache.remove(&id);
+                if market
+                    .detail
+                    .as_ref()
+                    .is_some_and(|item| item.summary.id == id)
+                {
+                    market.close_detail();
+                }
+                market.withdrawn = Some(id.clone());
+                s.toast(s.t("marketplace.detail.withdrawSuccess"), false, cx);
+                // A filtered or scrolled-out card can disappear before its last frame.
+                let duration = crate::motion::config().scale_ms(crate::motion::DURATION_MD_EXIT_MS);
+                cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(duration as u64 + 80))
+                        .await;
+                    let _ = view.update(cx, |s, cx| s.finish_withdrawal(&id, cx));
+                })
+                .detach();
             },
         );
+        cx.notify();
     }
 
     fn item_actions(&self, scope: &'static str, item: &Item, cx: &Context<Self>) -> Div {
@@ -1612,20 +1683,34 @@ impl Workspace {
             market.tab == 3,
             |d| {
                 let compact = scope == "card";
-                d.child(
-                    p.button(scoped("withdraw"), self.t("marketplace.detail.withdrawBtn"))
-                        .when(compact, |d| d.px(dp(9.)).max_w(dp(92.)).overflow_hidden())
+                let title = self.t("marketplace.detail.withdrawBtn");
+                let trigger = if compact {
+                    p.tool(scoped("withdraw"), "trash", title.clone())
+                } else {
+                    p.button(scoped("withdraw"), title.clone())
                         .text_color(p.red)
-                        .on_press(self.click(cx, move |s, w, cx| {
-                            s.withdraw(withdraw.clone(), name.clone(), w, cx)
-                        })),
-                )
-                .child(
+                };
+                let button = if market.withdrawing.is_some() || market.withdrawn.is_some() {
+                    trigger.opacity(0.45).cursor_default().into_any_element()
+                } else {
+                    Popconfirm::new(
+                        scoped("confirm-withdraw"),
+                        p,
+                        trigger,
+                        self.lang
+                            .fmt("marketplace.detail.withdrawScope", &[("name", name)]),
+                        title,
+                        self.t("common.cancel"),
+                        self.click(cx, move |s, _, cx| s.withdraw(withdraw.clone(), cx)),
+                    )
+                    .into_any_element()
+                };
+                d.child(button).child(
                     p.primary(
                         scoped("update"),
                         self.t("marketplace.myPacks.actions.update"),
                     )
-                    .when(compact, |d| d.px(dp(10.)).max_w(dp(110.)).overflow_hidden())
+                    .when(compact, |d| d.px(dp(10.)))
                     .on_press(self.click(cx, move |s, w, cx| {
                         s.publish("", Some(update.clone()), w, cx)
                     })),
@@ -1668,8 +1753,12 @@ impl Workspace {
                         .on_press(self.click(cx, move |s, w, cx| s.like(like.clone(), w, cx))),
                 )
                 .child(
-                    p.tool(download_id, "download", self.t("marketplace.downloadZipBtn"))
-                        .on_press(self.click(cx, move |s, _, cx| s.download(zip.clone(), cx))),
+                    p.tool(
+                        download_id,
+                        "download",
+                        self.t("marketplace.downloadZipBtn"),
+                    )
+                    .on_press(self.click(cx, move |s, _, cx| s.download(zip.clone(), cx))),
                 )
                 .child(
                     p.morph(
@@ -1680,9 +1769,11 @@ impl Workspace {
                                 installed,
                                 |d| d.opacity(0.6).cursor_default(),
                                 |d| {
-                                    d.on_press(self.click(cx, move |s, _, cx| {
-                                        s.install(install.clone(), cx)
-                                    }))
+                                    d.on_press(
+                                        self.click(cx, move |s, _, cx| {
+                                            s.install(install.clone(), cx)
+                                        }),
+                                    )
                                 },
                             ),
                         install_label,
@@ -1694,10 +1785,15 @@ impl Workspace {
             },
         )
     }
-    pub(crate) fn market_preview_layer(&self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn market_preview_layer(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let detail = self.packs.market.detail.as_ref()?;
         let p = self.p;
         let item = &detail.summary;
+        let narrow = narrow_detail(self.size.width);
         let layer = &self.motion.preview;
         let origin = self.packs.market.detail_origin.unwrap_or_else(|| {
             let vp = w.viewport_size();
@@ -1706,7 +1802,13 @@ impl Workspace {
         let close_btn = self.motion.preview_close.show(
             ("market-close", &item.id),
             crate::motion::Effect::PreviewButtons,
-            p.tool("back-market", "chevLeft", self.t("common.close"))
+            p.control("back-market")
+                .named(self.t("modal.back"))
+                .px(dp(8.))
+                .h(dp(32.))
+                .gap(dp(4.))
+                .child(icon("chevLeft", 14., p.text))
+                .child(self.t("modal.back"))
                 .on_press(self.click(cx, |s, _, cx| {
                     s.packs.market.close_detail();
                     cx.notify();
@@ -1722,21 +1824,27 @@ impl Workspace {
         let panel = col()
             .id("market-preview-panel")
             .occlude()
-            .w(dp(780.))
-            .max_w(relative(0.92))
-            .h(relative(0.84))
-            .max_h(dp(720.))
-            .rounded(radius::dialog())
+            .when_else(
+                narrow,
+                |d| d.size_full(),
+                |d| {
+                    d.w(dp(780.))
+                        .max_w(relative(0.92))
+                        .h(relative(0.84))
+                        .max_h(dp(720.))
+                        .rounded(radius::dialog())
+                        .shadow_xl()
+                },
+            )
             .p(dp(20.))
             .gap(dp(16.))
             .bg(p.bg)
-            .border_1()
-            .border_color(p.line)
-            .shadow_xl()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
+                    .flex_shrink_0()
                     .gap(dp(10.))
+                    .when(narrow, |d| d.flex_wrap())
                     .child(close_btn)
                     .child(
                         col()
@@ -1748,57 +1856,65 @@ impl Workspace {
                                     .gap(dp(6.))
                                     .child(self.github_avatar(&item.author_login, 20.))
                                     .child(
-                                        p.numeric(
+                                        p.tabular(p.truncated(
                                             format!("@{} · v{}", item.author_login, item.version),
                                             12.,
+                                            FontWeight::MEDIUM,
                                             p.muted,
-                                        )
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_weight(FontWeight::MEDIUM),
+                                        ))
+                                        .flex_1(),
                                     ),
                             )
-                            .child(
-                                p.truncated(item.name.clone(), 20., FontWeight::BOLD, p.ink),
-                            )
-                            .child(paragraph(item.description.clone(), 13., p.secondary)),
+                            .child(p.truncated(item.name.clone(), 20., FontWeight::BOLD, p.ink)),
                     )
                     .child(actions),
             )
             .child(
-                p.card()
-                    .id("market-detail")
-                    .rounded(radius::inner(radius::DIALOG, 20.))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        if detail.prompt.is_empty() && self.packs.market.detail_loading {
-                            let lines = crate::skeleton::fill_rows(
-                                (self.size.height * 0.84 - 190.).clamp(240., 520.),
-                                26.,
-                                10,
-                                24,
-                            );
-                            crate::skeleton::document_lines("market-detail-skel", p, lines)
-                                .into_any_element()
-                        } else if detail.prompt.is_empty()
-                            && let Some(raw) = &self.packs.market.detail_error
-                        {
-                            let retry_id = item.id.clone();
-                            self.empty_failed(
-                                "market-detail-failed",
-                                EmptySize::Card,
-                                ErrorScope::Marketplace,
-                                raw,
-                                self.packs.market.detail_loading,
-                                self.click(cx, move |s, _, cx| s.marketplace_detail(&retry_id, cx)),
+                OverlayScroll::new(
+                    SharedString::from(format!("market-detail-{}", item.id)),
+                    p,
+                    col()
+                        .gap(dp(16.))
+                        .when(!item.description.is_empty(), |d| {
+                            d.child(
+                                paragraph(item.description.clone(), 13., p.secondary)
+                                    .flex_shrink_0(),
                             )
-                            .into_any_element()
-                        } else {
-                            paragraph(detail.prompt.clone(), 14., p.text).into_any_element()
-                        },
-                    ),
+                            .child(p.divider())
+                        })
+                        .child(
+                            if detail.prompt.is_empty() && self.packs.market.detail_loading {
+                                let lines = crate::skeleton::fill_rows(
+                                    (self.size.height * 0.84 - 190.).clamp(240., 520.),
+                                    26.,
+                                    10,
+                                    24,
+                                );
+                                crate::skeleton::document_lines("market-detail-skel", p, lines)
+                                    .into_any_element()
+                            } else if detail.prompt.is_empty()
+                                && let Some(raw) = &self.packs.market.detail_error
+                            {
+                                let retry_id = item.id.clone();
+                                self.empty_failed(
+                                    "market-detail-failed",
+                                    EmptySize::Card,
+                                    ErrorScope::Marketplace,
+                                    raw,
+                                    self.packs.market.detail_loading,
+                                    self.click(cx, move |s, _, cx| {
+                                        s.marketplace_detail(&retry_id, cx)
+                                    }),
+                                )
+                                .into_any_element()
+                            } else {
+                                paragraph(detail.prompt.clone(), 14., p.text)
+                                    .flex_shrink_0()
+                                    .into_any_element()
+                            },
+                        ),
+                )
+                .flex_1(),
             );
         Some(
             row()
@@ -1813,13 +1929,18 @@ impl Workspace {
                     s.packs.market.close_detail();
                     cx.notify();
                 }))
-                .child(layer.scrim(
-                    black().opacity(if p.dark { 0.48 } else { 0.26 }),
-                    w,
-                ))
+                .when_else(
+                    narrow,
+                    |d| d.pl(dp(crate::shell::SIDEBAR_WIDTH_DP)),
+                    |d| d.child(layer.scrim(black().opacity(if p.dark { 0.48 } else { 0.26 }), w)),
+                )
                 .child(layer.panel.show(
                     ("market-preview", &item.id),
-                    crate::motion::Effect::Preview(f32::from(origin.x), f32::from(origin.y)),
+                    if narrow {
+                        crate::motion::Effect::Section(1)
+                    } else {
+                        crate::motion::Effect::Preview(f32::from(origin.x), f32::from(origin.y))
+                    },
                     panel,
                     w,
                 ))
@@ -1879,8 +2000,6 @@ impl Workspace {
                 .px(dp(10.))
                 .gap(dp(7.))
                 .bg(p.surface)
-                .border_1()
-                .border_color(p.line)
                 .overflow_hidden()
                 .when(!login.is_empty(), |d| {
                     d.child(self.github_avatar(&login, 20.))
@@ -1889,10 +2008,7 @@ impl Workspace {
                 .on_press(self.click(cx, |s, w, cx| s.sign_in(w, cx)))
         } else {
             p.button("login", self.t("marketplace.oauth.loginBtn"))
-                .w(dp(156.))
-                .overflow_hidden()
-                .border_1()
-                .border_color(transparent_black())
+                .min_w(dp(132.))
                 .on_press(self.click(cx, |s, w, cx| s.sign_in(w, cx)))
         };
         let page = col()
@@ -1901,13 +2017,11 @@ impl Workspace {
             .child(
                 row()
                     .gap(dp(8.))
+                    .flex_wrap()
+                    .flex_shrink_0()
                     .child(
-                        p.heading(
-                            "",
-                            self.t("marketplace.title"),
-                            self.t("marketplace.desc"),
-                        )
-                        .min_w(dp(260.)),
+                        p.heading("", self.t("marketplace.title"), self.t("marketplace.desc"))
+                            .min_w(dp(260.)),
                     )
                     .child(login_btn)
                     .child(
@@ -1916,29 +2030,38 @@ impl Workspace {
                     ),
             )
             .child(
-                row().gap(dp(8.)).child(div().flex_1().child(search)).child(
-                    segments.track().children(
-                        [
-                            "marketplace.sortPopular",
-                            "marketplace.sortNew",
-                            "marketplace.sortLiked",
-                            "marketplace.myPacks.buttonLabel",
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, key)| {
-                            segments
-                                .item(key, self.t(key), m.tab == i)
-                                .on_press(self.click(cx, move |s, _, cx| {
-                                    if s.packs.market.tab != i {
-                                        s.packs.market.tab = i;
-                                        s.packs.market.invalidate_view();
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .flex_shrink_0()
+                    .child(div().flex_1().min_w(dp(190.)).child(search))
+                    .child(
+                        segments.track().flex_wrap().children(
+                            [
+                                "marketplace.sortPopular",
+                                "marketplace.sortNew",
+                                "marketplace.sortLiked",
+                                "marketplace.myPacks.buttonLabel",
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, key)| {
+                                segments
+                                    .item(key, self.t(key), m.tab == i)
+                                    .on_press(self.click(cx, move |s, _, cx| {
+                                        if s.packs.market.tab != i {
+                                            s.packs.market.tab = i;
+                                            s.packs
+                                                .market
+                                                .scroll
+                                                .scroll_to_item(0, ScrollStrategy::Top);
+                                            s.packs.market.invalidate_view();
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ),
                     ),
-                ),
             );
         let columns: u16 = if self.prefs.stacked_row_layout || self.size.width < 820. {
             1
@@ -1947,37 +2070,33 @@ impl Workspace {
         } else {
             3
         };
-        let refresh_error = m.has_cached_data().then_some(m.error.as_ref()).flatten().map(|raw| {
-            div().pb(dp(19.)).child(self.empty_failed(
-                "market-refresh-failed",
-                EmptySize::Card,
-                ErrorScope::Marketplace,
-                raw,
-                m.loading,
-                self.click(cx, |s, _, cx| s.market_load(cx)),
-            ))
-        });
+        let refresh_error = m
+            .has_cached_data()
+            .then_some(m.error.as_ref())
+            .flatten()
+            .map(|raw| {
+                div().pb(dp(19.)).child(self.empty_failed(
+                    "market-refresh-failed",
+                    EmptySize::Card,
+                    ErrorScope::Marketplace,
+                    raw,
+                    m.loading,
+                    self.click(cx, |s, _, cx| s.market_load(cx)),
+                ))
+            });
         let content: AnyElement = if m.view.is_empty() {
             if !m.has_cached_data() && m.loading && m.error.is_none() {
-                let skel_rows = crate::skeleton::fill_rows(
-                    (self.size.height - 160.).max(440.),
-                    220.,
-                    3,
-                    10,
-                );
-                return page.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(crate::skeleton::card_grid(
-                            "market-skel",
-                            p,
-                            columns as usize,
-                            (columns as usize) * skel_rows,
-                            204.,
-                        )),
-                );
+                let skel_rows =
+                    crate::skeleton::fill_rows((self.size.height - 160.).max(440.), 220., 3, 10);
+                return page.child(div().flex_1().min_h_0().overflow_hidden().child(
+                    crate::skeleton::card_grid(
+                        "market-skel",
+                        p,
+                        columns as usize,
+                        (columns as usize) * skel_rows,
+                        204.,
+                    ),
+                ));
             }
             if !m.has_cached_data()
                 && let Some(raw) = &m.error
@@ -2102,7 +2221,7 @@ impl Workspace {
             let elapsed = m.loaded_at.elapsed().as_secs_f32() * 1000.;
             let cols = columns as usize;
             let row_count = m.view.len().div_ceil(cols);
-            uniform_list(
+            let grid = uniform_list(
                 "market-list",
                 row_count,
                 cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
@@ -2219,48 +2338,64 @@ impl Workspace {
                                                     .flex_shrink_0(),
                                                 ),
                                         );
-                                    let card = p
-                                        .card()
-                                        .id(("market-item", idx))
-                                        .w_full()
-                                        .h(dp(204.))
-                                        .min_w_0()
-                                        .justify_between()
-                                        .overflow_hidden()
-                                        .cursor_pointer()
-                                        .hover(move |d| d.bg(p.surface))
-                                        .active(move |d| d.bg(p.pressed_bg()))
-                                        .child(top)
-                                        .child(
-                                            row()
-                                                .flex_shrink_0()
-                                                .gap(dp(6.))
-                                                .justify_between()
-                                                .child(
-                                                    p.numeric(
-                                                        format!("↓ {}", item.download_count),
-                                                        12.,
-                                                        p.muted,
+                                    let card =
+                                        p.card()
+                                            .id(("market-item", idx))
+                                            .w_full()
+                                            .h(dp(204.))
+                                            .min_w_0()
+                                            .justify_between()
+                                            .overflow_hidden()
+                                            .cursor_pointer()
+                                            .when(
+                                                s.packs.market.detail.as_ref().is_some_and(
+                                                    |detail| detail.summary.id == item.id,
+                                                ),
+                                                |d| d.bg(p.subtle),
+                                            )
+                                            .hover(move |d| d.bg(p.surface))
+                                            .active(move |d| d.bg(p.pressed_bg()))
+                                            .child(top)
+                                            .child(
+                                                row()
+                                                    .flex_shrink_0()
+                                                    .gap(dp(6.))
+                                                    .justify_between()
+                                                    .child(
+                                                        p.numeric(
+                                                            format!("↓ {}", item.download_count),
+                                                            12.,
+                                                            p.muted,
+                                                        )
+                                                        .min_w(dp(56.))
+                                                        .flex_shrink_0(),
                                                     )
-                                                    .min_w(dp(56.))
-                                                    .flex_shrink_0(),
-                                                )
-                                                .child(s.item_actions("card", item, cx)),
-                                        )
-                                        .on_press(s.click(cx, move |s, _, cx| {
-                                            s.marketplace_detail(&id, cx)
-                                        }));
-                                    crate::motion::stagger(idx, elapsed, w, card)
+                                                    .child(s.item_actions("card", item, cx)),
+                                            )
+                                            .on_press(s.click(cx, move |s, _, cx| {
+                                                s.marketplace_detail(&id, cx)
+                                            }));
+                                    let card = crate::motion::stagger(idx, elapsed, w, card);
+                                    let key = item.id.clone();
+                                    let weak = cx.weak_entity();
+                                    ListDeleteCollapse::new(
+                                        SharedString::from(format!("withdraw-{key}")),
+                                        s.packs.market.withdrawn.as_ref() == Some(&key),
+                                        card,
+                                        move |_, cx| {
+                                            let _ = weak
+                                                .update(cx, |s, cx| s.finish_withdrawal(&key, cx));
+                                        },
+                                    )
                                 }))
                         })
                         .collect::<Vec<_>>()
                 }),
             )
-            .with_item_height(dp(220.).to_pixels(w.rem_size()))
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .into_any_element()
+            .with_item_height(dp(220.).to_pixels(w.rem_size()));
+            OverlayScroll::uniform("market-scroll", p, grid, m.scroll.clone())
+                .flex_1()
+                .into_any_element()
         };
         page.child(
             col()
@@ -2376,11 +2511,7 @@ mod tests {
         assert!(!attempt2.is_cancelled());
         assert!(!oauth.on_flow_started(epoch1, flow("f1-late", 600, 5), t0));
         assert!(oauth.on_flow_started(epoch2, flow("f2", 600, 5), t0));
-        assert!(oauth.on_poll_error(
-            epoch2,
-            "f2",
-            "GitHub authorization was denied".into()
-        ));
+        assert!(oauth.on_poll_error(epoch2, "f2", "GitHub authorization was denied".into()));
         assert!(matches!(
             oauth.phase,
             OAuthPhase::Error {
@@ -2510,24 +2641,39 @@ mod tests {
 
         // Popular keeps server order
         let pop = build_market_view(0, true, &items, &my_packs, &liked, "");
-        assert_eq!(pop.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["a", "b", "c"]);
+        assert_eq!(
+            pop.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b", "c"]
+        );
 
         // Newest sorts descending by published_at
         let newest = build_market_view(1, true, &items, &my_packs, &liked, "");
-        assert_eq!(newest.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["b", "c", "a"]);
+        assert_eq!(
+            newest.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["b", "c", "a"]
+        );
 
         // Liked filters locally across catalog + my_packs
         let favs = build_market_view(2, true, &items, &my_packs, &liked, "");
-        assert_eq!(favs.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["c", "mine-1"]);
+        assert_eq!(
+            favs.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["c", "mine-1"]
+        );
         assert!(build_market_view(2, false, &items, &my_packs, &liked, "").is_empty());
 
         // My published uses prefetched my_packs locally
         let own = build_market_view(3, true, &items, &my_packs, &liked, "");
-        assert_eq!(own.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["mine-1"]);
+        assert_eq!(
+            own.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["mine-1"]
+        );
 
         // Local search filters any tab immediately
         let searched = build_market_view(1, true, &items, &my_packs, &liked, "mid");
-        assert_eq!(searched.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["c"]);
+        assert_eq!(
+            searched.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["c"]
+        );
     }
 
     #[test]
@@ -2564,7 +2710,10 @@ mod tests {
         let author2 = market.open_detail_optimistic("p1");
         assert_eq!(author2.as_deref(), Some("alice"));
         assert!(!market.detail_loading);
-        let cached = market.detail.as_ref().expect("cached preview opens immediately");
+        let cached = market
+            .detail
+            .as_ref()
+            .expect("cached preview opens immediately");
         assert_eq!(cached.prompt, "Loaded full prompt");
     }
 }

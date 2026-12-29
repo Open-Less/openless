@@ -155,53 +155,48 @@ impl Effect {
         let movement = match (self, leaving) {
             (Direct, _) => 1.,
             (_, true) => EASE_IN.at(t),
-            (Accordion, false) => {
-                EASE_OUT.at((unscaled - cfg.accordion_delay_ms) / cfg.accordion_duration_ms.max(1.))
-            }
-            (PreviewButtons, false) => {
-                EASE_OUT_STRONG
-                    .at((unscaled - PREVIEW_BUTTON_DELAY_MS) / PREVIEW_BUTTON_DURATION_MS)
-            }
+            (Accordion, false) => EASE_OUT_STRONG
+                .at((unscaled - cfg.accordion_delay_ms) / cfg.accordion_duration_ms.max(1.)),
+            (PreviewButtons, false) => EASE_OUT_STRONG
+                .at((unscaled - PREVIEW_BUTTON_DELAY_MS) / PREVIEW_BUTTON_DURATION_MS),
             (DrawerContent, false) => {
                 EASE_OUT_STRONG.at((unscaled - DRAWER_CONTENT_DELAY_MS) / DURATION_SM_MS)
             }
             (Badge, false) => {
-                EASE_OUT.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_TRANSFORM_MS)
+                EASE_OUT_STRONG.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_TRANSFORM_MS)
             }
-            (Notice, false) => EASE_TOAST_ENTER.at(t),
-            (_, false) => EASE_OUT.at(t),
+            (_, false) => EASE_OUT_STRONG.at(t),
         };
         let opacity = match (self, leaving) {
             (Direct, _) => 1.,
-            (Accordion, true) => {
-                EASE_IN.at(unscaled / (cfg.accordion_collapse_ms() * 0.6).max(1.))
-            }
+            (Accordion, true) => EASE_IN.at(unscaled / (cfg.accordion_collapse_ms() * 0.6).max(1.)),
             (_, true) => EASE_IN.at(t),
-            (Accordion, false) => EASE_OUT.at(
-                (unscaled - cfg.accordion_delay_ms) / (cfg.accordion_duration_ms * 0.6).max(1.),
-            ),
-            (Page(_) | Settings, false) => {
-                EASE_OUT.at(unscaled / PAGE_OPACITY_MS.min(cfg.page_duration_ms).max(1.))
+            (Accordion, false) => {
+                EASE_OUT_STRONG
+                    .at((unscaled - cfg.accordion_delay_ms)
+                        / (cfg.accordion_duration_ms * 0.6).max(1.))
             }
-            (Section(_), false) => EASE_OUT.at(unscaled / SECTION_OPACITY_MS),
-            (Dialog, false) => EASE_OUT.at(unscaled / PANEL_OPACITY_MS),
-            (Preview(_, _), false) => EASE_OUT.at(unscaled / PREVIEW_OPACITY_MS),
+            (Page(_) | Settings, false) => {
+                EASE_OUT_STRONG.at(unscaled / PAGE_OPACITY_MS.min(cfg.page_duration_ms).max(1.))
+            }
+            (Section(_), false) => EASE_OUT_STRONG.at(unscaled / SECTION_OPACITY_MS),
+            (Dialog, false) => EASE_OUT_STRONG.at(unscaled / PANEL_OPACITY_MS),
+            (Preview(_, _), false) => EASE_OUT_STRONG.at(unscaled / PREVIEW_OPACITY_MS),
             (PreviewButtons, false) => {
                 EASE_OUT_STRONG.at((unscaled - PREVIEW_BUTTON_DELAY_MS) / 140.)
             }
-            (Drawer, false) => EASE_OUT.at(unscaled / (DRAWER_DURATION_MS * 0.6)),
+            (Drawer, false) => EASE_OUT_STRONG.at(unscaled / (DRAWER_DURATION_MS * 0.6)),
             (DrawerContent, false) => {
                 let p = EASE_OUT_STRONG.at((unscaled - DRAWER_CONTENT_DELAY_MS) / 140.);
                 TOOLBAR_BUTTON_OPACITY_FROM + (1. - TOOLBAR_BUTTON_OPACITY_FROM) * p
             }
-            (Notice, false) => EASE_OUT.at(unscaled / TOAST_OPACITY_MS),
-            (Menu(_), false) => EASE_OUT.at(unscaled / MENU_OPACITY_MS),
+            (Notice, false) => EASE_OUT_STRONG.at(unscaled / TOAST_OPACITY_MS),
+            (Menu(_), false) => EASE_OUT_STRONG.at(unscaled / MENU_OPACITY_MS),
             (Badge, false) => {
-                EASE_OUT.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_OPACITY_MS)
+                EASE_OUT_STRONG.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_OPACITY_MS)
             }
-            (Tooltip, false) => {
-                EASE_OUT.at(unscaled / TOOLTIP_OPACITY_MS.min(cfg.tooltip_duration_ms).max(1.))
-            }
+            (Tooltip, false) => EASE_OUT_STRONG
+                .at(unscaled / TOOLTIP_OPACITY_MS.min(cfg.tooltip_duration_ms).max(1.)),
             _ => movement.clamp(0., 1.),
         };
         (movement, opacity.clamp(0., 1.))
@@ -485,6 +480,16 @@ impl Layers {
                 front.effect = effect;
             }
         }
+        if !existing && matches!(effect, Effect::Fade | Effect::Menu(_)) {
+            // Realign an open popup on resize or remove spatial motion as soon
+            // as the OS preference changes.
+            let front = self.front.as_mut().unwrap();
+            if effect == Effect::Fade {
+                front.painted.hidden = 0.;
+                front.from.hidden = 0.;
+            }
+            front.effect = effect;
+        }
         if immediate || (existing && resized) {
             self.back = None;
             self.front.as_mut().unwrap().started = None;
@@ -603,6 +608,10 @@ impl Surface {
         let cfg = config();
         let now = Instant::now();
         if let Some(mut front) = state.front.take() {
+            if crate::capsule::reduced_motion() {
+                front.effect = Effect::Fade;
+                front.painted.hidden = 0.;
+            }
             front.retarget(now, front.effect);
             state.back = Some(front);
         }
@@ -844,9 +853,16 @@ impl SpringScalar {
 
 impl Motion {
     pub fn backdrop(&mut self, dimmed: bool, content: AnyElement, w: &Window) -> AnyElement {
-        let amount =
-            self.backdrop
-                .value(dimmed as u8 as f32, BACKDROP_DURATION_MS, EASE_IN_OUT, w);
+        let amount = self.backdrop.value(
+            dimmed as u8 as f32,
+            if dimmed {
+                BACKDROP_DURATION_MS
+            } else {
+                PANEL_EXIT_MS
+            },
+            if dimmed { EASE_OUT_STRONG } else { EASE_IN },
+            w,
+        );
         if amount <= 0. {
             return content;
         }
@@ -914,11 +930,12 @@ pub fn stagger(
         return content;
     }
     w.request_animation_frame();
-    let alpha = EASE_OUT.at((t / 0.65).min(1.));
+    let alpha = EASE_OUT_STRONG.at((t / 0.65).min(1.));
     let offset = if reduced {
         Point::default()
     } else {
-        let dy = crate::widgets::dp(cfg.list_offset * (1. - EASE_OUT.at(t))).to_pixels(w.rem_size());
+        let dy = crate::widgets::dp(cfg.list_offset * (1. - EASE_OUT_STRONG.at(t)))
+            .to_pixels(w.rem_size());
         point(px(0.), dy)
     };
     project(content, 1., offset, alpha, false)
@@ -1043,7 +1060,7 @@ impl RenderOnce for Disclosure {
                     } else {
                         cfg.accordion_collapse_ms()
                     },
-                    EASE_IN_OUT,
+                    if open { EASE_OUT_STRONG } else { EASE_IN },
                     w,
                 );
                 let measured = state.height.get();
@@ -1070,10 +1087,12 @@ impl RenderOnce for Disclosure {
                     };
                     clip = clip.h(base * fraction);
                 } else if open && state.initialized_height && measured_f > 0.5 {
-                    let eased_h =
-                        state
-                            .tracked
-                            .value(measured_f, cfg.accordion_duration_ms, EASE_OUT, w);
+                    let eased_h = state.tracked.value(
+                        measured_f,
+                        cfg.accordion_duration_ms,
+                        EASE_OUT_STRONG,
+                        w,
+                    );
                     clip = clip.h(px(eased_h));
                 }
                 if let Some(content) = self.body {
@@ -1130,7 +1149,7 @@ impl RenderOnce for RevealX {
                     } else {
                         DURATION_SM_EXIT_MS
                     },
-                    EASE_OUT,
+                    if open { EASE_OUT_STRONG } else { EASE_IN },
                     w,
                 );
                 let alpha = (cur / width_dp.max(1.)).clamp(0., 1.);
@@ -1197,7 +1216,7 @@ impl RenderOnce for RotatingIcon {
                     } else {
                         DURATION_SM_EXIT_MS
                     },
-                    EASE_OUT_STRONG,
+                    if open { EASE_OUT_STRONG } else { EASE_IN },
                     w,
                 );
                 let icon = crate::widgets::icon(glyph, size, color)

@@ -239,10 +239,70 @@ impl openless_core::PlatformApi for NativePlatformApi {
         })
     }
 
+    fn microphone_preview(
+        &self,
+        device: Option<String>,
+    ) -> Option<openless_core::MicrophoneLevelReader> {
+        let hub = warm_capture_hub();
+        let mut preview = openless_desktop_audio::preview::InputPreview::start(move |session| {
+            if crate::permissions::check_microphone() != openless_core::PermissionState::Granted {
+                return Err(RecorderError::PermissionDenied);
+            }
+            hub.preview_input(device.as_deref(), session)
+        })
+        .ok()?;
+        Some(Box::new(move || {
+            preview.read().map_err(capture::map_recorder_error)
+        }))
+    }
+
     fn permission_snapshot(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
         Box::pin(async { permission_snapshot().await })
+    }
+
+    fn microphone_access_for_recording(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<openless_core::PermissionState>, BackendError>> {
+        let backend = self.backend.clone();
+        Box::pin(async move {
+            use openless_core::PermissionState;
+            #[cfg(target_os = "macos")]
+            let current = runtime::spawn_blocking(crate::permissions::check_microphone)
+                .await
+                .map_err(platform_error)?;
+            #[cfg(windows)]
+            let current = runtime::spawn_blocking(crate::permissions::recording_access)
+                .await
+                .map_err(platform_error)?;
+            if current == PermissionState::Granted {
+                return Ok(Some(current));
+            }
+            // Win32 desktop programs may have no declared WinRT capability.
+            // In that case the native device open is the authoritative check.
+            #[cfg(windows)]
+            if current == PermissionState::Unknown {
+                return Ok(None);
+            }
+            // Unlike the explicit Settings button, a hotkey must not activate
+            // the main window and redirect the user's pending insertion.
+            #[cfg(target_os = "macos")]
+            let current =
+                request_undetermined_microphone(current, crate::permissions::request_microphone)
+                    .await;
+            let accessibility = runtime::spawn_blocking(crate::permissions::check_accessibility)
+                .await
+                .map_err(platform_error)?;
+            publish_permissions(
+                &backend,
+                openless_core::PermissionSnapshot {
+                    microphone: current,
+                    accessibility,
+                },
+            );
+            Ok(Some(current))
+        })
     }
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -314,6 +374,51 @@ impl openless_core::PlatformApi for NativePlatformApi {
         {
             let hotkey_status = Arc::clone(&self.hotkey_status);
             Box::pin(async move { Ok(hotkey_status.lock().clone()) })
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn request_undetermined_microphone<
+    F: std::future::Future<Output = openless_core::PermissionState>,
+>(
+    current: openless_core::PermissionState,
+    request: impl FnOnce() -> F,
+) -> openless_core::PermissionState {
+    if current == openless_core::PermissionState::Unknown {
+        request().await
+    } else {
+        current
+    }
+}
+
+#[cfg(test)]
+mod recording_permission_tests {
+    use super::*;
+    use openless_core::PermissionState::*;
+
+    #[tokio::test]
+    async fn only_undetermined_recordings_launch_a_prompt_and_keep_the_os_decision() {
+        for decision in [Granted, Denied, Restricted, Unknown, Unsupported] {
+            let mut requests = 0;
+            assert_eq!(
+                request_undetermined_microphone(Unknown, || {
+                    requests += 1;
+                    std::future::ready(decision)
+                })
+                .await,
+                decision
+            );
+            assert_eq!(requests, 1);
+        }
+        for existing in [Granted, Denied, Restricted, NoDevice, Unsupported] {
+            assert_eq!(
+                request_undetermined_microphone(existing, || async {
+                    panic!("a known decision must never prompt")
+                })
+                .await,
+                existing
+            );
         }
     }
 }

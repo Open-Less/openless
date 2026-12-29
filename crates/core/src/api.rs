@@ -185,6 +185,7 @@ struct DictationReservation {
     destination: DictationDestination,
     capture_generation: Option<u64>,
     hotkey_press: Option<(u64, std::time::Instant)>,
+    feedback_requested: bool,
     pending_capture: Option<ReservedCapture>,
 }
 
@@ -268,6 +269,8 @@ struct MutableState {
     /// completes, so a second quick-note hotkey edge can still resolve the
     /// Starting session instead of being swallowed.
     dictation_start_output_target: Option<DictationOutputTarget>,
+    /// Stop while permission is pending must never open a microphone later.
+    microphone_authorization: Option<crate::CancellationToken>,
     /// Session-local intent, including a modifier pressed while AX/credentials
     /// are still being captured. The accepted request is applied before finish
     /// by every stop entry; no Host latch survives into the next session.
@@ -306,6 +309,7 @@ impl MutableState {
         self.dictation_style_selection = None;
         self.dictation_style_needs_update = false;
         self.dictation_start_output_target = None;
+        self.microphone_authorization = None;
         self.dictation_destination_changed = false;
         self.dictation_translation_requested = None;
         self.silence_monitor = None;

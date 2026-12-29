@@ -15,7 +15,12 @@ impl<D: Directory, L: LocalLedger> SyncEngine<D, L> {
     }
     /// Also permits reissuing a receipt after a lost approval response.
     pub fn receipt(&self, subject: &str) -> Result<ApprovalReceipt> {
-        self.state()?.epoch.member(subject)?;
+        // An absent recipient makes the receipt unavailable. The issuer still
+        // has its own grant and must not be marked as a revoked device.
+        self.state()?
+            .epoch
+            .member(subject)
+            .map_err(|_| Fault::State)?;
         ApprovalReceipt::issue(&self.addr, &self.who, subject, &self.pin()?).map_err(Into::into)
     }
     pub async fn enroll(&mut self, receipt: &ApprovalReceipt) -> Result<()> {

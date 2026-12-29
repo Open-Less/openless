@@ -640,7 +640,21 @@ impl PendingAudioCapture for NativePendingAudioCapture {
             });
             let (recording, runtime_errors) = match joined.await {
                 Ok(Ok(result)) => result,
-                Ok(Err(error)) => return Err(error),
+                Ok(Err(error)) => {
+                    // Consent can change between the preflight and the system
+                    // opening a device. Windows desktop permissions can also
+                    // remain unknown until this exact operation.
+                    if error.code == BackendErrorCode::PermissionDenied
+                        && !fault_progress.startup_cancelled()
+                    {
+                        if let Some(host) = app.lock().as_ref() {
+                            let _ = host.commands.send(openless_ui::HostMessage::Action(
+                                openless_core::HostAction::OpenSystemSettings("microphone".into()),
+                            ));
+                        }
+                    }
+                    return Err(error);
+                }
                 Err(error) => {
                     return Err(BackendError::new(
                         BackendErrorCode::Internal,

@@ -158,7 +158,11 @@ impl Render for CalendarHeatmap {
         let keyboard = self.focus.is_focused(w).then_some(self.focused).flatten();
         let selected = self.hovered.or(keyboard);
         let colors = [
-            p.line,
+            if p.dark {
+                gpui::rgb(0x313136).into()
+            } else {
+                p.line
+            },
             p.blue.opacity(0.3),
             p.blue.opacity(0.52),
             p.blue.opacity(0.76),

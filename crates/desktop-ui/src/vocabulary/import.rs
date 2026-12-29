@@ -46,9 +46,7 @@ fn read_zip_utf8(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, wanted: &str) -> Resu
     };
     let entry = zip.by_index(index)?;
     let mut buf = Vec::new();
-    entry
-        .take(MAX_XML_ENTRY_BYTES + 1)
-        .read_to_end(&mut buf)?;
+    entry.take(MAX_XML_ENTRY_BYTES + 1).read_to_end(&mut buf)?;
     ensure!(
         buf.len() as u64 <= MAX_XML_ENTRY_BYTES,
         "Workbook XML entry exceeds size limit"
@@ -499,12 +497,7 @@ impl Workspace {
                                                 .cloned()
                                                 .unwrap_or_default();
                                             (
-                                                format!(
-                                                    "{}   {}",
-                                                    name(i),
-                                                    head.chars().take(36).collect::<String>()
-                                                )
-                                                .into(),
+                                                format!("{}   {}", name(i), head).into(),
                                                 i == import.column,
                                             )
                                         })
@@ -520,6 +513,7 @@ impl Workspace {
                     .child(
                         row()
                             .id("skip-header")
+                            .checkbox(l.t("vocabGroups.skipHeader"), import.header)
                             .cursor_pointer()
                             .gap(dp(6.))
                             .child(p.check(import.header))
@@ -559,9 +553,7 @@ impl Workspace {
                         .line_clamp(4)
                         .text_ellipsis(),
                     ),
-                Err(key) => col()
-                    .min_h(dp(96.))
-                    .child(paragraph(l.t(key), 13., p.red)),
+                Err(key) => col().min_h(dp(96.)).child(paragraph(l.t(key), 13., p.red)),
             };
             extra.child(preview_slot)
         });
@@ -689,7 +681,11 @@ mod tests {
         assert_eq!(
             sheets[0].rows,
             vec![
-                vec!["OpenLess".to_string(), String::new(), "InlineTerm".to_string()],
+                vec![
+                    "OpenLess".to_string(),
+                    String::new(),
+                    "InlineTerm".to_string()
+                ],
                 vec!["GPUI".to_string(), String::new(), "FormulaText".to_string()],
             ]
         );
@@ -715,11 +711,7 @@ mod tests {
             created_at: String::new(),
         };
         let import = Import::default();
-        let mut existing = vec![
-            entry("1", "alpha"),
-            entry("2", "beta"),
-            entry("3", "gamma"),
-        ];
+        let mut existing = vec![entry("1", "alpha"), entry("2", "beta"), entry("3", "gamma")];
         assert_eq!(
             import.words("beta\ndelta", &existing),
             Ok((vec!["delta".into()], 1))

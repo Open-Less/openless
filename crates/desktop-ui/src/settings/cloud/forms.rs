@@ -42,7 +42,13 @@ impl Form {
                 }
                 Command::Approve(request, fingerprint)
             }
-            Self::Recover => Command::Recover(next()?, optional(next()?), passphrase(next()?)?),
+            Self::Recover => {
+                let phrase = next()?;
+                if phrase.trim().is_empty() {
+                    return Err("vaultSync.invalidPhrase");
+                }
+                Command::Recover(phrase, optional(next()?), passphrase(next()?)?)
+            }
             Self::Unlock => Command::Unlock(next()?),
             Self::Change => Command::Change(optional(next()?), passphrase(next()?)?),
         })
@@ -51,12 +57,21 @@ impl Form {
 
 impl Workspace {
     pub(super) fn sync_form(&mut self, form: Form, w: &mut Window, cx: &mut Context<Self>) {
+        let binding = if matches!(form, Form::Recover) {
+            let Ok(status) = self.desktop.core.sync_status() else {
+                return self.problem(self.t("vaultSync.storageError"), cx);
+            };
+            status.device_id.is_some().then_some(status)
+        } else {
+            None
+        };
+        let reconnect = binding.is_some();
         let field = |key: &str| Field::new(self.t(key), "");
         let pass = || field("vaultSync.passphrase").secret();
         let (title, hint, submit, fields) = match form {
             Form::Custom => (
                 "vaultSync.custom",
-                "vaultSync.intro",
+                "vaultSync.customHint",
                 "vaultSync.test",
                 vec![
                     field("vaultSync.url").placeholder("https://"),
@@ -66,7 +81,7 @@ impl Workspace {
             ),
             Form::Create => (
                 "vaultSync.create",
-                "vaultSync.saveHint",
+                "vaultSync.createHint",
                 "vaultSync.create",
                 vec![pass()],
             ),
@@ -90,14 +105,22 @@ impl Workspace {
             ),
             Form::Enroll => (
                 "vaultSync.enroll",
-                "vaultSync.verify",
+                "vaultSync.sendRequest",
                 "vaultSync.enroll",
                 vec![field("vaultSync.receipt").lines(3), pass()],
             ),
             Form::Recover => (
                 "vaultSync.recover",
-                "vaultSync.noAnchor",
-                "vaultSync.recover",
+                if reconnect {
+                    "vaultSync.reconnectHint"
+                } else {
+                    "vaultSync.noAnchor"
+                },
+                if reconnect {
+                    "vaultSync.checkAndDisconnect"
+                } else {
+                    "vaultSync.recover"
+                },
                 vec![
                     field("vaultSync.phrase").secret(),
                     field("vaultSync.optionalReceipt").lines(2),
@@ -122,10 +145,24 @@ impl Workspace {
             w,
             cx,
             move |s, values, _, cx| match form.command(values) {
+                Ok(Command::Recover(phrase, receipt, pass)) if reconnect => {
+                    if let Some(expected) = binding.as_ref() {
+                        let request = PendingRecovery {
+                            mode: expected.mode,
+                            phrase: SecretValue::new(phrase),
+                            receipt,
+                            pass: pass.map(SecretValue::new),
+                        };
+                        s.run_sync_command(
+                            Command::Restart(Box::new(expected.clone()), Some(request)),
+                            cx,
+                        );
+                    }
+                }
                 Ok(command) => s.run_sync_command(command, cx),
                 Err(key) => s.problem(s.t(key), cx),
             },
         );
-        self.dialog_options(570., false, true);
+        self.dialog_options(570., reconnect, true);
     }
 }

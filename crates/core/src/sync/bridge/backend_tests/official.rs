@@ -215,7 +215,7 @@ async fn official_device() -> Device {
     device
 }
 
-fn expire_session(device: &Device) {
+pub(super) fn expire_session(device: &Device) {
     let mut secrets = device.credentials.secrets.lock();
     let mut raw: serde_json::Value =
         serde_json::from_str(secrets["sync.session_token"].expose_secret()).unwrap();

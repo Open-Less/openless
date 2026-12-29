@@ -413,12 +413,15 @@ impl Panel {
             .occlude()
             .p(px((6. * m.scale).round().max(4.)))
             .child(
-                col()
-                    .id("picker-options")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&snapshot.scroll)
-                    .children(rows),
+                crate::ui::OverlayScroll::new(
+                    "picker-options",
+                    self.palette_cache
+                        .map_or_else(|| Palette::new(colors.dark), |(_, p)| p),
+                    col().children(rows),
+                )
+                .surface(colors.picker_bg)
+                .track_scroll(&snapshot.scroll)
+                .fit_content(),
             )
     }
 }

@@ -185,6 +185,33 @@ static void OLAssertControllerCase(NSURL *appURL, BOOL scoped, BOOL chinese, BOO
                 }
             }];
         }
+        NSRect visible = NSMakeRect(0, 40, 1280, 700);
+        NSRect settings = NSMakeRect(300, 70, 680, 630);
+        NSRect narrow = [controller placementForSettings:settings visible:visible dialogs:@[]];
+        assert(NSWidth(narrow) == 270 && NSContainsRect(visible, narrow));
+        assert(OLGuideOverlap(narrow, settings, @[]) == 0);
+        assert(NSIsEmptyRect([controller placementForSettings:visible visible:visible dialogs:@[]]));
+        for (NSNumber *width in @[@380, @320, @270, @224, @462]) {
+            NSSize wanted = [controller layoutForWidth:width.doubleValue apply:NO];
+            NSSize actual = [controller layoutForWidth:width.doubleValue apply:YES];
+            assert(NSEqualSizes(actual, wanted));
+            [controller.window setContentSize:actual];
+            for (NSView *view in content.subviews) {
+                assert(NSContainsRect(content.bounds, view.frame));
+                for (NSView *other in content.subviews) {
+                    if (view != other && !view.hidden && !other.hidden) {
+                        assert(!NSIntersectsRect(view.frame, other.frame));
+                    }
+                }
+            }
+            assert(OLGuideMeasureHeight(controller.titleField, NSWidth(controller.titleField.frame))
+                   <= NSHeight(controller.titleField.frame) + 0.5);
+            for (NSTextField *field in controller.steps) {
+                assert(OLGuideMeasureHeight(field, NSWidth(field.frame)) <= NSHeight(field.frame) + 0.5);
+            }
+            OLAssertNoticeFits(OLGuideConfirmNotice(chinese), controller.splitNoticeWidth, controller.footerHeight);
+            OLAssertNoticeFits(OLGuideResultNotice(chinese, NO), controller.fullNoticeWidth, controller.footerHeight);
+        }
         NSApp.appearance = nil;
         [controller applyApplicationAppearance];
         assert(controller.window.appearance == nil);
@@ -198,22 +225,89 @@ static void OLAssertControllerCase(NSURL *appURL, BOOL scoped, BOOL chinese, BOO
     assert(closed == nil);
 }
 
+static void OLAssertGuidePlacement(void) {
+    NSRect visible = NSMakeRect(0, 48, 1440, 825);
+    NSSize size = NSMakeSize(420, 136);
+    NSRect settings = NSMakeRect(100, 400, 700, 400);
+    NSRect frame = OLGuideFrame(settings, visible, size, @[]);
+    assert(NSMinX(frame) == NSMaxX(settings) + 8 && NSMidY(frame) == NSMidY(settings));
+    assert(NSContainsRect(visible, frame));
+    settings = NSMakeRect(650, 310, 680, 510);
+    frame = OLGuideFrame(settings, visible, size, @[]);
+    assert(NSMaxX(frame) + 8 == NSMinX(settings));
+    settings = NSMakeRect(300, 400, 840, 400);
+    frame = OLGuideFrame(settings, visible, size, @[]);
+    assert(NSMaxY(frame) + 8 == NSMinY(settings));
+    settings = NSMakeRect(300, 55, 840, 410);
+    frame = OLGuideFrame(settings, visible, size, @[]);
+    assert(NSMinY(frame) == NSMaxY(settings) + 8);
+
+    settings = NSMakeRect(550, 260, 340, 380);
+    NSValue *right = [NSValue valueWithRect:NSMakeRect(910, 320, 420, 230)];
+    NSValue *left = [NSValue valueWithRect:NSMakeRect(130, 370, 365, 230)];
+    frame = OLGuideFrame(settings, visible, size, @[right]);
+    assert(NSMaxX(frame) + 8 == NSMinX(settings));
+    frame = OLGuideFrame(settings, visible, size, @[left, right]);
+    assert(NSMaxY(frame) + 8 == NSMinY(settings));
+    NSValue *below = [NSValue valueWithRect:NSMakeRect(600, 60, 130, 170)];
+    NSValue *above = [NSValue valueWithRect:NSMakeRect(620, 695, 90, 125)];
+    NSArray *sheets = @[left, right, above, below];
+    frame = OLGuideFrame(settings, visible, size, sheets);
+    assert(NSContainsRect(visible, frame));
+    assert(OLGuideOverlap(frame, settings, sheets) == 0);
+    assert(NSMinX(frame) >= NSMaxX(settings) && NSMinY(frame) > NSMaxY(settings));
+
+    // An auth dialog occupying every quadrant must score worse than any
+    // collision-free location. The controller hides until space returns.
+    NSValue *cover = [NSValue valueWithRect:visible];
+    frame = OLGuideFrame(settings, visible, size, @[cover]);
+    assert(OLGuideOverlap(frame, settings, @[cover]) == size.width * size.height);
+    assert(NSIsEmptyRect(OLGuideFrame(settings, NSMakeRect(0, 0, 250, 100), size, @[])));
+
+    NSRect secondary = NSMakeRect(-1920, -100, 1920, 1080);
+    NSRect sideSettings = NSMakeRect(-1750, 250, 800, 700);
+    NSArray *screens = @[[NSValue valueWithRect:visible], [NSValue valueWithRect:secondary]];
+    assert(NSEqualRects(OLGuideVisibleFrame(sideSettings, screens), secondary));
+    assert(NSEqualRects(OLGuideVisibleFrame(NSMakeRect(-70, 200, 700, 470), screens), visible));
+    assert(NSContainsRect(secondary, OLGuideFrame(sideSettings, secondary, size, sheets)));
+    assert(NSEqualRects(OLGuideAppKitRect(CGRectMake(-1800, -150, 700, 800), 1112),
+                        NSMakeRect(-1800, 462, 700, 800)));
+
+    NSMutableArray *others = [NSMutableArray array];
+    NSRect chosen = OLGuideSettingsFrame(@[right, [NSValue valueWithRect:sideSettings], below], others);
+    assert(NSEqualRects(chosen, sideSettings));
+    assert(others.count == 2 && [others containsObject:right] && [others containsObject:below]);
+    assert(OLGuideSettingsOwner(@"com.apple.systempreferences"));
+    assert(OLGuideSettingsOwner(@"com.apple.systemsettings"));
+    for (NSString *agent in @[@"UserNotificationCenter", @"SecurityAgent", @"CoreServicesUIAgent"]) {
+        assert(OLGuidePermissionOwner([@"com.apple." stringByAppendingString:agent], nil));
+        assert(OLGuidePermissionOwner(nil, agent));
+        assert(!OLGuidePermissionOwner(@"com.example.editor", agent));
+    }
+    assert(OLGuidePermissionOwner(@"com.apple.LocalAuthentication.UIAgent", nil));
+    assert(OLGuidePermissionOwner(@"com.apple.appkit.xpc.openAndSavePanelService", nil));
+    assert(!OLGuidePermissionOwner(@"com.apple.Finder", @"Finder"));
+    assert(!OLGuidePermissionOwner(nil, nil));
+
+    // Exercise dock and menu-bar margins on both sides of the primary screen.
+    for (int x = -1950; x <= 1370; x += 83) {
+        for (int y = -210; y < 900; y += 71) {
+            NSRect moved = NSMakeRect(x, y, 720, 520);
+            NSRect screen = OLGuideVisibleFrame(moved, screens);
+            if (NSIsEmptyRect(screen)) continue;
+            NSRect placed = OLGuideFrame(moved, screen, size, sheets);
+            assert(NSContainsRect(NSInsetRect(screen, 8, 8), placed));
+            if (OLGuideOverlap(placed, moved, sheets) == 0) {
+                assert(!NSIntersectsRect(placed, moved));
+                for (NSValue *dialog in sheets) assert(!NSIntersectsRect(placed, dialog.rectValue));
+            }
+        }
+    }
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        NSRect visible = NSMakeRect(0, 0, 1440, 900);
-        NSRect settings = NSMakeRect(100, 400, 700, 400);
-        NSSize size = NSMakeSize(420, 136);
-        NSRect frame = OLGuideFrame(settings, visible, size);
-        assert(fabs(NSMidX(frame) - NSMidX(settings)) < .01);
-        assert(fabs(NSMaxY(frame) + 8 - NSMinY(settings)) < .01);
-        assert(NSContainsRect(visible, frame));
-        frame = OLGuideFrame(NSMakeRect(10, 10, 700, 500), visible, size);
-        assert(NSContainsRect(visible, frame));
-        assert(NSMinY(frame) == 518);
-        NSRect secondary = NSMakeRect(-1920, -100, 1920, 1080);
-        assert(NSContainsRect(secondary, OLGuideFrame(NSMakeRect(-1800, 250, 800, 700), secondary, size)));
-        NSRect converted = OLGuideAppKitRect(CGRectMake(200, 100, 700, 800), 1112);
-        assert(converted.origin.y == 212);
+        OLAssertGuidePlacement();
         assert((OLGuideStyle & NSWindowStyleMaskNonactivatingPanel) != 0);
         assert((OLGuideStyle & (NSWindowStyleMaskClosable | NSWindowStyleMaskTitled)) == 0);
         assert((OLGuideCollectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) == 0);

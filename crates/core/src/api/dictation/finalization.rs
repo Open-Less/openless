@@ -19,6 +19,7 @@ impl OpenLessBackend {
             // Register before inspecting the phase so a Starting -> Recording
             // transition cannot be lost between the state read and await.
             let changed = self.phase_changed.notified();
+            let mut stop_before_permission = false;
             let ready = {
                 let mut state = self.state.write().expect("backend state lock poisoned");
                 ensure_running(&state)?;
@@ -39,7 +40,15 @@ impl OpenLessBackend {
                     ));
                 }
                 match state.dictation.phase {
-                    DictationPhase::Starting => None,
+                    DictationPhase::Starting => {
+                        if let Some(pending) = &state.microphone_authorization {
+                            // Nothing has been captured yet. Releasing Hold or
+                            // pressing Stop must revoke this attempt immediately.
+                            pending.cancel();
+                            stop_before_permission = true;
+                        }
+                        None
+                    }
                     DictationPhase::Recording => {
                         let captured = state.dictation_context.clone().ok_or_else(|| {
                             BackendError::new(
@@ -121,6 +130,10 @@ impl OpenLessBackend {
                 return Ok(session);
             }
             let session_id = expected_session_id.expect("stop is bound to an active session");
+            if stop_before_permission {
+                self.cancel_dictation(Some(session_id)).await?;
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
             let resources = self.voice_sessions.hold_resources(session_id)?;
             let engine = Arc::clone(&self.deps.dictation_engine);
             let state = Arc::clone(&self.state);
@@ -140,6 +153,7 @@ impl OpenLessBackend {
                             let state = state.read().expect("backend state lock poisoned");
                             if state.dictation.session_id != Some(session_id)
                                 || state.dictation.phase != DictationPhase::Starting
+                                || state.microphone_authorization.is_some()
                             {
                                 return Ok(());
                             }

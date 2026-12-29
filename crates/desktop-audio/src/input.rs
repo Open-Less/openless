@@ -39,10 +39,13 @@ pub fn device_name(device: &cpal::Device) -> Result<String, cpal::Error> {
     device.description().map(|desc| desc.name().to_owned())
 }
 
-fn default_input_matches_preference(preferred: Option<&str>, default_name: Option<&str>) -> bool {
+fn default_input_matches_preference(
+    preferred: Option<&str>,
+    default_name: impl FnOnce() -> Option<String>,
+) -> bool {
     match preferred.map(str::trim).filter(|name| !name.is_empty()) {
         None => true,
-        Some(preferred) => default_name == Some(preferred),
+        Some(preferred) => default_name().as_deref() == Some(preferred),
     }
 }
 
@@ -67,7 +70,7 @@ pub fn select_input_device(
         }
     };
     if let Some(device) = &default {
-        if default_input_matches_preference(preferred, device_name(device).ok().as_deref()) {
+        if default_input_matches_preference(preferred, || device_name(device).ok()) {
             return Ok(default.expect("matched default input"));
         }
     }
@@ -236,19 +239,24 @@ mod tests {
     use cpal::SampleFormat;
     #[test]
     fn saved_default_microphone_matches_a_trimmed_device_name() {
-        assert!(default_input_matches_preference(
-            None,
-            Some("MacBook Air麦克风")
-        ));
+        for preferred in [None, Some("  ")] {
+            assert!(default_input_matches_preference(preferred, || {
+                panic!("the default path should not request the device description")
+            }));
+        }
+        let builtin = || Some("MacBook Air麦克风".into());
         assert!(default_input_matches_preference(
             Some(" MacBook Air麦克风 "),
-            Some("MacBook Air麦克风")
+            builtin
         ));
         assert!(!default_input_matches_preference(
             Some("外接麦克风"),
-            Some("MacBook Air麦克风")
+            builtin
         ));
-        assert!(!default_input_matches_preference(Some("外接麦克风"), None));
+        assert!(!default_input_matches_preference(
+            Some("外接麦克风"),
+            || None
+        ));
     }
 
     #[test]

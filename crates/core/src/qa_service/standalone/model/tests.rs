@@ -499,3 +499,43 @@ fn provider_completion_checks_never_show_native_thought_text() {
         }
     }
 }
+
+#[tokio::test]
+async fn gemini_stream_keeps_the_usage_only_tail_after_stop_and_prompt_count() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        let content = concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}],\"usageMetadata\":{\"promptTokenCount\":200}}\n\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
+        );
+        let tail = "data: {\"usageMetadata\":{\"candidatesTokenCount\":17,\"cachedContentTokenCount\":110}}";
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{content}", content.len() + tail.len()).as_bytes()).await.unwrap();
+        tokio::task::yield_now().await;
+        socket.write_all(tail.as_bytes()).await.unwrap();
+    });
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = observed.clone();
+    let response = stream(
+        crate::net::credential_http_for_url(&url).post(url),
+        LlmRequestFormat::ChatCompletions,
+        true,
+        Arc::new(move |event| {
+            if let AskModelProgress::Usage(usage) = event {
+                sink.lock().push(usage);
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response, AskModelCompletion::Complete));
+    server.await.unwrap();
+    let reports = observed.lock();
+    let last = reports.last().unwrap();
+    assert_eq!(
+        (last.input, last.output, last.cached_input),
+        (Some(200), Some(17), Some(110))
+    );
+}

@@ -472,7 +472,9 @@ pub(super) fn replace_selection_direct(
                 let mut result = 0usize;
                 if SendMessageTimeoutW(hwnd, message, wparam, lparam,
                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut result)).0 == 0 {
-                    Err("selectionPolishWriteUnconfirmed".into())
+                    // Only submit_and_confirm owns the irreversible boundary.
+                    // A timeout while reading the original selection is preflight.
+                    Err("selectionPolishTargetUnavailable".into())
                 } else {
                     Ok(result)
                 }
@@ -609,6 +611,8 @@ mod voice_edit_tests {
         assert!(draft.confirms(&snapshot("稿😀🎙", "", "尾"), "🎙"));
         assert!(!draft.confirms(&snapshot("稿😀🎙", "尾", ""), "🎙"));
         assert!(!draft.confirms(&snapshot("稿😀旧", "", "尾"), "旧"));
+        assert!(draft.confirms(&snapshot("稿😀e\u{301}\r\n文", "", "尾"), "é\n文"));
+        assert!(!draft.confirms(&snapshot("稿😀é\r\n文 ", "", "尾"), "é\n文"));
         let long_tail = "尾".repeat(4096);
         let selected = snapshot("ab😀", "旧文", &long_tail);
         assert!(selected.confirms(&snapshot("ab😀新文", "", &long_tail), "新文"));
@@ -676,7 +680,13 @@ impl DeliverySnapshot {
             && after.position.0 > self.position.0
             && after.position.1 == 0
             && after.selected.is_empty()
-            && after.prefix.strip_prefix(&self.prefix) == Some(text)
+            && after
+                .prefix
+                .strip_prefix(&self.prefix)
+                .is_some_and(|inserted| {
+                    inserted != self.selected
+                        && openless_core::host_document::same_inserted_text(text, inserted)
+                })
             && after.suffix == self.suffix
     }
 }
@@ -776,6 +786,8 @@ pub(crate) fn insert_with_delivery_check<T>(
         while started.elapsed() < Duration::from_secs(1) && still_current() {
             let verified = (|| -> Result<Option<u64>> {
                 if GetForegroundWindow() != window
+                    || element.CurrentIsPassword()?.as_bool()
+                    || !allowed_process(&element)?
                     || !uia
                         .CompareElements(&element, &uia.GetFocusedElement()?)?
                         .as_bool()
@@ -785,10 +797,15 @@ pub(crate) fn insert_with_delivery_check<T>(
                 if !still_current() {
                     return Ok(None);
                 }
-                let after = delivery_snapshot(&element)?;
+                // UIA can briefly return a torn range while updating text and
+                // selection. Re-check identity on every read-only attempt.
+                let Ok(after) = delivery_snapshot(&element) else {
+                    return Ok(None);
+                };
                 Ok((before.confirms(&after, text)
                     && still_current()
-                    && crate::selection::post_insert_target_is_current(target, after.position.0))
+                    && crate::selection::post_insert_target_is_current(target, after.position.0)
+                    && started.elapsed() < Duration::from_secs(1))
                     .then_some(after.position.0))
             })();
             match verified {

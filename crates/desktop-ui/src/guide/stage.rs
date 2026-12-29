@@ -690,31 +690,36 @@ impl Workspace {
                             .w_full()
                             .max_w(dp(if split { 960. } else { 600. }))
                             .child(
-                                col()
-                                    .h(dp(height))
-                                    .id(SharedString::from(format!("guide-{step}")))
-                                    .overflow_y_scroll()
-                                    .child(div().flex_grow())
-                                    .child(self.guide.surface.show(
-                                        step,
-                                        crate::motion::Effect::Section(self.guide.direction),
-                                        detail.flex_shrink_0(),
-                                        w,
-                                    ))
-                                    .child(crate::motion::Disclosure {
-                                        id: "guide-step-error".into(),
-                                        body: Some(
-                                            div()
-                                                .w_full()
-                                                .pt(dp(8.))
-                                                .min_h(dp(28.))
-                                                .flex_shrink_0()
-                                                .when_some(self.guide.error.clone(), |d, text| {
-                                                    d.child(paragraph(text, 13., p.red))
-                                                }),
-                                        ),
-                                    })
-                                    .child(div().flex_grow()),
+                                crate::ui::OverlayScroll::new(
+                                    SharedString::from(format!("guide-{step}")),
+                                    p,
+                                    col()
+                                        .child(div().flex_grow())
+                                        .child(self.guide.surface.show(
+                                            step,
+                                            crate::motion::Effect::Section(self.guide.direction),
+                                            detail.flex_shrink_0(),
+                                            w,
+                                        ))
+                                        .child(crate::motion::Disclosure {
+                                            id: "guide-step-error".into(),
+                                            body: Some(
+                                                div()
+                                                    .w_full()
+                                                    .pt(dp(8.))
+                                                    .min_h(dp(28.))
+                                                    .flex_shrink_0()
+                                                    .when_some(
+                                                        self.guide.error.clone(),
+                                                        |d, text| {
+                                                            d.child(paragraph(text, 13., p.red))
+                                                        },
+                                                    ),
+                                            ),
+                                        })
+                                        .child(div().flex_grow()),
+                                )
+                                .h(dp(height)),
                             )
                             .child(actions),
                     ),

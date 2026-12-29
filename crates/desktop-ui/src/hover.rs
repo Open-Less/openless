@@ -1,16 +1,15 @@
 use crate::widgets::{Palette, dp, paragraph};
 use gpui::{prelude::*, *};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     time::{Duration, Instant},
 };
 
-pub const LABEL_OPEN_DELAY: Duration = Duration::from_millis(500);
+pub const LABEL_OPEN_DELAY: Duration = Duration::from_millis(350);
 pub const LABEL_COOLDOWN: Duration = Duration::from_millis(400);
-pub const LABEL_ENTER_MS: f32 = crate::motion::TOOLTIP_DURATION_MS;
 pub const LABEL_EXIT_MS: f32 = crate::motion::TOOLTIP_EXIT_MS;
 
 #[allow(dead_code)]
@@ -107,17 +106,65 @@ impl PointerSpeedTracker {
 }
 
 /// Safe-triangle geometry helper for angled travel from a trigger to a side panel.
-#[allow(dead_code)]
 pub fn is_point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
     let sign = |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| {
         (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1)
     };
+    if sign(a, b, c).abs() <= f32::EPSILON {
+        return false;
+    }
     let d1 = sign(p, a, b);
     let d2 = sign(p, b, c);
     let d3 = sign(p, c, a);
     let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
     let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
     !(has_neg && has_pos)
+}
+
+/// Start this clock on leaving a parent row. Rechecking the same intent
+/// never extends the deadline, even when the pointer stalls in the gap.
+#[derive(Clone, Copy)]
+pub struct SubmenuIntent {
+    origin: Point<Pixels>,
+    left_at: Instant,
+}
+
+impl SubmenuIntent {
+    pub fn new(origin: Point<Pixels>, now: Instant) -> Self {
+        Self {
+            origin,
+            left_at: now,
+        }
+    }
+
+    /// None keeps the submenu open. Some(ZERO) means close immediately.
+    pub fn close_after(
+        self,
+        pointer: Point<Pixels>,
+        submenu: Bounds<Pixels>,
+        now: Instant,
+    ) -> Option<Duration> {
+        if submenu.contains(&pointer) {
+            return None;
+        }
+        let near = if self.origin.x < submenu.center().x {
+            submenu.left()
+        } else {
+            submenu.right()
+        };
+        let towards = is_point_in_triangle(
+            (pointer.x.into(), pointer.y.into()),
+            (self.origin.x.into(), self.origin.y.into()),
+            (near.into(), f32::from(submenu.top()) - 4.),
+            (near.into(), f32::from(submenu.bottom()) + 4.),
+        );
+        let delay = Duration::from_millis(if towards { 300 } else { 80 });
+        Some(delay.saturating_sub(now.saturating_duration_since(self.left_at)))
+    }
+}
+
+fn text_overflows(measured: f32, available: f32) -> bool {
+    available > 0. && measured > available + 0.01
 }
 
 #[derive(Clone, Debug)]
@@ -171,14 +218,18 @@ impl HoverLabelState {
         if active.instant || crate::capsule::transitions_disabled() {
             return 1.0;
         }
-        let dur = crate::motion::config().scale_ms(if crate::capsule::reduced_motion() {
+        let cfg = crate::motion::config();
+        let dur = cfg.scale_ms(if crate::capsule::reduced_motion() {
             crate::motion::REDUCED
         } else {
-            LABEL_ENTER_MS
+            cfg.tooltip_duration_ms.max(1.)
         });
-        let ms = now.saturating_duration_since(active.opened_at).as_secs_f32() * 1000.0;
+        let ms = now
+            .saturating_duration_since(active.opened_at)
+            .as_secs_f32()
+            * 1000.0;
         let t = (ms / dur.max(1.0)).clamp(0.0, 1.0);
-        crate::motion::EASE_OUT.at(t)
+        crate::motion::EASE_OUT_STRONG.at(t)
     }
 
     fn begin_exit(&mut self, active: ActiveLabel, now: Instant) {
@@ -219,10 +270,16 @@ impl HoverLabelState {
             return (false, TimerCommand::None);
         }
 
-        let same_group_open = self.active.as_ref().is_some_and(|active| {
-            spec.group.is_some() && active.spec.group == spec.group
-        });
-        if same_group_open {
+        let same_group_open = self
+            .active
+            .as_ref()
+            .is_some_and(|active| spec.group.is_some() && active.spec.group == spec.group);
+        let warm_group = spec.group.is_some()
+            && self.cooldown_group == spec.group
+            && self
+                .closed_at
+                .is_some_and(|t| now.saturating_duration_since(t) <= LABEL_COOLDOWN);
+        if same_group_open || warm_group {
             self.pending = None;
             self.next_generation();
             self.exiting = None;
@@ -236,27 +293,8 @@ impl HoverLabelState {
             return (true, TimerCommand::None);
         }
 
-        let warm_group = spec.group.is_some()
-            && self.cooldown_group == spec.group
-            && self
-                .closed_at
-                .is_some_and(|t| now.saturating_duration_since(t) <= LABEL_COOLDOWN);
-        if warm_group {
-            self.pending = None;
-            self.next_generation();
-            self.exiting = None;
-            self.active = Some(ActiveLabel {
-                spec,
-                opened_at: now,
-                instant: false,
-                pinned: false,
-                via_focus: false,
-            });
-            return (true, TimerCommand::None);
-        }
-
         // Entering a new trigger outside an active group hides any old non-pinned label
-        // and restarts the 500ms open wait so fast sweeps across triggers open nothing.
+        // and restarts the 350ms open wait so fast sweeps across triggers open nothing.
         let mut changed = false;
         if let Some(old) = self.active.take() {
             self.begin_exit(old, now);
@@ -992,12 +1030,28 @@ impl Element for GroupSensor {
 }
 
 /// Measurement parameters for conditional truncation tooltips (`scrollWidth > clientWidth`).
-#[derive(Clone, Copy)]
-struct TruncateCheck {
-    palette: Palette,
-    font_size: f32,
-    weight: FontWeight,
-    inset_x_dp: f32,
+enum TruncateCheck {
+    Text {
+        family: &'static str,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+    },
+    Measured(Rc<Cell<bool>>),
+}
+
+/// Let a custom label report the actual outcome of its own text shaping pass.
+pub(crate) fn measured_hint(text: SharedString, truncated: Rc<Cell<bool>>) -> impl IntoElement {
+    TriggerSensor {
+        id: stable_trigger_id(None, None, &text),
+        group: None,
+        text,
+        placement: Placement::Top,
+        wrap: true,
+        pin_on_click: false,
+        focus: None,
+        only_when_truncated: Some(TruncateCheck::Measured(truncated)),
+    }
 }
 
 /// Zero-layout hitbox sensor for an individual hover-label trigger.
@@ -1054,17 +1108,19 @@ impl Element for TriggerSensor {
     ) -> (Hitbox, Bounds<Pixels>, bool) {
         let visible = bounds.intersect(&window.content_mask().bounds);
         let visual = window.visual_bounds(visible);
-        let active = match self.only_when_truncated {
-            Some(check) => {
-                let full_w = check.palette.text_width(
-                    window,
-                    self.text.clone(),
-                    check.font_size,
-                    check.weight,
-                );
-                let avail_w = f32::from(bounds.size.width) * 16. / f32::from(window.rem_size())
-                    - check.inset_x_dp;
-                full_w > avail_w + 1.0
+        let active = match &self.only_when_truncated {
+            Some(TruncateCheck::Measured(flag)) => flag.get(),
+            Some(TruncateCheck::Text {
+                family,
+                font_size,
+                weight,
+                inset_x_dp,
+            }) => {
+                let full_w =
+                    Palette::text_width_for(family, window, self.text.clone(), *font_size, *weight);
+                let avail_w =
+                    f32::from(bounds.size.width) * 16. / f32::from(window.rem_size()) - *inset_x_dp;
+                text_overflows(full_w, avail_w)
             }
             None => true,
         };
@@ -1347,8 +1403,8 @@ impl HoverExt for Stateful<Div> {
             wrap: true,
             pin_on_click: false,
             focus: None,
-            only_when_truncated: Some(TruncateCheck {
-                palette,
+            only_when_truncated: Some(TruncateCheck::Text {
+                family: palette.fonts.ui,
                 font_size,
                 weight,
                 inset_x_dp,
@@ -1465,8 +1521,8 @@ impl HoverExt for Div {
             wrap: true,
             pin_on_click: false,
             focus: None,
-            only_when_truncated: Some(TruncateCheck {
-                palette,
+            only_when_truncated: Some(TruncateCheck::Text {
+                family: palette.fonts.ui,
                 font_size,
                 weight,
                 inset_x_dp,
@@ -1628,18 +1684,7 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
     let (spec, opacity, pinned, animate_next) = {
         let mut h = host.borrow_mut();
         if let Some(active) = h.state.active.clone() {
-            let opacity = if active.instant || transitions_off {
-                1.0
-            } else {
-                let dur = cfg.scale_ms(if reduced {
-                    crate::motion::REDUCED
-                } else {
-                    cfg.tooltip_duration_ms.max(1.0)
-                });
-                let ms = now.saturating_duration_since(active.opened_at).as_secs_f32() * 1000.0;
-                let t = (ms / dur.max(1.0)).clamp(0.0, 1.0);
-                crate::motion::EASE_OUT.at(t)
-            };
+            let opacity = h.state.current_opacity(&active, now);
             (active.spec, opacity, active.pinned, opacity < 0.999)
         } else if let Some(exiting) = h.state.exiting.clone() {
             let dur = cfg.scale_ms(if reduced {
@@ -1718,13 +1763,10 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
         } else {
             black().opacity(0.08)
         })
-        .shadow_md()
+        .shadow(p.hint_shadow())
         .when(pinned, |d| d.occlude())
         .child({
-            static TABULAR: std::sync::LazyLock<FontFeatures> = std::sync::LazyLock::new(|| {
-                FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-            });
-            let mut inner = if multiline {
+            let inner = if multiline {
                 paragraph(spec.text.clone(), 12., text_color)
                     .line_height(dp(18.))
                     .font_weight(FontWeight::MEDIUM)
@@ -1737,21 +1779,18 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
                     .font_weight(FontWeight::MEDIUM)
                     .child(spec.text.clone())
             };
-            inner
-                .text_style()
-                .get_or_insert_with(Default::default)
-                .font_features = Some(TABULAR.clone());
-            inner
+            p.tabular(inner)
         });
 
     Some(
-        AnchoredBubble {
+        deferred(AnchoredBubble {
             anchor: spec.anchor,
             placement: spec.placement,
             opacity,
             host,
             content: bubble.into_any_element(),
-        }
+        })
+        .with_priority(5)
         .into_any_element(),
     )
 }
@@ -1865,16 +1904,16 @@ mod tests {
     }
 
     #[test]
-    fn fast_sweep_opens_nothing_and_resting_opens_after_500ms() {
+    fn fast_sweep_opens_nothing_and_resting_opens_after_350ms() {
         let t0 = Instant::now();
         let mut s = HoverLabelState::default();
 
         // Fast sweep across toolbar (> 0.1px/ms = > 10px in 100ms)
         let (_, cmd1) = s.enter_trigger(spec("a", Some("bar")), Some((0., 0.)), t0);
         let TimerCommand::Schedule(g1, d1) = cmd1 else {
-            panic!("expected 500ms schedule");
+            panic!("expected 350ms schedule");
         };
-        assert_eq!(d1, Duration::from_millis(500));
+        assert_eq!(d1, Duration::from_millis(350));
 
         // Move fast to neighbour at 40ms (40px -> 1.0 px/ms): restarts wait
         let t1 = t0 + Duration::from_millis(40);
@@ -1885,11 +1924,14 @@ mod tests {
         assert_ne!(g1, g2);
 
         // Stale timer g1 is ignored
-        assert_eq!(s.timer_fired(g1, t1 + Duration::from_millis(500)), (false, TimerCommand::None));
+        assert_eq!(
+            s.timer_fired(g1, t1 + Duration::from_millis(350)),
+            (false, TimerCommand::None)
+        );
         assert!(s.active.is_none());
 
         // Fast pointer right when g2 fires defers by 60ms instead of opening
-        let t2 = t1 + Duration::from_millis(500);
+        let t2 = t1 + Duration::from_millis(350);
         s.record_pointer(40., 0., t2 - Duration::from_millis(20));
         s.record_pointer(60., 0., t2); // 1.0 px/ms
         let (changed, recheck) = s.timer_fired(g2, t2);
@@ -1960,8 +2002,9 @@ mod tests {
         assert!(reopened);
         assert_eq!(cmd, TimerCommand::None);
         assert_eq!(s.active.as_ref().unwrap().spec.id.as_ref(), "c");
+        assert!(s.active.as_ref().unwrap().instant);
 
-        // Leave again and wait > 400ms -> 500ms wait returns
+        // Leave again and wait > 400ms -> 350ms wait returns
         let t_leave2 = t_warm + Duration::from_millis(50);
         assert!(s.leave_group(&SharedString::from("toolbar"), t_leave2));
         let t_cold = t_leave2 + Duration::from_millis(450);
@@ -1985,32 +2028,96 @@ mod tests {
         assert!(s.active.is_none());
 
         // Hover open, then press -> hides and suppresses until pointer leaves
-        let (_, TimerCommand::Schedule(g, _)) =
-            s.enter_trigger(spec("btn", None), Some((0., 0.)), t0 + Duration::from_millis(30))
-        else {
+        let (_, TimerCommand::Schedule(g, _)) = s.enter_trigger(
+            spec("btn", None),
+            Some((0., 0.)),
+            t0 + Duration::from_millis(30),
+        ) else {
             panic!("expected schedule");
         };
-        let t_open = t0 + Duration::from_millis(530);
+        let t_open = t0 + Duration::from_millis(30) + LABEL_OPEN_DELAY;
         s.timer_fired(g, t_open);
-        assert!(s.press_trigger(&SharedString::from("btn"), t_open + Duration::from_millis(10)));
+        assert!(s.press_trigger(
+            &SharedString::from("btn"),
+            t_open + Duration::from_millis(10)
+        ));
         assert!(s.active.is_none());
 
         // Re-entering same trigger before leaving does nothing
         assert_eq!(
-            s.enter_trigger(spec("btn", None), Some((1., 1.)), t_open + Duration::from_millis(20)),
+            s.enter_trigger(
+                spec("btn", None),
+                Some((1., 1.)),
+                t_open + Duration::from_millis(20)
+            ),
             (false, TimerCommand::None)
         );
 
         // Leaving clears suppression so next hover schedules normally
-        s.leave_trigger(&SharedString::from("btn"), t_open + Duration::from_millis(30));
-        let (_, next_cmd) =
-            s.enter_trigger(spec("btn", None), Some((2., 2.)), t_open + Duration::from_millis(40));
-        assert!(matches!(next_cmd, TimerCommand::Schedule(_, LABEL_OPEN_DELAY)));
+        s.leave_trigger(
+            &SharedString::from("btn"),
+            t_open + Duration::from_millis(30),
+        );
+        let (_, next_cmd) = s.enter_trigger(
+            spec("btn", None),
+            Some((2., 2.)),
+            t_open + Duration::from_millis(40),
+        );
+        assert!(matches!(
+            next_cmd,
+            TimerCommand::Schedule(_, LABEL_OPEN_DELAY)
+        ));
+    }
+
+    #[test]
+    fn submenu_intent_extends_only_diagonal_crossings_and_never_restarts() {
+        use super::SubmenuIntent;
+        let t = Instant::now();
+        let intent = SubmenuIntent::new(point(px(80.), px(30.)), t);
+        for (x, toward, inside) in [(100., 90., 120.), (0., 70., 50.)] {
+            let menu = Bounds::new(point(px(x), px(10.)), size(px(60.), px(100.)));
+            let travel = point(px(toward), px(48.));
+            assert_eq!(
+                intent.close_after(travel, menu, t),
+                Some(Duration::from_millis(300))
+            );
+            assert_eq!(
+                intent.close_after(point(px(inside), px(20.)), menu, t),
+                None
+            );
+            assert_eq!(
+                intent.close_after(travel, menu, t + Duration::from_millis(320)),
+                Some(Duration::ZERO)
+            );
+            let away = point(px(toward), px(130.));
+            assert_eq!(
+                intent.close_after(away, menu, t),
+                Some(Duration::from_millis(80))
+            );
+        }
+    }
+
+    #[test]
+    fn ellipsis_tooltip_requires_real_overflow_in_a_visible_label() {
+        assert!(!super::text_overflows(82., 82.));
+        assert!(!super::text_overflows(82., 0.));
+        assert!(!super::text_overflows(81.9, 82.));
+        assert!(super::text_overflows(82.3, 82.));
     }
 
     #[test]
     fn safe_triangle_classifies_points() {
-        assert!(is_point_in_triangle((5., 5.), (0., 0.), (10., 0.), (10., 10.)));
-        assert!(!is_point_in_triangle((2., 8.), (0., 0.), (10., 0.), (10., 10.)));
+        assert!(is_point_in_triangle(
+            (5., 5.),
+            (0., 0.),
+            (10., 0.),
+            (10., 10.)
+        ));
+        assert!(!is_point_in_triangle(
+            (2., 8.),
+            (0., 0.),
+            (10., 0.),
+            (10., 10.)
+        ));
     }
 }

@@ -200,7 +200,7 @@ pub(crate) fn warning_banner(
         .flex_shrink_0()
         .w_full()
         .p(dp(12.))
-        .gap(dp(10.))
+        .gap(dp(12.))
         .rounded(radius::inner(radius::DIALOG, 20.))
         .bg(amber.opacity(if p.dark { 0.16 } else { 0.12 }))
         .border_1()
@@ -220,9 +220,7 @@ pub(crate) fn warning_banner(
                         .flex_1()
                         .min_w_0()
                         .gap(dp(3.))
-                        .child(
-                            paragraph(title, 13.5, heading).font_weight(FontWeight::SEMIBOLD),
-                        )
+                        .child(paragraph(title, 13.5, heading).font_weight(FontWeight::SEMIBOLD))
                         .child(paragraph(message, 12.5, p.text)),
                 ),
         )
@@ -248,6 +246,18 @@ type SubmitGuard = Rc<dyn Fn(&Workspace, &App) -> bool>;
 struct Discard {
     focus: Option<FocusHandle>,
     quit: bool,
+}
+
+#[derive(Clone, Copy)]
+enum DialogSubmit {
+    ConfirmButton,
+    Keyboard,
+}
+
+impl DialogSubmit {
+    fn allowed(self, danger: bool, discarding: bool) -> bool {
+        matches!(self, Self::ConfirmButton) || !(danger || discarding)
+    }
 }
 
 struct Dialog {
@@ -514,11 +524,7 @@ impl Workspace {
                 fill,
                 bg,
             },
-            anchor: if fill {
-                Corner::TopLeft
-            } else {
-                Corner::TopRight
-            },
+            anchor: crate::access::Menu::DEFAULT_ANCHOR,
             search_placeholder,
             empty_label: self.t("emptyStates.noOptionsAvailable"),
             empty_query_label: self.t("emptyStates.noResults.optionsQuery"),
@@ -600,9 +606,14 @@ impl Workspace {
                 .detach();
             }
             if f.lines == 1 {
-                cx.subscribe_in(&node, window, |s, _, ev: &InputEvent, w, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
-                        s.submit(w, cx);
+                cx.subscribe_in(&node, window, |s, input, ev: &InputEvent, w, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. })
+                        && s.ui.dialog.as_ref().is_some_and(|dialog| {
+                            dialog.show_fields
+                                && dialog.fields.iter().any(|(_, field, _, _)| field == input)
+                        })
+                    {
+                        s.submit(DialogSubmit::Keyboard, w, cx);
                     }
                 })
                 .detach();
@@ -985,10 +996,13 @@ impl Workspace {
             Err(error) => s.toast(error.to_string(), true, cx),
         });
     }
-    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, origin: DialogSubmit, w: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.ui.dialog.as_ref().filter(|d| !d.busy) else {
             return;
         };
+        if !origin.allowed(dialog.danger, dialog.discard.is_some()) {
+            return;
+        }
         if let Some(discard) = &dialog.discard {
             let quit = discard.quit;
             self.dismiss_dialog(w, cx);
@@ -1046,12 +1060,10 @@ impl Workspace {
         };
         let has_fields = !dialog.fields.is_empty();
         let fields_block = (dialog.show_fields && !discarding && has_fields).then(|| {
-            col().gap(dp(16.)).children(
-                dialog
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (title, state, lines, secret))| {
+            col()
+                .gap(dp(16.))
+                .children(dialog.fields.iter().enumerate().map(
+                    |(i, (title, state, lines, secret))| {
                         col()
                             .gap(dp(4.))
                             .flex_shrink_0()
@@ -1072,14 +1084,11 @@ impl Workspace {
                                 *secret,
                                 dialog.busy,
                             ))
-                    }),
-            )
+                    },
+                ))
         });
         let has_extra = dialog.extra.is_some() && !discarding;
         let body = col()
-            .id("dialog-body")
-            .flex_shrink()
-            .overflow_y_scroll()
             .when(!message.is_empty(), |d| {
                 d.child(
                     div()
@@ -1116,32 +1125,24 @@ impl Workspace {
             p.ink
         };
         let accept_fg = if accept_bg == p.ink { p.bg } else { white() };
-        let problem_slot = (!discarding).then(|| {
-            crate::motion::Disclosure {
-                id: ("dialog-problem", self.modal_id()).into(),
-                body: Some(
-                    div()
-                        .w_full()
-                        .min_h(dp(21.))
-                        .flex_shrink_0()
-                        .when_some(dialog.problem.clone(), |d, error| {
-                            d.child(paragraph(error, 13., p.red))
-                        }),
-                ),
-            }
-        });
+        let problem_slot = dialog
+            .problem
+            .clone()
+            .filter(|_| !discarding)
+            .map(|error| paragraph(error, 13., p.red).w_full().flex_shrink_0());
         let show_close_guard = !discarding
             && dialog
                 .close_guard
                 .as_ref()
                 .is_some_and(|g| g.state.prompting && (g.spec.active)(self));
-        let base_width = dialog
-            .width
-            .unwrap_or(if dialog.fields.iter().any(|(_, _, n, _)| *n > 1) {
-                580.
-            } else {
-                440.
-            });
+        let base_width =
+            dialog
+                .width
+                .unwrap_or(if dialog.fields.iter().any(|(_, _, n, _)| *n > 1) {
+                    580.
+                } else {
+                    440.
+                });
         let close_guard_slot = crate::motion::Disclosure {
             id: ("dialog-close-guard", self.modal_id()).into(),
             body: dialog
@@ -1173,7 +1174,7 @@ impl Workspace {
             .id("dialog-panel")
             .occlude()
             .rounded(radius::dialog())
-            .shadow_lg()
+            .shadow(p.popup_shadow())
             .p(dp(20.))
             .bg(p.bg)
             .w(dp(base_width))
@@ -1197,21 +1198,15 @@ impl Workspace {
                                     .text_wrap_balance()
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(
-                                p.tool("dismiss", "x", self.t("common.close")).when_else(
-                                    dialog.busy || show_close_guard,
-                                    |d| d.opacity(0.42).cursor_default(),
-                                    |d| {
-                                        d.on_press(
-                                            self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)),
-                                        )
-                                    },
-                                ),
-                            ),
+                            .child(p.tool("dismiss", "x", self.t("common.close")).when_else(
+                                dialog.busy || show_close_guard,
+                                |d| d.opacity(0.42).cursor_default(),
+                                |d| d.on_press(self.click(cx, |s, w, cx| s.cancel_dialog(w, cx))),
+                            )),
                     )
                     .child(close_guard_slot),
             )
-            .child(body)
+            .child(crate::ui::OverlayScroll::new("dialog-body", p, body).fit_content())
             .child(
                 col()
                     .gap(dp(12.))
@@ -1220,7 +1215,7 @@ impl Workspace {
                     .child(
                         row()
                             .flex_wrap()
-                            .gap(dp(9.))
+                            .gap(dp(8.))
                             .justify_end()
                             .flex_shrink_0()
                             .child(
@@ -1235,25 +1230,27 @@ impl Workspace {
                                 .when_else(
                                     dialog.busy || show_close_guard,
                                     |d| d.opacity(0.45).cursor_default(),
-                                    |d| d.on_press(self.click(cx, |s, w, cx| s.cancel_dialog(w, cx))),
+                                    |d| {
+                                        d.on_press(
+                                            self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)),
+                                        )
+                                    },
                                 ),
                             )
                             .child(
                                 p.morph(
                                     ("accept", self.modal_id()),
-                                    p.solid("accept", accept_bg)
-                                        .named(action_name)
-                                        .when_else(
-                                            dialog.busy
-                                                || show_close_guard
-                                                || (!discarding && !can_submit),
-                                            |d| d.opacity(0.48).cursor_default(),
-                                            |d| {
-                                                d.on_press(
-                                                    self.click(cx, |s, w, cx| s.submit(w, cx)),
-                                                )
-                                            },
-                                        ),
+                                    p.solid("accept", accept_bg).named(action_name).when_else(
+                                        dialog.busy
+                                            || show_close_guard
+                                            || (!discarding && !can_submit),
+                                        |d| d.opacity(0.48).cursor_default(),
+                                        |d| {
+                                            d.on_press(self.click(cx, |s, w, cx| {
+                                                s.submit(DialogSubmit::ConfirmButton, w, cx)
+                                            }))
+                                        },
+                                    ),
                                     settled_action,
                                     accept_fg,
                                 )
@@ -1308,6 +1305,9 @@ impl Workspace {
     }
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::ui::popconfirm_focused(window, cx) {
+            return;
+        }
         let cmd = if cfg!(target_os = "macos") {
             e.keystroke.modifiers.platform
         } else {
@@ -1344,8 +1344,7 @@ impl Workspace {
             let close_guard_active = self.close_guard_active();
             let mut cleared_guard_focus = None;
             let close_guard_prompting =
-                if let Some(guard) = self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut())
-                {
+                if let Some(guard) = self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut()) {
                     if guard.state.sync_active(close_guard_active) {
                         cleared_guard_focus = guard.return_focus.take();
                     }
@@ -1401,7 +1400,7 @@ impl Workspace {
                             && !e.keystroke.modifiers.modified()
                     }))
             {
-                self.submit(window, cx);
+                self.submit(DialogSubmit::Keyboard, window, cx);
                 cx.stop_propagation();
             }
             return;
@@ -1455,7 +1454,11 @@ impl Workspace {
                 Translation,
                 QuickNote,
             ];
-            if let Some(i) = key.parse::<usize>().ok().filter(|i| (1..=pages.len()).contains(i)) {
+            if let Some(i) = key
+                .parse::<usize>()
+                .ok()
+                .filter(|i| (1..=pages.len()).contains(i))
+            {
                 window.focus(&self.focus);
                 self.activate_page(pages[i - 1], cx);
                 cx.stop_propagation();
@@ -1527,7 +1530,12 @@ impl Workspace {
     }
 }
 
-fn should_clear_copied(current_seq: u64, timer_seq: u64, current_key: Option<&str>, key: &str) -> bool {
+fn should_clear_copied(
+    current_seq: u64,
+    timer_seq: u64,
+    current_key: Option<&str>,
+    key: &str,
+) -> bool {
     current_seq == timer_seq && current_key == Some(key)
 }
 pub(crate) fn search_key_for_page(page: crate::shell::Page) -> &'static str {
@@ -1551,7 +1559,12 @@ impl Interaction {
         self.fields.remove("vocab-search");
     }
     pub fn clear_all_searches(&mut self) {
-        for key in ["search", "history-search", "quick-note-search", "vocab-search"] {
+        for key in [
+            "search",
+            "history-search",
+            "quick-note-search",
+            "vocab-search",
+        ] {
             self.fields.remove(key);
         }
     }
@@ -1623,7 +1636,9 @@ impl Workspace {
                 .unwrap_or_else(|| filename.clone());
             let progress_id = view
                 .update(cx, |s, cx| {
-                    let msg = s.lang.fmt("desktop.exporting", &[("name", display.clone())]);
+                    let msg = s
+                        .lang
+                        .fmt("desktop.exporting", &[("name", display.clone())]);
                     s.start_progress_toast(msg, cx)
                 })
                 .unwrap_or(0);
@@ -1656,10 +1671,12 @@ impl Workspace {
                             path.display().to_string(),
                             crate::notifications::NotifKind::Success,
                         )
-                        .action(crate::notifications::NotifAction::primary(
-                            reveal.label,
-                            reveal.callback,
-                        ));
+                        .action(
+                            crate::notifications::NotifAction::primary(
+                                reveal.label,
+                                reveal.callback,
+                            ),
+                        );
                         s.notify(spec, cx);
                     }
                 }
@@ -1778,7 +1795,7 @@ impl Workspace {
             name: hint,
             palette: self.p,
             trigger: crate::access::MenuTrigger::Custom(Box::new(trigger)),
-            anchor: Corner::TopRight,
+            anchor: crate::access::Menu::DEFAULT_ANCHOR,
             search_placeholder: self.t("vocab.searchPlaceholder"),
             empty_label: self.t("emptyStates.noOptionsAvailable"),
             empty_query_label: self.t("emptyStates.noResults.optionsQuery"),
@@ -1795,13 +1812,37 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{CancelChoice, CancelConfirm, should_clear_copied};
+    use super::{CancelChoice, CancelConfirm, DialogSubmit, should_clear_copied};
+
+    #[test]
+    fn enter_and_shortcuts_cannot_accept_destructive_or_discard_dialogs() {
+        for (danger, discarding) in [(true, true), (true, false), (false, true)] {
+            assert!(!DialogSubmit::Keyboard.allowed(danger, discarding));
+            assert!(DialogSubmit::ConfirmButton.allowed(danger, discarding));
+        }
+        assert!(DialogSubmit::Keyboard.allowed(false, false));
+    }
 
     #[test]
     fn copy_clear_guard_prevents_stale_timer_from_clearing_newer_or_other_key() {
-        assert!(should_clear_copied(3, 3, Some("oauth-code:7"), "oauth-code:7"));
-        assert!(!should_clear_copied(4, 3, Some("oauth-code:7"), "oauth-code:7"));
-        assert!(!should_clear_copied(3, 3, Some("other-record"), "oauth-code:7"));
+        assert!(should_clear_copied(
+            3,
+            3,
+            Some("oauth-code:7"),
+            "oauth-code:7"
+        ));
+        assert!(!should_clear_copied(
+            4,
+            3,
+            Some("oauth-code:7"),
+            "oauth-code:7"
+        ));
+        assert!(!should_clear_copied(
+            3,
+            3,
+            Some("other-record"),
+            "oauth-code:7"
+        ));
         assert!(!should_clear_copied(3, 3, None, "oauth-code:7"));
     }
 

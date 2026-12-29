@@ -25,6 +25,15 @@ use serde::Deserialize;
 use std::{sync::LazyLock, time::Instant};
 use unicode_normalization::UnicodeNormalization;
 
+const SETTINGS_INSET: f32 = 28.;
+const SETTINGS_CONTENT_MAX: f32 = 1056.;
+
+fn settings_card_width(window_width: f32) -> f32 {
+    ((window_width - SIDEBAR_WIDTH_DP - 2. * SETTINGS_INSET).min(SETTINGS_CONTENT_MAX)
+        - 2. * crate::ui::space::GROUP)
+        .max(0.)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Target {
@@ -182,6 +191,12 @@ impl Workspace {
         self.model_event(event, cx);
         use openless_core::BackendEventKind::*;
         match event {
+            DictationStateChanged(_) | DictationJobsChanged(_)
+                if self.page == Page::Settings && self.settings.sub == "recording" =>
+            {
+                self.mic_capture_changed(cx);
+            }
+            BackendStopping => self.settings.mic.leave(),
             MicrophoneDevicesChanged => {
                 if self.guide_open()
                     || (self.page == Page::Settings && self.settings.section == "privacy")
@@ -195,7 +210,9 @@ impl Workspace {
                 }
             }
             SmartMicStatusChanged(_) => {
-                if self.page == Page::Settings && self.settings.sub == "smartMicrophone" {
+                if self.page == Page::Settings
+                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
+                {
                     cx.notify()
                 }
             }
@@ -267,6 +284,7 @@ impl Workspace {
         self.settings.preview = None;
     }
     pub fn leave_settings(&mut self) {
+        self.settings.mic.leave();
         self.settings.cloud.leave();
         self.settings.models.support = None;
         self.stop_debug_tools();
@@ -511,12 +529,9 @@ impl Workspace {
             )
             .child(search)
             .child(
-                col()
-                    .id("settings-links")
-                    .flex_1()
-                    .gap(dp(4.))
-                    .overflow_y_scroll()
-                    .children(nav),
+                crate::ui::OverlayScroll::new("settings-links", p, col().gap(dp(4.)).children(nav))
+                    .surface(p.side)
+                    .flex_1(),
             )
             .child(
                 col()
@@ -609,6 +624,11 @@ impl Workspace {
         let searching = !query.trim().is_empty();
         let section = self.settings.section;
         let id = self.settings.sub;
+        self.sync_mic_preview(
+            !searching && section == "general" && id == "recording",
+            w,
+            cx,
+        );
         let child = !searching && !id.is_empty() && section != "services";
         let active = target(section, if child { id } else { "" }).unwrap_or(&TARGETS[0]);
         let (title, desc, content) = if searching {
@@ -649,8 +669,8 @@ impl Workspace {
                 ),
                 ("services", _) => self.services_page(w, cx),
                 ("shortcuts", _) => self.shortcuts_page(w, cx),
-                ("appearance", _) => self.appearance_page(cx),
-                ("privacy", _) => self.privacy_page(cx),
+                ("appearance", _) => self.appearance_page(w, cx),
+                ("privacy", _) => self.privacy_page(w, cx),
                 ("advanced", id) => self.advanced_page(id, w, cx),
                 ("cloudServices", _) => self.cloud_page(w, cx),
                 ("about", _) => self.about_page(cx),
@@ -685,12 +705,19 @@ impl Workspace {
         } else {
             (title, desc)
         };
-        let editing = !searching && self.channel_header().is_some();
-        let (title, desc) = if editing {
-            self.channel_header().unwrap()
-        } else {
-            (title, desc)
-        };
+        let channel = (!searching && section == "services")
+            .then(|| self.channel_header())
+            .flatten();
+        let editing = channel.is_some();
+        let (title, desc) = channel.unwrap_or((title, desc));
+        let editor_status = (!searching && section == "services")
+            .then(|| self.channel_status_line(cx))
+            .flatten();
+        let show_auto_save = !searching
+            && !editing
+            && editor_status.is_none()
+            && section != "cloudServices"
+            && self.size.width > 950.;
         let auto_save_hint = self.t("modal.autoSaveHint");
         let saving_hint = self.t("common.saving");
         let hint = if self.saving() {
@@ -709,11 +736,13 @@ impl Workspace {
         };
         col()
             .size_full()
-            .max_w(dp(1056.))
-            .mx_auto()
             .gap(dp(20.))
             .child(
                 row()
+                    .w_full()
+                    .max_w(dp(SETTINGS_CONTENT_MAX + SETTINGS_INSET))
+                    .mx_auto()
+                    .pr(dp(SETTINGS_INSET))
                     .gap(dp(13.))
                     .items_start()
                     .flex_shrink_0()
@@ -733,9 +762,13 @@ impl Workspace {
                                     .font_family(p.fonts.title)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .when(!desc.is_empty(), |d| d.child(paragraph(desc, 13., p.muted))),
+                            .map(|d| match editor_status {
+                                Some(status) => d.child(status),
+                                None if !desc.is_empty() => d.child(paragraph(desc, 13., p.muted)),
+                                None => d,
+                            }),
                     )
-                    .when(!searching && self.size.width > 950., |d| {
+                    .when(show_auto_save, |d| {
                         d.child(
                             row()
                                 .w(dp(hint_w))
@@ -747,12 +780,20 @@ impl Workspace {
                     }),
             )
             .child(
-                col()
-                    .id(SharedString::from(scroll_id))
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .pb(dp(35.))
-                    .child(content.flex_shrink_0()),
+                crate::ui::OverlayScroll::new(
+                    SharedString::from(scroll_id),
+                    p,
+                    col().pb(dp(36.)).child(
+                        col()
+                            .w_full()
+                            .max_w(dp(SETTINGS_CONTENT_MAX + SETTINGS_INSET))
+                            .mx_auto()
+                            .pr(dp(SETTINGS_INSET))
+                            .flex_shrink_0()
+                            .child(content.flex_shrink_0()),
+                    ),
+                )
+                .flex_1(),
             )
     }
 }

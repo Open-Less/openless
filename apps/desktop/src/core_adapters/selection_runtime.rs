@@ -124,19 +124,89 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
             if expected.is_none() || !crate::selection::verified_caret(target) {
                 return crate::selection::selection_result_fallback(target, replacement_text);
             }
-            return map_insert_status(crate::insertion::TextInserter::new().insert_guarded(
-                replacement_text,
-                prefs.restore_clipboard_after_paste,
-                prefs.paste_shortcut,
-                expected,
-                || crate::selection::verified_caret(target),
-            ));
+            return apply_with_receipt(target, source_text, replacement_text, || {
+                map_insert_status(crate::insertion::TextInserter::new().insert_guarded(
+                    replacement_text,
+                    prefs.restore_clipboard_after_paste,
+                    prefs.paste_shortcut,
+                    expected,
+                    || crate::selection::verified_caret(target),
+                ))
+            });
         }
         let validation = crate::selection::validate_selection_insertion_target(target, source_text);
         if validation.error_code().is_some() {
             return crate::selection::selection_result_fallback(target, replacement_text);
         }
-        crate::selection::insert_selection_result(target, source_text, replacement_text)
+        let result = apply_with_receipt(target, source_text, replacement_text, || {
+            crate::selection::insert_selection_result(target, source_text, replacement_text)
+        });
+        match result {
+            Err(error) if error.code == BackendErrorCode::OutcomeUnknown => {
+                // Only a guarded clipboard backup remains safe after submission.
+                openless_desktop_host::selection::direct_delivery::fallback_result(
+                    error,
+                    crate::selection::selection_result_fallback(target, replacement_text),
+                )
+            }
+            other => other,
+        }
+    }
+}
+
+fn needs_receipt(result: &Result<InsertOutcome, BackendError>) -> bool {
+    matches!(result, Ok(InsertOutcome::PasteSent))
+        || result
+            .as_ref()
+            .is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown)
+}
+
+/// Selection edits and caret-only voice actions need the same before/after
+/// evidence as ordinary dictation. The writer is consumed exactly once.
+fn apply_with_receipt(
+    target: &crate::selection::SelectionInsertionTarget,
+    _source: &str,
+    text: &str,
+    write: impl FnOnce() -> Result<InsertOutcome, BackendError>,
+) -> Result<InsertOutcome, BackendError> {
+    let epoch = openless_core::dictation_references::observed_input_epoch();
+    let current = || {
+        !crate::selection::selection_insertion_target_is_cancelled(target)
+            && openless_core::dictation_references::observed_input_epoch() == epoch
+    };
+    let guarded_write = || {
+        if !current() {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "selectionPolishTargetChanged",
+            ));
+        }
+        write()
+    };
+    #[cfg(target_os = "macos")]
+    let (result, confirmed) = {
+        let baseline = crate::host_document::macos::paste_baseline(target, _source, text);
+        let result = guarded_write();
+        let confirmed = needs_receipt(&result)
+            && baseline.as_ref().is_some_and(|proof| {
+                crate::host_document::macos::observe_paste_receipt(target, text, proof, epoch)
+            });
+        (result, confirmed)
+    };
+    #[cfg(windows)]
+    let (result, confirmed) = {
+        let (result, caret) =
+            crate::host_document::insert_with_delivery_check(target, text, current, || {
+                let result = guarded_write();
+                let verify = needs_receipt(&result);
+                (result, verify)
+            });
+        (result, caret.is_some())
+    };
+    if confirmed && current() {
+        Ok(InsertOutcome::Inserted)
+    } else {
+        result
     }
 }
 

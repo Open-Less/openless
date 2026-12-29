@@ -45,11 +45,14 @@ pub(super) enum Command {
     Conflicts,
     Resolve(String, Versions, Option<String>),
     Disconnect,
+    Restart(Box<SyncStatus>, Option<PendingRecovery>),
     Sync,
 }
 
 pub(super) enum Outcome {
     Tested(WebDav),
+    Connected(Option<String>),
+    Restart(Option<PendingRecovery>),
     Created(CreatedVault),
     Request(PairingRequest),
     Receipt(String),
@@ -57,6 +60,13 @@ pub(super) enum Outcome {
     Conflicts(Vec<SyncConflict>),
     Clear,
     Updated,
+}
+
+fn same_binding(expected: &SyncStatus, current: &SyncStatus) -> bool {
+    current.state != SyncState::Syncing
+        && expected.mode == current.mode
+        && expected.vault_address == current.vault_address
+        && expected.device_id == current.device_id
 }
 
 impl Command {
@@ -96,7 +106,7 @@ impl Command {
                     defaults
                 };
                 core.sync_configure_official(scopes).await?;
-                Outcome::Clear
+                Outcome::Connected(None)
             }
             Self::Probe(login) => {
                 let result = core
@@ -110,6 +120,10 @@ impl Command {
                 Outcome::Tested(login)
             }
             Self::Connect(login) => {
+                // Keep only the origin for the advanced view. Paths may include secrets.
+                let origin = url::Url::parse(&login.url)
+                    .ok()
+                    .map(|u| u.origin().ascii_serialization());
                 core.sync_configure_custom_webdav(
                     login.url,
                     login.username,
@@ -117,7 +131,7 @@ impl Command {
                     defaults,
                 )
                 .await?;
-                Outcome::Clear
+                Outcome::Connected(origin)
             }
             Self::Create(pass) => Outcome::Created(core.sync_create_vault(pass).await?),
             Self::Pair(address, pin) => {
@@ -161,7 +175,7 @@ impl Command {
                 if status.remote_pin.is_some() {
                     core.sync_now().await?;
                 }
-                Outcome::Clear
+                Outcome::Conflicts(Vec::new())
             }
             Self::Conflicts => Outcome::Conflicts(core.sync_list_conflicts().await?),
             Self::Resolve(id, versions, choice) => {
@@ -175,6 +189,22 @@ impl Command {
             Self::Disconnect => {
                 core.sync_disconnect(true).await?;
                 Outcome::Clear
+            }
+            Self::Restart(expected, recovery) => {
+                let status = core.sync_status()?;
+                if !same_binding(&expected, &status) {
+                    return Err(openless_core::BackendError::new(
+                        openless_core::BackendErrorCode::InvalidState,
+                        "stale_binding",
+                    )
+                    .into());
+                }
+                if let Some(plan) = &recovery {
+                    status
+                        .check_recovery_key(plan.phrase.expose_secret(), plan.receipt.as_deref())?;
+                }
+                core.sync_disconnect(true).await?;
+                Outcome::Restart(recovery)
             }
             Self::Sync => {
                 core.sync_now().await?;
@@ -213,29 +243,47 @@ impl Workspace {
         let joining = matches!(command, Command::Enroll(..) | Command::Recover(..));
         let probe = matches!(command, Command::Probe(_));
         let unlocked = matches!(command, Command::Unlock(_) | Command::Official);
+        let update_devices = joining
+            || unlocked
+            || background
+            || matches!(
+                command,
+                Command::Revoke(_)
+                    | Command::Approve(..)
+                    | Command::Rotate
+                    | Command::Scopes(_)
+                    | Command::Resolve(..)
+            );
         let modal = (!background && self.has_dialog()).then(|| self.modal_id());
         if modal.is_some() {
             self.dialog_busy(true);
+        }
+        if let Command::Scopes(scopes) = &command {
+            self.settings.cloud.pending_scopes = Some(scopes.clone());
         }
         self.settings.cloud.busy = true;
         self.settings.cloud.error = None;
         let core = self.desktop.core.clone();
         self.work(cx, command.run(core), move |s, result, cx| {
             s.settings.cloud.busy = false;
+            s.settings.cloud.pending_scopes = None;
             let owner = modal.is_some_and(|id| s.has_dialog() && id == s.modal_id());
             match result {
                 Ok(outcome) => {
                     if owner {
                         s.confirmed(cx);
                     }
-                    if !probe || owner {
+                    if (!probe && !matches!(outcome, Outcome::Restart(Some(_)))) || owner {
                         s.settings.cloud.apply(outcome);
                     }
                     if joining {
                         s.history.clear_saved_state();
                     }
-                    if unlocked {
+                    if unlocked || joining {
                         s.schedule_sync(cx);
+                    }
+                    if update_devices {
+                        s.load_trusted_devices(cx);
                     }
                 }
                 Err(err) => {
@@ -283,5 +331,42 @@ impl Workspace {
             }
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SyncMode, SyncState, SyncStatus, same_binding};
+
+    #[test]
+    fn reset_confirmation_cannot_target_another_vault_or_an_active_write() {
+        let expected = SyncStatus {
+            mode: SyncMode::OfficialWebDav,
+            state: SyncState::Locked,
+            vault_address: Some("original".into()),
+            device_id: Some("here".into()),
+            ..Default::default()
+        };
+        assert!(same_binding(&expected, &expected));
+        for different in [
+            SyncStatus {
+                mode: SyncMode::CustomWebDav,
+                ..expected.clone()
+            },
+            SyncStatus {
+                vault_address: Some("replacement".into()),
+                ..expected.clone()
+            },
+            SyncStatus {
+                device_id: Some("elsewhere".into()),
+                ..expected.clone()
+            },
+            SyncStatus {
+                state: SyncState::Syncing,
+                ..expected.clone()
+            },
+        ] {
+            assert!(!same_binding(&expected, &different));
+        }
     }
 }

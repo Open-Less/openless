@@ -15,6 +15,10 @@ use super::{
     EditPair, GateInputs, ReadOutcome, AX_MESSAGING_TIMEOUT_SECS,
 };
 
+mod receipt;
+#[cfg(test)]
+pub(crate) use receipt::tests::assert_appkit_receipt;
+pub(crate) use receipt::PasteReceipt;
 mod streaming;
 pub(crate) use streaming::{
     KeyboardDelivery, KeyboardDeliveryOutcome, RollbackOutcome, RollbackSkipReason,
@@ -571,6 +575,7 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
         unsafe {
             let element = (*control).cast();
             copy_string_for_range(element, range.start as usize, range.length as usize)
+                .filter(|value| value.encode_utf16().count() as u64 == range.length)
                 .or_else(|| {
                     let selected = copy_selected_range(element)?;
                     if selected.location as u64 != range.start
@@ -718,28 +723,6 @@ pub(super) fn replace_selection_direct(
     })
 }
 
-pub(crate) fn selection_paste_is_safe(
-    target: &crate::selection::SelectionInsertionTarget,
-    original: &str,
-) -> bool {
-    use crate::selection::bound_native::{self, Binding, TextRange};
-    crate::selection::borrow_frozen_macos_target(target, |lease| {
-        let (control, window) = unsafe { lease.ax_objects() };
-        let (start, length) = lease
-            .range()
-            .filter(|(_, length)| *length > 0)
-            .ok_or("selectionPolishTargetUnavailable")?;
-        let binding = Binding {
-            control,
-            window,
-            range: TextRange { start, length },
-        };
-        bound_native::verify(&FrozenSelectionNative { lease }, &binding, original)
-            .map_err(|error| error.message().to_string())
-    })
-    .is_ok()
-}
-
 pub(crate) fn bound_dictation_selection(
     target: &crate::selection::SelectionInsertionTarget,
 ) -> Option<zeroize::Zeroizing<String>> {
@@ -776,8 +759,16 @@ pub(crate) fn bound_dictation_selection(
 pub(crate) fn dictation_paste_baseline(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-) -> Option<crate::selection::bound_native::PasteBaseline> {
-    use crate::selection::bound_native::{PasteBaseline, TextRange};
+) -> Option<PasteReceipt> {
+    paste_baseline(target, "", text)
+}
+
+pub(crate) fn paste_baseline(
+    target: &crate::selection::SelectionInsertionTarget,
+    source: &str,
+    text: &str,
+) -> Option<PasteReceipt> {
+    use crate::selection::bound_native::TextRange;
     if crate::selection::is_read_only_target(target) {
         return None;
     }
@@ -786,11 +777,12 @@ pub(crate) fn dictation_paste_baseline(
         let initial = lease
             .range()
             .map(|(start, length)| TextRange { start, length });
-        Ok(PasteBaseline::capture(
+        Ok(PasteReceipt::capture(
             &FrozenSelectionNative { lease },
             &control,
             &window,
             initial,
+            source,
             text,
         ))
     })
@@ -801,7 +793,7 @@ pub(crate) fn dictation_paste_baseline(
 pub(crate) fn dictation_paste_confirmed(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-    baseline: &crate::selection::bound_native::PasteBaseline,
+    baseline: &PasteReceipt,
     mut next_observation: impl FnMut() -> bool,
 ) -> bool {
     crate::selection::borrow_frozen_macos_target(target, |lease| {
@@ -817,23 +809,37 @@ pub(crate) fn dictation_paste_confirmed(
     .unwrap_or(false)
 }
 
-pub(crate) fn selection_replacement_confirmed(
+/// Wait only for evidence from the same editor. AX may expose the new
+/// caret, character count and text in separate updates.
+pub(crate) fn observe_paste_receipt(
     target: &crate::selection::SelectionInsertionTarget,
-    replacement: &str,
+    text: &str,
+    baseline: &PasteReceipt,
+    epoch: Option<u64>,
 ) -> bool {
-    use crate::selection::bound_native::{self, Binding, TextRange};
-    crate::selection::borrow_frozen_macos_target(target, |lease| {
-        let (control, window) = unsafe { lease.ax_objects() };
-        let (start, length) = lease.range().ok_or("selectionPolishTargetUnavailable")?;
-        let binding = Binding {
-            control,
-            window,
-            range: TextRange { start, length },
-        };
-        bound_native::confirm_replacement(&FrozenSelectionNative { lease }, &binding, replacement)
-            .map_err(|error| error.message().to_string())
-    })
-    .is_ok()
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let current = || {
+        Instant::now() < deadline
+            && !crate::selection::selection_insertion_target_is_cancelled(target)
+            && openless_core::dictation_references::observed_input_epoch() == epoch
+    };
+    let mut pause = Duration::from_millis(12);
+    current()
+        && crate::selection::with_ax_deadline(deadline, || {
+            dictation_paste_confirmed(target, text, baseline, || {
+                if !current() {
+                    return false;
+                }
+                std::thread::sleep(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(pause),
+                );
+                pause = (pause * 2).min(Duration::from_millis(60));
+                current()
+            })
+        })
+        && current()
 }
 
 unsafe fn copy_string_for_range(

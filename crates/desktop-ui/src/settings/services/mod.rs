@@ -2,6 +2,7 @@ mod account;
 mod editor;
 mod form;
 mod list;
+mod removal;
 
 use crate::{
     shell::{Page, Workspace},
@@ -79,6 +80,14 @@ impl Directory {
         .map(|channel| channel.id.as_str())
     }
 
+    fn rows_mut(&mut self, kind: Kind) -> &mut Vec<list::Channel> {
+        if kind == Kind::Llm {
+            &mut self.llm
+        } else {
+            &mut self.asr
+        }
+    }
+
     fn rows(&self, kind: Kind) -> &[list::Channel] {
         if kind == Kind::Llm {
             &self.llm
@@ -96,6 +105,7 @@ pub(crate) struct Services {
     problem: Option<String>,
     verifying: HashSet<(Kind, String)>,
     mutating: bool,
+    collapsing: Option<(Kind, String)>,
     failover: bool,
     editor: Option<editor::Editor>,
     opening: bool,
@@ -114,7 +124,6 @@ pub(crate) enum Next {
     Models,
     Account(&'static str, Option<String>),
     Quit,
-    Delete,
 }
 
 async fn read(
@@ -186,6 +195,9 @@ impl Workspace {
             return;
         }
         let state = &mut self.settings.services;
+        if state.mutating || state.collapsing.is_some() {
+            return;
+        }
         if state.loading {
             state.again = true;
             return;
@@ -202,6 +214,9 @@ impl Workspace {
             |s, result, cx| {
                 let state = &mut s.settings.services;
                 state.loading = false;
+                if state.mutating || state.collapsing.is_some() {
+                    return;
+                }
                 state.loaded = true;
                 match result {
                     Ok(directory) => {
@@ -249,6 +264,7 @@ impl Workspace {
     }
     pub(super) fn services_left(&mut self) {
         let state = &mut self.settings.services;
+        state.finish_collapse();
         state.generation += 1;
         state.opening = false;
         state.opening_channel = None;
@@ -303,11 +319,11 @@ impl Workspace {
         }
     }
     pub(crate) fn channel_header(&self) -> Option<(SharedString, SharedString)> {
-        let draft = if let Some(editor) = self.settings.services.editor.as_ref() {
+        let (draft, status) = if let Some(editor) = self.settings.services.editor.as_ref() {
             editor.scope.kind()?;
-            editor.draft
+            (editor.draft, editor.save_status())
         } else {
-            self.settings.services.opening_channel?
+            (self.settings.services.opening_channel?, "common.loading")
         };
         Some((
             self.t(if draft {
@@ -315,8 +331,29 @@ impl Workspace {
             } else {
                 "settings.channels.editTitle"
             }),
-            self.t("settings.channels.autoSaveHint"),
+            self.t(status),
         ))
+    }
+    pub(super) fn channel_status_line(&self, cx: &Context<Self>) -> Option<Div> {
+        let editor = self.settings.services.editor.as_ref()?;
+        let p = self.p;
+        let text = self.t(editor.save_status());
+        let Some(problem) = editor.problem.clone() else {
+            return Some(paragraph(text, 13., p.muted));
+        };
+        Some(
+            row().child(
+                p.control("channel-retry-save")
+                    .named(text.clone())
+                    .described(problem.clone())
+                    .hover_label(problem)
+                    .text_color(p.red)
+                    .h(dp(22.))
+                    .child(icon("refresh", 13., p.red))
+                    .child(text)
+                    .on_press(self.click(cx, |s, _, cx| s.flush_channel(cx))),
+            ),
+        )
     }
     pub(super) fn services_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
@@ -332,14 +369,15 @@ impl Workspace {
                     5,
                     8,
                 );
-                self.group_card("").child(crate::skeleton::settings_rows_sized(
-                    "channel-open-skel",
-                    p,
-                    skel_rows,
-                    56.,
-                    12.,
-                    4.,
-                ))
+                self.group_card("")
+                    .child(crate::skeleton::settings_rows_sized(
+                        "channel-open-skel",
+                        p,
+                        skel_rows,
+                        56.,
+                        12.,
+                        4.,
+                    ))
             };
         }
         let segments = p.segments();
@@ -408,50 +446,59 @@ impl Workspace {
                                 _ => false,
                             } && available
                                 && self.settings.services.loaded;
-                        let unavailable = self.t(if missing {
-                            "modal.serviceViews.statusMissing"
-                        } else {
-                            "modal.serviceViews.unavailable"
-                        });
-                        let can_miss = matches!(id, "llm" | "asr");
-                        let word_width = title
-                            .split_whitespace()
-                            .map(|word| {
-                                p.text_width(w, word.to_owned().into(), 12., FontWeight::SEMIBOLD)
-                            })
-                            .fold(0_f32, f32::max);
-                        segments
-                            .equal_item(id, title, selected == id)
-                            .min_w(dp(word_width + if can_miss { 22. } else { 12. }))
-                            .min_h(dp(34.))
-                            .when(can_miss, |d| {
-                                d.child(
-                                    div()
-                                        .size(dp(6.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(p.red)
-                                        .opacity(if missing { 1. } else { 0. }),
+                            let unavailable = self.t(if missing {
+                                "modal.serviceViews.statusMissing"
+                            } else {
+                                "modal.serviceViews.unavailable"
+                            });
+                            let can_miss = matches!(id, "llm" | "asr");
+                            let word_width = title
+                                .split_whitespace()
+                                .map(|word| {
+                                    p.text_width(
+                                        w,
+                                        word.to_owned().into(),
+                                        12.,
+                                        FontWeight::SEMIBOLD,
+                                    )
+                                })
+                                .fold(0_f32, f32::max);
+                            segments
+                                .equal_item(id, title, selected == id)
+                                .min_w(dp(word_width + if can_miss { 22. } else { 12. }))
+                                .min_h(dp(34.))
+                                .when(can_miss, |d| {
+                                    d.child(
+                                        div()
+                                            .size(dp(6.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(p.red)
+                                            .opacity(if missing { 1. } else { 0. }),
+                                    )
+                                })
+                                .when(!available || missing, |d| {
+                                    d.hover_label_in(
+                                        "services-tabs",
+                                        Placement::Bottom,
+                                        unavailable,
+                                    )
+                                })
+                                .when_else(
+                                    available,
+                                    |d| {
+                                        d.on_press(self.click(cx, move |s, _, cx| {
+                                            if id == "models" && cfg!(target_os = "macos") {
+                                                s.route_settings("advanced", "localModels", cx)
+                                            } else if id != s.settings.sub {
+                                                s.route_settings("services", id, cx)
+                                            }
+                                        }))
+                                    },
+                                    |d| d.opacity(0.42).cursor_default(),
                                 )
-                            })
-                            .when(!available || missing, |d| {
-                                d.hover_label_in("services-tabs", Placement::Bottom, unavailable)
-                            })
-                            .when_else(
-                                available,
-                                |d| {
-                                    d.on_press(self.click(cx, move |s, _, cx| {
-                                        if id == "models" && cfg!(target_os = "macos") {
-                                            s.route_settings("advanced", "localModels", cx)
-                                        } else if id != s.settings.sub {
-                                            s.route_settings("services", id, cx)
-                                        }
-                                    }))
-                                },
-                                |d| d.opacity(0.42).cursor_default(),
-                            )
-                    }),
-            );
+                        }),
+                );
             body = body.child(bar);
         }
         if self.settings.services.opening || self.settings.services.suite {
@@ -460,9 +507,17 @@ impl Workspace {
             } else {
                 crate::skeleton::fill_rows((self.size.height - 280.).clamp(240., 460.), 60., 4, 8)
             };
-            return body.child(self.group_card("").child(
-                crate::skeleton::settings_rows_sized("services-open-skel", p, skel_rows, 48., 12., 4.),
-            ));
+            return body.child(
+                self.group_card("")
+                    .child(crate::skeleton::settings_rows_sized(
+                        "services-open-skel",
+                        p,
+                        skel_rows,
+                        48.,
+                        12.,
+                        4.,
+                    )),
+            );
         }
         let content = match selected {
             "connections" => self
@@ -490,31 +545,37 @@ impl Workspace {
     }
     pub(crate) fn guide_service_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.settings.services.opening {
-            let skel_rows = crate::skeleton::fill_rows(
-                (self.size.height - 320.).clamp(200., 360.),
-                60.,
-                4,
-                6,
-            );
-            return self.group_card("").child(crate::skeleton::settings_rows_sized(
-                "guide-services-open-skel",
-                self.p,
-                skel_rows,
-                48.,
-                12.,
-                4.,
-            ));
+            let skel_rows =
+                crate::skeleton::fill_rows((self.size.height - 320.).clamp(200., 360.), 60., 4, 6);
+            return self
+                .group_card("")
+                .child(crate::skeleton::settings_rows_sized(
+                    "guide-services-open-skel",
+                    self.p,
+                    skel_rows,
+                    48.,
+                    12.,
+                    4.,
+                ));
         }
         if self.model_manager_open() {
             return self.model_content(cx);
         }
-        if self.settings.services.editor.is_some() {
-            return self.provider_form(w, cx);
-        }
-        match self.settings.sub {
-            "llm" => self.channel_list(Kind::Llm, cx),
-            "asr" => self.channel_list(Kind::Asr, cx),
+        let editing = self.settings.services.editor.is_some();
+        let content = match (editing, self.settings.sub) {
+            (false, "llm") => self.channel_list(Kind::Llm, cx),
+            (false, "asr") => self.channel_list(Kind::Asr, cx),
             _ => self.provider_form(w, cx),
-        }
+        };
+        // Settings already supplies its own overlay viewport. The setup sheet
+        // hosts this same form directly between its fixed header and footer.
+        col().size_full().child(
+            crate::ui::OverlayScroll::new(
+                ("guide-channel-scroll", usize::from(editing)),
+                self.p,
+                col().child(content.flex_shrink_0()),
+            )
+            .flex_1(),
+        )
     }
 }

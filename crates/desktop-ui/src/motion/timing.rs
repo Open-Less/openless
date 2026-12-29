@@ -1,40 +1,38 @@
 use openless_capsule::motion::Ease;
-pub use openless_capsule::motion::{
-    EASE_IN, EASE_IN_OUT, EASE_OUT, EASE_OUT_STRONG, EASE_OVERSHOOT,
-};
+pub use openless_capsule::motion::{EASE_IN, EASE_IN_OUT, EASE_OUT, EASE_OUT_STRONG};
 use std::sync::{
     LazyLock, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 
-pub const MENU_SQUASH: f32 = 0.86;
+pub const MENU_SQUASH: f32 = 0.92;
 pub const MENU_CROSS_SCALE: f32 = 0.96;
-pub const MENU_OFFSET: f32 = 6.0;
+pub const MENU_OFFSET: f32 = 4.0;
 pub const MENU_DURATION_MS: f32 = DURATION_SM_MS;
 pub const MENU_OPACITY_MS: f32 = 150.0;
 pub const MENU_EXIT_MS: f32 = DURATION_SM_EXIT_MS;
-pub const MENU_BOUNCE_Y1: f32 = 1.45;
+pub const MENU_BOUNCE_Y1: f32 = 1.0;
 
-pub const SUBMENU_SQUASH: f32 = 0.88;
+pub const SUBMENU_SQUASH: f32 = 0.94;
 pub const SUBMENU_CROSS_SCALE: f32 = 0.98;
-pub const SUBMENU_OFFSET: f32 = 8.0;
-pub const SUBMENU_BOUNCE_Y1: f32 = 1.45;
+pub const SUBMENU_OFFSET: f32 = 4.0;
+pub const SUBMENU_BOUNCE_Y1: f32 = 1.0;
 
-pub const PANEL_START_SCALE: f32 = 0.94;
-pub const PANEL_DAMPING_RATIO: f32 = 0.68;
+pub const PANEL_START_SCALE: f32 = 0.96;
+pub const PANEL_DAMPING_RATIO: f32 = 1.0;
 pub const PANEL_OFFSET_Y: f32 = 8.0;
 pub const PANEL_DURATION_MS: f32 = DURATION_MD_MS;
 pub const PANEL_OPACITY_MS: f32 = 180.0;
 pub const PANEL_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
 
-pub const PREVIEW_START_SCALE: f32 = 0.78;
+pub const PREVIEW_START_SCALE: f32 = 0.92;
 pub const PREVIEW_DURATION_MS: f32 = DURATION_MD_MS;
 pub const PREVIEW_STIFFNESS: f32 = 600.0;
-pub const PREVIEW_DAMPING: f32 = 26.0;
+pub const PREVIEW_DAMPING: f32 = 50.0;
 pub const PREVIEW_OPACITY_MS: f32 = 180.0;
 pub const PREVIEW_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
-pub const PREVIEW_BUTTON_START_SCALE: f32 = 0.70;
-pub const PREVIEW_BUTTON_DELAY_MS: f32 = 100.0;
+pub const PREVIEW_BUTTON_START_SCALE: f32 = 0.94;
+pub const PREVIEW_BUTTON_DELAY_MS: f32 = 40.0;
 pub const PREVIEW_BUTTON_DURATION_MS: f32 = DURATION_SM_MS;
 
 pub const TOOLBAR_SURFACE_OPACITY_MS: f32 = 150.0;
@@ -53,45 +51,42 @@ pub const TOOLTIP_EXIT_MS: f32 = 120.0;
 pub const ACCORDION_DURATION_MS: f32 = DURATION_MD_MS;
 pub const ACCORDION_COLLAPSE_MS: f32 = DURATION_MD_EXIT_MS;
 pub const ACCORDION_OFFSET: f32 = 6.0;
-pub const ACCORDION_CONTENT_DELAY_MS: f32 = 40.0;
+pub const ACCORDION_CONTENT_DELAY_MS: f32 = 20.0;
 
-pub const LIST_DURATION_MS: f32 = 260.0;
+pub const LIST_DURATION_MS: f32 = DURATION_SM_MS;
 pub const LIST_OFFSET: f32 = 8.0;
-pub const LIST_STAGGER_MS: f32 = 30.0;
-pub const LIST_STAGGER_CAP: f32 = 8.0;
-
-pub const EASE_TOAST_ENTER: Ease = Ease(0.25, 0.1, 0.25, 1.0);
-pub const EASE_IOS_SHEET: Ease = Ease(0.32, 0.72, 0.0, 1.0);
+pub const LIST_STAGGER_MS: f32 = 10.0;
+pub const LIST_STAGGER_CAP: f32 = 4.0;
 
 pub const TOAST_OFFSET: f32 = 10.0;
 pub const TOAST_START_SCALE: f32 = 0.96;
-pub const TOAST_DURATION_MS: f32 = 500.0;
+pub const TOAST_DURATION_MS: f32 = DURATION_MD_MS;
 pub const TOAST_STIFFNESS: f32 = 600.0;
-pub const TOAST_DAMPING: f32 = 30.0;
-pub const TOAST_OPACITY_MS: f32 = 320.0;
-pub const TOAST_EXIT_MS: f32 = 220.0;
-pub const TOAST_LINE_OUT_MS: f32 = 180.0;
-pub const TOAST_LINE_IN_DELAY_MS: f32 = 100.0;
-pub const TOAST_LINE_IN_END_MS: f32 = 400.0;
-pub const TOAST_ICON_SWAP_MS: f32 = 320.0;
+pub const TOAST_DAMPING: f32 = 50.0;
+pub const TOAST_OPACITY_MS: f32 = DURATION_SM_MS;
+pub const TOAST_EXIT_MS: f32 = DURATION_SM_EXIT_MS;
+pub const TOAST_LINE_OUT_MS: f32 = DURATION_SM_EXIT_MS;
+pub const TOAST_LINE_IN_DELAY_MS: f32 = 20.0;
+pub const TOAST_LINE_IN_END_MS: f32 = DURATION_MD_MS;
+pub const TOAST_ICON_SWAP_MS: f32 = DURATION_SM_MS;
 
-pub const NOTIF_ENTER_MS: f32 = 560.0;
-pub const NOTIF_ENTER_OFFSET: f32 = 56.0;
-pub const NOTIF_EXPAND_MS: f32 = 380.0;
-pub const NOTIF_DISMISS_MS: f32 = 260.0;
-pub const NOTIF_DISMISS_OFFSET_X: f32 = 48.0;
-pub const NOTIF_CLOSE_GAP_MS: f32 = 400.0;
+pub const NOTIF_ENTER_MS: f32 = DURATION_LG_MS;
+pub const NOTIF_ENTER_OFFSET: f32 = 12.0;
+pub const NOTIF_EXPAND_MS: f32 = DURATION_MD_MS;
+pub const NOTIF_DISMISS_MS: f32 = DURATION_MD_EXIT_MS;
+pub const NOTIF_DISMISS_OFFSET_X: f32 = 16.0;
+pub const NOTIF_CLOSE_GAP_MS: f32 = DURATION_SM_MS;
 
-pub const PAGE_DURATION_MS: f32 = 360.0;
-pub const PAGE_OPACITY_MS: f32 = 220.0;
-pub const PAGE_EXIT_MS: f32 = 220.0;
+pub const PAGE_DURATION_MS: f32 = DURATION_LG_MS;
+pub const PAGE_OPACITY_MS: f32 = DURATION_SM_MS;
+pub const PAGE_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
 pub const PAGE_OFFSET: f32 = 8.0;
-pub const SECTION_DURATION_MS: f32 = 280.0;
+pub const SECTION_DURATION_MS: f32 = DURATION_MD_MS;
 pub const SECTION_OPACITY_MS: f32 = 180.0;
-pub const SECTION_EXIT_MS: f32 = 180.0;
+pub const SECTION_EXIT_MS: f32 = DURATION_SM_EXIT_MS;
 pub const DRAWER_DURATION_MS: f32 = DURATION_MD_MS;
 pub const DRAWER_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
-pub const DRAWER_CONTENT_DELAY_MS: f32 = 100.0;
+pub const DRAWER_CONTENT_DELAY_MS: f32 = 40.0;
 
 pub const BACKDROP_SCALE: f32 = 0.95;
 pub const BACKDROP_BLUR_PX: f32 = 4.0;
@@ -99,20 +94,20 @@ pub const BACKDROP_DURATION_MS: f32 = DURATION_MD_MS;
 
 #[allow(dead_code)]
 pub const DURATION_HOVER_MS: f32 = 120.0;
-pub const DURATION_SM_MS: f32 = 200.0;
-pub const DURATION_SM_EXIT_MS: f32 = 140.0;
-pub const MORPH_WIDTH_MS: f32 = 240.0;
-pub const DURATION_MD_MS: f32 = 300.0;
-pub const DURATION_MD_EXIT_MS: f32 = 200.0;
-pub const DURATION_LG_MS: f32 = 380.0;
+pub const DURATION_SM_MS: f32 = 180.0;
+pub const DURATION_SM_EXIT_MS: f32 = 120.0;
+pub const MORPH_WIDTH_MS: f32 = DURATION_MD_MS;
+pub const DURATION_MD_MS: f32 = 200.0;
+pub const DURATION_MD_EXIT_MS: f32 = 140.0;
+pub const DURATION_LG_MS: f32 = 220.0;
 #[cfg(not(windows))]
-pub const DURATION_LG_EXIT_MS: f32 = 240.0;
+pub const DURATION_LG_EXIT_MS: f32 = 140.0;
 
 pub const SM: f32 = DURATION_SM_MS;
 pub const MD: f32 = DURATION_MD_MS;
 #[allow(dead_code)]
 pub const LG: f32 = DURATION_LG_MS;
-pub const REDUCED: f32 = 150.0;
+pub const REDUCED: f32 = 120.0;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -516,7 +511,8 @@ impl MotionConfig {
     }
 }
 
-static CONFIG: LazyLock<RwLock<MotionConfig>> = LazyLock::new(|| RwLock::new(MotionConfig::default()));
+static CONFIG: LazyLock<RwLock<MotionConfig>> =
+    LazyLock::new(|| RwLock::new(MotionConfig::default()));
 static CONFIG_EPOCH: AtomicU64 = AtomicU64::new(1);
 static REPLAY: [AtomicU64; 10] = [
     AtomicU64::new(0),
@@ -568,12 +564,12 @@ pub fn trigger_replay(kind: MotionKind) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        DURATION_SM_MS, DRAWER_DURATION_MS, DRAWER_EXIT_MS, EASE_IN, EASE_IN_OUT, EASE_OUT,
-        EASE_OUT_STRONG, EASE_OVERSHOOT, Ease, MENU_DURATION_MS, MENU_EXIT_MS, MORPH_WIDTH_MS,
-        MotionConfig, MotionKind, NOTIF_CLOSE_GAP_MS, NOTIF_DISMISS_MS, NOTIF_ENTER_MS,
-        NOTIF_EXPAND_MS, PAGE_DURATION_MS, PAGE_EXIT_MS, PANEL_DURATION_MS, PANEL_EXIT_MS,
-        PREVIEW_DURATION_MS, PREVIEW_EXIT_MS, REDUCED, SECTION_DURATION_MS, SECTION_EXIT_MS,
-        TOAST_DURATION_MS, TOAST_EXIT_MS, TOOLTIP_DURATION_MS, TOOLTIP_EXIT_MS, bezier_peak,
+        DRAWER_DURATION_MS, DRAWER_EXIT_MS, DURATION_SM_MS, EASE_IN, EASE_IN_OUT, EASE_OUT,
+        EASE_OUT_STRONG, Ease, MENU_DURATION_MS, MENU_EXIT_MS, MORPH_WIDTH_MS, MotionConfig,
+        MotionKind, NOTIF_CLOSE_GAP_MS, NOTIF_DISMISS_MS, NOTIF_ENTER_MS, NOTIF_EXPAND_MS,
+        PAGE_DURATION_MS, PAGE_EXIT_MS, PANEL_DURATION_MS, PANEL_EXIT_MS, PREVIEW_DURATION_MS,
+        PREVIEW_EXIT_MS, REDUCED, SECTION_DURATION_MS, SECTION_EXIT_MS, TOAST_DURATION_MS,
+        TOAST_EXIT_MS, TOOLTIP_DURATION_MS, TOOLTIP_EXIT_MS, bezier_peak,
     };
 
     #[test]
@@ -585,30 +581,42 @@ mod tests {
         assert_eq!(EASE_OUT_STRONG, Ease(0.22, 1.0, 0.36, 1.0));
         assert_eq!(EASE_IN, Ease(0.42, 0.0, 1.0, 1.0));
         assert_eq!(EASE_IN_OUT, Ease(0.42, 0.0, 0.58, 1.0));
-        assert_eq!(EASE_OVERSHOOT, Ease(0.34, 1.56, 0.64, 1.0));
-
-        const { assert!(MENU_EXIT_MS < MENU_DURATION_MS) };
-        const { assert!(PANEL_EXIT_MS < PANEL_DURATION_MS) };
-        const { assert!(PREVIEW_EXIT_MS < PREVIEW_DURATION_MS) };
-        const { assert!(DRAWER_EXIT_MS < DRAWER_DURATION_MS) };
-        const { assert!(TOAST_EXIT_MS < TOAST_DURATION_MS) };
-        assert_eq!(TOAST_DURATION_MS, 500.0);
-        assert_eq!(TOAST_EXIT_MS, 220.0);
-        assert_eq!(NOTIF_ENTER_MS, 560.0);
-        assert_eq!(NOTIF_EXPAND_MS, 380.0);
-        assert_eq!(NOTIF_DISMISS_MS, 260.0);
-        assert_eq!(NOTIF_CLOSE_GAP_MS, 400.0);
-        const { assert!(TOOLTIP_EXIT_MS < TOOLTIP_DURATION_MS) };
-        const { assert!(PAGE_EXIT_MS < PAGE_DURATION_MS) };
-        const { assert!(SECTION_EXIT_MS < SECTION_DURATION_MS) };
-        assert_eq!(MORPH_WIDTH_MS, 240.0);
-        assert_eq!(REDUCED, 150.0);
-
-        let (overshoot, _) = bezier_peak(EASE_OVERSHOOT, DURATION_SM_MS * 1.5);
-        assert!(
-            overshoot > 0.08 && overshoot < 0.14,
-            "overshoot={overshoot}"
-        );
+        for enter in [
+            MENU_DURATION_MS,
+            PANEL_DURATION_MS,
+            PREVIEW_DURATION_MS,
+            DRAWER_DURATION_MS,
+            TOAST_DURATION_MS,
+            NOTIF_ENTER_MS,
+            NOTIF_EXPAND_MS,
+            NOTIF_CLOSE_GAP_MS,
+            TOOLTIP_DURATION_MS,
+            PAGE_DURATION_MS,
+            SECTION_DURATION_MS,
+            MORPH_WIDTH_MS,
+        ] {
+            assert!((150.0..=220.0).contains(&enter), "{enter}");
+        }
+        for exit in [
+            MENU_EXIT_MS,
+            PANEL_EXIT_MS,
+            PREVIEW_EXIT_MS,
+            DRAWER_EXIT_MS,
+            TOAST_EXIT_MS,
+            NOTIF_DISMISS_MS,
+            TOOLTIP_EXIT_MS,
+            PAGE_EXIT_MS,
+            SECTION_EXIT_MS,
+            REDUCED,
+        ] {
+            assert!((100.0..=140.0).contains(&exit), "{exit}");
+        }
+        for curve in [EASE_OUT_STRONG, EASE_IN] {
+            assert_eq!(bezier_peak(curve, DURATION_SM_MS).0, 0.);
+        }
+        for spring in [cfg.panel_spring(), cfg.preview_spring(), cfg.toast_spring()] {
+            assert_eq!(spring.peak().0, 0.);
+        }
 
         let mut modified = cfg;
         assert!(!modified.kind_dirty(MotionKind::Menu));

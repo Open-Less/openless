@@ -2,11 +2,12 @@ use crate::{
     access::{self, Accessible},
     locale::Language,
     motion::{
-        self, EASE_IN, EASE_IOS_SHEET, EASE_OUT, Effect, MenuOrigin, NOTIF_CLOSE_GAP_MS,
-        NOTIF_DISMISS_MS, NOTIF_DISMISS_OFFSET_X, NOTIF_ENTER_MS, NOTIF_ENTER_OFFSET,
-        NOTIF_EXPAND_MS, REDUCED, Scalar, Surface,
+        self, EASE_IN, EASE_OUT_STRONG, Effect, MenuOrigin, NOTIF_CLOSE_GAP_MS, NOTIF_DISMISS_MS,
+        NOTIF_DISMISS_OFFSET_X, NOTIF_ENTER_MS, NOTIF_ENTER_OFFSET, NOTIF_EXPAND_MS, REDUCED,
+        Scalar, Surface,
     },
     shell::Workspace,
+    ui::{OverlayScroll, space},
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -204,7 +205,37 @@ pub(crate) struct NotificationSpec {
     pub(crate) keep_on_action: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionEffect {
+    KeepOpen,
+    View,
+    Complete,
+}
+
 impl NotificationSpec {
+    fn action_effect(&self, action: &NotifAction) -> ActionEffect {
+        if self.keep_on_action {
+            ActionEffect::KeepOpen
+        } else if !action.danger
+            && (self.is_sticky_decision()
+                || self.dedup_key.is_some()
+                    && matches!(
+                        self.kind,
+                        NotifKind::Sync
+                            | NotifKind::Security
+                            | NotifKind::Warning
+                            | NotifKind::Error
+                            | NotifKind::Update
+                    ))
+        {
+            // These callbacks can open a page or start an asynchronous retry.
+            // Only the business event that owns the key knows whether it succeeded.
+            ActionEffect::View
+        } else {
+            ActionEffect::Complete
+        }
+    }
+
     pub(crate) fn new(
         title: impl Into<SharedString>,
         body: impl Into<SharedString>,
@@ -295,7 +326,15 @@ fn evict_index(items: &[NotificationItem]) -> Option<usize> {
 }
 
 const INBOX_MARGIN_DP: f32 = 12.0;
-const INBOX_PANEL_PAD_DP: f32 = 12.0;
+const INBOX_PANEL_PAD_DP: f32 = space::CONTROL;
+
+fn notification_inner_radius(in_inbox: bool) -> Rems {
+    if in_inbox {
+        radius::sm()
+    } else {
+        radius::inner(radius::CARD_SM, space::CONTROL)
+    }
+}
 // Panel padding (24dp) + worst-case 1px top/bottom border at 1x (2dp) + max header height (26dp + 8dp pb) + gap (4dp).
 const INBOX_CHROME_H_DP: f32 = INBOX_PANEL_PAD_DP * 2.0 + 2.0 + 34.0 + 4.0;
 // Gap before footer (4dp) + pt (6dp) + single-line 11.5dp hint (16.675dp rounded up to 18dp).
@@ -329,26 +368,22 @@ fn badge_visual(
             NotifKind::Warning | NotifKind::Security => {
                 (icon, rgb(if p.dark { 0xcfa55b } else { 0x9a6324 }).into())
             }
-            NotifKind::Info | NotifKind::Success | NotifKind::Update | NotifKind::Sync => {
-                ("check", p.muted)
-            }
+            NotifKind::Sync | NotifKind::Update => (icon, p.secondary),
+            NotifKind::Info | NotifKind::Success => ("check", p.muted),
         };
-        return BadgeVisual { icon, bg: p.surface, fg };
+        return BadgeVisual {
+            icon,
+            bg: p.surface,
+            fg,
+        };
     }
-    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
     let (bg, fg) = match kind {
         NotifKind::Success => (p.green.opacity(if p.dark { 0.18 } else { 0.12 }), p.green),
         NotifKind::Error => (p.red.opacity(if p.dark { 0.18 } else { 0.12 }), p.red),
-        NotifKind::Warning | NotifKind::Security => {
-            (amber.opacity(if p.dark { 0.18 } else { 0.14 }), amber)
-        }
+        NotifKind::Warning | NotifKind::Security => (p.amber_bg(), p.amber_fg()),
         NotifKind::Info | NotifKind::Update | NotifKind::Sync => (p.subtle, p.accent()),
     };
-    BadgeVisual {
-        icon,
-        bg,
-        fg,
-    }
+    BadgeVisual { icon, bg, fg }
 }
 
 fn feedback_fg(p: Palette, status: ActionCopyStatus) -> Hsla {
@@ -441,7 +476,6 @@ fn push_item_preserving_recovery(
         }
         existing.in_inbox = true;
         existing.read = false;
-        existing.seen_in_open_inbox = false;
         existing.action_feedback.reset();
         let id = existing.id;
         items.insert(0, existing);
@@ -494,7 +528,6 @@ struct NotificationItem {
     exiting_screen: Option<Instant>,
     in_inbox: bool,
     read: bool,
-    seen_in_open_inbox: bool,
     action_feedback: ActionFeedback,
     height_dp: Rc<Cell<f32>>,
     offset_y: Scalar,
@@ -514,7 +547,6 @@ impl NotificationItem {
             exiting_screen: None,
             in_inbox: true,
             read: false,
-            seen_in_open_inbox: false,
             action_feedback: ActionFeedback::default(),
             height_dp: Rc::new(Cell::new(0.)),
             offset_y: Scalar::at(0.),
@@ -561,6 +593,7 @@ pub(crate) struct NotificationOverlay {
     focus: FocusHandle,
     inbox_focus: FocusHandle,
     inbox_surface: Surface,
+    inbox_scroll: ScrollHandle,
     focus_inbox_pending: bool,
     in_settings: bool,
     in_history: bool,
@@ -580,6 +613,8 @@ struct CardRenderContext {
     in_inbox: bool,
     in_history: bool,
     can_close: bool,
+    emphasize_primary: bool,
+    panel_width: f32,
 }
 
 impl NotificationOverlay {
@@ -596,6 +631,7 @@ impl NotificationOverlay {
             focus: cx.focus_handle(),
             inbox_focus: cx.focus_handle(),
             inbox_surface: Surface::default(),
+            inbox_scroll: ScrollHandle::new(),
             focus_inbox_pending: false,
             in_settings: false,
             in_history: false,
@@ -625,6 +661,7 @@ impl NotificationOverlay {
         if self.palette.dark != palette.dark
             || self.palette.fonts.ui != palette.fonts.ui
             || self.palette.fonts.numbers != palette.fonts.numbers
+            || self.palette.scrollbar_visibility != palette.scrollbar_visibility
         {
             self.palette = palette;
             cx.notify();
@@ -691,34 +728,29 @@ impl NotificationOverlay {
             .and_then(|i| i.action_feedback.status(action_idx))
     }
 
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    pub(crate) fn inbox_scroll_metrics(&self) -> (Pixels, Pixels) {
+        (
+            self.inbox_scroll.bounds().size.height,
+            self.inbox_scroll.max_offset().height,
+        )
+    }
+
     pub(crate) fn inbox_open(&self) -> bool {
         self.inbox_open
     }
 
-    fn mark_seen_on_open(&mut self) {
-        for item in &mut self.items {
-            item.seen_in_open_inbox = item.in_inbox;
+    pub(crate) fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        for item in self.items.iter_mut().filter(|item| item.in_inbox) {
+            item.read = true;
         }
-    }
-
-    fn mark_seen_ordinary_items_read(&mut self) -> bool {
-        let mut changed = false;
-        for item in &mut self.items {
-            let was_seen = std::mem::take(&mut item.seen_in_open_inbox);
-            if was_seen && item.in_inbox && !item.read && can_mark_ordinary_read(&item.spec) {
-                item.read = true;
-                changed = true;
-            }
-        }
-        changed
+        self.clear_live_if_empty();
+        cx.notify();
     }
 
     fn finish_close_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox_open = false;
         self.focus_inbox_pending = false;
-        if self.mark_seen_ordinary_items_read() {
-            self.clear_live_if_empty();
-        }
         cx.notify();
     }
 
@@ -731,7 +763,6 @@ impl NotificationOverlay {
             return false;
         };
         item.read = true;
-        item.seen_in_open_inbox = false;
         self.clear_live_if_empty();
         cx.notify();
         true
@@ -739,10 +770,10 @@ impl NotificationOverlay {
 
     pub(crate) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
         if !self.inbox_open {
+            self.inbox_scroll.set_offset(Point::default());
             self.inbox_open = true;
             self.stack_tapped_open = false;
             self.focus_inbox_pending = true;
-            self.mark_seen_on_open();
             cx.notify();
         } else {
             self.finish_close_inbox(cx);
@@ -1002,27 +1033,29 @@ impl NotificationOverlay {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let found = self
-            .items
-            .iter()
-            .find(|i| {
-                i.id == item_id
-                    && i.in_inbox
-                    && (!require_on_screen || i.is_active_on_screen())
-            })
-            .and_then(|i| {
-                i.spec
-                    .actions
-                    .get(action_index)
-                    .and_then(|a| a.callback.clone())
-                    .map(|cb| (cb, i.spec.keep_on_action))
-            });
-        if let Some((cb, keep_on_action)) = found {
-            if !keep_on_action {
-                self.dismiss_from_screen(item_id, true, cx);
-                if self.inbox_open {
-                    self.finish_close_inbox(cx);
+        let Some(item) = self.items.iter_mut().find(|i| {
+            i.id == item_id && i.in_inbox && (!require_on_screen || i.is_active_on_screen())
+        }) else {
+            return;
+        };
+        let Some(action) = item.spec.actions.get(action_index) else {
+            return;
+        };
+        if let Some(cb) = action.callback.clone() {
+            let effect = item.spec.action_effect(action);
+            match effect {
+                ActionEffect::KeepOpen => {}
+                ActionEffect::View => {
+                    item.read = true;
+                    item.begin_screen_exit(Instant::now());
+                    self.clear_stale_hover();
+                    self.clear_live_if_empty();
+                    cx.notify();
                 }
+                ActionEffect::Complete => self.dismiss_from_screen(item_id, true, cx),
+            }
+            if effect != ActionEffect::KeepOpen && self.inbox_open {
+                self.finish_close_inbox(cx);
             }
             // Defer workspace callback until after NotificationOverlay's entity lease ends,
             // so callbacks that push/resolve notifications cannot re-entrantly lease this view.
@@ -1058,13 +1091,14 @@ impl NotificationOverlay {
         custom_icon: Option<&'static str>,
         read: bool,
         has_failure: bool,
+        in_inbox: bool,
     ) -> Div {
         let visual = badge_visual(p, kind, custom_icon, read, has_failure);
         row()
-            .size(dp(32.))
+            .size(dp(if in_inbox { 28. } else { 32. }))
             .flex_shrink_0()
             .justify_center()
-            .rounded(radius::inner(radius::CARD_SM, 12.))
+            .rounded(notification_inner_radius(in_inbox))
             .bg(visual.bg)
             .child(icon(visual.icon, 16., visual.fg))
     }
@@ -1074,6 +1108,7 @@ impl NotificationOverlay {
         lang: Language,
         item: &NotificationItem,
         opts: CardRenderContext,
+        w: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let CardRenderContext {
@@ -1081,14 +1116,11 @@ impl NotificationOverlay {
             in_inbox,
             in_history,
             can_close,
+            emphasize_primary,
+            panel_width,
         } = opts;
         let id = item.id;
         let time = Self::relative_time(lang, item.created_at);
-        let (inline_time, sub_time) = if in_inbox {
-            (None, Some(time))
-        } else {
-            (Some(time), None)
-        };
         let interactive = in_inbox || item.is_active_on_screen();
         let is_read = in_inbox && item.read;
         let is_recovery = item.spec.keep_on_action;
@@ -1109,148 +1141,135 @@ impl NotificationOverlay {
             .collect();
         ordered.sort_by_key(|(_, a, _)| a.primary);
 
+        let inline = in_inbox
+            && !is_recovery
+            && ordered.len() == 1
+            && p.text_width(w, ordered[0].2.clone(), 12., FontWeight::MEDIUM) + 20.
+                <= panel_width * 0.32;
+        let buttons = (!ordered.is_empty()).then(|| {
+            row()
+                .gap(dp(space::ITEM))
+                .when_else(
+                    inline,
+                    |d| d.flex_none(),
+                    |d| {
+                        d.w_full()
+                            .pt(dp(if in_inbox { 2. } else { 6. }))
+                            .flex_wrap()
+                            .justify_end()
+                    },
+                )
+                .children(ordered.into_iter().map(|(act_idx, act, act_label)| {
+                    let btn_id: ElementId = (
+                        if in_inbox { "inbox-act" } else { "notif-act" },
+                        id * 4 + act_idx as u64,
+                    )
+                        .into();
+                    let status = highlighted_action_status(is_recovery, active_feedback, act_idx);
+                    let button = if act.danger {
+                        p.solid(btn_id, p.red)
+                            .named(act_label.clone())
+                            .child(act_label)
+                    } else if act.primary && emphasize_primary {
+                        p.primary(btn_id, act_label)
+                    } else {
+                        p.secondary_on_card(btn_id, act_label)
+                    }
+                    .h(dp(if in_inbox { 27. } else { 32. }))
+                    .px(dp(if in_inbox { 9. } else { 12. }))
+                    .when(in_inbox, |d| d.text_size(dp(12.)))
+                    .rounded(notification_inner_radius(in_inbox))
+                    .when_some(status, |d, status| {
+                        let color = feedback_fg(p, status);
+                        d.bg(color.opacity(if p.dark { 0.14 } else { 0.08 }))
+                            .border_1()
+                            .border_color(color)
+                    });
+                    if interactive && act.callback.is_some() {
+                        button.on_press(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            if in_inbox {
+                                s.invoke_action(id, act_idx, w, cx);
+                            } else {
+                                s.invoke_screen_action(id, act_idx, w, cx);
+                            }
+                        }))
+                    } else {
+                        button.cursor_default()
+                    }
+                }))
+        });
+        let message = (!item.spec.body.is_empty()).then(|| {
+            paragraph(
+                item.spec.body.clone(),
+                if in_inbox { 12. } else { 13. },
+                body_color,
+            )
+            .line_height(dp(if in_inbox { 18. } else { 20. }))
+            .line_clamp(3)
+            .text_ellipsis()
+        });
+        let details = if inline {
+            row()
+                .w_full()
+                .gap(dp(8.))
+                .child(col().flex_1().children(message))
+                .children(buttons)
+        } else {
+            col()
+                .w_full()
+                .gap(dp(4.))
+                .children(message)
+                .children(buttons)
+        };
         let content = col()
             .flex_1()
             .min_w_0()
-            .gap(dp(4.))
+            .gap(dp(3.))
             .child(
                 row()
                     .w_full()
-                    .items_start()
-                    .gap(dp(8.))
+                    .gap(dp(6.))
                     .child(
-                        paragraph(item.spec.title.clone(), 14., title_color)
-                            .w_auto()
-                            .flex_1()
-                            .min_w_0()
-                            .line_height(dp(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_clamp(3)
-                            .text_ellipsis(),
+                        paragraph(
+                            item.spec.title.clone(),
+                            if in_inbox { 13. } else { 14. },
+                            title_color,
+                        )
+                        .w_auto()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(dp(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(3)
+                        .text_ellipsis(),
+                    )
+                    .child(
+                        p.numeric(time, if in_inbox { 11. } else { 12. }, p.muted)
+                            .flex_shrink_0(),
                     )
                     .when(in_inbox && can_close, |d| {
-                        let close_label = lang.t("common.close");
                         d.child(
-                            row()
-                                .id(("inbox-dismiss", id))
-                                .named(close_label)
-                                .flex_shrink_0()
+                            p.tool(("inbox-dismiss", id), "x", lang.t("common.close"))
                                 .size(dp(22.))
-                                .justify_center()
-                                .rounded(dp(8.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(p.hover))
-                                .active(move |s| s.bg(p.active))
+                                .rounded(radius::sm())
+                                .opacity(0.35)
+                                .group_hover(SharedString::from(format!("inbox-row-{id}")), |s| {
+                                    s.opacity(1.)
+                                })
+                                .focusable()
+                                .focus(|s| s.opacity(1.))
                                 .on_press(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
                                     s.dismiss_from_inbox(id, true, cx);
-                                }))
-                                .child(icon("x", 12., p.muted)),
+                                })),
                         )
                     })
-                    .when_some(inline_time, |d, t| {
-                        d.child(p.numeric(t, 12., p.muted).flex_shrink_0())
+                    .when(in_inbox && !is_read, |d| {
+                        d.child(div().size(dp(6.)).flex_none().rounded_full().bg(p.blue))
                     }),
             )
-            .when_some(sub_time, |d, t| {
-                d.child(
-                    row()
-                        .gap(dp(6.))
-                        .flex_shrink_0()
-                        .child(p.numeric(t, 11.5, p.muted).flex_shrink_0())
-                        .when(!is_read, |r| {
-                            r.child(
-                                div()
-                                    .size(dp(6.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(p.accent()),
-                            )
-                        }),
-                )
-            })
-            .when(!item.spec.body.is_empty(), |d| {
-                d.child(
-                    paragraph(item.spec.body.clone(), 13., body_color)
-                        .line_height(dp(20.))
-                        .line_clamp(3)
-                        .text_ellipsis(),
-                )
-            })
-            .when(!ordered.is_empty(), |d| {
-                d.child(
-                    row()
-                        .w_full()
-                        .pt(dp(6.))
-                        .gap(dp(8.))
-                        .flex_wrap()
-                        .justify_end()
-                        .children(ordered.into_iter().map(|(act_idx, act, act_label)| {
-                            let btn_id: ElementId = if in_inbox {
-                                ("inbox-act", id * 4 + act_idx as u64).into()
-                            } else {
-                                ("notif-act", id * 4 + act_idx as u64).into()
-                            };
-                            let status =
-                                highlighted_action_status(is_recovery, active_feedback, act_idx);
-                            let btn = if act.danger {
-                                p.solid(btn_id, p.red)
-                                    .named(act_label.clone())
-                                    .px(dp(12.))
-                                    .h(dp(32.))
-                                    .rounded(radius::inner(radius::CARD_SM, 12.))
-                                    .when(is_recovery, |b| {
-                                        let border = status
-                                            .map(|st| feedback_fg(p, st))
-                                            .unwrap_or_else(transparent_black);
-                                        b.border_1().border_color(border)
-                                    })
-                                    .child(act_label.clone())
-                            } else if act.primary {
-                                p.primary(btn_id, act_label.clone())
-                                    .h(dp(32.))
-                                    .px(dp(12.))
-                                    .rounded(radius::inner(radius::CARD_SM, 12.))
-                                    .when(is_recovery, |b| {
-                                        let border = status
-                                            .map(|st| feedback_fg(p, st))
-                                            .unwrap_or_else(transparent_black);
-                                        b.border_1().border_color(border)
-                                    })
-                            } else {
-                                let base = p
-                                    .button(btn_id, act_label.clone())
-                                    .h(dp(32.))
-                                    .px(dp(12.))
-                                    .rounded(radius::inner(radius::CARD_SM, 12.))
-                                    .bg(p.bg)
-                                    .border_1()
-                                    .border_color(p.line_strong());
-                                match status {
-                                    Some(st @ ActionCopyStatus::Copied) => base
-                                        .bg(p.green.opacity(if p.dark { 0.14 } else { 0.08 }))
-                                        .border_color(feedback_fg(p, st)),
-                                    Some(st @ ActionCopyStatus::Failed) => base
-                                        .bg(p.red.opacity(if p.dark { 0.14 } else { 0.08 }))
-                                        .border_color(feedback_fg(p, st)),
-                                    None => base,
-                                }
-                            };
-                            if interactive && act.callback.is_some() {
-                                btn.on_press(cx.listener(move |s, _, w, cx| {
-                                    cx.stop_propagation();
-                                    if in_inbox {
-                                        s.invoke_action(id, act_idx, w, cx);
-                                    } else {
-                                        s.invoke_screen_action(id, act_idx, w, cx);
-                                    }
-                                }))
-                            } else {
-                                btn.cursor_default()
-                            }
-                        })),
-                )
-            })
+            .child(details)
             .when(is_recovery, |d| {
                 let feedback = active_feedback
                     .and_then(|(idx, status)| item.spec.actions.get(idx).map(|act| (act, status)));
@@ -1264,14 +1283,17 @@ impl NotificationOverlay {
                         .when_some(feedback, |r, (act, status)| {
                             let (glyph, key) = match status {
                                 ActionCopyStatus::Copied => ("check", "common.copied"),
-                                ActionCopyStatus::Failed => {
-                                    ("x", "insertFallbackCard.copyFailed")
-                                }
+                                ActionCopyStatus::Failed => ("x", "insertFallbackCard.copyFailed"),
                             };
                             let color = feedback_fg(p, status);
-                            let text = SharedString::from(format!("{} · {}", act.label, lang.t(key)));
-                            r.child(icon(glyph, 12., color))
-                                .child(p.truncated(text, 11.5, FontWeight::NORMAL, color))
+                            let text =
+                                SharedString::from(format!("{} · {}", act.label, lang.t(key)));
+                            r.child(icon(glyph, 12., color)).child(p.truncated(
+                                text,
+                                11.5,
+                                FontWeight::NORMAL,
+                                color,
+                            ))
                         }),
                 )
             });
@@ -1279,7 +1301,7 @@ impl NotificationOverlay {
         row()
             .w_full()
             .items_start()
-            .gap(dp(12.))
+            .gap(dp(if in_inbox { 8. } else { 12. }))
             .opacity(if show_content { 1. } else { 0. })
             .child(Self::badge_tile(
                 p,
@@ -1287,6 +1309,7 @@ impl NotificationOverlay {
                 item.spec.icon,
                 is_read,
                 has_failure,
+                in_inbox,
             ))
             .child(content)
     }
@@ -1310,11 +1333,11 @@ impl NotificationOverlay {
         );
         let panel_max_h = (vh_dp - top_dp - INBOX_MARGIN_DP).max(0.0);
         let scroll_panel = inbox_scrolls_panel(list_max_h);
-        let border_col = if p.dark { p.line_strong() } else { p.line };
+        let border_col = p.hairline();
 
         let unread_count = inbox_items.iter().filter(|i| !i.read).count();
         let total_count = inbox_items.len();
-        let show_total = should_show_inbox_total(panel_w);
+        let show_total = should_show_inbox_total(panel_w) && (!has_clearable || unread_count == 0);
         let count_summary = inbox_header_summary(self.lang, unread_count, total_count);
         let header = row()
             .w_full()
@@ -1351,36 +1374,46 @@ impl NotificationOverlay {
                                     p.muted
                                 }),
                         )
-                        .when_some(secondary.filter(|_| show_total), |d, total_label| {
-                            d.child(
-                                label(total_label, 11.5, p.muted)
-                                    .whitespace_nowrap()
-                                    .flex_shrink_0(),
-                            )
-                        })
+                        .when_some(
+                            secondary.filter(|_| show_total),
+                            |d, total_label| {
+                                d.child(
+                                    label(total_label, 11.5, p.muted)
+                                        .whitespace_nowrap()
+                                        .flex_shrink_0(),
+                                )
+                            },
+                        )
                     }),
             )
+            .when(unread_count > 0, |d| {
+                d.child(
+                    p.button(
+                        "inbox-read-all",
+                        self.lang.t("desktop.notificationsAllRead"),
+                    )
+                    .h(dp(26.))
+                    .px(dp(8.))
+                    .text_size(dp(12.))
+                    .rounded(radius::sm())
+                    .on_press(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.mark_all_read(cx);
+                    })),
+                )
+            })
             .when(has_clearable, |d| {
                 d.child(
-                    row()
-                        .id("inbox-clear-all")
-                        .named(self.lang.t("desktop.notificationsClearAll"))
-                        .whitespace_nowrap()
-                        .flex_shrink_0()
-                        .h(dp(26.))
-                        .px(dp(8.))
-                        .rounded(radius::sm())
-                        .cursor_pointer()
-                        .text_size(dp(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.accent())
-                        .hover(move |s| s.bg(p.subtle))
-                        .active(move |s| s.bg(p.active).text_color(p.ink))
-                        .on_press(cx.listener(|s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.clear_all_inbox(cx);
-                        }))
-                        .child(self.lang.t("desktop.notificationsClearAll")),
+                    p.tool(
+                        "inbox-clear-all",
+                        "trash",
+                        self.lang.t("desktop.notificationsClearAll"),
+                    )
+                    .size(dp(26.))
+                    .on_press(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.clear_all_inbox(cx);
+                    })),
                 )
             });
 
@@ -1404,44 +1437,24 @@ impl NotificationOverlay {
                     13.,
                     p.muted,
                 ));
-            if scroll_panel {
-                empty_body.into_any_element()
-            } else {
-                col()
-                    .id("inbox-empty")
-                    .w_full()
-                    .max_h(dp(list_max_h))
-                    .overflow_y_scroll()
-                    .child(empty_body)
-                    .into_any_element()
-            }
+            col().child(empty_body)
         } else {
             col()
-                .id("inbox-list")
                 .w_full()
-                .when(!scroll_panel, |d| {
-                    d.max_h(dp(list_max_h)).overflow_y_scroll()
-                })
-                .gap(dp(8.))
-                .children(inbox_items.into_iter().map(|item| {
+                .children(inbox_items.into_iter().enumerate().map(|(index, item)| {
                     let item_id = item.id;
-                    let can_close = !item.spec.is_sticky_decision();
+                    let can_close =
+                        !item.spec.is_sticky_decision() || item.spec.dedup_key.is_none();
                     let can_read_on_click = !item.read && can_mark_ordinary_read(&item.spec);
-                    let card_bg = if item.read { p.bg } else { p.card };
-                    let card_border = if item.read {
-                        p.line.opacity(if p.dark { 0.72 } else { 0.65 })
-                    } else {
-                        border_col
-                    };
                     div()
                         .id(("inbox-item", item_id))
+                        .group(SharedString::from(format!("inbox-row-{item_id}")))
                         .w_full()
                         .flex_shrink_0()
-                        .p(dp(12.))
-                        .rounded(radius::inner(radius::CARD_SM, 8.))
-                        .bg(card_bg)
-                        .border_1()
-                        .border_color(card_border)
+                        .pl(dp(4.))
+                        .pr(dp(12.))
+                        .py(dp(9.))
+                        .when(index > 0, |d| d.border_t_1().border_color(p.hairline()))
                         .when(can_read_on_click, |d| {
                             d.cursor_pointer()
                                 .hover(move |s| s.bg(p.hover))
@@ -1459,11 +1472,13 @@ impl NotificationOverlay {
                                 in_inbox: true,
                                 in_history: self.in_history,
                                 can_close,
+                                emphasize_primary: index == 0 && item.spec.allows_screen_popup(),
+                                panel_width: panel_w,
                             },
+                            w,
                             cx,
                         ))
                 }))
-                .into_any_element()
         };
 
         let decision_hint = has_decision.then(|| {
@@ -1487,7 +1502,7 @@ impl NotificationOverlay {
             .bg(p.bg)
             .border_1()
             .border_color(border_col)
-            .shadow(notif_front_shadows(p.dark))
+            .shadow(p.popup_shadow())
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key.as_str() == "escape" && s.handle_escape(w, cx) {
                     cx.stop_propagation();
@@ -1499,28 +1514,35 @@ impl NotificationOverlay {
             // Ultra-short views scroll the entire popover once so header, actions, empty state, and hint stay reachable.
             let inner_max_h = (panel_max_h - 2.0 * 16.0 / rem).max(0.0);
             panel_base.overflow_hidden().child(
-                col()
-                    .id("inbox-scroll")
-                    .w_full()
-                    .max_h(dp(inner_max_h))
-                    .overflow_y_scroll()
-                    .child(
+                OverlayScroll::new(
+                    "inbox-scroll",
+                    p,
+                    col().child(
                         col()
                             .w_full()
                             .flex_shrink_0()
                             .p(dp(INBOX_PANEL_PAD_DP))
-                            .gap(dp(4.))
+                            .gap(dp(space::INSET))
                             .child(header)
                             .child(list)
                             .when_some(decision_hint, |d, hint| d.child(hint)),
                     ),
+                )
+                .track_scroll(&self.inbox_scroll)
+                .fit_content()
+                .max_h(dp(inner_max_h)),
             )
         } else {
             panel_base
                 .p(dp(INBOX_PANEL_PAD_DP))
                 .gap(dp(4.))
                 .child(header)
-                .child(list)
+                .child(
+                    OverlayScroll::new("inbox-list", p, list)
+                        .track_scroll(&self.inbox_scroll)
+                        .fit_content()
+                        .max_h(dp(list_max_h)),
+                )
                 .when_some(decision_hint, |d, hint| d.child(hint))
         };
 
@@ -1539,58 +1561,6 @@ impl NotificationOverlay {
                 }),
             )
             .child(animated_panel)
-    }
-}
-
-fn notif_front_shadows(dark: bool) -> Vec<BoxShadow> {
-    if dark {
-        vec![
-            BoxShadow {
-                color: Hsla::from(rgb(0x000000)).opacity(0.46),
-                offset: point(px(0.), px(16.)),
-                blur_radius: px(36.),
-                spread_radius: px(0.),
-            },
-            BoxShadow {
-                color: Hsla::from(rgb(0x000000)).opacity(0.28),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(10.),
-                spread_radius: px(0.),
-            },
-        ]
-    } else {
-        vec![
-            BoxShadow {
-                color: Hsla::from(rgb(0x09090b)).opacity(0.10),
-                offset: point(px(0.), px(16.)),
-                blur_radius: px(36.),
-                spread_radius: px(0.),
-            },
-            BoxShadow {
-                color: Hsla::from(rgb(0x09090b)).opacity(0.05),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(10.),
-                spread_radius: px(0.),
-            },
-        ]
-    }
-}
-
-fn notif_list_shadows(dark: bool) -> Vec<BoxShadow> {
-    if dark {
-        vec![BoxShadow {
-            color: Hsla::from(rgb(0x000000)).opacity(0.24),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-        }]
-    } else {
-        vec![BoxShadow {
-            color: Hsla::from(rgb(0x09090b)).opacity(0.05),
-            offset: point(px(0.), px(3.)),
-            blur_radius: px(10.),
-            spread_radius: px(0.),
-        }]
     }
 }
 
@@ -1705,7 +1675,7 @@ impl Render for NotificationOverlay {
         let mut active_rank = 0usize;
         let mut rendered_cards: Vec<(usize, AnyElement)> = Vec::new();
         let mut max_stack_bottom = 0.0_f32;
-        let border_col = if p.dark { p.line_strong() } else { p.line };
+        let border_col = p.hairline();
         let close_label = self.lang.t("common.close");
 
         for &idx in &visible_indices {
@@ -1745,9 +1715,13 @@ impl Render for NotificationOverlay {
             } else {
                 NOTIF_CLOSE_GAP_MS
             };
-            let current_y = item.offset_y.value(target_y, move_dur, EASE_IOS_SHEET, w);
-            let current_scale = item.scale.value(target_scale, NOTIF_EXPAND_MS, EASE_IOS_SHEET, w);
-            let current_clip = item.clip_h.value(target_clip_h, NOTIF_EXPAND_MS, EASE_IOS_SHEET, w);
+            let current_y = item.offset_y.value(target_y, move_dur, EASE_OUT_STRONG, w);
+            let current_scale = item
+                .scale
+                .value(target_scale, NOTIF_EXPAND_MS, EASE_OUT_STRONG, w);
+            let current_clip =
+                item.clip_h
+                    .value(target_clip_h, NOTIF_EXPAND_MS, EASE_OUT_STRONG, w);
             max_stack_bottom = max_stack_bottom.max(current_y + current_clip);
 
             // Enter & exit offsets/alphas
@@ -1761,10 +1735,10 @@ impl Render for NotificationOverlay {
                     need_frame = true;
                 }
                 if reduced {
-                    (0., EASE_OUT.at(t))
+                    (0., EASE_OUT_STRONG.at(t))
                 } else {
-                    let m = EASE_IOS_SHEET.at(t);
-                    let alpha = EASE_OUT.at((t / 0.55).min(1.));
+                    let m = EASE_OUT_STRONG.at(t);
+                    let alpha = EASE_OUT_STRONG.at((t / 0.55).min(1.));
                     (-NOTIF_ENTER_OFFSET * (1. - m), alpha)
                 }
             };
@@ -1794,9 +1768,9 @@ impl Render for NotificationOverlay {
             let show_content = expanded || slot == 0 || (slot == 1 && newest_entering);
             let is_front_stacked = !expanded && slot == 0;
             let shadows = if is_front_stacked {
-                notif_front_shadows(p.dark)
+                p.popup_shadow()
             } else {
-                notif_list_shadows(p.dark)
+                p.hint_shadow()
             };
 
             let height_cell = item.height_dp.clone();
@@ -1810,7 +1784,10 @@ impl Render for NotificationOverlay {
                     in_inbox: false,
                     in_history: false,
                     can_close: false,
+                    emphasize_primary: true,
+                    panel_width: card_w,
                 },
+                w,
                 cx,
             );
 
@@ -1872,7 +1849,7 @@ impl Render for NotificationOverlay {
                     .bg(p.bg)
                     .border_1()
                     .border_color(border_col)
-                    .shadow(notif_list_shadows(p.dark))
+                    .shadow(p.hint_shadow())
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))
                     .active(move |s| s.bg(p.active))
@@ -1961,37 +1938,33 @@ impl Render for NotificationOverlay {
             .children(rendered_cards.into_iter().map(|(_, el)| el))
             .when(show_clear_all, |d| {
                 d.child(
-                    row()
-                        .absolute()
-                        .top(dp(expanded_y))
-                        .right_0()
-                        .child(
-                            row()
-                                .id("notif-clear-all")
-                                .named(self.lang.t("desktop.notificationsClearAll"))
-                                .occlude()
-                                .whitespace_nowrap()
-                                .flex_shrink_0()
-                                .h(dp(30.))
-                                .px(dp(12.))
-                                .justify_center()
-                                .rounded(radius::inner(radius::CARD_SM, 12.))
-                                .bg(p.bg)
-                                .border_1()
-                                .border_color(border_col)
-                                .shadow(notif_list_shadows(p.dark))
-                                .cursor_pointer()
-                                .text_size(dp(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.secondary)
-                                .hover(move |s| s.bg(p.hover).text_color(p.ink))
-                                .active(move |s| s.bg(p.active).text_color(p.ink))
-                                .on_press(cx.listener(|s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.clear_all_screen(cx);
-                                }))
-                                .child(self.lang.t("desktop.notificationsClearAll")),
-                        ),
+                    row().absolute().top(dp(expanded_y)).right_0().child(
+                        row()
+                            .id("notif-clear-all")
+                            .named(self.lang.t("desktop.notificationsClearAll"))
+                            .occlude()
+                            .whitespace_nowrap()
+                            .flex_shrink_0()
+                            .h(dp(30.))
+                            .px(dp(12.))
+                            .justify_center()
+                            .rounded(radius::inner(radius::CARD_SM, 12.))
+                            .bg(p.bg)
+                            .border_1()
+                            .border_color(border_col)
+                            .shadow(p.hint_shadow())
+                            .cursor_pointer()
+                            .text_size(dp(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.secondary)
+                            .hover(move |s| s.bg(p.hover).text_color(p.ink))
+                            .active(move |s| s.bg(p.active).text_color(p.ink))
+                            .on_press(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.clear_all_screen(cx);
+                            }))
+                            .child(self.lang.t("desktop.notificationsClearAll")),
+                    ),
                 )
             });
 
@@ -2280,90 +2253,38 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_notifications_mark_read_on_close_or_click_while_sticky_and_recovery_stay_unread() {
-        use super::can_mark_ordinary_read;
-
-        let now = Instant::now();
+    fn viewing_an_alert_preserves_business_state_and_copy_has_its_own_lifetime() {
+        use super::ActionEffect;
         let cb: NotifCallback = Rc::new(|_, _, _| {});
-
-        let mut ordinary_warn = NotificationItem::new(
-            1,
-            NotificationSpec::new("Warn", "Ordinary warning", NotifKind::Warning),
-            now,
-        );
-        let mut ordinary_with_action = NotificationItem::new(
-            2,
-            NotificationSpec::new("History", "Load failed", NotifKind::Error)
-                .action(NotifAction::primary("Retry", cb.clone())),
-            now,
-        );
-        let mut sticky = NotificationItem::new(
-            3,
-            NotificationSpec::new("Conflict", "Choose", NotifKind::Sync)
-                .decision()
-                .action(NotifAction::primary("Review", cb.clone())),
-            now,
-        );
-        let mut recovery = NotificationItem::new(
-            4,
-            NotificationSpec::new("Archive", "Copy", NotifKind::Error)
-                .keep_on_action()
-                .action(NotifAction::primary("Copy", cb)),
-            now,
-        );
-        let mut arrived_after_open = NotificationItem::new(
-            5,
-            NotificationSpec::new("Late", "New warning", NotifKind::Warning),
-            now,
-        );
-
-        assert!(can_mark_ordinary_read(&ordinary_warn.spec));
-        assert!(can_mark_ordinary_read(&ordinary_with_action.spec));
-        assert!(!can_mark_ordinary_read(&sticky.spec));
-        assert!(!can_mark_ordinary_read(&recovery.spec));
-
-        // Simulate open -> seen snapshot on items 1..=4 only, item 5 arrives while open.
-        for item in [
-            &mut ordinary_warn,
-            &mut ordinary_with_action,
-            &mut sticky,
-            &mut recovery,
+        let view = NotifAction::primary("View", cb.clone());
+        let confirm = NotifAction::danger("Delete", cb);
+        for kind in [
+            NotifKind::Sync,
+            NotifKind::Security,
+            NotifKind::Warning,
+            NotifKind::Error,
+            NotifKind::Update,
         ] {
-            item.seen_in_open_inbox = true;
+            let spec = NotificationSpec::new("Issue", "Needs attention", kind)
+                .key("business-key")
+                .action(view.clone());
+            assert_eq!(spec.action_effect(&view), ActionEffect::View);
+            assert_eq!(spec.action_effect(&confirm), ActionEffect::Complete);
+            assert_eq!(
+                spec.clone().decision().action_effect(&view),
+                ActionEffect::View
+            );
+            assert_eq!(
+                spec.keep_on_action().action_effect(&view),
+                ActionEffect::KeepOpen
+            );
         }
-        // Items stay unread while inbox is open.
-        assert!(!ordinary_warn.read);
-        assert!(!ordinary_with_action.read);
-        assert!(!sticky.read);
-        assert!(!recovery.read);
-
-        // Simulate closing the inbox: only seen ordinary items become read.
-        for item in [
-            &mut ordinary_warn,
-            &mut ordinary_with_action,
-            &mut sticky,
-            &mut recovery,
-            &mut arrived_after_open,
-        ] {
-            let was_seen = std::mem::take(&mut item.seen_in_open_inbox);
-            if was_seen && item.in_inbox && !item.read && can_mark_ordinary_read(&item.spec) {
-                item.read = true;
-            }
-        }
-        assert!(ordinary_warn.read);
-        assert!(ordinary_with_action.read);
-        assert!(!sticky.read);
-        assert!(!recovery.read);
-        assert!(!arrived_after_open.read);
-
-        // Subdued semantic warning icon is now genuinely reached for read warnings.
-        for dark in [false, true] {
-            let p = Palette::new(dark);
-            let visual = badge_visual(p, ordinary_warn.spec.kind, None, ordinary_warn.read, false);
-            assert_eq!(visual.icon, "alert");
-            assert_eq!(visual.bg, p.surface);
-            assert_ne!(visual.fg, p.muted);
-        }
+        let notice = NotificationSpec::new("Import", "Finished", NotifKind::Success).key("import");
+        assert_eq!(notice.action_effect(&view), ActionEffect::Complete);
+        let decision = NotificationSpec::new("Pending", "Review", NotifKind::Sync)
+            .decision()
+            .action(view.clone());
+        assert_eq!(decision.action_effect(&view), ActionEffect::View);
     }
 
     #[test]

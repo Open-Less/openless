@@ -499,14 +499,6 @@ impl Render for Video {
             .gap(dp(8.))
             .rounded(radius::inner(radius::XL, 8.))
             .bg(Hsla::from(rgb(0x141418)).opacity(0.76))
-            .border_1()
-            .border_color(white().opacity(0.14))
-            .shadow(vec![BoxShadow {
-                color: black().opacity(0.28),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(14.),
-                spread_radius: px(-2.),
-            }])
             .opacity(if self.paused { 0.98 } else { 0.88 })
             .group_hover("guide-video", |s| s.opacity(1.0))
             .child(toggle)
@@ -531,8 +523,6 @@ impl Render for Video {
             .rounded(radius)
             .overflow_hidden()
             .bg(rgb(0x16161a))
-            .border_1()
-            .border_color(black().opacity(0.12))
             .shadow(vec![BoxShadow {
                 color: black().opacity(0.12),
                 offset: point(px(0.), px(8.)),

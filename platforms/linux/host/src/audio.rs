@@ -353,6 +353,17 @@ impl LinuxPendingCapture {
 
 #[cfg(test)]
 mod meter_lease_tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelled_preview_never_opens_a_linux_input() {
+        let start = super::MicrophoneMonitor::start_cancellable(
+            None,
+            |_| panic!("a closed preview cannot publish"),
+            || true,
+        );
+        assert!(matches!(start, Err(error) if error.code == openless_core::BackendErrorCode::Cancelled));
+    }
+
     #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
         let now = std::time::Instant::now();
@@ -392,9 +403,28 @@ impl MicrophoneMonitor {
         device: Option<String>,
         publish: impl Fn(f32) + Send + 'static,
     ) -> Result<Self, BackendError> {
+        Self::start_cancellable(device, publish, || false)
+    }
+
+    pub(crate) fn start_cancellable(
+        device: Option<String>,
+        publish: impl Fn(f32) + Send + 'static,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, BackendError> {
+        if cancelled() {
+            return Err(backend_input_error(InputError::Cancelled));
+        }
         let mut capture =
             LinuxPendingCapture::open(LinuxCpalRecorder::default(), device, false, true)?;
-        capture.wait_ready(|| false)?;
+        if let Err(error) = capture.wait_ready(cancelled) {
+            // Passive cleanup must never take the retiring *recording* slot
+            // while the hotkey is trying to reserve it.
+            capture.signal_stop();
+            // The dropped readiness receiver and the stop flag fence any
+            // late success. A wedged native open cannot hold up the caller.
+            drop(capture.thread.take());
+            return Err(error);
+        }
         let frames = capture.frames.take().expect("monitor frame channel");
         let stop = capture.stop.clone();
         let capture_thread = capture
@@ -1201,6 +1231,16 @@ fn try_start_audio_stream(
 ) -> Result<LinuxAudioStreams, BackendError> {
     let mut device =
         select_input_device(host, preferred_device_name).map_err(backend_input_error)?;
+    if passive
+        && preferred_device_name.map(str::trim).is_some_and(|name| {
+            !name.is_empty()
+                && openless_desktop_audio::input::device_name(&device).as_deref().ok() != Some(name)
+        })
+    {
+        // A saved device can vanish after enumeration. Never label another
+        // room's input as the one the user selected for preview.
+        return Err(backend_input_error(InputError::NoInputDevice));
+    }
     if is_playback_monitor(&device) {
         return Err(BackendError::new(
             BackendErrorCode::InvalidState,

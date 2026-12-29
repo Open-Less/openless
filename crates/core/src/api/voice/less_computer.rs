@@ -915,6 +915,14 @@ impl OpenLessBackend {
                 let _ = self.deps.services.less_computer.abort_capture(session_id);
                 return Err(error);
             }
+            if let Err(error) = self
+                .authorize_voice_capture(DictationAudioSource::Microphone, &resources)
+                .await
+            {
+                let _ = self.deps.services.less_computer.abort_capture(session_id);
+                return Err(error);
+            }
+            ensure_capture()?;
             let context = match self
                 .capture_dictation_context(
                     &DictationStartOptions::default(),

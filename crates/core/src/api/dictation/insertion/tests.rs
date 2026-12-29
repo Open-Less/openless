@@ -8,6 +8,7 @@ enum NativeInsertionEnd {
     DropStopAndCancel,
     DropStopReply,
     LoseAcknowledgement,
+    LoseClipboardAcknowledgement,
 }
 
 async fn assert_native_insertion_lifecycle(
@@ -21,6 +22,7 @@ async fn assert_native_insertion_lifecycle(
         started: Arc<tokio::sync::Semaphore>,
         release: Arc<tokio::sync::Semaphore>,
         lose_ack: bool,
+        lose_clipboard_ack: bool,
         cancelled: Arc<AtomicBool>,
     }
     impl TextInsertionSession for BlockingInsertion {
@@ -45,6 +47,15 @@ async fn assert_native_insertion_lifecycle(
             })
         }
         fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {
+            if self.lose_clipboard_ack {
+                self.actions.lock().unwrap().push("clipboard unconfirmed");
+                return boxed(async {
+                    Err(BackendError::new(
+                        BackendErrorCode::OutcomeUnknown,
+                        "lost clipboard ack",
+                    ))
+                });
+            }
             boxed(async { Ok(()) })
         }
         fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
@@ -99,6 +110,7 @@ async fn assert_native_insertion_lifecycle(
         started: Arc::clone(&started),
         release: Arc::clone(&release),
         lose_ack: ending == NativeInsertionEnd::LoseAcknowledgement,
+        lose_clipboard_ack: ending == NativeInsertionEnd::LoseClipboardAcknowledgement,
     })));
     deps.dictation_engine = Arc::new(
         crate::testing::FixtureDictationEngine::successful("raw", &output).with_polish_deltas(
@@ -126,6 +138,8 @@ async fn assert_native_insertion_lifecycle(
     );
     let mut preferences = backend.get_preferences();
     preferences.streaming_insert = streaming;
+    preferences.streaming_insert_save_clipboard =
+        ending == NativeInsertionEnd::LoseClipboardAcknowledgement;
     preferences.windows_insertion_mode = crate::shared_types::WindowsInsertionMode::SendInput;
     preferences.translation_target_language = "English".into();
     preferences.working_languages = vec!["简体中文".into()];
@@ -199,7 +213,10 @@ async fn assert_native_insertion_lifecycle(
         backend.cancel_dictation(Some(next)).await.unwrap();
         return;
     }
-    if ending == NativeInsertionEnd::Complete {
+    if matches!(
+        ending,
+        NativeInsertionEnd::Complete | NativeInsertionEnd::LoseClipboardAcknowledgement
+    ) {
         // Hold both the streamed prefix and the final reconciliation tail.
         // An LLM final delta must not end feedback before either native write.
         for write_index in 0..if streaming { 2 } else { 1 } {
@@ -238,10 +255,33 @@ async fn assert_native_insertion_lifecycle(
             .unwrap()
             .unwrap();
         assert_eq!(result.polished_text, output);
-        assert_eq!(
-            actions.lock().unwrap().last(),
-            Some(&"input source restored")
-        );
+        if ending == NativeInsertionEnd::LoseClipboardAcknowledgement {
+            assert_eq!(
+                *actions.lock().unwrap(),
+                [
+                    "write started",
+                    "write finished",
+                    "write started",
+                    "write finished",
+                    "input source restored",
+                    "clipboard unconfirmed"
+                ]
+            );
+            let entry = backend
+                .read_history_entry(&session_id.to_string())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                entry.insert_status,
+                crate::types::HistoryInsertStatus::Inserted
+            );
+            assert_ne!(entry.error_code.as_deref(), Some("insertOutcomeUnknown"));
+        } else {
+            assert_eq!(
+                actions.lock().unwrap().last(),
+                Some(&"input source restored")
+            );
+        }
         assert_eq!(
             std::iter::from_fn(|| events.try_recv().ok())
                 .filter(|event| matches!(event.kind, BackendEventKind::DictationCompleted(_)))
@@ -1027,4 +1067,14 @@ async fn composition_input_disables_streaming_polish_chunks() {
         insertion.finish("final".into()).await.unwrap(),
         InsertOutcome::Inserted
     );
+}
+
+#[tokio::test]
+async fn confirmed_stream_survives_a_lost_optional_clipboard_receipt_in_history() {
+    assert_native_insertion_lifecycle(
+        true,
+        NativeInsertionEnd::LoseClipboardAcknowledgement,
+        false,
+    )
+    .await;
 }

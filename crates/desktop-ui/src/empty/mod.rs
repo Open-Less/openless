@@ -2,7 +2,7 @@ mod art;
 
 pub use art::Wireframe;
 
-use crate::widgets::{Accessible, Palette, col, dp, icon, label, paragraph, radius, row};
+use crate::widgets::{Accessible, Palette, col, dp, icon, paragraph, radius, row};
 use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, HashSet},
@@ -436,7 +436,9 @@ impl RenderOnce for EmptyState {
 
         let content: Div = match self.size {
             EmptySize::Menu => {
-                let text = label(self.title, 12.5, p.muted);
+                let text = p
+                    .truncated(self.title, 12., FontWeight::NORMAL, p.muted)
+                    .text_center();
                 let text = if is_live {
                     crate::access::status_text(text, &title_for_a11y, is_alert)
                 } else {

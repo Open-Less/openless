@@ -306,3 +306,28 @@ impl SyncService {
         self.finish(store, &mut actor, generation).await
     }
 }
+
+impl SyncStatus {
+    /// Check a recovery form against this device's vault before the user gives up
+    /// its binding. The actual restore still authenticates the remote and receipt.
+    pub fn check_recovery_key(
+        &self,
+        phrase: &str,
+        receipt: Option<&str>,
+    ) -> Result<(), crate::BackendError> {
+        let root =
+            RecoveryRoot::from_phrase(phrase).map_err(|_| error("invalid_recovery_phrase"))?;
+        let expected: Address = parse(
+            self.vault_address
+                .as_deref()
+                .ok_or_else(|| error("vault_required"))?,
+        )?;
+        if root.address()? != expected {
+            return Err(error("invalid_recovery_phrase"));
+        }
+        if let Some(raw) = receipt {
+            parse::<ApprovalReceipt>(raw).map_err(|_| error("invalid_receipt"))?;
+        }
+        Ok(())
+    }
+}

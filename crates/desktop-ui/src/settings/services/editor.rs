@@ -57,6 +57,42 @@ impl Scope {
     pub fn descriptor(&self) -> Option<&'static Descriptor> {
         descriptor(self.provider_kind(), self.provider_id())
     }
+    pub(super) fn primary_endpoint(&self, configured: &str) -> bool {
+        if matches!(self, Scope::Suite)
+            || !self.keys().contains(&self.endpoint_key())
+            || matches!(
+                self.provider_id(),
+                "codex_oauth" | openless_core::siwc::PROVIDER_ID
+            )
+        {
+            return false;
+        }
+        if matches!(
+            self.provider_id(),
+            "custom"
+                | "custom_messages"
+                | "custom_responses"
+                | "openai-compatible"
+                | "lmstudio"
+                | "ollama"
+                | "proxy"
+        ) {
+            return true;
+        }
+        let Some(descriptor) = self.descriptor() else {
+            return true;
+        };
+        let Some(default) = &descriptor.default_endpoint else {
+            return true;
+        };
+        !configured.trim().is_empty()
+            && !provider_rules::equivalent_endpoint(configured, default)
+            && !descriptor
+                .endpoint_presets
+                .iter()
+                .any(|p| provider_rules::matches_endpoint_preset(configured, &p.endpoint))
+    }
+
     fn keys(&self) -> Vec<&'static str> {
         if *self == Self::Suite {
             return vec![deepseek_suite::CONFIG_ACCOUNT];
@@ -140,6 +176,26 @@ impl Scope {
 
 pub(super) const CONTEXT_WINDOW_PRESETS: &[u32] = &[1, 5, 15, 30, 60];
 
+pub(super) fn custom_context_window(raw: &str) -> bool {
+    match parse_context_window_limit(raw) {
+        Ok(None | Some(0)) => false,
+        Ok(Some(minutes)) => !CONTEXT_WINDOW_PRESETS.contains(&minutes),
+        Err(_) => true,
+    }
+}
+
+fn save_status_key(failed: bool, writing: bool, changed: bool) -> &'static str {
+    if failed {
+        "settings.channels.saveFailedRetry"
+    } else if writing {
+        "settings.channels.saving"
+    } else if changed {
+        "settings.channels.savePending"
+    } else {
+        "settings.channels.autoSaved"
+    }
+}
+
 pub(super) fn parse_context_window_limit(raw: &str) -> Result<Option<u32>, &'static str> {
     llm_protocol::parse_context_limit(raw).map_err(|_| "settings.providers.contextWindowInvalid")
 }
@@ -214,6 +270,31 @@ enum ProviderSwitchOutcome {
 }
 
 type Values = BTreeMap<&'static str, SecretValue>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Activity {
+    Test,
+    Models,
+}
+
+pub(super) fn advanced_failure(code: &str) -> bool {
+    matches!(
+        code.split(':').next().unwrap_or_default(),
+        "endpoint_missing"
+            | "endpoint_invalid"
+            | "endpoint_not_found"
+            | "errEndpoint"
+            | "request_format_invalid"
+            | "thinking_mode_invalid"
+            | "token_limit_invalid"
+            | "thinking_budget_invalid"
+            | "protocol_header_conflict"
+            | "temperature_invalid"
+            | "invalid_headers"
+            | "realtime_options_invalid"
+            | "thinking_required"
+    )
+}
+
 pub(super) struct Editor {
     pub scope: Scope,
     pub draft: bool,
@@ -222,11 +303,16 @@ pub(super) struct Editor {
     pub fields: BTreeMap<&'static str, Entity<InputState>>,
     pub models: Vec<String>,
     pub pending: bool,
+    pub advanced: bool,
+    pub endpoint_in_form: bool,
+    pub activity: Option<Activity>,
+    pub test_result: Option<(SharedString, bool)>,
     pub saving: bool,
     pub siwc: Option<openless_core::siwc::SiwcStatus>,
     pub siwc_auth: super::account::SiwcAuthState,
     pub notice: Option<(SharedString, bool)>,
     pub json_reset: Option<&'static str>,
+    pub custom_window: bool,
 
     saved: Values,
     changes: BTreeSet<&'static str>,
@@ -257,11 +343,27 @@ impl Editor {
     pub fn json(&self, key: &str, cx: &App) -> serde_json::Value {
         serde_json::from_str(&self.value(key, cx)).unwrap_or_else(|_| serde_json::json!({}))
     }
+    pub(super) fn saved_key(&self, key: &str) -> bool {
+        !self.changes.contains(key)
+            && !self.saving
+            && self
+                .saved
+                .get(key)
+                .is_some_and(|v| !v.expose_secret().trim().is_empty())
+    }
+
     pub fn blocked(&self) -> bool {
         self.pending || self.next.is_some()
     }
     pub fn dirty(&self) -> bool {
         self.saving || !self.changes.is_empty()
+    }
+    pub fn save_status(&self) -> &'static str {
+        save_status_key(
+            self.problem.is_some(),
+            self.saving,
+            !self.changes.is_empty(),
+        )
     }
     async fn load(
         core: &OpenLessBackend,
@@ -308,8 +410,18 @@ impl Editor {
             context_window_vault,
             context_window_state,
         );
+        let custom_window = custom_context_window(context_window_vault);
+        let endpoint_in_form = scope.primary_endpoint(
+            saved
+                .get(scope.endpoint_key())
+                .map_or("", SecretValue::expose_secret),
+        );
         Ok(Self {
             scope,
+            endpoint_in_form,
+            advanced: false,
+            activity: None,
+            test_result: None,
             draft,
             touched: false,
             saved,
@@ -322,6 +434,7 @@ impl Editor {
             saving: false,
             notice: None,
             json_reset: None,
+            custom_window,
             changes: Default::default(),
             context_window,
             next: None,
@@ -352,12 +465,28 @@ impl Editor {
                 .validate()
                 .map_err(|_| "settings.providers.llmThinkingBudgetInvalid")?;
         }
-        for key in &self.changes {
+        for key in self.fields.keys().filter(|k| {
+            matches!(
+                **k,
+                "ark.extra_headers"
+                    | "omni.extra_headers"
+                    | "ark.temperature"
+                    | "omni.temperature"
+                    | "ark.endpoint"
+                    | "asr.endpoint"
+                    | "omni.endpoint"
+                    | "asr.advanced_config"
+                    | "omni.realtime_options"
+            )
+        }) {
             let text = self.value(key, cx);
             match *key {
+                "asr.advanced_config" | "omni.realtime_options" => {
+                    validate_options(key, &text)?;
+                }
                 "ark.extra_headers" | "omni.extra_headers" if !text.trim().is_empty() => {
                     let headers = provider_rules::parse_extra_headers(&text)
-                        .map_err(|_| "settings.providers.llmProtocolHeaderConflict")?;
+                        .map_err(|_| "settings.channels.headersInvalid")?;
                     protocol
                         .validate_headers(&headers)
                         .map_err(|_| "settings.providers.llmProtocolHeaderConflict")?;
@@ -382,6 +511,20 @@ impl Editor {
         }
         Ok(())
     }
+}
+
+fn validate_options(key: &str, text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let valid = if key == "omni.realtime_options" {
+        openless_core::omni::realtime_options::RealtimeOptions::parse(text).is_ok()
+    } else {
+        serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v.is_object())
+    };
+    valid
+        .then_some(())
+        .ok_or("settings.channels.optionsInvalid")
 }
 
 pub(super) fn masked(key: &str) -> bool {
@@ -428,7 +571,7 @@ impl Workspace {
     }
     pub(super) fn new_channel(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let services = &mut self.settings.services;
-        if services.mutating || services.opening {
+        if services.mutating || services.opening || services.collapsing.is_some() {
             return;
         }
         let Some(first) = descriptors(provider(kind))
@@ -577,7 +720,6 @@ impl Workspace {
         }
     }
     pub(super) fn bind_channel_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let inherit_placeholder = self.context_window_inherit_label();
         let state = &mut self.settings.services;
         let generation = state.generation;
         let Some(editor) = state.editor.as_mut() else {
@@ -591,7 +733,14 @@ impl Workspace {
             if key == deepseek_suite::CONFIG_ACCOUNT {
                 continue;
             }
-            let initial_value = editor.saved_value(key);
+            let mut initial_value = editor.saved_value(key);
+            if key == "volcengine.auth_mode"
+                && initial_value.is_empty()
+                && editor.saved_value("volcengine.app_key").is_empty()
+                && editor.saved_value("volcengine.access_key").is_empty()
+            {
+                initial_value = "api_key".into();
+            }
             let hint = match key {
                 "name" => self.lang.t("settings.channels.namePlaceholder"),
                 "volcengine.resource_id" => {
@@ -605,7 +754,7 @@ impl Workspace {
                 }
                 "ark.max_tokens" => "8192".into(),
                 "ark.thinking_budget" => "1024".into(),
-                k if k == llm_protocol::CONTEXT_WINDOW_ACCOUNT => inherit_placeholder.clone(),
+                k if k == llm_protocol::CONTEXT_WINDOW_ACCOUNT => "1–60".into(),
                 _ if key == editor.scope.endpoint_key() => editor
                     .scope
                     .descriptor()
@@ -620,7 +769,14 @@ impl Workspace {
                     .into(),
                 _ => SharedString::default(),
             };
-            let is_empty_name = initial_value.is_empty();
+            let focus_key = editor.draft
+                && !editor.touched
+                && initial_value.is_empty()
+                && matches!(
+                    key,
+                    "ark.api_key" | "asr.api_key" | "xfyun.app_id" | "tencent_cloud.app_id"
+                )
+                && !editor.endpoint_in_form;
             let input = cx.new(|cx| {
                 InputState::new(w, cx)
                     .default_value(initial_value)
@@ -638,15 +794,19 @@ impl Workspace {
                 }
             })
             .detach();
-            if key == "name" && editor.draft && !editor.touched && is_empty_name {
+            if focus_key {
                 input.update(cx, |state, cx| state.focus(w, cx))
             }
             editor.fields.insert(key, input);
         }
+        if let Err(message) = editor.validate(cx) {
+            editor.problem = Some(self.lang.t(message));
+            editor.advanced = true;
+        }
     }
     pub(super) fn set_context_window_choice(
         &mut self,
-        value: String,
+        value: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -661,6 +821,13 @@ impl Workspace {
             .get(llm_protocol::CONTEXT_WINDOW_ACCOUNT)
             .cloned()
         else {
+            return;
+        };
+        editor.custom_window = value.is_none();
+        let Some(value) = value else {
+            // Opening the custom input must not write a value or change draft ownership.
+            field.update(cx, |state, cx| state.focus(w, cx));
+            cx.notify();
             return;
         };
         let same = field.read(cx).value().as_ref() == value.as_str();
@@ -694,8 +861,12 @@ impl Workspace {
         if key == llm_protocol::CONTEXT_WINDOW_ACCOUNT {
             editor.context_window.mark_user_override();
         }
+        if key == "volcengine.api_key" && editor.value("volcengine.auth_mode", cx) == "api_key" {
+            editor.changes.insert("volcengine.auth_mode");
+        }
         editor.touched = true;
         editor.problem = None;
+        editor.test_result = None;
         editor.notice = None;
         editor.changes.insert(key);
         let generation = state.generation;
@@ -737,6 +908,15 @@ impl Workspace {
             return;
         }
         if editor.changes.is_empty() {
+            if matches!(editor.next, Some(Next::Test | Next::Models))
+                && let Err(key) = editor.validate(cx)
+            {
+                editor.problem = Some(self.lang.t(key));
+                editor.advanced = true;
+                editor.next = None;
+                cx.notify();
+                return;
+            }
             if let Some(action) = editor.next.take() {
                 self.after_channel(action, cx)
             }
@@ -744,6 +924,7 @@ impl Workspace {
         }
         editor.debounce = None;
         if let Err(key) = editor.validate(cx) {
+            editor.advanced = true;
             editor.problem = Some(self.lang.t(key));
             editor.next = None;
             cx.notify();
@@ -781,13 +962,14 @@ impl Workspace {
                 updates.push((key, SecretValue::new(original), value));
             }
         }
+        editor.problem = None;
         if updates.is_empty() {
             if let Some(action) = editor.next.take() {
                 self.after_channel(action, cx)
             }
+            cx.notify();
             return;
         }
-        editor.problem = None;
         editor.saving = true;
         let core = self.desktop.core.clone();
         self.work(
@@ -845,6 +1027,14 @@ impl Workspace {
                 editor.saving = false;
                 match result {
                     Ok(values) => {
+                        if let Some(raw) = values.get(deepseek_suite::CONFIG_ACCOUNT)
+                            && let Ok(value) =
+                                deepseek_suite::DeepSeekSuiteConfig::parse(raw.expose_secret())
+                        {
+                            editor
+                                .saved
+                                .insert("suite.key", SecretValue::new(value.api_key));
+                        }
                         if let Scope::Channel(_, channel) = &mut editor.scope
                             && let Some(value) = values.get("name")
                         {
@@ -855,6 +1045,7 @@ impl Workspace {
                     }
                     Err(_) => {
                         editor.changes.extend(changed);
+                        editor.debounce = None;
                         editor.next = None;
                         editor.problem = Some(s.lang.t("channelEditor.saveFailed"));
                     }
@@ -907,10 +1098,6 @@ impl Workspace {
                 self.change_provider(id.clone(), cx);
                 return;
             }
-            Next::Delete => {
-                self.delete_channel_confirmed(cx);
-                return;
-            }
             _ => {}
         }
         if editor.draft
@@ -933,7 +1120,7 @@ impl Workspace {
             self.continue_after_channel(action, cx)
         }
     }
-    fn continue_after_channel(&mut self, action: Next, cx: &mut Context<Self>) {
+    pub(super) fn continue_after_channel(&mut self, action: Next, cx: &mut Context<Self>) {
         self.services_left();
         match action {
             Next::List => {
@@ -948,62 +1135,6 @@ impl Workspace {
             _ => {}
         }
         cx.notify()
-    }
-    pub(super) fn confirm_delete_channel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.settings.services.editor else {
-            return;
-        };
-        let Scope::Channel(kind, channel) = &editor.scope else {
-            return;
-        };
-        let name = editor.value("name", cx);
-        let name = if name.trim().is_empty() {
-            self.provider_label(provider(*kind), &channel.provider_type)
-                .to_string()
-        } else {
-            name
-        };
-        self.destructive(
-            self.t("settings.channels.delete"),
-            self.lang
-                .fmt("settings.channels.deleteScope", &[("name", name)]),
-            self.t("settings.channels.confirmDelete"),
-            w,
-            cx,
-            |s, _, cx| {
-                s.confirmed(cx);
-                if let Some(editor) = &mut s.settings.services.editor {
-                    editor.changes.clear();
-                }
-                s.before_channel_change(Next::Delete, cx);
-            },
-        );
-    }
-    fn delete_channel_confirmed(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.settings.services.editor else {
-            return;
-        };
-        let Scope::Channel(kind, channel) = editor.scope.clone() else {
-            return;
-        };
-        let core = self.desktop.core.clone();
-        editor.pending = true;
-        self.work(
-            cx,
-            async move { Ok(core.delete_channel(kind, channel.id).await?) },
-            |s, result, cx| match result {
-                Ok(()) => {
-                    s.continue_after_channel(Next::List, cx);
-                    s.toast(s.t("common.deleted"), false, cx)
-                }
-                Err(_) => {
-                    if let Some(editor) = &mut s.settings.services.editor {
-                        editor.pending = false
-                    }
-                    s.toast(s.t("channelEditor.deleteFailed"), true, cx)
-                }
-            },
-        );
     }
     fn change_provider(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.settings.services.editor else {
@@ -1141,6 +1272,14 @@ impl Workspace {
             return;
         }
         editor.pending = true;
+        editor.activity = Some(if models {
+            Activity::Models
+        } else {
+            Activity::Test
+        });
+        if !models {
+            editor.test_result = None;
+        }
         editor.notice = None;
         let provider_id = editor.scope.provider_id().to_owned();
         let request = ProviderRequest {
@@ -1184,6 +1323,7 @@ impl Workspace {
                     return;
                 };
                 editor.pending = false;
+                editor.activity = None;
                 let notice = match result {
                     Ok(items) if models => {
                         editor.models = items;
@@ -1202,6 +1342,8 @@ impl Workspace {
                         let message = if let Some(err) =
                             error.downcast_ref::<openless_core::BackendError>()
                         {
+                            editor.advanced |=
+                                advanced_failure(&crate::error_map::channel_test_error_code(err));
                             let detail = crate::error_map::format_provider_error(&s.lang, err);
                             if models {
                                 format!("{} · {detail}", s.lang.t("desktop.fetchModelsFailed"))
@@ -1223,7 +1365,11 @@ impl Workspace {
                         (message, true)
                     }
                 };
-                editor.notice = Some(notice)
+                if models {
+                    editor.notice = Some(notice);
+                } else {
+                    editor.test_result = Some(notice);
+                }
             },
         );
         cx.notify();
@@ -1246,6 +1392,44 @@ mod tests {
                 last_test: None,
             },
         )
+    }
+
+    #[::core::prelude::v1::test]
+    fn failed_saves_win_over_pending_edits_and_writes() {
+        for writing in [false, true] {
+            for changed in [false, true] {
+                assert_eq!(
+                    save_status_key(true, writing, changed),
+                    "settings.channels.saveFailedRetry"
+                );
+            }
+        }
+        assert_eq!(
+            save_status_key(false, true, true),
+            "settings.channels.saving"
+        );
+        assert_eq!(
+            save_status_key(false, true, false),
+            "settings.channels.saving"
+        );
+        assert_eq!(
+            save_status_key(false, false, true),
+            "settings.channels.savePending"
+        );
+        assert_eq!(
+            save_status_key(false, false, false),
+            "settings.channels.autoSaved"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn custom_input_opens_only_for_non_presets_or_invalid_stored_values() {
+        for raw in ["", " ", "0", "1", "05", "15", "30", "60"] {
+            assert!(!custom_context_window(raw), "{raw}");
+        }
+        for raw in ["2", "13", "59", "61", "bad"] {
+            assert!(custom_context_window(raw), "{raw}");
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -1337,5 +1521,97 @@ mod tests {
             ContextWindowDraft::on_load(true, true, "15", auto).applied_default,
             None
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn primary_form_always_exposes_required_or_overridden_endpoints() {
+        for id in [
+            "custom",
+            "custom_messages",
+            "custom_responses",
+            "lmstudio",
+            "ollama",
+            "proxy",
+        ] {
+            assert!(llm_scope(id).primary_endpoint(""), "{id}");
+        }
+        let asr = |id: &str| {
+            Scope::Channel(
+                Kind::Asr,
+                ChannelSummary {
+                    id: "asr".into(),
+                    name: String::new(),
+                    provider_type: id.into(),
+                    enabled: true,
+                    order: 0,
+                    last_test: None,
+                },
+            )
+        };
+        assert!(asr("openai-compatible").primary_endpoint(""));
+        assert!(Scope::Omni("custom".into()).primary_endpoint(""));
+        for scope in [
+            llm_scope("openai"),
+            llm_scope("deepseek"),
+            asr("whisper"),
+            Scope::Omni("gemini".into()),
+        ] {
+            let descriptor = scope.descriptor().unwrap();
+            assert!(!scope.primary_endpoint(""));
+            assert!(!scope.primary_endpoint(descriptor.default_endpoint.as_deref().unwrap()));
+            assert!(scope.primary_endpoint("http://localhost:4000/v1"));
+        }
+        for preset in &llm_scope("ark").descriptor().unwrap().endpoint_presets {
+            assert!(!llm_scope("ark").primary_endpoint(&preset.endpoint));
+        }
+        for scope in [
+            Scope::Suite,
+            asr("apple-speech"),
+            asr("volcengine"),
+            asr("iflytek"),
+            llm_scope("codex_oauth"),
+        ] {
+            assert!(!scope.primary_endpoint(""));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn authentication_is_masked_and_advanced_errors_reveal_their_controls() {
+        for id in [
+            "volcengine.api_key",
+            "asr.api_key",
+            "ark.api_key",
+            "omni.api_key",
+            "suite.key",
+            "xfyun.api_key",
+            "tencent_cloud.secret_key",
+            "ark.extra_headers",
+        ] {
+            assert!(masked(id), "{id}");
+        }
+        for id in [
+            "endpoint_invalid",
+            "endpoint_not_found:404",
+            "request_format_invalid",
+            "thinking_budget_invalid",
+            "protocol_header_conflict",
+            "realtime_options_invalid",
+        ] {
+            assert!(advanced_failure(id), "{id}");
+        }
+        assert!(!advanced_failure("auth_failed:401"));
+        assert!(!advanced_failure("model_invalid"));
+        for key in ["asr.advanced_config", "omni.realtime_options"] {
+            assert!(validate_options(key, "").is_ok());
+            assert!(validate_options(key, "{}").is_ok());
+            for raw in ["invalid", "[1]", "null", "{"] {
+                assert_eq!(
+                    validate_options(key, raw),
+                    Err("settings.channels.optionsInvalid")
+                );
+            }
+        }
+        assert!(validate_options("omni.realtime_options", r#"{"authMode":"unknown"}"#).is_err());
+        assert!(validate_options("omni.realtime_options", r#"{"authMode":"headers"}"#).is_ok());
     }
 }

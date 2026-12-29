@@ -1928,15 +1928,31 @@ pub struct MicrophoneDevice {
     pub is_default: bool,
 }
 
+/// A page-scoped, non-blocking input meter. Reads return a normalized RMS
+/// level, or None while capture owns the device. Dropping it stops the preview.
+pub type MicrophoneLevelReader = Box<dyn FnMut() -> Result<Option<f32>, BackendError> + Send>;
+
 pub trait PlatformApi: Send + Sync {
     fn capabilities(
         &self,
     ) -> BoxFuture<'static, Result<crate::shared_types::PlatformCapabilities, BackendError>>;
     fn microphone_devices(&self)
         -> BoxFuture<'static, Result<Vec<MicrophoneDevice>, BackendError>>;
+    /// Never prompts for permission. Hosts without a live meter do no work.
+    fn microphone_preview(&self, _device: Option<String>) -> Option<MicrophoneLevelReader> {
+        None
+    }
     fn permission_snapshot(
         &self,
     ) -> BoxFuture<'static, Result<crate::types::PermissionSnapshot, BackendError>>;
+    /// Called only for a live, user-initiated microphone reservation. A host
+    /// with a permission sheet joins or requests it here, without activating
+    /// a different window. None leaves authorization to the native recorder.
+    fn microphone_access_for_recording(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<crate::types::PermissionState>, BackendError>> {
+        Box::pin(async { Ok(None) })
+    }
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>>;
     fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>>;
     fn hotkey_status(

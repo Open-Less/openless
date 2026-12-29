@@ -297,8 +297,7 @@ impl Workspace {
                             }),
                         })
                 }),
-            })
-            .child(self.microphone_row(cx));
+            });
         let recognition = self
             .group_card("settings.recording.recognitionGroupTitle")
             .child(self.switch_row(
@@ -371,14 +370,18 @@ impl Workspace {
                         )),
                 ),
             );
-        col().gap(dp(14.)).child(capture).child(recognition)
+        col()
+            .gap(dp(16.))
+            .child(self.microphone_card(cx))
+            .child(capture)
+            .child(recognition)
     }
     fn voice_activation_settings(&self, cx: &Context<Self>) -> Div {
         let v = &self.prefs;
         col()
-            .bg(self.p.surface)
-            .p(dp(12.))
-            .rounded(radius::inner(radius::CARD, 16.))
+            .pt(dp(8.))
+            .border_t_1()
+            .border_color(self.p.line)
             .flex_shrink_0()
             .child(paragraph(
                 self.t("settings.recording.voiceActivationLocalOnly"),

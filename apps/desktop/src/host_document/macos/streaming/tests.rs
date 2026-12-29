@@ -608,3 +608,99 @@ fn late_matching_text_cannot_extend_the_total_deadline() {
         KeyboardDeliveryOutcome::TimedOut
     );
 }
+
+#[test]
+fn commit_waits_for_a_late_caret_and_normalized_echo_without_weakening_rollback() {
+    let (editor, mut baseline) = FakeRollbackAx::after_streaming("头", "e\u{301}\r\n🙂", "尾");
+    let clock = Cell::new(Duration::ZERO);
+    let mut editor = editor;
+    editor.selection.location = baseline.anchor_utf16 as isize;
+    let delayed = DelayedCaret {
+        editor: &editor,
+        clock: &clock,
+    };
+    assert_eq!(
+        wait_for_committed_text(
+            &baseline,
+            "é\n🙂",
+            &delayed,
+            || true,
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_millis(20)),
+        ),
+        KeyboardDeliveryOutcome::Delivered
+    );
+    assert_eq!(clock.get(), Duration::from_millis(540));
+    assert!(!baseline.matches(&delayed, "é\n🙂"));
+    baseline.before_text = "错".into();
+    clock.set(Duration::ZERO);
+    assert_eq!(
+        wait_for_committed_text(
+            &baseline,
+            "é\n🙂",
+            &delayed,
+            || true,
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_millis(20)),
+        ),
+        KeyboardDeliveryOutcome::TimedOut
+    );
+}
+
+struct DelayedCaret<'a> {
+    editor: &'a FakeRollbackAx,
+    clock: &'a Cell<Duration>,
+}
+
+impl RollbackAxOps for DelayedCaret<'_> {
+    fn verify_original_target(&self) -> bool {
+        true
+    }
+    fn verify_writable(&self) -> bool {
+        panic!("no writes allowed")
+    }
+    fn selected_range(&self) -> Option<CFRange> {
+        match self.clock.get().as_millis() {
+            0..200 => None,
+            200..540 => self.editor.selected_range(),
+            _ => Some(CFRange {
+                location: 7,
+                length: 0,
+            }),
+        }
+    }
+    fn number_of_characters(&self) -> Option<usize> {
+        self.editor.number_of_characters()
+    }
+    fn text_window(&self, start: usize, length: usize) -> Option<String> {
+        self.editor.text_window(start, length)
+    }
+    fn selected_text(&self) -> Option<String> {
+        panic!("no selection changes")
+    }
+    fn set_selected_range(&mut self, _: CFRange) -> bool {
+        panic!("no selection changes")
+    }
+    fn set_selected_text(&mut self, _: &str) -> bool {
+        panic!("no writes allowed")
+    }
+}
+
+#[test]
+fn final_commit_stops_on_focus_loss_or_selection_change() {
+    let (mut editor, baseline) = FakeRollbackAx::after_streaming("a", "word", "b");
+    for focused in [false, true] {
+        editor.selection.length = isize::from(focused);
+        assert_eq!(
+            wait_for_committed_text(
+                &baseline,
+                "word",
+                &editor,
+                || focused,
+                || Duration::ZERO,
+                || panic!("lost focus or selection must end observation"),
+            ),
+            KeyboardDeliveryOutcome::Unavailable
+        );
+    }
+}

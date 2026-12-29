@@ -16,7 +16,12 @@ int main(int argc, const char **argv) {
         editor.string = @"prefix|suffix";
         editor.selectedRange = NSMakeRange(6, 1);
         if (![editor readSelectionFromPasteboard:board type:NSPasteboardTypeString]) return 4;
-        NSData *result = [editor.string dataUsingEncoding:NSUTF8StringEncoding];
+        NSRange selection = editor.selectedRange;
+        NSData *result = [NSJSONSerialization dataWithJSONObject:@{
+            @"value": editor.string,
+            @"location": @(selection.location),
+            @"length": @(selection.length)
+        } options:0 error:NULL];
         if (!result) return 5;
         return [NSFileHandle.fileHandleWithStandardOutput writeData:result error:NULL] ? 0 : 6;
     }

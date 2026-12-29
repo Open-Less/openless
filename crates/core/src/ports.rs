@@ -68,6 +68,12 @@ pub struct WindowRequest {
 }
 
 pub trait HostActions: Send + Sync {
+    /// Only hosts whose recording overlay never activates a window may
+    /// reveal it while the foreground editor is still being identified.
+    fn nonactivating_dictation_feedback(&self) -> bool {
+        false
+    }
+
     fn request(&self, action: HostAction) -> Result<(), BackendError>;
 }
 
