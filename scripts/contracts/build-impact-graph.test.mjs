@@ -176,7 +176,7 @@ const failIfCargoInvoked = () => {
 const docsOnly = computeImpact({
   changedFiles: [
     'README.md', 'docs/index.md', 'crates/core/README.md', 'crates/core/src/prompts/README.md',
-    'crates/core/src/builtin_styles/README.md', 'crates/core/src/prompts/LICENSE', 'Casks/openless.rb',
+    'crates/core/src/builtin_styles/README.md', 'crates/core/src/prompts/LICENSE', 'Casks/openless.rb', 'Casks/openless@beta.rb',
   ],
   env: { PATH: '' },
   run: failIfCargoInvoked,

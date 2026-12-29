@@ -2,13 +2,17 @@ name: Distribute & Maintenance
 
 # Post-publish distribution & repository hygiene:
 #   - Mirror verified GitHub Release assets + rolling updater manifests to Aliyun OSS
-#   - Open or update a Homebrew cask PR on published Stable releases
+#   - Maintain independent Homebrew cask PRs for published Stable and Beta releases
 #   - Enforce the 8 GiB Actions cache budget and prune closed-PR caches every 6 hours
 #   - On-demand upstream MicYou DSP sync check
 
 on:
   release:
     types: [published, edited]
+  # Releases published with GITHUB_TOKEN do not trigger another release workflow.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   schedule:
     # 6-hourly cache budget hygiene + OSS mirror reconciliation
     - cron: '17 */6 * * *'
@@ -22,12 +26,12 @@ on:
         options: [mirror-oss, homebrew-cask, cache-prune, sync-micyou]
         default: mirror-oss
       channel:
-        description: Release channel for mirror-oss
+        description: Release channel for mirror-oss or homebrew-cask (an explicit tag selects its own channel)
         type: choice
         options: [all, stable, beta]
         default: all
       tag:
-        description: Published Stable tag for homebrew-cask (e.g. v2.0.3-tauri)
+        description: Optional published tag for homebrew-cask (e.g. v2.0.5-Beta.2-tauri)
         type: string
         required: false
         default: ''
@@ -80,22 +84,27 @@ jobs:
           node scripts/cicd/cli.mjs release mirror --channel "$MIRROR_CHANNEL"
 
   homebrew-cask:
-    name: Sync Homebrew Cask
+    name: Sync Homebrew Cask (${{ matrix.channel }})
     if: >-
-      (github.event_name == 'release' &&
-       github.event.action == 'published' &&
-       github.event.release.draft == false &&
-       github.event.release.prerelease == false &&
-       startsWith(github.event.release.tag_name, 'v') &&
-       endsWith(github.event.release.tag_name, '-tauri')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.action == 'homebrew-cask')
+      github.repository == 'Open-Less/openless' && (
+        (github.event_name == 'release' && github.event.release.draft == false &&
+         startsWith(github.event.release.tag_name, 'v') && endsWith(github.event.release.tag_name, '-tauri')) ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository) ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && inputs.action == 'homebrew-cask')
+      )
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, beta]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
       pull-requests: write
     concurrency:
-      group: openless-homebrew-cask-sync
+      group: openless-homebrew-cask-sync-${{ matrix.channel }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
@@ -112,8 +121,17 @@ jobs:
         env:
           # A scoped PR token is optional when repository policy disallows bot-created PRs.
           GH_TOKEN: ${{ secrets.HOMEBREW_CASK_PR_TOKEN || github.token }}
-          TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}
-        run: node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --pr
+          TARGET_TAG: ${{ inputs.tag || 'latest' }}
+          TARGET_CHANNEL: ${{ inputs.channel || 'all' }}
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          if [[ "$TARGET_TAG" != latest ]]; then
+            TARGET_CHANNEL=stable
+            if [[ "$TARGET_TAG" == *-Beta.* ]]; then TARGET_CHANNEL=beta; fi
+          fi
+          if [[ "$TARGET_CHANNEL" == all || "$TARGET_CHANNEL" == "$CHANNEL" ]]; then
+            node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --channel "$CHANNEL" --pr
+          fi
 
   cache-prune:
     name: Enforce Cache Budget

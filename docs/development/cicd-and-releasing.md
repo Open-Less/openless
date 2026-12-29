@@ -119,10 +119,18 @@ For repairs or partial runs, the underlying release subcommands remain available
 ./build release prepare <vX.Y.Z-tauri>
 ./build release publish <tag> --artifacts-dir <dir> --stage-dir <dir> --updater-dir <dir>
 ./build release manifest --target darwin --arch aarch64 --bundle-dir <dir>
-./build release homebrew <tag> [--pr]
+./build release homebrew <tag|latest> [--channel stable|beta] [--pr]
 ./build release mirror --channel all
 ./build release find-candidate <sha> --tag <tag>
 ```
+
+### Homebrew distribution
+
+[Distribute & Maintenance](../../.github/workflows/distribute.yml) reconciles the official tap on publication, release edits, successful Release runs and a six-hour schedule. The last two paths cover publications made with `GITHUB_TOKEN`. Stable follows GitHub's latest release. Beta follows the highest published `vX.Y.Z-Beta.N-tauri` prerelease. Drafts and builds without a public release never become install targets.
+
+Each channel downloads the two macOS DMGs from GitHub Releases, checks the versions and SHA-256 digests, and rechecks the latest tag before writing. The tap stores only the recipe. The installers stay on GitHub Releases. Stable updates `Casks/openless.rb` on `automation/homebrew-cask`. Beta updates `Casks/openless@beta.rb` on `automation/homebrew-cask-beta`. Each channel reuses its open PR against the default branch. Tap users see an update after review and merge.
+
+For manual reconciliation choose `homebrew-cask` and a channel in Distribute & Maintenance. An explicit tag selects its own channel and must still be current. Locally, omit `--pr` to update the working copy only. If Actions cannot open PRs, configure `HOMEBREW_CASK_PR_TOKEN` with repository Contents and Pull requests write access. Otherwise the job posts a comparison link for a maintainer to open the prepared PR.
 
 ## Branch verification and cloud packages
 

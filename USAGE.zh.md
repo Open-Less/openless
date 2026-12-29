@@ -14,13 +14,14 @@
 2. 打开 DMG，将 **OpenLess.app** 拖入「应用程序」文件夹。
 3. 双击启动。
 
-也可通过 Homebrew 安装正式版（开启更新提醒见 [docs/guides/homebrew.md](docs/guides/homebrew.md)）：
+也可通过官方 Homebrew Tap 安装正式版。
 
 ```bash
 brew tap Open-Less/openless https://github.com/Open-Less/openless
 brew install --cask openless
-brew update && brew upgrade openless
 ```
+
+如需 Beta，添加同一个 Tap 后改用 `brew install --cask openless@beta`。两者共用 `OpenLess.app`，只能安装一个。只下载正式版到缓存可用 `brew fetch --cask openless`。详见 [Homebrew 安装、切换与更新提醒](docs/guides/homebrew.md)。
 
 单独提供的开发构建可能使用临时签名。
 

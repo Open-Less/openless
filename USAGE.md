@@ -14,13 +14,14 @@ See also the website download & installation guide: <https://openless.top/en/doc
 2. Open the DMG and drag **OpenLess.app** into **Applications**.
 3. Launch OpenLess from Applications.
 
-You can also install the Stable release via Homebrew (optional update reminder setup in [docs/guides/homebrew.md](docs/guides/homebrew.md)):
+You can also install Stable from the official Homebrew tap.
 
 ```bash
 brew tap Open-Less/openless https://github.com/Open-Less/openless
 brew install --cask openless
-brew update && brew upgrade openless
 ```
+
+For Beta, add the same tap and use `brew install --cask openless@beta`. Install one channel at a time because both provide `OpenLess.app`. Use `brew fetch --cask openless` to download Stable to the cache without installing. See the [Homebrew guide](docs/guides/homebrew.md) for switching channels and optional Stable update reminders.
 
 Separately distributed dev builds may use ad-hoc signing.
 

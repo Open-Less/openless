@@ -55,6 +55,12 @@ jobs:
       - name: Check repository boundaries and links even for documentation-only changes
         run: node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs
 
+      - name: Check both Homebrew channels even for cask-only updates
+        run: |
+          ruby -c Casks/openless.rb
+          ruby -c Casks/openless@beta.rb
+          node scripts/contracts/homebrew-cask.test.mjs
+
       - name: Verify single-source version synchronization
         id: version
         run: node scripts/cicd/cli.mjs version check --github-output

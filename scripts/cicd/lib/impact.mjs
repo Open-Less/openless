@@ -395,7 +395,8 @@ function classifyWithLazyGraph(file, getGraph) {
   }
   if (file.startsWith('vendor/foundry-local-sdk/')) return new Set(['arch', 'windows']);
   if (!file || isProseOrMeta(file)) return new Set();
-  if (file === 'Casks/openless.rb') return new Set();
+  // Both recipes are checked unconditionally by the plan job.
+  if (file === 'Casks/openless.rb' || file === 'Casks/openless@beta.rb') return new Set();
 
   if (
     file.startsWith('scripts/contracts/') ||

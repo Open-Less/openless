@@ -50,6 +50,23 @@ for (const wfName of workflowFiles) {
     }
   }
 
+  if (wfName === 'distribute.yml') {
+    const release = yaml.load(readFileSync(join(workflowsDir, 'release.yml'), 'utf8'));
+    assert.deepEqual(doc.on.workflow_run, { workflows: [release.name], types: ['completed'] });
+    assert.ok(doc.on.release.types.includes('published'));
+    assert.ok(doc.on.schedule.length);
+    const sync = doc.jobs['homebrew-cask'];
+    assert.match(sync.if, /workflow_run\.conclusion == 'success'/);
+    assert.match(sync.if, /workflow_run\.head_repository\.full_name == github\.repository/);
+    assert.match(sync.if, /event_name == 'schedule'/);
+    assert.deepEqual(sync.strategy.matrix.channel, ['stable', 'beta']);
+    assert.equal(sync.strategy['fail-fast'], false);
+    assert.match(sync.concurrency.group, /matrix\.channel/);
+    assert.equal(sync.steps[0].with.ref, '${{ github.event.repository.default_branch }}');
+    assert.equal(sync.steps[0].with['persist-credentials'], false);
+    assert.match(sync.steps.at(-1).run, /release homebrew "\$TARGET_TAG" --channel "\$CHANNEL" --pr/);
+  }
+
   if (wfName === 'contributions.yml') {
     assert.ok(doc.on.pull_request.types.includes('edited'));
     assert.ok(doc.on.issues.types.includes('unlabeled'));

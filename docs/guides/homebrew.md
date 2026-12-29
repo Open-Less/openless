@@ -1,9 +1,25 @@
-# Homebrew 更新提醒
+# 通过 Homebrew 安装和更新 OpenLess
 
-在 macOS 上，用 Homebrew 管理正式版的用户可以安装本机更新提醒。从仓库根目录执行：
+macOS 14 及以上用户可先安装 [Homebrew](https://brew.sh/)，然后添加一次 OpenLess 官方 Tap。
 
 ~~~sh
 brew tap Open-Less/openless https://github.com/Open-Less/openless
+~~~
+
+| 操作 | 正式版 | Beta |
+| --- | --- | --- |
+| 安装 | `brew install --cask openless` | `brew install --cask openless@beta` |
+| 仅下载到缓存 | `brew fetch --cask openless` | `brew fetch --cask openless@beta` |
+| 查看缓存路径 | `brew --cache --cask openless` | `brew --cache --cask openless@beta` |
+| 升级 | `brew update && brew upgrade --cask openless` | `brew update && brew upgrade --cask openless@beta` |
+
+两种配方都安装 `OpenLess.app`。切换前先退出应用，用 `brew uninstall --cask openless` 或 `brew uninstall --cask openless@beta` 卸载已安装的通道，再安装目标通道。不要加 `--zap`，它会同时删除用户数据。
+
+## 正式版更新提醒
+
+如需本机提醒，在仓库根目录执行以下命令。
+
+~~~sh
 node platforms/macos/scripts/install-homebrew-openless-reminder.mjs
 ~~~
 

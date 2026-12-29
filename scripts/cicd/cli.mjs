@@ -557,9 +557,10 @@ function handleRelease(positionals, flags) {
   }
   if (sub === 'homebrew') {
     const tag = positionals[1] || flags.tag;
-    if (!tag) throw new Error('Usage: ./build release homebrew <vX.Y.Z-tauri> [--pr]');
+    if (!tag) throw new Error('Usage: ./build release homebrew <tag|latest> [--channel stable|beta] [--pr]');
     syncHomebrewCask({
       tag,
+      channel: flags.channel,
       // Published tags can still invoke the older workflow with --push.
       createPullRequest: asBool(flags.pr) || asBool(flags.push),
       dryRun,
