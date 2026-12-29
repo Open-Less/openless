@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { REPO_ROOT, commandExists } from '../cicd/lib/context.mjs';
 import {
   buildRustWorkspaceGraph,
@@ -174,7 +174,10 @@ const failIfCargoInvoked = () => {
   throw new Error('cargo metadata must not be called for docs-only changes');
 };
 const docsOnly = computeImpact({
-  changedFiles: ['README.md', 'docs/index.md', 'crates/core/README.md', 'crates/core/src/prompts/README.md', 'Casks/openless.rb'],
+  changedFiles: [
+    'README.md', 'docs/index.md', 'crates/core/README.md', 'crates/core/src/prompts/README.md',
+    'crates/core/src/builtin_styles/README.md', 'crates/core/src/prompts/LICENSE', 'Casks/openless.rb',
+  ],
   env: { PATH: '' },
   run: failIfCargoInvoked,
 });
@@ -394,11 +397,20 @@ assert.equal(coreChange.capsule, false);
 
 const enabled = (impact) => Object.keys(impact).filter(key => impact[key] === true).sort();
 const styleRelease = 'crates/core/src/builtin_styles/releases/intent-reconstruction-1.3.0.md';
+const embedded = new Set();
+const coreSrc = join(REPO_ROOT, 'crates/core/src');
+for (const path of readdirSync(coreSrc, { recursive: true })) {
+  if (!path.endsWith('.rs')) continue;
+  const module = join(coreSrc, path);
+  const source = readFileSync(module, 'utf8');
+  for (const [, asset] of source.matchAll(/\binclude_str!\s*\(\s*"([^"]+\.md)"/g)) {
+    embedded.add(relative(REPO_ROOT, join(dirname(module), asset)).replaceAll('\\', '/'));
+  }
+}
+assert.ok(embedded.size > 0, 'Expected compiled Markdown assets in Core');
 for (const file of [
-  styleRelease,
-  'crates/core/src/builtin_styles/intent-reconstruction-shared-v1.md',
-  'crates/core/src/prompts/selection_formal.md',
-  'crates/core/src/material-placement-system.md',
+  ...embedded,
+  'crates/core/src/builtin_styles/releases/nested/new.md',
   String.raw`crates\core\src\prompts\nested\new.md`,
 ]) {
   const impact = computeImpact({ changedFiles: [file], graph: syntheticGraph });

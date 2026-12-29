@@ -158,8 +158,8 @@ assert.ok(
 // ---------------------------------------------------------------------------
 function listMarkdownFiles() {
   try {
-    const tracked = execFileSync('git', ['ls-files', '*.md'], { cwd: REPO_ROOT, encoding: 'utf8' })
-      .split(/\r?\n/)
+    const tracked = execFileSync('git', ['ls-files', '-z', '*.md'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split('\0')
       // Published crate READMEs can reference upstream-only samples. Our own
       // patch notes and license notices remain subject to repository checks.
       .filter((rel) => rel && (!rel.split('/').includes('vendor') ||

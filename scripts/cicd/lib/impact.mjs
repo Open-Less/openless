@@ -323,9 +323,11 @@ const builtinStyles = 'crates/core/src/builtin_styles/';
 
 function isProseOrMeta(file) {
   // Core embeds these assets with include_str!, including older style releases.
-  if (file.startsWith(builtinStyles) ||
-      (file.startsWith('crates/core/src/prompts/') && !file.endsWith('/README.md')) ||
-      file === 'crates/core/src/material-placement-system.md') return false;
+  if (file.endsWith('.md') && !file.endsWith('/README.md') && (
+    file.startsWith(builtinStyles) ||
+    file.startsWith('crates/core/src/prompts/') ||
+    file === 'crates/core/src/material-placement-system.md'
+  )) return false;
   return (
     file.endsWith('.md') ||
     file.startsWith('docs/') ||
