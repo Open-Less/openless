@@ -14,7 +14,7 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'release.yml'],
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'pull-request.yml', 'release.yml'],
   'Workflow topology must include the dedicated iOS development delivery entry point',
 );
 
@@ -48,6 +48,20 @@ for (const wfName of workflowFiles) {
         assert.deepEqual(workspaces.map(entry => entry.target), [join(REPO_ROOT, 'apps/ios/.build/core-ios16')]);
       }
     }
+  }
+
+  if (wfName === 'pull-request.yml') {
+    assert.ok(doc.on.pull_request.types.includes('edited'));
+    const [step] = doc.jobs.title.steps;
+    assert.equal(step.env.PR_TITLE, '${{ github.event.pull_request.title }}');
+    assert.ok(!step.run.includes('${{'));
+    for (const [title, status] of [['fix(core): 修复启动', 0], ['docs: 没有范围', 1], ['fix(ui): English', 1]]) {
+      const result = spawnSync('bash', ['-c', step.run], {
+        encoding: 'utf8', env: { ...process.env, PR_TITLE: title },
+      });
+      assert.equal(result.status, status, title + result.stderr);
+    }
+    continue;
   }
 
   if (wfName === 'ios-dev-ipa.yml') {
@@ -164,6 +178,12 @@ for (const wfName of workflowFiles) {
     }
     assert.match(jobs['core-tests'].steps.find((step) => step.run?.includes('cargo test'))?.run ?? '', /-p openless-core -p openless-ask-host/);
     const steps = jobs['core-tests'].steps;
+    const sharedTests = steps.find((step) => step.run?.includes('cargo test'))?.run ?? '';
+    for (const pkg of ['domain', 'application', 'adapters-storage']) {
+      assert.ok(sharedTests.split(/\s+/).includes('openless-' + pkg), pkg);
+    }
+    assert.ok(jobs.plan.steps.some(step =>
+      !step.if && step.run === 'node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs'));
     const acceptance = 'scripts/cicd/lib/acceptance/portable-storage.sh';
     assert.ok(steps.some(step => step.run === `bash ${acceptance}` && !step['continue-on-error']));
     assert.equal(steps.find(step => step.uses?.startsWith('actions/setup-node@')).with['node-version'], '26');

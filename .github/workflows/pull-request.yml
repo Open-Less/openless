@@ -1,0 +1,25 @@
+name: Pull request title
+on:
+  pull_request:
+    branches: [beta]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
+        run: |
+          node <<'JS'
+          if (!/^[a-z][a-z0-9-]*\([^()\s]+\):\s+.*\p{Script=Han}/u.test(process.env.PR_TITLE)) {
+            console.error('请使用 type(scope): 中文目标，例如 docs(infra): 补齐构建说明');
+            process.exitCode = 1;
+          }
+          JS

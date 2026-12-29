@@ -63,7 +63,7 @@ const innerLayers = new Set(['openless-domain', 'openless-application', 'openles
 // Legacy renderer bans (wry/tauri/webkit2gtk/egui/etc.) are owned by
 // scripts/contracts/repo-docs-and-boundaries-contract.test.mjs.
 const domainTech = new Set([
-  'tokio', 'async-std', 'smol',
+  'tokio', 'async-std', 'smol', 'jni', 'jni-sys', 'ndk', 'ndk-sys', 'android-activity',
   'reqwest', 'hyper', 'axum', 'ureq', 'rustls', 'native-tls', 'openssl',
   'rusqlite', 'sqlx', 'sled', 'redb', 'tempfile', 'cpal',
   'gpui', 'gpui-component', 'tray-icon',
@@ -173,16 +173,31 @@ export function checkDependencyGraph(metadata) {
     if (defaults.has(pkg.id) && futureHosts.has(pkg.name)) {
       throw new Error('Future host in default build: ' + pkg.name);
     }
+    // Cargo exposes renamed dependency features as "alias/feature" (or "alias?/feature").
+    const forwarded = new Set(Object.values(pkg.features ?? {}).flat());
+    if (pkg.name === 'openless-sync-client' && forwarded.has('test-loopback')) {
+      throw new Error('Do not include test-loopback in another sync feature');
+    }
     const edges = new Set();
     graph.set(pkg.name, edges);
     for (const dep of pkg.dependencies) {
       const edge = pkg.name + ' -> ' + dep.name;
+      if (dep.name === 'openless-sync-client' && dep.kind !== 'dev') {
+        const key = dep.rename ?? dep.name;
+        if (dep.features?.includes('test-loopback') || forwarded.has(key + '/test-loopback') ||
+            forwarded.has(key + '?/test-loopback')) {
+          throw new Error('Reserve test-loopback for dev dependencies: ' + edge);
+        }
+      }
       if (dep.kind !== 'dev' && innerLayers.has(pkg.name) && domainTech.has(dep.name)) {
         throw new Error('Inner layer depends on infrastructure: ' + edge);
       }
       if (dep.name === 'chrono') throw new Error('Use Jiff and the stored timestamp contract: ' + edge);
       if (uiCrates.has(dep.name) && !uiAllowed.has(pkg.name)) {
         throw new Error('Non-UI package depends on UI framework: ' + edge);
+      }
+      if (!dep.path && packages.has(dep.name) && dep.name.startsWith('openless-')) {
+        throw new Error('Use the workspace implementation for ' + edge);
       }
       if (dep.path) {
         if (!packages.has(dep.name)) throw new Error('Unmanaged local dependency: ' + edge);
@@ -235,6 +250,10 @@ export function checkCoreBoundary(file, source) {
   const code = stripComments(source);
   if (/^crates\/(domain|application|sync-protocol)\/src\//.test(normalized) && hasInnerStdIo(code)) {
     throw new Error('Use a host port for infrastructure in ' + normalized);
+  }
+  if (/^(?:apps\/desktop\/src|platforms\/(?:android\/rust|harmony\/rust|ios-host|linux\/host)\/src)\//.test(normalized) &&
+      /\bPreferencesStore\s*::\s*(?:open(?:_with_profile(?:_defaults)?)?|fallback(?:_with_profile)?)\s*\(/.test(code)) {
+    throw new Error('Use the data-directory preferences scope in ' + normalized);
   }
   if (!normalized.startsWith('crates/core/src/')) return;
   const body = normalized === 'crates/core/src/lib.rs'

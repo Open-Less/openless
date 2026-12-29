@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { REPO_ROOT, commandExists } from '../cicd/lib/context.mjs';
 import {
   buildRustWorkspaceGraph,
   computeImpact,
   evaluateCfg,
   graphFromCargoMetadata,
+  resolveChangedFiles,
 } from '../cicd/lib/impact.mjs';
 
 // 1. cfg() predicate & target triple evaluation
@@ -170,7 +174,7 @@ const failIfCargoInvoked = () => {
   throw new Error('cargo metadata must not be called for docs-only changes');
 };
 const docsOnly = computeImpact({
-  changedFiles: ['README.md', 'docs/architecture.md', 'Casks/openless.rb'],
+  changedFiles: ['README.md', 'docs/index.md', 'crates/core/README.md', 'crates/core/src/prompts/README.md', 'Casks/openless.rb'],
   env: { PATH: '' },
   run: failIfCargoInvoked,
 });
@@ -215,6 +219,8 @@ const iosCoreHost = computeImpact({
 assert.equal(iosCoreHost.ios, true);
 assert.equal(iosCoreHost.arch, true);
 assert.equal(iosCoreHost.macos, false);
+
+assert.equal(computeImpact({ changedFiles: ['apps/ios/project.yml'] }).contracts, true);
 
 const iosExplicit = computeImpact({ platformFilter: 'ios' });
 assert.equal(iosExplicit.ios, true);
@@ -386,6 +392,28 @@ assert.equal(coreChange.linux, true);
 assert.equal(coreChange.arch, true);
 assert.equal(coreChange.capsule, false);
 
+const enabled = (impact) => Object.keys(impact).filter(key => impact[key] === true).sort();
+const styleRelease = 'crates/core/src/builtin_styles/releases/intent-reconstruction-1.3.0.md';
+for (const file of [
+  styleRelease,
+  'crates/core/src/builtin_styles/intent-reconstruction-shared-v1.md',
+  'crates/core/src/prompts/selection_formal.md',
+  'crates/core/src/material-placement-system.md',
+  String.raw`crates\core\src\prompts\nested\new.md`,
+]) {
+  const impact = computeImpact({ changedFiles: [file], graph: syntheticGraph });
+  const expected = ['android', 'arch', 'harmony', 'ios', 'linux', 'macos', 'windows'];
+  if (file.includes('builtin_styles')) expected.push('contracts');
+  assert.deepEqual(enabled(impact), expected.sort(), file);
+  assert.equal(computeImpact({ changedFiles: [file], graph: { available: false } }).linux, true);
+}
+
+for (const file of ['platforms/android/app/build.gradle.kts',
+  'platforms/android/app/src/main/java/com/openless/app/mainui/screens/NativeMainScreen.kt']) {
+  const plan = computeImpact({ changedFiles: [file], pausedPlatforms: new Set(['android']) });
+  assert.deepEqual(enabled(plan), ['contracts']);
+}
+
 const capsuleChange = computeImpact({
   changedFiles: ['crates/capsule-core/src/lib.rs'],
   graph: activeGraph,
@@ -448,6 +476,42 @@ for (const input of ['vendor/cpal/README.md', 'vendor/cpal/LICENSE', 'vendor/sou
   const result = computeImpact({ changedFiles: [input], graph: syntheticGraph });
   assert.equal(result.arch, true, input);
   assert.equal(result.ios, false, input);
+}
+
+// Git porcelain normally drops the status prefix on the second path of a rename.
+const checkout = mkdtempSync(join(tmpdir(), 'openless-impact-'));
+try {
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false',
+    '-c', 'core.hooksPath=.unused-hooks', ...args,
+  ], { cwd: checkout });
+  git('init', '-q');
+  mkdirSync(join(checkout, dirname(styleRelease)), { recursive: true });
+  if (process.platform !== 'win32') {
+    const literal = String.raw`crates\core\src\prompts\literal.md`;
+    writeFileSync(join(checkout, literal), 'prose');
+    const docs = computeImpact({ repoRoot: checkout, baseRef: 'WORKTREE', run: failIfCargoInvoked });
+    assert.deepEqual(docs.files, [literal]);
+    assert.deepEqual(enabled(docs), []);
+    rmSync(join(checkout, literal));
+  }
+  writeFileSync(join(checkout, styleRelease), 'old style');
+  git('add', '--', styleRelease);
+  git('commit', '-qm', 'fixture');
+  mkdirSync(join(checkout, 'docs'));
+  const renamed = process.platform === 'win32' ? 'docs/旧 版本.md' : 'docs/旧\n 版本.md';
+  git('mv', '--', styleRelease, renamed);
+  const plan = computeImpact({ repoRoot: checkout, baseRef: 'WORKTREE', graph: syntheticGraph });
+  assert.deepEqual(plan.files.toSorted(), [styleRelease, renamed].sort());
+  assert.ok(plan.contracts && plan.ios && plan.arch);
+  const extra = process.platform === 'win32' ? ' new.txt' : ' new.txt ';
+  writeFileSync(join(checkout, extra), 'extra');
+  assert.deepEqual(resolveChangedFiles('WORKTREE', checkout).sort(), [styleRelease, renamed, extra].sort());
+  git('add', '--', extra);
+  git('commit', '-qm', 'move');
+  assert.deepEqual(resolveChangedFiles('HEAD~1', checkout, true).sort(), [styleRelease, renamed, extra].sort());
+} finally {
+  rmSync(checkout, { recursive: true, force: true });
 }
 
 // 7. Distinguish a known empty diff from an unavailable base.

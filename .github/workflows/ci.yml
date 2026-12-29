@@ -52,6 +52,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Check repository boundaries and links even for documentation-only changes
+        run: node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs
+
       - name: Verify single-source version synchronization
         id: version
         run: node scripts/cicd/cli.mjs version check --github-output
@@ -545,9 +548,10 @@ jobs:
           cache-on-failure: 'false'
           workspaces: . -> target
 
-      - name: Test shared Core and ask host
-        working-directory: .
-        run: cargo test --locked -p openless-core -p openless-ask-host
+      - name: Test Core, its inner layers, native storage and the Ask host
+        run: >-
+          cargo test --locked -p openless-core -p openless-ask-host
+          -p openless-domain -p openless-application -p openless-adapters-storage
 
       - name: Record synthetic request sizes for the four dictation fixtures
         run: cargo test --locked -p openless-core -p openless-ask-host --test prompt_contract report_dictation_request_sizes -- --exact --nocapture

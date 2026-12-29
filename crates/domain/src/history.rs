@@ -58,6 +58,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retention_clamps_each_budget_without_counting_other_sources() {
+        use HistorySource::*;
+        for (limit, count) in [
+            (Some(0), 5),
+            (Some(6), 6),
+            (Some(u32::MAX), 200),
+            (None, 200),
+        ] {
+            for (source, other) in [(Voice, Qa), (Qa, Voice)] {
+                let mut policy = Retention::for_write(source, limit);
+                for i in 0..=count {
+                    for protected in [None, Some(QuickNote), Some(other)] {
+                        assert!(policy.keep_next(protected, None, true));
+                    }
+                    assert!(!policy.keep_next(Some(source), None, true));
+                    assert_eq!(policy.keep_next(Some(source), None, false), i < count);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn expired_and_protected_entries_do_not_spend_the_other_entries_budget() {
         use HistorySource::*;
         let mut ordinary = Retention::for_write(Voice, Some(1));

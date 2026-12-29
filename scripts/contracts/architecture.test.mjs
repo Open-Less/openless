@@ -26,7 +26,7 @@ const application = unit('openless-application', ['openless-domain']);
 graph(domain, application, unit('openless-core', ['openless-application']), unit('openless-desktop', ['openless-core']));
 
 // Inner layers reject infrastructure, including optional and renamed deps.
-for (const name of ['tokio', 'reqwest', 'rusqlite', 'keyring', 'gpui', 'tempfile']) {
+for (const name of ['tokio', 'reqwest', 'rusqlite', 'keyring', 'gpui', 'tempfile', 'jni', 'ndk-sys']) {
   assert.throws(() => graph(unit('openless-application', [{ name, optional: true }])), /infrastructure/);
 }
 assert.throws(() => graph(unit('openless-domain', [{ name: 'tokio', rename: 'rt' }])), /infrastructure/);
@@ -50,6 +50,27 @@ assert.throws(() => graph(unit('openless-desktop'), unit('storage', ['openless-d
 assert.throws(() => checkDependencyGraph({
   packages: [unit('openless-harmony-host')], workspace_default_members: ['openless-harmony-host'],
 }), /default build/);
+
+const loopback = { name: client.name, rename: 'sync', path: '../sync-client', features: ['test-loopback'] };
+graph(protocol, application, domain, client, unit('openless-core', [{ ...loopback, kind: 'dev' }]));
+assert.throws(() => graph(client, protocol, application, domain, unit('openless-core', [loopback])), /test-loopback/);
+for (const feature of ['sync/test-loopback', 'sync?/test-loopback']) {
+  assert.throws(() => graph(protocol, application, domain, client,
+    unit('openless-core', [{ ...loopback, features: [] }], { features: { default: [feature] } })), /test-loopback/);
+}
+assert.throws(() => graph(unit(client.name, [], { features: { default: ['test-loopback'] } })), /test-loopback/);
+assert.throws(() => graph(domain, unit('openless-application', [
+  { name: domain.name, rename: 'rules', source: 'registry+example' },
+])), /workspace implementation/);
+
+for (const file of ['apps/desktop/src/main.rs', 'platforms/android/rust/src/host_graph.rs',
+  'platforms/harmony/rust/src/lib.rs', 'platforms/ios-host/src/lib.rs', 'platforms/linux/host/src/backend.rs']) {
+  checkCoreBoundary(file, 'PreferencesStore::at_data_dir_with_profile(dir, profile)');
+  for (const constructor of ['open', 'open_with_profile_defaults', 'open_with_profile', 'fallback', 'fallback_with_profile']) {
+    assert.throws(() => checkCoreBoundary(file, `openless_core::PreferencesStore :: ${constructor}(path, profile)`),
+      /data-directory preferences/);
+  }
+}
 
 // Platform-gated local edges remain allowed; ungated or inverted cfgs fail.
 graph(

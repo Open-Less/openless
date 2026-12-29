@@ -319,7 +319,13 @@ export function buildRustWorkspaceGraph(
   return graph;
 }
 
+const builtinStyles = 'crates/core/src/builtin_styles/';
+
 function isProseOrMeta(file) {
+  // Core embeds these assets with include_str!, including older style releases.
+  if (file.startsWith(builtinStyles) ||
+      (file.startsWith('crates/core/src/prompts/') && !file.endsWith('/README.md')) ||
+      file === 'crates/core/src/material-placement-system.md') return false;
   return (
     file.endsWith('.md') ||
     file.startsWith('docs/') ||
@@ -354,7 +360,7 @@ function isContractCheckedCrateFile(file) {
     file === 'crates/sherpa-engine/src/native.rs' ||
     file === 'crates/core/src/polish_strategy.rs' ||
     file === 'crates/core/src/style_packs.rs' ||
-    file.startsWith('crates/core/src/builtin_styles/') ||
+    file.startsWith(builtinStyles) ||
     file === 'crates/core/tests/fixtures/intent-reconstruction-evaluation.json' ||
     file === 'crates/adapters-desktop/src/remote_server/transport.rs'
   );
@@ -375,11 +381,10 @@ function findOwnerPackage(file, graph) {
 }
 
 export function classifyFileImpact(rawFile, graph) {
-  return classifyWithLazyGraph(rawFile, () => graph);
+  return classifyWithLazyGraph(toPosixPath(rawFile), () => graph);
 }
 
-function classifyWithLazyGraph(rawFile, getGraph) {
-  const file = toPosixPath(rawFile.trim());
+function classifyWithLazyGraph(file, getGraph) {
   // The source lock covers every vendored byte, including notices and prose.
   if (file.startsWith('vendor/') && (isProseOrMeta(file) || file === 'vendor/sources.lock.json')) {
     return new Set(['arch']);
@@ -449,6 +454,7 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (file.startsWith('platforms/ios-host/')) {
     return new Set(['ios', 'arch']);
   }
+  if (file === 'apps/ios/project.yml') return new Set(['ios', 'contracts']);
   if (file.startsWith('apps/ios/')) {
     return new Set(['ios']);
   }
@@ -507,8 +513,8 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (
     file === 'platforms/android/scripts/android-abi-matrix.mjs' ||
     file === 'platforms/android/scripts/prepare-compact-apk.mjs' ||
-    file === 'platforms/android/app/src/main/AndroidManifest.xml' ||
-    file.startsWith('platforms/android/app/src/main/java/com/openless/app/mainui/capture/')
+    file.startsWith('platforms/android/app/src/main/') ||
+    file === 'platforms/android/app/build.gradle.kts'
   ) {
     return new Set(['android', 'android_emulator', 'contracts']);
   }
@@ -557,7 +563,8 @@ function classifyWithLazyGraph(rawFile, getGraph) {
 export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT, compareTrees = false) {
   if (!baseRef) return null;
   if (baseRef === 'WORKTREE') {
-    const status = runCommand('git', ['status', '--porcelain', '-z', '-uall'], {
+    // A rename is two affected paths. Keep a single XY-prefixed record per path.
+    const status = runCommand('git', ['status', '--porcelain=v1', '--no-renames', '-z', '-uall'], {
       cwd: repoRoot,
       capture: true,
       allowFailure: true,
@@ -576,10 +583,7 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT, compareTrees 
     allowFailure: true,
   });
   if (diff.status !== 0) return null;
-  return diff.stdout
-    .split('\0')
-    .map((line) => line.trim())
-    .filter(Boolean);
+  return diff.stdout.split('\0').filter(Boolean);
 }
 
 export function computeImpact({
@@ -664,7 +668,9 @@ export function computeImpact({
 
   const reached = new Set();
   for (const file of files) {
-    for (const tag of classifyWithLazyGraph(file, getGraph)) {
+    // Git already uses forward slashes. Backslashes from Git are literal filename bytes.
+    const path = changedFiles == null ? file : toPosixPath(file);
+    for (const tag of classifyWithLazyGraph(path, getGraph)) {
       reached.add(tag);
     }
   }

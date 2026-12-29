@@ -242,7 +242,9 @@ try {
       rewriteManifest();
     }
     // Both editions survive in the same directory; default UI names stay stable.
-    success(run('bash', [join(scripts, 'package-linux.sh'), '--edition', 'all'], env));
+    // A private build umask must still produce executable maintainer scripts.
+    success(run('bash', ['-c', 'umask 077 && exec bash "$@"', 'package',
+      join(scripts, 'package-linux.sh'), '--edition', 'all'], env));
     const uiDeb = join(output, `OpenLess-Linux-${version}-${arch}.deb`);
     assert.equal(run('dpkg-deb', ['-f', uiDeb, 'Package']).stdout.trim(), 'openless');
     assert.equal(run('dpkg-deb', ['-f', uiDeb, 'Architecture']).stdout.trim(), debArch);

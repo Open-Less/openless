@@ -166,6 +166,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_explicit_header_auth_can_be_ready_without_a_key() {
+        use RealtimeAuthMode::*;
+        use StoredRealtimeAuthMode::*;
+        for (options, without_key, with_key) in [
+            (StoredRealtimeAuthMode::default(), false, true),
+            (Valid(Bearer), false, true),
+            (Valid(ApiKey), false, true),
+            (Valid(Headers), true, true),
+            (InvalidOptions, false, false),
+        ] {
+            assert_eq!(options.is_ready(false), without_key, "{options:?}");
+            assert_eq!(options.is_ready(true), with_key, "{options:?}");
+        }
+    }
+
+    #[test]
     fn restored_priority_ties_have_one_winner_for_display_and_invocation() {
         let make = |id: &str, enabled| ChannelSummary {
             id: id.into(),
