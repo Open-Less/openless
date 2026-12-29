@@ -223,7 +223,10 @@ assert.equal(iosCoreHost.ios, true);
 assert.equal(iosCoreHost.arch, true);
 assert.equal(iosCoreHost.macos, false);
 
-assert.equal(computeImpact({ changedFiles: ['apps/ios/project.yml'] }).contracts, true);
+for (const file of ['apps/ios/project.yml', 'apps/ios/Keyboard/KeyboardViewController.swift']) {
+  const impact = computeImpact({ changedFiles: [file] });
+  assert.ok(impact.contracts && impact.ios, file);
+}
 
 const iosExplicit = computeImpact({ platformFilter: 'ios' });
 assert.equal(iosExplicit.ios, true);

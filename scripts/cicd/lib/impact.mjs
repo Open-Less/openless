@@ -458,7 +458,9 @@ function classifyWithLazyGraph(file, getGraph) {
   if (file.startsWith('platforms/ios-host/')) {
     return new Set(['ios', 'arch']);
   }
-  if (file === 'apps/ios/project.yml') return new Set(['ios', 'contracts']);
+  if (file === 'apps/ios/project.yml' || file.startsWith('apps/ios/Keyboard/')) {
+    return new Set(['ios', 'contracts']);
+  }
   if (file.startsWith('apps/ios/')) {
     return new Set(['ios']);
   }
