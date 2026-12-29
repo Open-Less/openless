@@ -52,7 +52,7 @@ For existing published Release APKs:
 ### iOS (16+)
 
 1. Native iOS app and keyboard extension live under [`apps/ios/`](apps/ios/), and Rust `CoreHost` lives under [`platforms/ios-host/`](platforms/ios-host/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
-2. See [docs/design/ios-iphone-duo-design.md](docs/design/ios-iphone-duo-design.md), [apps/ios/KEYBOARD.md](apps/ios/KEYBOARD.md), and [apps/ios/MATERIALS.md](apps/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
+2. See the [iPhone demo](docs/design/ios-iphone-duo-design.html), [keyboard credits](apps/ios/KEYBOARD.md) and [external materials](apps/ios/MATERIALS.md).
 
 ### HarmonyOS (pending native integration)
 

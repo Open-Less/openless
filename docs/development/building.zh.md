@@ -2,11 +2,11 @@
 
 [English](building.md) | [简体中文](building.zh.md)
 
-本仓库包含 OpenLess 的跨平台客户端源码。开始构建前建议先阅读 [文档总目录](../index.md) 与 [架构与模块说明](../architecture.md)。面向终端用户的安装与配置手册请访问官网文档：<https://openless.top/zh/docs/>。
+[文档总目录](../index.md) · [安装与配置](https://openless.top/zh/docs/)
 
 ## 桌面端构建（macOS / Windows / Linux）
 
-桌面端三端已统一为 GPUI + Rust Core 架构，使用根目录统一的 [`Cargo.toml`](../../Cargo.toml) 与 `Cargo.lock`（默认构建无需私有凭据，`services/cloud-sync` 与 `services/marketplace` 保持各自构建边界）。共享资源位于 [`shared/`](../../shared/)（`assets`、`locales`、`contract`、`licenses`），定制依赖位于 [`vendor/`](../../vendor/)（`gpui`、`cpal`、`rime-stroke`、`foundry-local-sdk`、`sherpa-onnx-sys`），核心、界面与共享 crate 位于 [`crates/`](../../crates/)（`core`、`adapters-desktop`、`capsule-core`、`ask-host`、`desktop-ui`、`desktop-audio`、`micyou-dsp`、`micyou-infer`、`remote-tls`、`sherpa-engine`、`xattr-compat`），共享宿主辅助代码位于 [`platforms/shared/`](../../platforms/shared/)，移动端 Rime 位于 [`platforms/mobile-ime/`](../../platforms/mobile-ime/)。详见 [桌面端开发与打包指南](building.md#desktop-development)、[架构与模块说明](../architecture.md) 与 [CI/CD 工程指南](cicd-and-releasing.md)。
+参见[桌面端开发与打包指南](building.md#desktop-development)和 [CI/CD 指南](cicd-and-releasing.md)。默认构建无需私有子模块。
 
 ### 本地快速构建（日常测试）
 
@@ -81,7 +81,7 @@ HarmonyOS（`openless.hm.com`）当前与四端默认构建隔离，原生 ArkUI
 
 ## iOS 构建
 
-[`apps/ios/`](../../apps/ios/) 下已集成原生 SwiftUI/UIKit 应用与键盘扩展，Rust `CoreHost` 位于 [`platforms/ios-host/`](../../platforms/ios-host/)。在安装 Xcode 的 macOS 上可运行 `./build test ios`（测试并构建）或 `./build ios` 构建未签名设备 IPA，或运行 `./build ios --cloud` 在 GitHub Actions 云端构建。入口索引、键盘说明与外部物料清单见 [iPhone Duo 设计规范](../design/ios-iphone-duo-design.md)、[`apps/ios/KEYBOARD.md`](../../apps/ios/KEYBOARD.md) 与 [`apps/ios/MATERIALS.md`](../../apps/ios/MATERIALS.md)。
+在安装 Xcode 的 macOS 上运行 `./build test ios` 测试并构建，或运行 `./build ios` 构建未签名设备 IPA。云端构建使用 `./build ios --cloud`。另见[键盘来源](../../apps/ios/KEYBOARD.md)和[外部材料](../../apps/ios/MATERIALS.md)。
 
 ## 第三方组件署名
 

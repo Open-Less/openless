@@ -50,7 +50,7 @@ brew update && brew upgrade openless
 ### iOS（16 及以上）
 
 1. 原生 iOS 应用与键盘扩展位于 [`apps/ios/`](apps/ios/)，Rust `CoreHost` 位于 [`platforms/ios-host/`](platforms/ios-host/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
-2. 架构入口、键盘说明与外部物料清单见 [iPhone Duo 设计规范](docs/design/ios-iphone-duo-design.md)、[apps/ios/KEYBOARD.md](apps/ios/KEYBOARD.md) 与 [apps/ios/MATERIALS.md](apps/ios/MATERIALS.md)。
+2. 参见 [iPhone 交互演示](docs/design/ios-iphone-duo-design.html)、[键盘来源](apps/ios/KEYBOARD.md)和[外部材料](apps/ios/MATERIALS.md)。
 
 ### HarmonyOS（待原生接入）
 

@@ -82,18 +82,9 @@ Multimodal history entries retranscribe through the Omni channel (`Retranscripti
 **Validate** checks the real connection and session settings. Test a short
 recording afterward to check recognition and insertion.
 
-## Protocol details
-
-OpenAI GA uses nested audio settings, `output_modalities: ["text"]` and
-`response.create` with GA options. Current Qwen uses nested 16 kHz audio settings,
-`modalities: ["text"]` and a bare `response.create`; legacy Qwen uses the flat
-`input_audio_format: "pcm"` field. Each profile disables server VAD and generates text.
-
 References: [OpenAI GA events](https://developers.openai.com/api/reference/resources/realtime/client-events),
 [Qwen events](https://help.aliyun.com/zh/model-studio/client-events),
 [DashScope SDK](https://github.com/dashscope/dashscope-sdk-python/blob/2cb05b1ec87bdfa104ce3732f6b65db685469e2a/dashscope/resources/audio/realtime.py#L392).
-
-Gemini Live (`asr/gemini_live.rs`, `omni/gemini_transcribe.rs`) and StepAudio WebSocket ASR (`asr/stepfun_realtime.rs`) have their own dedicated adapters; xAI Voice Agent and Doubao dialogue remain unimplemented. Existing HTTP Omni and WebSocket ASR channels remain available.
 
 ## OpenAI API credits
 

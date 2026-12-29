@@ -2,32 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-HarmonyOS is preserved as an isolated native platform (`openless.hm.com`) pending future native ArkUI main-app integration. The canonical preservation, SDK, ABI, signing, installation, upgrade, and re-integration guide lives in [Future Platforms Guide](../../docs/development/future-platforms.md).
-
-## Source Map
-
-| Path | Responsibility |
-| --- | --- |
-| [`AppScope/app.json5`](AppScope/app.json5) and [`build-profile.json5`](build-profile.json5) | Bundle identity (`openless.hm.com`), HarmonyOS SDK targets (`5.0.0(12)` .. `6.0.0(20)`), and `versionName`/`versionCode` synced from root [`version.json`](../../version.json) |
-| [`entry/src/main/ets/inputmethod/`](entry/src/main/ets/inputmethod/) and [`entry/src/main/ets/pages/InputMethodPanel.ets`](entry/src/main/ets/pages/InputMethodPanel.ets) | Native ArkUI `OpenLessInputMethod` (`InputMethodExtensionAbility`), Rime client, voice dictation client, clipboard history, layout manager, and symbol gestures |
-| [`entry/src/main/ets/HarmonyApi.ets`](entry/src/main/ets/HarmonyApi.ets), [`CredentialVault.ets`](entry/src/main/ets/CredentialVault.ets), [`VoiceConfiguration.ets`](entry/src/main/ets/VoiceConfiguration.ets), [`entryability/EntryAbility.ets`](entry/src/main/ets/entryability/EntryAbility.ets), [`pages/Index.ets`](entry/src/main/ets/pages/Index.ets) | Native AssetStoreKit credential vault, cross-sandbox voice config sync, SIWC background delay, audio capture, and `EntryAbility` ArkWeb main host (`$rawfile('web/index.html')` + `OpenLessHarmonyApi` proxy) |
-| [`entry/src/main/cpp/`](entry/src/main/cpp/) | N-API C++ bridge (`libopenless_harmony.so`) linking `libopenless_harmony_host.so` and `openless_rime_engine` (`CMakeLists.txt` + `bridge.cpp`) |
-| [`rust/`](rust/) | Native HarmonyOS Rust host (`openless-harmony-host` / `libopenless_harmony_host.so`, `aarch64-unknown-linux-ohos`) |
-| [`scripts/`](scripts/) | SDK preparation, ArkWeb dist validation (`harmony-web-dist.py`), signing validation/signing, isolated staging/packaging (`build-harmony-backend.sh`, `build-harmony-frontend.sh`, `package-harmony-hap.sh`), fail-closed verification (`verify-harmony-hap.sh`), and fixture regression suite (`test-harmony-packaging.py`) |
-| [`../../platforms/mobile-ime`](../mobile-ime/README.md) | Shared `librime` C++ engine and dictionary build inputs (built via [`scripts/mobile/build-mobile-rime.py`](../../scripts/mobile/build-mobile-rime.py)) |
-
-## Main UI Input Contract (`OPENLESS_HARMONY_WEB_DIST`)
-
-Until native ArkUI replaces [`entry/src/main/ets/pages/Index.ets`](entry/src/main/ets/pages/Index.ets), `EntryAbility` loads `$rawfile('web/index.html')` and exposes `window.OpenLessHarmonyApi` to the main UI while all native capabilities (`AssetStoreKit`, `VoiceConfiguration`, audio capture, SIWC, and ArkUI `OpenLessInputMethod` + Rime) run natively.
-
-- HarmonyOS packaging scripts **do not** invoke `openless-all/app/package.json` or read `openless-all/app/src`, and **never** synthesize a placeholder status page.
-- Packaging **fails closed** unless you pass a verified, standalone HarmonyOS ArkWeb build output via `OPENLESS_HARMONY_WEB_DIST=/abs/path/to/verified-web-dist`.
-- Required contents of `OPENLESS_HARMONY_WEB_DIST` (checked before staging and re-checked inside the packaged HAP/App Pack by [`scripts/harmony-web-dist.py`](scripts/harmony-web-dist.py)):
-  - Non-empty UTF-8 `index.html` containing mount container `id="root"`, with relative asset paths only (built with `--base=./`, no root-absolute `/...` paths, no remote URLs, no `<link rel="modulepreload">`, no escaping symlinks or `..` traversal).
-  - Every referenced `<script src>` and `<link rel="stylesheet|preload" href>` exists locally and is non-empty.
-  - At least one non-empty executable local application JS bundle (beyond `startup.js`) built as an ArkWeb-compatible single-bundle IIFE referencing `OpenLessHarmonyApi`.
-  - No startup probe markers (`[OpenLess System Probe]`, `__test_*_roundtrip`) for `test`/`release` channels or `buildMode=release`.
-- **How to supply a verified standalone bundle**: produce or retrieve a pre-verified HarmonyOS ArkWeb bundle built independently (with relative base `./`, IIFE format, `inlineDynamicImports`, `cssCodeSplit: false`, `modulePreload: false`), verify its directory with `python3 platforms/harmony/scripts/harmony-web-dist.py validate-dist /abs/path/to/dist --forbid-probes`, and pass `OPENLESS_HARMONY_WEB_DIST=/abs/path/to/dist` (never mutated by packaging).
+Supply a verified standalone ArkWeb bundle. See [building and upgrading](../../docs/development/future-platforms.md#harmonyos) and [bundle validation](scripts/harmony-web-dist.py).
 
 ## Verification and Packaging
 
@@ -68,7 +43,3 @@ HarmonyOS is intentionally isolated from the default four-platform build (`macOS
     OPENLESS_HARMONY_WEB_DIST=/abs/path/to/verified-web-dist \
     bash platforms/harmony/scripts/package-harmony-hap.sh
   ```
-
-`rust/` temporarily references `crates/core` and `platforms/shared/` pending workspace relocation. All runs stage inside a unique temporary directory, stamp `versionName`/`versionCode` only in staging without modifying tracked repo files or `OPENLESS_HARMONY_WEB_DIST`, verify identity/version/native ELFs/Rime/ArkWeb/probes/signatures before atomic targeted delivery, and isolate outputs under `$OPENLESS_HARMONY_OUTPUT/<channel>/<versionName>-<versionCode>/` without deleting unrelated files.
-
-See [Future Platforms Guide](../../docs/development/future-platforms.md) for SDK checksums, channel build/signing rules (`none` / `debug` / `test` / `release`), `hdc`/`bm` installation, AppGallery `.app` requirements, and lossless upgrade guarantees.

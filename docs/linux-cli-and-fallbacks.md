@@ -359,27 +359,8 @@ unavailable, desired settings can still be persisted; this does not mean those
 hotkeys are registered. Automatic replay after a later service restart remains a
 separate recovery concern.
 
-### Bounded compositor metadata probes
+### Clipboard and control status
 
-Optional `hyprctl activewindow -j` and `swaymsg -r -t get_tree` probes have a
-250 ms budget per command and a 1 MiB stdout cap. Missing tools, nonzero exits,
-invalid UTF-8, excessive output and timeouts leave identity unavailable so the
-existing fallback path can proceed. Timed-out probe process groups are killed
-and the direct child is reaped; no desktop or IME process is restarted.
-These limits do not claim to bound all other adapters (for example X11 calls).
-Raw compositor output, including unrelated tree metadata, is never logged.
-
-### Shared desktop adapter reliability (independent of GUI toolkit)
-
-The GPUI desktop and CLI use the same Rust host adapters.
-
-- Clipboard helper writes and PRIMARY reads have a two-second budget per tool
-  and a 4 MiB text/output cap. A stalled writer is terminated and reaped instead
-  of blocking the application indefinitely. Missing/failed tools can fall back;
-  a timeout after delivery has started returns `OutcomeUnknown` and does **not**
-  blindly try another clipboard API. Successful clipboard-owner daemons remain
-  alive normally. Definite empty Wayland PRIMARY does not fall through to a
-  potentially stale X11 PRIMARY selection.
 - `clipboardFallback` in control status remains the ordered **candidate** list
   for compatibility. New `adapters.clipboardBackendStatus` entries report
   `backend` and `toolPresent`; executable/service presence is not proof of
@@ -389,16 +370,6 @@ The GPUI desktop and CLI use the same Rust host adapters.
 - Control-socket command `get_linux_runtime_status` (via `openless ctl config call get_linux_runtime_status`)
   returns the same runtime status as `openless ctl status --json`. It grants no
   permissions, reads no document text and contains no credential values.
-- Fcitx hotkey signals must originate from the owner of `org.fcitx.Fcitx5` at
-  `/openless`. A private-bus regression verifies that other senders, wrong paths
-  and former owners are ignored. Owner replacement releases the held generation
-  and assigns the next press a fresh ID; it does not invent a new toggle press or
-  restart/switch the user's IME. This does not claim that every desktop adapter
-  can automatically reauthorize or reapply all settings after a service outage.
-- FileChooser Portal errors are classified: absent/unsupported API may fall
-  back to `kdialog`/`zenity`; access denial, ambiguous method timeout and request
-  failure do not open a second dialog. Explicit cancellation remains distinct
-  from a timed-out request, which is closed and reported as failure.
 
 ### Dictation (CLI chat excluded; help-me-write deferred)
 ```sh

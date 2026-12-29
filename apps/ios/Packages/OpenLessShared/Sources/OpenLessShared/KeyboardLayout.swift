@@ -137,7 +137,7 @@ public struct KeyboardLayoutDefinition: Equatable, Sendable {
   }
 }
 
-// MARK: - 4-Page Dynamic Layout Generator (KEYBOARD.md §2.2)
+// MARK: - 4-Page Dynamic Layout Generator
 
 public enum OpenLessKeyboardLayouts {
   private static let longPressVariants: [String: [String]] = [

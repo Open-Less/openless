@@ -18,18 +18,15 @@
 
 ## 开发、构建与架构
 
-先阅读 [架构与模块说明](architecture.md) 了解客户端与核心边界及数据流，再按 [开发者全平台构建指南](development/building.zh.md) 搭建本地环境。
-
 | 主题 | 文档入口 |
 | --- | --- |
-| 重构续接 | [交接入口](refactor/HANDOFF.md) · [可复制的 Prompt](refactor/PROMPT.txt) · [进度与验收边界](refactor/PROGRESS.md) · [目标](refactor/GOAL.md) · [剩余任务](refactor/TASK_POOL.md) |
-| GPUI 桌面架构、全平台客户端形态与模块索引 | [架构、全平台形态与模块索引](architecture.md) |
+| 工作区与依赖方向 | [Cargo 工作区](../Cargo.toml) · [架构检查](../scripts/cicd/lib/arch.mjs) · [边界测试](../scripts/contracts/architecture.test.mjs) |
 | 开发者全平台构建指南（macOS / Windows / Linux / Android / HarmonyOS / iOS） | [中文全平台构建指南](development/building.zh.md) · [English Build Guide](development/building.md) |
 | 统一构建入口（`./build`）、单参数平台测试、全平台产物目录、版本集中管理、缓存策略与完整发布流程 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
 | Linux CLI 模式、多协议回退与宿主说明 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
-| 原生 iPhone 产品规范（Duo v2）、键盘与材料清单 | [iPhone Duo v2 设计规范（唯一入口）](design/ios-iphone-duo-design.md) · [交互展示稿](design/ios-iphone-duo-design.html) · [键盘规格](../apps/ios/KEYBOARD.md) · [外部材料清单](../apps/ios/MATERIALS.md) |
-| 核心文件系统端口与 SQLite 存储 | [文件系统端口边界](development/core-filesystem-port.md) · [SQLite 存储与恢复](development/core-sqlite-store.md) |
-| Android 与 HarmonyOS 未来保全与接入 | [未来平台保全与接入指南](development/future-platforms.md) · [Android 中文](../platforms/android/README.zh.md) / [English](../platforms/android/README.md) · [HarmonyOS 中文](../platforms/harmony/README.zh.md) / [English](../platforms/harmony/README.md) |
+| iPhone | [交互演示](design/ios-iphone-duo-design.html) · [键盘来源](../apps/ios/KEYBOARD.md) · [外部材料](../apps/ios/MATERIALS.md) |
+| 核心存储 | [文件系统契约](../crates/core/tests/filesystem_port_contract.rs) · [SQLite 恢复](development/core-sqlite-store.md) |
+| Android 与 HarmonyOS 构建与升级 | [移动端构建与升级指南](development/future-platforms.md) · [Android 中文](../platforms/android/README.zh.md) / [English](../platforms/android/README.md) · [HarmonyOS 中文](../platforms/harmony/README.zh.md) / [English](../platforms/harmony/README.md) |
 | 移动端共享输入法核心（Android / HarmonyOS） | [Mobile IME 中文说明](../platforms/mobile-ime/README.zh.md) · [Mobile IME English](../platforms/mobile-ime/README.md) |
 
 ## 发布、署名与许可

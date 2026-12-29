@@ -3,7 +3,7 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-// MARK: - 30-Bar CADisplayLink Live Waveform View (KEYBOARD.md §2.3)
+// MARK: - 30-Bar CADisplayLink Live Waveform View
 
 /// High-efficiency 30-bar real-time audio level visualizer driven by `CADisplayLink`.
 /// Automatically pauses and invalidates its display link whenever hidden, inactive,

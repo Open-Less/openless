@@ -20,7 +20,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/Open-Less/openless/releases/latest"><strong>Download</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/architecture.md"><strong>Architecture &amp; Platforms</strong></a>
+  <a href="scripts/cicd/lib/arch.mjs"><strong>Architecture checks</strong></a>
   &nbsp;·&nbsp;
   <a href="README.md">English</a>
   &nbsp;/&nbsp;
@@ -231,7 +231,7 @@ Get running in three steps:
 | Explore more polish & prompt examples | [Online Voice Input Guide](https://openless.top/en/docs/voice-input/) · [Reference Examples (JSONL)](docs/references/polish-reference-examples.sample.jsonl) |
 | Dictate from phone browser into PC | [Remote Input Guide](docs/guides/remote-input.md) |
 | Enable update checks for macOS Homebrew | [Homebrew Update Guide](docs/guides/homebrew.md) |
-| Architecture, platform clients, readiness & module/sub-doc index | [Architecture, Platforms & Module Index](docs/architecture.md) |
+| Modules and platform dependencies | [Workspace](Cargo.toml) · [Dependency checks](scripts/cicd/lib/arch.mjs) |
 | Build from source & browse all repo docs | [All-Platform Build Guide](docs/development/building.md) · [Full Repo Docs Index](docs/index.md) |
 
 ---
@@ -244,7 +244,7 @@ Get running in three steps:
 
 ## Contributing
 
-Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). Rust crates share the unified root [`Cargo.toml`](Cargo.toml) and `Cargo.lock` (default builds require no private credentials; `services/cloud-sync` and `services/marketplace` keep their own build boundaries). Application entry points live under [`apps/`](apps/) (`desktop`, `ios`), platform primitives and shared host helpers under [`platforms/`](platforms/) (`macos`, `windows`, `linux`, `ios-host`, `shared`, `mobile-ime`), desktop packaging under [`packaging/desktop/`](packaging/desktop/), core/UI/shared crates under [`crates/`](crates/) (`core`, `adapters-desktop`, `capsule-core`, `ask-host`, `desktop-ui`, `desktop-audio`, `micyou-dsp`, `micyou-infer`, `remote-tls`, `sherpa-engine`, `xattr-compat`), shared resources under [`shared/`](shared/) (`assets`, `locales`, `contract`, `licenses`), and vendored deps under [`vendor/`](vendor/) (`gpui`, `cpal`, `rime-stroke`, `foundry-local-sdk`, `sherpa-onnx-sys`). Android (`platforms/android/`) and HarmonyOS (`platforms/harmony/`) remain isolated from default four-platform builds. See [docs/architecture.md](docs/architecture.md) for the module map and [docs/development/building.md](docs/development/building.md) to build locally.
+Issues and pull requests are welcome. See [Contributing](CONTRIBUTING.md) and [Building locally](docs/development/building.md).
 
 ## Acknowledgements & Credits
 

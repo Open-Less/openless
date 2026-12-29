@@ -2,18 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-Android is preserved as an isolated native platform pending future integration alongside HarmonyOS. The canonical preservation, SDK, ABI, signing, installation, upgrade, and re-integration guide lives in [Future Platforms Guide](../../docs/development/future-platforms.md).
-
-## Source Map
-
-| Path | Responsibility |
-| --- | --- |
-| [`app/`](app/) | Standalone native Android Gradle module (`com.openless.app`, `minSdk = 26`, `compileSdk = 37`, `ndkVersion = 26.1.10909125`), reading `versionName` and `versionCode` from root [`version.json`](../../version.json) |
-| [`rust/`](rust/) | Standalone native Rust JNI host (`openless-android-host` / `libopenless_lib.so`), audio capture, Sherpa-ONNX arm64 local ASR, v2 credential disk vault, captured insertion ([`rust/PORTING.md`](rust/PORTING.md), [`NATIVE_CAPTURE_ADMISSION.md`](NATIVE_CAPTURE_ADMISSION.md)) |
-| [`kotlin/`](kotlin/) | Shared native Kotlin IME (`OpenLessImeService`), Rime controller, resident runtime, overlay, Accessibility, Shizuku, credential vault, local migration, JVM unit tests (`kotlin/test/`), and instrumented tests (`kotlin/androidTest/`) |
-| [`aidl/`](aidl/) and [`assets/`](assets/) | Shizuku Binder AIDL (`IOpenLessShizukuUserService.aidl`) and static brand assets |
-| [`scripts/`](scripts/) | ABI matrix (`android-abi-matrix.mjs`), SHA-256 verified Sherpa-ONNX downloader (`sherpa-onnx-android.mjs`), compact APK staging (`prepare-compact-apk.mjs`), and native local check/build wrapper (`build-android-local.sh`) |
-| [`../../platforms/mobile-ime`](../mobile-ime/README.md) | Shared `librime` C++ engine, JNI bridge (`libopenless_rime.so`), bundled dictionaries, and learning/privacy rules |
+[Build and upgrade guide](../../docs/development/future-platforms.md#android)
 
 ## Build and Verification
 

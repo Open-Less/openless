@@ -20,7 +20,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/Open-Less/openless/releases/latest"><strong>下载</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/architecture.md"><strong>架构与平台文档</strong></a>
+  <a href="scripts/cicd/lib/arch.mjs"><strong>架构检查</strong></a>
   &nbsp;·&nbsp;
   <a href="README.md">English</a>
   &nbsp;/&nbsp;
@@ -231,7 +231,7 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 | 查看更多语音润色与结构化 Prompt 样例 | [官网语音输入指南](https://openless.top/zh/docs/voice-input/) · [润色参考样例（JSONL）](docs/references/polish-reference-examples.sample.jsonl) |
 | 用手机浏览器给电脑语音输入 | [手机远程输入指南](docs/guides/remote-input.md) |
 | macOS Homebrew 安装用户开启更新提醒 | [Homebrew 更新提醒](docs/guides/homebrew.md) |
-| 查看三层架构、全平台客户端形态、验收进度与子模块/子文档 | [架构、全平台形态与模块索引](docs/architecture.md) |
+| 模块与平台依赖 | [工作区](Cargo.toml) · [依赖方向检查](scripts/cicd/lib/arch.mjs) |
 | 从源码构建各端应用与浏览完整文档目录 | [全平台构建指南](docs/development/building.zh.md) · [仓库文档总目录](docs/index.md) |
 
 ---
@@ -244,7 +244,7 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR，所有 PR 请统一提向 `beta` 分支（`main` 为正式版分支）。Rust 工作区已统一到根目录 [`Cargo.toml`](Cargo.toml) 与 `Cargo.lock`（默认构建无需私有凭据，`services/cloud-sync` 与 `services/marketplace` 保持各自构建边界）。应用入口位于 [`apps/`](apps/)（`desktop`、`ios`），平台原语与共享宿主辅助代码位于 [`platforms/`](platforms/)（`macos`、`windows`、`linux`、`ios-host`、`shared`、`mobile-ime`），桌面打包位于 [`packaging/desktop/`](packaging/desktop/)，核心、界面与共享 crate 位于 [`crates/`](crates/)（`core`、`adapters-desktop`、`capsule-core`、`ask-host`、`desktop-ui`、`desktop-audio`、`micyou-dsp`、`micyou-infer`、`remote-tls`、`sherpa-engine`、`xattr-compat`），共享资源位于 [`shared/`](shared/)（`assets`、`locales`、`contract`、`licenses`），定制依赖位于 [`vendor/`](vendor/)（`gpui`、`cpal`、`rime-stroke`、`foundry-local-sdk`、`sherpa-onnx-sys`）。Android（`platforms/android/`）与 HarmonyOS（`platforms/harmony/`）与四端默认构建保持隔离。模块划分见 [docs/architecture.md](docs/architecture.md)，本地构建见 [docs/development/building.zh.md](docs/development/building.zh.md)。
+欢迎提 Issue 和 PR。参见[贡献指南](CONTRIBUTING.md)和[本地构建指南](docs/development/building.zh.md)。
 
 ## 致谢与第三方署名
 

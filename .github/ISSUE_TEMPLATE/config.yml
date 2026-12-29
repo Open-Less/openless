@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: OpenLess issue / PR 规范
-    url: https://github.com/Open-Less/openless
-    about: 提交前请确认中文正文、upstream 兼容标题、issue-first 和单一职责 PR 规则。
+  - name: OpenLess 贡献指南
+    url: https://github.com/Open-Less/openless/blob/beta/CONTRIBUTING.md
+    about: 每个问题只描述一个可独立交付的目标。提交 PR 前请先开 Issue。

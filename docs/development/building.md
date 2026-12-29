@@ -1,10 +1,10 @@
 # Building OpenLess
 
-The repository root contains [the build CLI](../../scripts/cicd/cli.mjs). Use `./build` on macOS or Linux and `build.cmd` on Windows. See [architecture](../architecture.md) for the module map and [CI and releases](cicd-and-releasing.md) for packaging.
+Run `./build` on macOS or Linux and `build.cmd` on Windows. See [CI and releases](cicd-and-releasing.md) for packaging.
 
 ## Desktop development
 
-The desktop clients share [one GPUI interface](../../crates/desktop-ui/src/) and [OpenLess Core](../../crates/core/). Rust crates use the unified root [`Cargo.toml`](../../Cargo.toml) and `Cargo.lock`; default builds require no private credentials, and `services/cloud-sync` and `services/marketplace` keep independent build boundaries. Shared product resources live in [`shared/`](../../shared/) (`assets`, `locales`, `contract`, `licenses`), vendored deps in [`vendor/`](../../vendor/) (`gpui`, `cpal`, `rime-stroke`, `foundry-local-sdk`, `sherpa-onnx-sys`), core/UI/shared crates in [`crates/`](../../crates/) (`core`, `adapters-desktop`, `capsule-core`, `ask-host`, `desktop-ui`, `desktop-audio`, `micyou-dsp`, `micyou-infer`, `remote-tls`, `sherpa-engine`, `xattr-compat`), shared host helpers in [`platforms/shared/`](../../platforms/shared/), and mobile Rime in [`platforms/mobile-ime/`](../../platforms/mobile-ime/). Cargo compiles locale and configuration catalogs via [the native catalog compiler](../../crates/desktop-ui/build.rs). Node.js 22+ (24 recommended) runs the repository build CLI.
+Use Node.js 22+ (24 recommended). Default builds need no private submodules.
 
 Use Rust 1.99 or newer. Run commands from the repository root on a matching host.
 
@@ -155,7 +155,7 @@ HarmonyOS (`openless.hm.com`) is preserved as an isolated native platform pendin
 
 ## iOS Build
 
-The native SwiftUI/UIKit app and keyboard extension live under [`apps/ios/`](../../apps/ios/), and Rust `CoreHost` lives under [`platforms/ios-host/`](../../platforms/ios-host/). Build an unsigned device `.ipa` locally (requires macOS with Xcode) via `./build ios`, or dispatch on GitHub Actions via `./build ios --cloud`. See [docs/design/ios-iphone-duo-design.md](../design/ios-iphone-duo-design.md), [`apps/ios/KEYBOARD.md`](../../apps/ios/KEYBOARD.md), and [`apps/ios/MATERIALS.md`](../../apps/ios/MATERIALS.md) for entry points, keyboard notes, and external materials.
+On macOS with Xcode, use `./build ios` for an unsigned device IPA or `./build ios --cloud` for GitHub Actions. See [keyboard credits](../../apps/ios/KEYBOARD.md) and [external materials](../../apps/ios/MATERIALS.md).
 
 ## Third-Party Components
 

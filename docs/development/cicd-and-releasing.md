@@ -38,11 +38,7 @@ See [the build guide](building.md) for dependencies, isolated profiles and outpu
 ./build check capsule
 ```
 
-Run platform checks on the corresponding OS. All active Rust crates share the unified root [`Cargo.toml`](../../Cargo.toml) and `Cargo.lock` (excluding `services/cloud-sync` and `services/marketplace`; default builds require no private credentials). `scripts/contracts/` holds the repository and platform contract suite run by `./build check contracts` (using `scripts/package-lock.json`). `./build check arch [--structural-only]` is the architecture gate entry wired from CI (`scripts/cicd/cli.mjs`). The desktop checks build the GPUI binary from the locked Cargo dependency graph. [The desktop build gate](../../scripts/cicd/lib/platforms/desktop.mjs) rejects legacy renderers linked to that binary. The separate capsule check compiles the shared renderer and runs the common behavior checks.
-
 ### Local build cache
-
-Local builds use a **30 GiB** budget for [rebuildable caches](../../scripts/cicd/lib/cache/local.mjs). The report covers the root and desktop Cargo targets, packaging and script dependencies, Linux plugin builds, iOS build products and Swift package builds. Pruning skips linked directories, SwiftPM settings, bootstrapped iOS dependencies and `artifacts/` deliverables.
 
 After a successful local `./build local`, `./build test`, `./build check`, or `./build <platform>` run, the CLI measures this cache and automatically removes the least-recently-used entries when the total exceeds 30 GiB; the cache just built is preserved. `--dry-run` and CI runs skip cleanup, and `--no-cache-cleanup` disables it for one command. Set `OPENLESS_LOCAL_CACHE_LIMIT_GB` or pass `--limit-gb <n>` to override the limit.
 
@@ -53,12 +49,9 @@ After a successful local `./build local`, `./build test`, `./build check`, or `.
 ./build cache local prune --dry-run   # show what would be removed
 ```
 
-The implementation lives in [local.mjs](../../scripts/cicd/lib/cache/local.mjs). GitHub Actions caches have a separate budget managed by `./build cache report|prune` (default 8 GiB) and the scheduled `distribute.yml` job.
-
 ### Single-parameter platform tests
 
 Each platform test is a single argument that runs that platform's checks and then builds and stages the platform artifact folder. Omit `<platform>` to use the host platform, or use the one-token `test-<platform>` shorthand:
-
 ```sh
 ./build test macos                # checks + DMG/updater bundle -> artifacts/macos
 ./build test windows              # checks + NSIS/MSI/provenance -> artifacts/windows
@@ -82,19 +75,7 @@ The package commands also work locally and stage into `artifacts/<platform>/`:
 
 ## Artifact folders
 
-`artifacts/` is untracked and uses one folder per platform. Local builds and cloud downloads share the same layout:
-
-```text
-artifacts/
-  macos/       DMG, DMG signature, updater app tarball + signature
-  windows/     NSIS/MSI installers + signatures, provenance JSON, PDB, TSF IME DLLs
-  linux/       DEB, RPM, SHA256SUMS, SHA256SUMS-linux, direct-download aliases
-  ios/         unsigned device IPA and SHA256SUMS
-  manifests/   updater manifests when present
-  release/     non-platform release metadata when present
-```
-
-The organizer is implemented in [artifacts.mjs](../../scripts/cicd/lib/artifacts.mjs). `./build all` and `./build artifacts [platform|all]` dispatch GitHub Actions, wait for completion, download the run artifacts into a temporary staging directory, and normalize them into the folders above:
+`artifacts/` is untracked and uses one folder per platform. Use these commands for local builds and cloud downloads.
 
 ```sh
 ./build all                       # all platform artifact folders in ./artifacts
@@ -130,8 +111,6 @@ The organizer is implemented in [artifacts.mjs](../../scripts/cicd/lib/artifacts
 ./build release all --download ./artifacts        # custom artifact root
 ```
 
-The implementation lives in [full-release.mjs](../../scripts/cicd/lib/release/full-release.mjs). The release workflow uses `skip_candidate=true` when a full Beta is dispatched so it rebuilds from the tagged sources instead of reusing older candidate artifacts.
-
 ### Manual release building blocks
 
 For repairs or partial runs, the underlying release subcommands remain available:
@@ -147,8 +126,6 @@ For repairs or partial runs, the underlying release subcommands remain available
 
 ## Branch verification and cloud packages
 
-The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS are isolated from routine CI and packaging (old Android Tauri and HarmonyOS Web CI workflows are retired; see [Future Platforms](future-platforms.md)). Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. `contracts` runs `./build check contracts` (`scripts/contracts/`), `arch` runs `./build check arch`, and shared Core/Linux/iOS jobs run when affected.
-
 ```sh
 gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
 ./build macos-aarch64 --cloud --wait --download ./artifacts
@@ -160,25 +137,9 @@ gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
 
 Cloud builds use the current remote branch unless `--ref` is supplied. Linux reuse selects a successful run for the same commit with downloadable packages. A manual branch build produces workflow artifacts and leaves public releases unchanged.
 
-The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) uses the executable built by the job. Linux exercises the installed DEB in private X11 and Wayland sessions, including AT-SPI, disabled-Ask focus rejection, window restoration and capsule focus. Windows checks the rendered confirmation control, monitor work area and onboarding through UI Automation. macOS assembles and verifies an application bundle. For DMG or installer validation, request a [Build](../../.github/workflows/build.yml) with smoke checks.
-
 ## Versions
 
-[version.json](../../version.json) is the single centralized version source:
-
-```json
-{
-  "version": "2.0.5-Beta.2",
-  "revision": 244,
-  "iosBuildNumber": 30
-}
-```
-
-- `version`: SemVer plus channel (`X.Y.Z`, `X.Y.Z-Beta.N`, optional `+build.*`).
-- `revision`: Linux/Android/Harmony package revision and Windows/Linux package revision suffix.
-- `iosBuildNumber`: iOS `CURRENT_PROJECT_VERSION`.
-
-[Version tooling](../../scripts/cicd/lib/version.mjs) derives and verifies every remaining version file: [VERSION](../../VERSION), the desktop Cargo manifests (`apps/desktop/{,linux/,ui/}Cargo.toml`) and root `Cargo.lock`, [package-revision](../../platforms/linux/host/package-revision), the runtime revision mirror (`platforms/linux/runtime/package-revision`), [Version.xcconfig](../../apps/ios/Config/Version.xcconfig), and the Harmony `app.json5` version fields.
+[version.json](../../version.json) controls the release version and platform build numbers.
 
 ```sh
 ./build version check             # verify every derived copy matches version.json
@@ -187,24 +148,8 @@ The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) u
 ./build version show              # print every resolved version value
 ```
 
-Edit only `version.json` (or use `version set`), then run `version sync`; do not hand-edit derived version files. `./scripts/bump-version.sh` is a thin wrapper around the same CLI. Existing tags retain the `v<version>-tauri` format for channel and updater compatibility.
+## Distribution checks
 
-## Workflows
-
-| Workflow | Responsibility |
-| --- | --- |
-| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected `contracts`, `arch`, desktop, and iOS jobs, and enforce the final gate (Android and HarmonyOS isolated). |
-| [Build](../../.github/workflows/build.yml) | Build selected desktop or iOS branch packages, warm desktop caches and supply artifacts to release jobs. |
-| [Linux packages](../../.github/workflows/linux-packages.yml) | Produce and verify Ubuntu DEB and Fedora RPM payloads and checksums. CI validation packages compile unoptimized while published builds keep the full release profile. |
-| [Release](../../.github/workflows/release.yml) | Validate the immutable tag and source ancestry, prepare the draft, verify desktop signatures, assemble release assets, and publish/mirror verified releases. |
-| [Distribute](../../.github/workflows/distribute.yml) | Mirror published desktop releases, update the Homebrew cask and maintain caches. |
-| [iOS development](../../.github/workflows/ios-dev-ipa.yml) | Run iOS tests and package the unsigned device IPA. |
-
-## Integrity and caching
-
-- The [Rust action](../../.github/actions/setup-rust/action.yml) caches the unified root Cargo workspace and iOS targets. Contract-suite npm dependencies use `scripts/package-lock.json`. Signing credentials remain outside dependency caches.
-- Desktop installers keep the existing bundle identifiers, installer metadata, standalone `packaging/desktop/` CLI (`@tauri-apps/cli`), and `-tauri` release tag contract. The [native notice generator](../../apps/desktop/scripts/notices.mjs) collects licenses from the selected target's locked runtime graph.
 - Local macOS bundles may use ad hoc signing. A successful local signature check does not establish Developer ID notarization. Distribution uses the release signing configuration and verifies the app and disk image.
 - Windows builds include the x64 and x86 TSF libraries. NSIS carries desktop updates. Eligible stable versions also produce MSI packages. Keep executable provenance and matching symbols with the build.
-- iOS sideload builds validate deployment floors, App Group alignment, extension boundaries, SenseVoice SHA-256 and ZIP permissions before packaging the unsigned `.ipa`.
 - Release promotion with `reuse_run_id` requires a completed Build for the exact tag commit and rejects paused Android/HarmonyOS package assets. Verify the installer set, updater signatures, target architectures and checksums against that commit before publication.
