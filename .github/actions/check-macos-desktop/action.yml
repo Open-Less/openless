@@ -1,0 +1,46 @@
+name: Check macOS desktop
+description: Verify the DMG, access guide, native GPUI app, bundle and launcher on an Apple host.
+runs:
+  using: composite
+  steps:
+    - name: Require Apple Silicon on pull requests
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_EVENT_NAME" == pull_request && "$(uname -m)" != arm64 ]]; then
+          echo "::error::macOS pull request checks require Apple Silicon"
+          exit 1
+        fi
+
+    - name: Install macOS DMG layout test dependencies
+      shell: bash
+      run: >-
+        python3 -m pip install --quiet --disable-pip-version-check
+        --target "$RUNNER_TEMP/macos-dmg-python" --require-hashes
+        -r platforms/macos/scripts/macos-dmg-requirements.txt
+
+    - name: Test macOS DMG layout script
+      env:
+        PYTHONPATH: ${{ runner.temp }}/macos-dmg-python
+      shell: bash
+      run: python3 platforms/macos/scripts/macos-dmg-layout.test.py
+
+    - name: Check the nonactivating AppKit access guide in both appearances
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/guide"
+        OPENLESS_GUIDE_OUTPUT="$RUNNER_TEMP/guide" node scripts/contracts/macos-accessibility-guide.test.mjs
+
+    - uses: actions/upload-artifact@v6
+      if: always()
+      with:
+        name: macos-access-guide
+        path: ${{ runner.temp }}/guide/*.png
+        if-no-files-found: error
+        retention-days: 5
+
+    - name: Build GPUI and check macOS delivery and selection
+      shell: bash
+      run: node scripts/cicd/cli.mjs check macos
+
+    - uses: ./.github/actions/smoke-desktop

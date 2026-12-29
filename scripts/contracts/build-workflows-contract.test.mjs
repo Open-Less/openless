@@ -169,7 +169,8 @@ for (const wfName of workflowFiles) {
     assert.ok(Object.hasOwn(jobs, 'ios'));
     assert.equal(jobs.ios['runs-on'], 'xcode-27');
     // Evaluate the actual GitHub expression, including the label projection.
-    const runner = jobs.macos['runs-on'].trim().slice(3, -2);
+    const apple = jobs.plan.steps.find(step => step.id === 'apple');
+    const runner = apple.env.MACOS_RUNNER.trim().slice(3, -2);
     const tokens = new Lexer(runner).lex().tokens;
     const selection = new Parser(tokens, ['github', 'inputs'], []).parse();
     const repository = 'Open-Less/openless';
@@ -194,12 +195,61 @@ for (const wfName of workflowFiles) {
     for (const input of doc.on.workflow_dispatch.inputs.macos_runner.options) {
       assert.equal(selectMac({ event: 'workflow_dispatch', input }), input);
     }
-    const macSteps = jobs.macos.steps;
-    assert.match(macSteps.find(s => s.id === 'xcode').run, /uname -m.*!= arm64/);
-    assert.match(macSteps.find(s => s.uses === './.github/actions/setup-rust').with['cache-key'], /steps\.xcode\.outputs\.version/);
+    assert.equal(jobs.macos['runs-on'], '${{ needs.plan.outputs.macos_runner }}');
+    assert.equal(jobs.plan.outputs.share_apple, '${{ steps.apple.outputs.shared }}');
+    assert.equal(jobs.plan.outputs.macos_runner, '${{ steps.apple.outputs.runner }}');
+    assert.equal(jobs.macos.if, "needs.plan.outputs.macos == 'true' && needs.plan.outputs.share_apple != 'true'");
+    const desktop = jobs.ios.steps.find(s => s.id === 'desktop');
+    assert.equal(desktop.if, "needs.plan.outputs.share_apple == 'true'");
+    for (const job of [jobs.ios, jobs.macos]) {
+      const step = job.steps.find(s => s.id === 'desktop');
+      assert.equal(step.uses, './.github/actions/check-macos-desktop');
+      assert.ok(!step['continue-on-error']);
+      assert.equal(job.outputs.macos_result, '${{ steps.desktop.outcome }}');
+      assert.equal(step.env.OPENLESS_BUNDLE_ID, 'com.openless.app.nativeqa');
+      assert.match(job.steps.find(s => s.uses === './.github/actions/setup-rust').with['cache-key'], /steps\.xcode\.outputs\.version/);
+    }
+    assert.equal(jobs.ios.outputs.ios_result, '${{ steps.ios_checks.outcome }}');
+    const macSteps = yaml.load(readFileSync(join(actionsDir, 'check-macos-desktop/action.yml'), 'utf8')).runs.steps;
+    assert.match(macSteps[0].run, /uname -m.*!= arm64/);
+    assert.ok(macSteps.some(s => s.run?.includes('macos-dmg-layout.test.py')));
+    assert.ok(macSteps.some(s => s.run?.includes('macos-accessibility-guide.test.mjs')));
     assert.ok(macSteps.some(s => s.run?.includes('cli.mjs check macos') && !s['continue-on-error']));
     assert.ok(macSteps.some(s => s.uses === './.github/actions/smoke-desktop' && !s['continue-on-error']));
     assert.ok(jobs['ci-gate'].needs.includes('macos'));
+    if (process.platform !== 'win32') {
+      for (const [MACOS, IOS, MACOS_RUNNER, shared] of [
+        ['true', 'true', 'xcode-27', true],
+        ['true', 'false', 'xcode-27', false],
+        ['false', 'true', 'xcode-27', false],
+        ['true', 'true', 'macos-latest', false],
+        ['true', 'true', 'macos-15', false],
+      ]) {
+        const result = spawnSync('bash', ['-euc', `
+          GITHUB_OUTPUT=$(mktemp)
+          trap 'rm -f "$GITHUB_OUTPUT"' EXIT
+          ${apple.run}
+          cat "$GITHUB_OUTPUT"
+        `], {
+          env: { ...process.env, MACOS, IOS, MACOS_RUNNER }, encoding: 'utf8',
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, `runner=${MACOS_RUNNER}\nshared=${shared}\n`);
+      }
+      const gate = jobs['ci-gate'].steps[0];
+      const outcomes = Object.fromEntries(Object.keys(gate.env).map(key => [key, 'success']));
+      const checkGate = overrides => spawnSync('bash', ['-euc', gate.run], {
+        env: { ...process.env, ...outcomes, IOS_REQUIRED: 'true', MACOS_REQUIRED: 'true', MACOS: 'skipped', ...overrides },
+      }).status;
+      assert.equal(checkGate({}), 0);
+      for (const missing of ['', 'skipped', 'failure', 'cancelled']) {
+        assert.equal(checkGate({ MACOS_TESTS: missing }), 1);
+        assert.equal(checkGate({ IOS_TESTS: missing }), 1);
+      }
+      assert.equal(checkGate({ IOS: 'failure' }), 1);
+      assert.equal(checkGate({ MACOS: 'failure' }), 1);
+      assert.equal(checkGate({ IOS_REQUIRED: 'false', IOS: 'skipped', IOS_TESTS: '', MACOS: 'success' }), 0);
+    }
     const prepareSpeech = jobs.ios.steps.findIndex(
       (step) => step.run?.includes('bootstrap-local-speech.sh'),
     );

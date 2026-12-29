@@ -138,6 +138,8 @@ For manual reconciliation choose `homebrew-cask` and a channel in Distribute & M
 
 Same-repository PRs use the hosted `xcode-27` ARM64 image for desktop checks. Fork PRs and pushes use `macos-latest`. All PRs must pass the Apple Silicon architecture check, the GPUI tests and the desktop smoke test. iOS still requires Xcode 27.
 
+When both suites request Xcode 27, **iOS + macOS Checks** runs them in sequence on one Apple Silicon machine. A manual full run can select the same path with `-f platform=all -f macos_runner=xcode-27`. The standalone macOS job is then redundant. CI Gate checks the individual iOS and desktop step outcomes and fails if either required result is missing, skipped or unsuccessful.
+
 If GitHub cancels a macOS job before assigning a runner, confirm the job has zero steps and a hosted runner acquisition annotation. On a same-repository PR, apply the `ci:macos-15` or `ci:macos-latest` label to start a new PR run on that ARM64 image. Use one label at a time. If both exist, `ci:macos-15` takes precedence. Removing a label takes effect on the next PR run. Re-running an existing job keeps the original event and image selection. Investigate any actual test failure on its original image.
 
 ### Manual checks and builds

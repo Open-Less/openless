@@ -15,7 +15,7 @@ on:
         options: [auto, all, contracts, arch, desktop, macos, windows, linux, linux-x11, ios, capsule]
         default: auto
       macos_runner:
-        description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
+        description: macOS image (choose xcode-27 to share an Apple Silicon host with iOS)
         type: choice
         options: [macos-latest, xcode-27, macos-15, macos-15-intel]
         default: macos-latest
@@ -40,6 +40,8 @@ jobs:
       windows: ${{ steps.impact.outputs.windows }}
       linux: ${{ steps.impact.outputs.linux }}
       ios: ${{ steps.impact.outputs.ios }}
+      macos_runner: ${{ steps.apple.outputs.runner }}
+      share_apple: ${{ steps.apple.outputs.shared }}
       capsule: ${{ steps.impact.outputs.capsule }}
     steps:
       - uses: actions/checkout@v6
@@ -82,6 +84,30 @@ jobs:
           fi
           node scripts/cicd/cli.mjs impact --base "$BASE_SHA" --compare-trees \
             --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --github-output
+
+      - name: Select Apple hardware
+        id: apple
+        env:
+          MACOS: ${{ steps.impact.outputs.macos }}
+          IOS: ${{ steps.impact.outputs.ios }}
+          # Re-running a PR cannot supply dispatch inputs. Keep the selected ARM64
+          # image stable across retries and allow a maintainer to reroute a queued PR.
+          MACOS_RUNNER: >-
+            ${{ (github.event_name == 'workflow_dispatch' && inputs.macos_runner) ||
+                (github.event_name == 'pull_request' &&
+                 github.event.pull_request.head.repo.full_name == github.repository &&
+                 (contains(github.event.pull_request.labels.*.name, 'ci:macos-15') && 'macos-15' ||
+                  contains(github.event.pull_request.labels.*.name, 'ci:macos-latest') && 'macos-latest' ||
+                  'xcode-27')) ||
+                'macos-latest' }}
+        run: |
+          set -euo pipefail
+          shared=false
+          if [[ "$MACOS" == true && "$IOS" == true && "$MACOS_RUNNER" == xcode-27 ]]; then
+            shared=true
+          fi
+          echo "runner=$MACOS_RUNNER" >> "$GITHUB_OUTPUT"
+          echo "shared=$shared" >> "$GITHUB_OUTPUT"
 
   contracts:
     name: Repository & Platform Contracts
@@ -203,14 +229,18 @@ jobs:
           save: ${{ steps.rust.outputs.target-cache-save }}
 
   ios:
-    name: iOS Checks
+    name: ${{ needs.plan.outputs.share_apple == 'true' && 'iOS + macOS Checks' || 'iOS Checks' }}
+    outputs:
+      ios_result: ${{ steps.ios_checks.outcome }}
+      macos_result: ${{ steps.desktop.outcome }}
     needs: [plan]
     if: >-
       needs.plan.outputs.ios == 'true' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: xcode-27
-    timeout-minutes: 45
+    # The combined job keeps both original time budgets on one ARM64 VM.
+    timeout-minutes: ${{ needs.plan.outputs.share_apple == 'true' && 110 || 45 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -257,6 +287,7 @@ jobs:
             windows_to_macos_keeps_local_runtime_and_preserves_the_windows_profile
 
       - name: Run iOS host, SwiftPM, prediction and audio checks
+        id: ios_checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests
 
       - uses: ./.github/actions/save-rust-target-cache
@@ -266,35 +297,28 @@ jobs:
           paths: ${{ steps.rust.outputs.target-cache-paths }}
           save: ${{ steps.rust.outputs.target-cache-save }}
 
+      # The desktop CLI builds into apps/desktop/target, separate from the
+      # iOS host's target directory. Reuse the installed Rust and Node tools.
+      - name: Run the complete macOS suite on the same Apple Silicon host
+        id: desktop
+        if: needs.plan.outputs.share_apple == 'true'
+        uses: ./.github/actions/check-macos-desktop
+        env:
+          OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
+          OPENLESS_APP_DIR_NAME: OpenLess Native QA
+
   macos:
     name: macOS Checks
     needs: [plan]
-    if: needs.plan.outputs.macos == 'true'
-    # Re-running a PR cannot supply dispatch inputs. Keep the selected ARM64
-    # image stable across retries and allow a maintainer to reroute a queued PR.
-    runs-on: >-
-      ${{ (github.event_name == 'workflow_dispatch' && inputs.macos_runner) ||
-          (github.event_name == 'pull_request' &&
-           github.event.pull_request.head.repo.full_name == github.repository &&
-           (contains(github.event.pull_request.labels.*.name, 'ci:macos-15') && 'macos-15' ||
-            contains(github.event.pull_request.labels.*.name, 'ci:macos-latest') && 'macos-latest' ||
-            'xcode-27')) ||
-          'macos-latest' }}
+    if: needs.plan.outputs.macos == 'true' && needs.plan.outputs.share_apple != 'true'
+    runs-on: ${{ needs.plan.outputs.macos_runner }}
     timeout-minutes: 65
-    env:
-      OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
-      OPENLESS_APP_DIR_NAME: OpenLess Native QA
+    outputs:
+      macos_result: ${{ steps.desktop.outcome }}
     steps:
-      - name: Verify macOS architecture and identify Xcode
+      - name: Resolve Xcode version
         id: xcode
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$(uname -m)" != arm64 ]]; then
-            echo "::error::macOS pull request checks require Apple Silicon"
-            exit 1
-          fi
-          xcodebuild -version
-          echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v6
         with:
@@ -305,30 +329,6 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install macOS DMG layout test dependencies
-        run: >-
-          python3 -m pip install --quiet --disable-pip-version-check
-          --target "$RUNNER_TEMP/macos-dmg-python" --require-hashes
-          -r platforms/macos/scripts/macos-dmg-requirements.txt
-
-      - name: Test macOS DMG layout script
-        env:
-          PYTHONPATH: ${{ runner.temp }}/macos-dmg-python
-        run: python3 platforms/macos/scripts/macos-dmg-layout.test.py
-
-      - name: Check the nonactivating AppKit access guide in both appearances
-        run: |
-          mkdir -p "$RUNNER_TEMP/guide"
-          OPENLESS_GUIDE_OUTPUT="$RUNNER_TEMP/guide" node scripts/contracts/macos-accessibility-guide.test.mjs
-
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: macos-access-guide
-          path: ${{ runner.temp }}/guide/*.png
-          if-no-files-found: error
-          retention-days: 5
-
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
@@ -337,10 +337,13 @@ jobs:
           profile: check
           workspaces: apps/desktop -> target
 
-      - name: Build GPUI and check macOS delivery and selection
-        run: node scripts/cicd/cli.mjs check macos
+      - name: Run the complete macOS suite
+        id: desktop
+        uses: ./.github/actions/check-macos-desktop
+        env:
+          OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
+          OPENLESS_APP_DIR_NAME: OpenLess Native QA
 
-      - uses: ./.github/actions/smoke-desktop
       - uses: ./.github/actions/save-rust-target-cache
         with:
           hit: ${{ steps.rust.outputs.target-cache-hit }}
@@ -688,6 +691,10 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           CONTRACTS: ${{ needs.contracts.result }}
           ARCH: ${{ needs.arch.result }}
+          IOS_REQUIRED: ${{ needs.plan.outputs.ios == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+          MACOS_REQUIRED: ${{ needs.plan.outputs.macos }}
+          IOS_TESTS: ${{ needs.ios.outputs.ios_result }}
+          MACOS_TESTS: ${{ needs.plan.outputs.share_apple == 'true' && needs.ios.outputs.macos_result || needs.macos.outputs.macos_result }}
           IOS: ${{ needs.ios.result }}
           MACOS: ${{ needs.macos.result }}
           WINDOWS: ${{ needs.windows.result }}
@@ -701,6 +708,12 @@ jobs:
           set -euo pipefail
           [ "$PLAN" = "success" ] || { echo "::error::plan job failed ($PLAN)"; exit 1; }
           failed=()
+          if [[ "$IOS_REQUIRED" == true && "$IOS_TESTS" != success ]]; then
+            failed+=("ios-tests=${IOS_TESTS:-missing}")
+          fi
+          if [[ "$MACOS_REQUIRED" == true && "$MACOS_TESTS" != success ]]; then
+            failed+=("macos-tests=${MACOS_TESTS:-missing}")
+          fi
           for pair in \
             "contracts:$CONTRACTS" \
             "arch:$ARCH" \
