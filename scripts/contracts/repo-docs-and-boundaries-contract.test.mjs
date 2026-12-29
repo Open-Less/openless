@@ -231,7 +231,7 @@ const STALE_DOC_PATTERNS = [
 
 const linkErrors = [];
 const staleErrors = [];
-const linkRe = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g;
+const linkRe = /(?<!!)\[[^\]]*\]\(([^)]+)\)|<a\s+[^>]*?\bhref=["']([^"']+)["']/gi;
 
 for (const mdPath of mdFiles) {
   const rel = relative(REPO_ROOT, mdPath).replaceAll('\\', '/');
@@ -252,7 +252,7 @@ for (const mdPath of mdFiles) {
     }
     if (inFence) continue;
     for (const match of line.matchAll(linkRe)) {
-      const rawTarget = match[1].trim().split(/\s+/)[0].replace(/^<|>$/g, '');
+      const rawTarget = (match[1] ?? match[2]).trim().split(/\s+/)[0].replace(/^<|>$/g, '');
       if (!rawTarget || /^(https?:|mailto:|tel:|data:|#)/.test(rawTarget)) continue;
       const hashIdx = rawTarget.indexOf('#');
       const pathPart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
