@@ -148,7 +148,7 @@ impl Run {
         };
         let recording_us = recording.started.elapsed().as_micros();
         log::info!(
-            "[main-dictation-trace] run={:016x} recording={number} elapsed_ms={} recording_us={recording_us} {message}",
+            "[main-dictation-trace] run={:016x} recording={number} elapsed_ms={} {message} recording_us={recording_us}",
             self.token,
             self.started.elapsed().as_millis()
         );
@@ -182,6 +182,13 @@ mod tests {
         let lines = crate::testing::logging::matching(&prefix);
         for stage in ["stage=first_asr_text", "stage=first_polish_text"] {
             assert_eq!(lines.iter().filter(|line| line.contains(stage)).count(), 2);
+        }
+        // The external Linux desktop harness parses this exact prefix.
+        for line in &lines {
+            let fields = line.split_once(" elapsed_ms=").unwrap().1;
+            let (elapsed, event) = fields.split_once(' ').unwrap();
+            assert!(elapsed.parse::<u128>().is_ok());
+            assert!(event.starts_with("stage="));
         }
         assert!(lines
             .iter()
