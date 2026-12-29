@@ -48,9 +48,11 @@ fn main() -> Result<()> {
         let bytes = std::fs::read(file)?;
         let start = Instant::now();
         let pcm = decode_dictation_wav(&bytes)?;
-        let samples = pcm
-            .chunks_exact(2)
-            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.)
+        let (frames, remainder) = pcm.as_chunks::<2>();
+        ensure!(remainder.is_empty(), "incomplete 16-bit PCM sample");
+        let samples = frames
+            .iter()
+            .map(|&bytes| f32::from(i16::from_le_bytes(bytes)) / 32768.)
             .collect::<Vec<_>>();
         let convert = start.elapsed();
         let vad = Instant::now();
