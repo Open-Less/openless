@@ -14,7 +14,7 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'pull-request.yml', 'release.yml'],
+  ['build.yml', 'ci.yml', 'contributions.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'release.yml'],
   'Workflow topology must include the dedicated iOS development delivery entry point',
 );
 
@@ -50,18 +50,13 @@ for (const wfName of workflowFiles) {
     }
   }
 
-  if (wfName === 'pull-request.yml') {
+  if (wfName === 'contributions.yml') {
     assert.ok(doc.on.pull_request.types.includes('edited'));
-    const [step] = doc.jobs.title.steps;
-    assert.equal(step.env.PR_TITLE, '${{ github.event.pull_request.title }}');
-    assert.ok(!step.run.includes('${{'));
-    for (const [title, status] of [['fix(core): 修复启动', 0], ['docs: 没有范围', 1], ['fix(ui): English', 1]]) {
-      const result = spawnSync('bash', ['-c', step.run], {
-        encoding: 'utf8', env: { ...process.env, PR_TITLE: title },
-      });
-      assert.equal(result.status, status, title + result.stderr);
-    }
-    continue;
+    assert.ok(doc.on.issues.types.includes('unlabeled'));
+    assert.equal(doc.permissions.issues, 'read');
+    const runs = doc.jobs.metadata.steps.filter(step => step.run);
+    assert.equal(runs.length, 2);
+    for (const { run } of runs) assert.match(run, /node scripts\/cicd\/lib\/contributions\.mjs/);
   }
 
   if (wfName === 'ios-dev-ipa.yml') {

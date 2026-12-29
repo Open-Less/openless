@@ -330,7 +330,6 @@ function isProseOrMeta(file) {
     file.endsWith('.md') ||
     file.startsWith('docs/') ||
     file.startsWith('assets/people/') ||
-    file.startsWith('.github/ISSUE_TEMPLATE/') ||
     /(^|\/)(LICENSE|NOTICE)$/.test(file)
   );
 }
@@ -398,6 +397,9 @@ function classifyWithLazyGraph(file, getGraph) {
 
   if (
     file.startsWith('scripts/contracts/') ||
+    file.startsWith('.github/ISSUE_TEMPLATE/') ||
+    file === '.github/workflows/contributions.yml' ||
+    file === 'scripts/cicd/lib/contributions.mjs' ||
     file === 'scripts/package.json' ||
     file === 'scripts/package-lock.json'
   ) {
