@@ -30,6 +30,20 @@ use tokio::sync::oneshot;
 pub use install::{install, installed};
 const MAX_LINE: u64 = protocol::MAX_EVENT_BYTES as u64;
 const MAX_QUEUED_BYTES: usize = 32_000 * 600;
+const CONTEXT_ENV: &str = "OPENLESS_TEXTSTREAM_CONTEXT";
+
+/// Hands the session's frozen dictionary hotwords to the worker as Qwen3-ASR
+/// context. The environment, unlike argv, is not readable by other accounts; an
+/// unusable hint is dropped rather than failing the start.
+fn apply_context(command: &mut Command, context: Option<&str>) {
+    match context
+        .map(str::trim)
+        .filter(|context| !context.is_empty() && !context.contains('\0'))
+    {
+        Some(context) => command.env(CONTEXT_ENV, context),
+        None => command.env_remove(CONTEXT_ENV),
+    };
+}
 fn error(message: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, message.to_string())
 }
@@ -94,6 +108,7 @@ impl Runtime {
         models: Arc<ExperimentalAsrService>,
         generation: u64,
         partials: Arc<dyn TextStreamSink>,
+        context: Option<String>,
     ) -> Result<Arc<dyn TranscriptionSession>, BackendError> {
         let expected_runtime = self.generation.load(Ordering::Acquire);
         let sample = super::compute_policy::Sample::begin();
@@ -154,6 +169,7 @@ impl Runtime {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .process_group(0);
+            apply_context(&mut command, context.as_deref());
             let mut child = command.spawn().map_err(error)?;
             let stdin = child.stdin.take().expect("worker stdin");
             let stdout = child.stdout.take().expect("worker stdout");
@@ -470,6 +486,35 @@ mod tests {
         let mut cancelled = Vec::new();
         write_audio(&mut cancelled, queue).unwrap();
         assert!(cancelled.is_empty());
+    }
+
+    #[test]
+    fn dictionary_context_travels_by_environment_and_never_as_a_stale_value() {
+        fn sent(context: Option<&str>) -> Option<std::ffi::OsString> {
+            let mut command = Command::new("/usr/bin/true");
+            apply_context(&mut command, context);
+            assert!(
+                command.get_args().next().is_none(),
+                "vocabulary must stay out of argv"
+            );
+            let (_, value) = command
+                .get_envs()
+                .find(|(name, _)| name.to_str() == Some(CONTEXT_ENV))
+                .expect("set or explicitly removed, never inherited");
+            value.map(Into::into)
+        }
+        assert_eq!(
+            sent(Some(" OpenLess, 李梓涵. ")),
+            Some("OpenLess, 李梓涵.".into())
+        );
+        for unusable in [None, Some("  "), Some("Open\0Less")] {
+            assert_eq!(sent(unusable), None);
+        }
+    }
+
+    #[test]
+    fn worker_reads_the_context_variable_rust_sets() {
+        assert!(install::WORKER.contains(&format!("CONTEXT_ENV = \"{CONTEXT_ENV}\"")));
     }
 
     #[test]
