@@ -364,7 +364,18 @@ impl Workspace {
         self.ui.refocus = true;
         self.write_guide(None, cx);
         self.maybe_auto_prompt_microphone(cx);
+        #[cfg(target_os = "linux")]
+        self.update_linux_input(None, cx);
         cx.notify();
+    }
+    /// The key that starts dictation. A Linux desktop may assign its own when the
+    /// chosen one is a lone modifier it cannot bind.
+    fn dictation_key(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if let Some(key) = self.desktop_dictation_key() {
+            return key;
+        }
+        self.lang.shortcut(&self.prefs.dictation_hotkey)
     }
     fn leave_guide(&mut self, finished: bool, cx: &mut Context<Self>) {
         self.guide_name(cx);
