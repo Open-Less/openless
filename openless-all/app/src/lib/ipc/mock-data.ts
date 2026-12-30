@@ -71,6 +71,7 @@ export let mockSettings: UserPreferences = {
   audioCueOnRecord: true,
   silenceAutoStopEnabled: false,
   silenceAutoStopSeconds: 3,
+  enterStopEnabled: false,
   microphoneDeviceName: '',
   activeAsrProvider: 'foundry-local-whisper',
   activeLlmProvider: 'ark',

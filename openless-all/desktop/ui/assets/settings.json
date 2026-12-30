@@ -62,7 +62,7 @@
     "icon": "mic",
     "titleKey": "settings.generalPages.recordingTitle",
     "descriptionKey": "settings.generalPages.recordingDesc",
-    "keywords": "microphone audio mute cue recording hotkey 麦克风 录音 静音 提示音"
+    "keywords": "microphone audio mute cue recording hotkey enter 麦克风 录音 静音 提示音 回车"
   },
   {
     "section": "general",

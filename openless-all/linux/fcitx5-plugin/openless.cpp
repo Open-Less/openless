@@ -14,6 +14,7 @@
  *    SetHotkey(as: keys)           — 设置听写触发快捷键 (Key::parse 格式)
  *    SetHotkeyRaw(uu: sym, states) — 直接设听写触发 sym+states (不走 parse)
  *    SetCustomDictationTrigger(s: keyString) — 设置自定义组合键 (Key::parse 格式)
+ *    SetDictationEnterStopSession(s: sessionId) — 设置当前 Toggle 听写的回车停止会话
  *    SetQaHotkeyRaw(uu: sym, states)     — 直接设 QA 面板触发 sym+states
  *    SetTranslationHotkeyRaw(uu: sym, states) — 直接设翻译模式触发 sym+states
  *    GetSelectionText() -> s             — 读取**当前** PRIMARY 选区文本：探针可用时以合成器为准，
@@ -35,6 +36,7 @@
  *    CancelSelectionTarget(s: ticket) -> b — 释放未使用的目标
  *  信号:
  *    DictationKeyEvent(uub: sym, states, isPress) — 听写热键按下/抬起
+ *    DictationEnterStopRequested(s: sessionId) — 裸回车请求停止当前 Toggle 录音会话
  *    QaShortcutEvent(uub: sym, states, isPress)   — QA 快捷键按下/抬起
  *    SelectionPolishEvent(uub: sym, states, isPress) — 选区润色快捷键按下/抬起
  *    TranslationModifierEvent(uub: sym, states, isPress) — 翻译修饰键按下/抬起
@@ -73,11 +75,13 @@
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
 #include <fcitx/event.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/text.h>
 #include <fcitx-module/clipboard/clipboard_public.h>
 #include <fcitx-module/dbus/dbus_public.h>
 
@@ -181,6 +185,35 @@ public:
                     if (isPress) {
                         if (switchStyleHeld_ && sym != switchStyleRawSym_) switchStyleCombined_ = true;
                         if (skipAutoStyleHeld_ && sym != skipAutoStyleRawSym_) skipAutoStyleCombined_ = true;
+                    }
+
+                    // If an Enter-stop gesture already owns this physical Return key, keep
+                    // absorbing its repeats and key-up even if modifiers change before release.
+                    // Fresh Enter-stop presses run AFTER user-configured shortcuts below so
+                    // configured bare-Return bindings keep priority.
+                    if (isReturn(sym)) {
+                        bool &held = isKeypadReturn(sym) ? keypadEnterHeld_ : enterHeld_;
+                        bool &stopGesture = isKeypadReturn(sym)
+                            ? keypadEnterStopGesture_
+                            : enterStopGesture_;
+                        bool &stopArmed = isKeypadReturn(sym)
+                            ? keypadEnterStopArmed_
+                            : enterStopArmed_;
+                        if (isPress && stopGesture) {
+                            held = true;
+                            keyEvent.filterAndAccept();
+                            return;
+                        }
+                        if (!isPress) {
+                            const bool swallow = stopGesture;
+                            held = false;
+                            stopGesture = false;
+                            stopArmed = true;
+                            if (swallow) {
+                                keyEvent.filterAndAccept();
+                                return;
+                            }
+                        }
                     }
 
                     // 命中判定统一走 hotkey_match.h：字母大小写折叠 + US 布局
@@ -356,6 +389,30 @@ public:
                             return;
                         }
                     }
+                    // Toggle-mode Enter-to-stop runs after configured shortcuts so user-bound
+                    // Return shortcuts win, and yields to active IME preedit/candidates so
+                    // Return still commits composition text.
+                    if (isPress && isReturn(sym) && !translationMatched) {
+                        bool &held = isKeypadReturn(sym) ? keypadEnterHeld_ : enterHeld_;
+                        bool &stopGesture = isKeypadReturn(sym)
+                            ? keypadEnterStopGesture_
+                            : enterStopGesture_;
+                        bool &stopArmed = isKeypadReturn(sym)
+                            ? keypadEnterStopArmed_
+                            : enterStopArmed_;
+                        const bool freshPress = !held;
+                        held = true;
+                        if (isBareReturn(sym, states) &&
+                            !dictationEnterStopSession_.empty() && bus() && bus()->isOpen() &&
+                            stopArmed && freshPress &&
+                            !hasActiveImeComposition(keyEvent.inputContext())) {
+                            stopGesture = true;
+                            stopArmed = false;
+                            dictationEnterStopRequested(dictationEnterStopSession_);
+                            keyEvent.filterAndAccept();
+                            return;
+                        }
+                    }
                 }));
 
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
@@ -366,6 +423,7 @@ public:
                 }
                 if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);
                 resetDictationTriggerState();
+                resetEnterStopKeyState();
                 switchStyleHeld_ = skipAutoStyleHeld_ = false;
                 ++focusEpoch_;
             }));
@@ -411,6 +469,9 @@ public:
     // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
     void beginShortcutCapture() {
         captureOwner_ = currentMessage()->sender();
+        dictationEnterStopSession_.clear();
+        enterStopWatch_.reset();
+        resetEnterStopKeyState();
         dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
             [this](const std::string &name, const std::string &, const std::string &owner) {
@@ -812,6 +873,38 @@ public:
         return true;
     }
 
+    void setDictationEnterStopSession(const std::string &sessionId) {
+        dictationEnterStopSession_.clear();
+        enterStopWatch_.reset();
+        if (!sessionId.empty()) {
+            const auto *message = currentMessage();
+            if (!message || !captureWatcher_ || message->sender().empty()) {
+                throw dbus::MethodCallError(
+                    "org.freedesktop.DBus.Error.Failed", "Enter-stop owner unavailable");
+            }
+            const auto owner = message->sender();
+            enterStopWatch_ = captureWatcher_->watchService(
+                owner,
+                [this, owner](const std::string &name, const std::string &, const std::string &nextOwner) {
+                    if (name == owner && nextOwner.empty()) {
+                        dictationEnterStopSession_.clear();
+                    }
+                });
+            if (!enterStopWatch_) {
+                throw dbus::MethodCallError(
+                    "org.freedesktop.DBus.Error.Failed", "Enter-stop owner watch unavailable");
+            }
+            dictationEnterStopSession_ = sessionId;
+        }
+        // A gate transition while Return is already held must not turn a repeat
+        // into a fresh stop gesture; key-up re-arms the next physical press.
+        enterStopArmed_ = !enterHeld_;
+        keypadEnterStopArmed_ = !keypadEnterHeld_;
+        FCITX_LOGC(openless, Debug)
+            << "SetDictationEnterStopSession: "
+            << (sessionId.empty() ? "disabled" : sessionId);
+    }
+
     void setHotkey(const std::vector<std::string> &keys) {
         // 切换预设修饰键时清空自定义组合键，避免双发
         hasCustomDictationKey_ = false;
@@ -1154,6 +1247,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(setHotkey, "SetHotkey", "as", "");
     FCITX_OBJECT_VTABLE_METHOD(setHotkeyRaw, "SetHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setCustomDictationTrigger, "SetCustomDictationTrigger", "s", "");
+    FCITX_OBJECT_VTABLE_METHOD(setDictationEnterStopSession, "SetDictationEnterStopSession", "s", "");
     FCITX_OBJECT_VTABLE_METHOD(setQaHotkeyRaw, "SetQaHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setQuickNoteHotkeyRaw, "SetQuickNoteHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setSelectionPolishHotkeyRaw, "SetSelectionPolishHotkeyRaw", "uu", "");
@@ -1167,6 +1261,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(getFocusedSurroundingText, "GetFocusedSurroundingText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(setClipboardText, "SetClipboardText", "s", "b");
     FCITX_OBJECT_VTABLE_SIGNAL(dictationKeyEvent, "DictationKeyEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(dictationEnterStopRequested, "DictationEnterStopRequested", "s");
     FCITX_OBJECT_VTABLE_SIGNAL(dictationKeyCombined, "DictationKeyCombined", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(qaShortcutEvent, "QaShortcutEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(quickNoteEvent, "QuickNoteEvent", "uub");
@@ -1498,6 +1593,27 @@ private:
         dictationTriggerCombined_ = false;
     }
 
+    void resetEnterStopKeyState() {
+        enterHeld_ = false;
+        keypadEnterHeld_ = false;
+        enterStopGesture_ = false;
+        keypadEnterStopGesture_ = false;
+        enterStopArmed_ = true;
+        keypadEnterStopArmed_ = true;
+    }
+
+    static bool hasActiveImeComposition(InputContext *ic) {
+        if (!ic) {
+            return false;
+        }
+        const auto &panel = ic->inputPanel();
+        if (!panel.preedit().empty() || !panel.clientPreedit().empty()) {
+            return true;
+        }
+        const auto candidateList = panel.candidateList();
+        return candidateList && candidateList->size() > 0;
+    }
+
     void rebuildTriggerKeys() {
         triggerKeyList_ = config_.triggerKey.value();
     }
@@ -1517,6 +1633,18 @@ private:
         auto *statesValue = raw.valueByPath(name + "RawStates");
         sym = symValue ? openless_hotkeys::parseRaw(*symValue) : 0;
         states = statesValue ? openless_hotkeys::parseRaw(*statesValue) : 0;
+    }
+
+    static bool isReturn(uint32_t sym) {
+        return sym == 0xff0d || sym == 0xff8d;
+    }
+
+    static bool isKeypadReturn(uint32_t sym) {
+        return sym == 0xff8d;
+    }
+
+    static bool isBareReturn(uint32_t sym, uint32_t states) {
+        return isReturn(sym) && (states & openless_hotkeys::kModifierMask) == 0;
     }
 
     Instance *instance_;
@@ -1547,6 +1675,14 @@ private:
     bool hasCustomDictationKey_;
     std::unique_ptr<dbus::ServiceWatcher> captureWatcher_;
     std::unique_ptr<dbus::ServiceWatcherEntry> captureWatch_;
+    std::unique_ptr<dbus::ServiceWatcherEntry> enterStopWatch_;
+    std::string dictationEnterStopSession_;
+    bool enterHeld_ = false;
+    bool keypadEnterHeld_ = false;
+    bool enterStopGesture_ = false;
+    bool keypadEnterStopGesture_ = false;
+    bool enterStopArmed_ = true;
+    bool keypadEnterStopArmed_ = true;
     std::string captureOwner_;
     openless_hotkeys::CaptureKeys captureKeys_;
     openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;

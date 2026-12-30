@@ -52,6 +52,22 @@ struct OpenLessInputTargetContract {
     static void setSelectionCacheReader(OpenLess &plugin, std::string text) {
         plugin.selectionCacheReader_ = [text = std::move(text)]() { return text; };
     }
+    static bool hasActiveImeComposition(InputContext *ic) {
+        return OpenLess::hasActiveImeComposition(ic);
+    }
+    static void dirtyEnterStopState(OpenLess &plugin) {
+        plugin.enterHeld_ = true;
+        plugin.keypadEnterHeld_ = true;
+        plugin.enterStopGesture_ = true;
+        plugin.keypadEnterStopGesture_ = true;
+        plugin.enterStopArmed_ = false;
+        plugin.keypadEnterStopArmed_ = false;
+    }
+    static bool isEnterStopStateReset(const OpenLess &plugin) {
+        return !plugin.enterHeld_ && !plugin.keypadEnterHeld_ &&
+               !plugin.enterStopGesture_ && !plugin.keypadEnterStopGesture_ &&
+               plugin.enterStopArmed_ && plugin.keypadEnterStopArmed_;
+    }
 };
 }
 
@@ -278,6 +294,39 @@ int main() {
             fcitx::OpenLessInputTargetContract::select(plugin, again);
             assert(plugin.captureSelectionTarget("recovered") == "again");
             assert(plugin.cancelSelectionTarget("recovered"));
+        }
+
+        // Enter-stop must yield to active IME preedit/clientPreedit/candidateList
+        // and reset all held/gesture/armed flags on focus-out.
+        {
+            class DummyCandidate final : public fcitx::CandidateWord {
+            public:
+                DummyCandidate() : CandidateWord(fcitx::Text("词")) {}
+                void select(fcitx::InputContext *) const override {}
+            };
+            RecordingInputContext ime(instance.inputContextManager());
+            ime.focusIn();
+            assert(!fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+            ime.inputPanel().setPreedit(fcitx::Text("ni"));
+            assert(fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+            ime.inputPanel().setPreedit(fcitx::Text());
+            assert(!fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+            ime.inputPanel().setClientPreedit(fcitx::Text("hao"));
+            assert(fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+            ime.inputPanel().setClientPreedit(fcitx::Text());
+            assert(!fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+            auto candidates = std::make_unique<fcitx::CommonCandidateList>();
+            candidates->setPageSize(5);
+            candidates->append(std::make_unique<DummyCandidate>());
+            ime.inputPanel().setCandidateList(std::move(candidates));
+            assert(fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+            ime.inputPanel().reset();
+            assert(!fcitx::OpenLessInputTargetContract::hasActiveImeComposition(&ime));
+
+            fcitx::OpenLessInputTargetContract::dirtyEnterStopState(plugin);
+            assert(!fcitx::OpenLessInputTargetContract::isEnterStopStateReset(plugin));
+            ime.focusOut();
+            assert(fcitx::OpenLessInputTargetContract::isEnterStopStateReset(plugin));
         }
     }
     std::filesystem::remove_all(config);

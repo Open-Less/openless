@@ -118,6 +118,7 @@ pub use fcitx5::{
     copy_to_clipboard as fcitx5_copy_to_clipboard,
     ensure_plugin_installed as ensure_fcitx5_plugin_installed, reload_fcitx5_if_plugin_updated,
     reload_running_fcitx5, selection_text as fcitx5_selection_text,
+    set_dictation_enter_stop_session as set_fcitx5_dictation_enter_stop_session,
     set_hotkeys as set_fcitx5_hotkeys, surrounding_text as fcitx5_surrounding_text,
     Fcitx5TextInserter, FcitxPluginInstallPlan, FcitxPluginStatus, SurroundingText,
 };
@@ -294,6 +295,11 @@ impl LinuxHost {
                 .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined { press_id, at })
                 .await
                 .map(Some),
+            LinuxHotkeyEvent::DictationEnterStopRequested { session_id } => self
+                .backend
+                .stop_dictation_from_enter(session_id)
+                .await
+                .map(|_| None),
             LinuxHotkeyEvent::QuickNotePressed => Ok(None),
             LinuxHotkeyEvent::QaPressed => {
                 log::info!("[hotkey] selection-ask hotkey pressed; toggling the QA panel");

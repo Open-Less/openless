@@ -64,6 +64,13 @@ pub struct Settings {
     pub appearance: appearance::Appearance,
 }
 
+impl Settings {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_capturing_shortcut(&self) -> bool {
+        self.keys.is_capturing()
+    }
+}
+
 fn normalized(text: &str) -> String {
     text.nfkc().flat_map(char::to_lowercase).collect()
 }

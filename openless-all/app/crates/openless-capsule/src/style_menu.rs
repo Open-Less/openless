@@ -23,6 +23,9 @@ impl Key {
     fn index(self) -> usize {
         match self { Self::ArrowUp => 0, Self::ArrowDown => 1, Self::Enter => 2, Self::Escape => 3 }
     }
+    pub fn is_blocked(self, blocked: &[bool; 4]) -> bool {
+        blocked[self.index()]
+    }
     pub fn from_primary(primary: &str) -> Option<Self> {
         match primary.trim().to_ascii_lowercase().as_str() {
             "arrowup" | "up" => Some(Self::ArrowUp),
@@ -253,7 +256,7 @@ impl State {
         captured
     }
     fn key_event(&self, key: Key, repeat: bool, context: Option<&Context>) -> Option<KeyEvent> {
-        let c = context.filter(|c| c.keyboard_available && !c.blocked_keys[key.index()])?;
+        let c = context.filter(|c| c.keyboard_available && !key.is_blocked(&c.blocked_keys))?;
         let active = self.active.as_ref().filter(|a| a.owner.keyboard_available && a.focus.is_some()
             && c.session_id == a.owner.session_id && c.style_epoch == a.style_epoch && c.focus == a.focus)?;
         Some(KeyEvent { session_id: active.owner.session_id, menu_id: active.owner.menu_id.clone(),
@@ -633,7 +636,7 @@ mod tests {
                 8 => target.coding_agent_voice = Some(binding.clone()), 9 => target.coding_agent_panel = Some(binding.clone()),
                 _ => target.coding_agent_quick = Some(binding.clone()),
             }
-            assert!(blocked_keys(&target)[Key::Enter.index()]);
+            assert!(Key::Enter.is_blocked(&blocked_keys(&target)));
         }
     }
 }

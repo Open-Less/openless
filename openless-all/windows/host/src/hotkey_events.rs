@@ -19,6 +19,9 @@ pub enum HotkeyEvent {
     SelectionPolishShortcutPressed,
     SelectionPolishShortcutReleased,
     FnRecordingPressed,
+    StopRequested {
+        session_id: openless_core::SessionId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

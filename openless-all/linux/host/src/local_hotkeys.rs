@@ -134,6 +134,7 @@ pub fn plugin_event_hotkey(
         LinuxHotkeyEvent::DictationPressed { .. }
         | LinuxHotkeyEvent::DictationReleased { .. }
         | LinuxHotkeyEvent::DictationCombined { .. } => LocalHotkey::Dictation,
+        LinuxHotkeyEvent::DictationEnterStopRequested { .. } => return None,
         LinuxHotkeyEvent::QaPressed => LocalHotkey::Qa,
         LinuxHotkeyEvent::QuickNotePressed => LocalHotkey::QuickNote,
         LinuxHotkeyEvent::SelectionPolishPressed => LocalHotkey::SelectionPolish,
