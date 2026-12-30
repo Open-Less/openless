@@ -11,6 +11,7 @@
 | 安装、授予系统权限、听写、风格包、词典与云同步 | [中文使用指南](../USAGE.zh.md) · [English User Guide](../USAGE.md) |
 | 配置语音识别（ASR）、语言模型（LLM）、多模态或 DeepSeek 大统一 | [官网配置入门](https://openless.top/zh/docs/setup/) · [仓库入口说明](guides/speech-services.md) |
 | 查看润色、口述改口与 Prompt 结构化参考样例 | [润色参考样例（JSONL）](references/polish-reference-examples.sample.jsonl) · [官网语音输入与润色](https://openless.top/zh/docs/voice-input/) |
+| 在 Windows 平板上用 OpenLess Dock 听写、退格和回车 | [触屏听写指南](../USAGE.zh.md#windows-触屏听写) · [English guide](../USAGE.md#windows-touchscreen-dictation) |
 | 用手机浏览器录音并把文字输入到电脑 | [手机远程输入指南](guides/remote-input.md) |
 | 为 macOS Homebrew 安装的 OpenLess 开启更新提醒 | [Homebrew 更新提醒](guides/homebrew.md) |
 
