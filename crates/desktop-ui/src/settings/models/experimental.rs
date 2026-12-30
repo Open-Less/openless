@@ -34,23 +34,11 @@ impl Workspace {
         let Some(service) = self.desktop.core.services().experimental_asr.clone() else {
             return;
         };
-        let ready = self
-            .settings
-            .models
-            .experimental
-            .iter()
-            .filter(|item| item.phase == Phase::Ready && item.needs_guidance)
-            .map(|item| item.model)
-            .collect::<Vec<_>>();
+        let ready = self.settings.models.catalog.ready_for_guidance();
         self.model_op(
             "acknowledge".into(),
             async move {
-                tokio::task::spawn_blocking(move || {
-                    ready
-                        .into_iter()
-                        .try_for_each(|model| service.acknowledge(model))
-                })
-                .await??;
+                tokio::task::spawn_blocking(move || service.acknowledge_models(ready)).await??;
                 Ok(())
             },
             move |s, _, cx| {
@@ -65,10 +53,10 @@ impl Workspace {
         let p = self.p;
         let state = &self.settings.models;
         let ready = state
-            .experimental
-            .iter()
-            .filter(|item| item.phase == Phase::Ready && item.needs_guidance)
-            .map(|item| item.model.name())
+            .catalog
+            .ready_for_guidance()
+            .into_iter()
+            .map(Model::name)
             .collect::<Vec<_>>();
         let ready_card = (!ready.is_empty()).then(|| {
             div().pb(dp(14.)).child(
@@ -101,27 +89,28 @@ impl Workspace {
             body: ready_card,
         });
         for (i, model) in Model::ALL.into_iter().enumerate() {
-            let status = state.experimental.iter().find(|s| s.model == model);
-            let enabled = status.is_some_and(|v| v.enabled);
-            let phase = status.map_or(Phase::Disabled, |s| s.phase);
-            let available = status.is_some_and(|s| s.available);
+            let status = state.catalog.experimental_status(model);
+            let enabled = status.enabled;
+            let phase = status.phase;
+            let available = status.available;
             let busy = state.busy.contains(model.model_id()) || phase == Phase::Removing;
             let (label_key, desc) = match model {
                 Model::SenseVoice => ("senseVoiceLabel", "senseVoiceDescription"),
                 Model::EmbeddingGemma => ("gemmaLabel", "gemmaDescription"),
                 Model::TextStream => ("textStreamLabel", "textStreamDescription"),
             };
-            let downloaded = status.map_or(0, |v| v.downloaded_bytes);
-            let total = status.map_or_else(
-                || model.files().iter().map(|v| v.size_bytes).sum(),
-                |v| v.total_bytes,
-            );
-            let stage = self.t(&format!(
-                "experimentalAsr.phases.{}",
-                serde_json::json!(phase).as_str().unwrap_or("disabled")
-            ));
+            let downloaded = status.downloaded_bytes;
+            let total = status.total_bytes;
+            let stage = self.t(match phase {
+                Phase::Disabled => "experimentalAsr.phases.disabled",
+                Phase::Downloading => "experimentalAsr.phases.downloading",
+                Phase::Preparing => "experimentalAsr.phases.preparing",
+                Phase::Ready => "experimentalAsr.phases.ready",
+                Phase::Removing => "experimentalAsr.phases.removing",
+                Phase::Failed => "experimentalAsr.phases.failed",
+            });
             let title = self.t(&format!("experimentalAsr.{label_key}"));
-            let show_remove = !enabled && downloaded > 0;
+            let show_remove = status.has_removable_files();
             let mut card = self
                 .group_card("")
                 .child(
@@ -185,7 +174,9 @@ impl Workspace {
                                 cx,
                                 move |s, on, _, cx| s.experimental_enabled(model, on, cx),
                             )
-                            .disabled(busy || (!available && !enabled)),
+                            .disabled(
+                                state.busy.contains(model.model_id()) || !status.can_toggle(),
+                            ),
                         ),
                 )
                 .child(div().pt(dp(9.)).child(paragraph(
@@ -193,16 +184,20 @@ impl Workspace {
                     13.,
                     p.secondary,
                 )))
-                .child(div().pt(dp(9.)).child(p.numeric(bytes(total), 12., p.muted)));
+                .child(
+                    div()
+                        .pt(dp(9.))
+                        .child(p.numeric(bytes(total), 12., p.muted)),
+                );
             let unavail_reason = (!available).then(|| {
                 status
-                    .and_then(|v| v.unavailable_reason.as_ref())
+                    .unavailable_reason
+                    .as_ref()
                     .and_then(|r| self.lang.find(&format!("experimentalAsr.{r}")))
                     .unwrap_or_else(|| self.t("experimentalAsr.desktopRuntimeRequired"))
             });
-            let show_progress = matches!(phase, Phase::Downloading | Phase::Preparing)
-                || downloaded > 0 && downloaded < total;
-            let error_text = status.and_then(|v| v.error.clone());
+            let show_progress = status.in_progress();
+            let error_text = status.error.clone();
             let error_or_retry = (phase == Phase::Failed || error_text.is_some()).then(|| {
                 row()
                     .w_full()
@@ -211,11 +206,7 @@ impl Workspace {
                     .items_center()
                     .when_else(
                         error_text.is_some(),
-                        |d| {
-                            d.child(
-                                paragraph(error_text.unwrap_or_default(), 12., p.red).flex_1(),
-                            )
-                        },
+                        |d| d.child(paragraph(error_text.unwrap_or_default(), 12., p.red).flex_1()),
                         |d| d.child(div().flex_1()),
                     )
                     .when(phase == Phase::Failed, |d| {

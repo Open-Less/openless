@@ -1,12 +1,9 @@
 //! Step 3 contracts exercised through the same public boundary on every host.
 //! Keep profile selection explicit and constructors compatible with the iOS patch.
-use openless_host_profiles as host_profiles;
-use host_profiles::HostProfileFactories as _;
+use openless_host_profiles::HostProfiles;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use openless_core::preference_patch::{
-    patch_preferences_with_profile, update_fields_with_profile,
-};
+use openless_core::settings::patch::{patch_preferences, update_fields};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, BackendEventKind, BackendRepositories,
     InMemoryCredentialStore, NoopSettingsRuntime, OpenLessBackend, PlatformProfile,
@@ -20,6 +17,7 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new() -> Self {
+        openless_host_profiles::platform_policy::install().unwrap();
         openless_adapters_storage::filesystem::install();
         let path = std::env::temp_dir().join(format!("openless-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
@@ -70,14 +68,14 @@ impl Drop for Directory {
 // Eight variants of the six platform families, including both capability/dev choices.
 fn profiles() -> [PlatformProfile; 8] {
     [
-        PlatformProfile::macos(false),
-        PlatformProfile::macos(true),
-        PlatformProfile::windows(),
-        PlatformProfile::linux(),
-        PlatformProfile::android(true),
-        PlatformProfile::android(false),
-        PlatformProfile::ios(),
-        PlatformProfile::harmony(),
+        HostProfiles::macos(false),
+        HostProfiles::macos(true),
+        HostProfiles::windows(),
+        HostProfiles::linux(),
+        HostProfiles::android(true),
+        HostProfiles::android(false),
+        HostProfiles::ios(),
+        HostProfiles::harmony(),
     ]
 }
 
@@ -127,9 +125,9 @@ fn save_fields(
     profile: &PlatformProfile,
     edits: &BTreeMap<String, Value>,
 ) -> Result<SettingsUpdateOutcome, BackendError> {
-    update_fields_with_profile(
+    update_fields(
         edits,
-        || (core.snapshot().preferences_revision, core.get_preferences()),
+        || core.settings_snapshot(),
         |preferences, revision| {
             core.update_settings(
                 preferences,
@@ -246,7 +244,7 @@ fn duplicate_aliases_fail_strict_decode_and_salvage_prefers_valid_canonical_valu
                 "windowsSendinputInsertionOnly":true});
             let bytes = serde_json::to_vec(&input).unwrap();
             assert!(UserPreferences::decode_with_profile(&bytes, &profile).is_err());
-            let salvaged = UserPreferences::salvage_from_json_bytes_with_profile(&bytes, &profile);
+            let salvaged = UserPreferences::salvage_from_json_bytes(&bytes, &profile);
             let wire = serde_json::to_value(&salvaged).unwrap();
             assert_eq!(wire["windowsSendInputNewlineMode"], expected_newline);
             assert_eq!(wire["windowsSendInputInsertionOnly"], expected_bool);
@@ -309,7 +307,7 @@ fn injected_profiles_control_partial_hotkeys_selection_defaults_and_qa_migration
         assert!(openless_core::HotkeyRuntimeTarget::from_preferences(&decoded, &profile).qa.is_none());
     }
     // Exercise overlap independently of Windows' legacy-user special case.
-    let mut profile = PlatformProfile::macos(false);
+    let mut profile = HostProfiles::macos(false);
     profile.hotkeys.default_selection_polish_hotkey = Some(openless_core::ShortcutBinding {
         primary:"F8".into(), modifiers:vec!["ctrl".into()],
     });
@@ -360,9 +358,9 @@ fn missing_empty_valid_memory_and_fallback_stores_use_injected_profile_defaults(
         let missing = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         directory.write_bytes(b"");
         let empty = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
-        let memory = PreferencesStore::in_memory_with_profile(&profile);
+        let memory = PreferencesStore::in_memory(&profile);
         assert_eq!(memory.set(memory.get()).unwrap_err().code, BackendErrorCode::Persistence);
-        let fallback = PreferencesStore::fallback_with_profile(directory.preferences(), &profile);
+        let fallback = PreferencesStore::fallback(directory.preferences(), &profile);
         let expected = serde_json::to_value(UserPreferences::default_for_profile(&profile)).unwrap();
         for store in [missing, empty, memory, fallback] {
             assert_eq!(serde_json::to_value(store.get()).unwrap(), expected);
@@ -398,7 +396,7 @@ fn corrupt_store_backs_up_original_bytes_and_preserves_tier_one_arrays_when_salv
 #[test]
 fn salvage_and_explicit_clearing_remove_omitted_optional_fields_from_disk() {
     let directory = Directory::new();
-    let profile = PlatformProfile::linux();
+    let profile = HostProfiles::linux();
     let disk_only = json!([{"a": 1}]);
     directory.write(&json!({"translationShiftTapCount": 0, "diskOnly": disk_only}));
     let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
@@ -426,7 +424,7 @@ fn salvage_and_explicit_clearing_remove_omitted_optional_fields_from_disk() {
 
 #[test]
 fn duplicate_extension_keys_require_salvage_before_a_strict_reopen() {
-    let profile = extension_profile(PlatformProfile::linux());
+    let profile = extension_profile(HostProfiles::linux());
     for key in ["localRules", "diskOnly"] {
         let bytes = format!(r#"{{"{key}": 1, "{key}": 2}}"#).into_bytes();
         let error = UserPreferences::decode_with_profile(&bytes, &profile).unwrap_err();
@@ -453,12 +451,17 @@ fn duplicate_extension_keys_require_salvage_before_a_strict_reopen() {
 fn whole_document_json_saves_use_the_repositorys_extension_policy() {
     let directory = Directory::new();
     directory.write(&json!({"visible": "receiver", "localRules": [1]}));
-    let store_profile = extension_profile(PlatformProfile::linux());
-    let repositories = BackendRepositories::open_with_profile(&directory.0, &store_profile).unwrap();
-    let mut config_profile = PlatformProfile::linux().with_preference_extensions(vec![PreferenceExtensionSpec {
-        key: "visible".into(), editable: true, syncable: true,
-    }]);
-    config_profile.deprecated_preference_keys.push("localRules".into());
+    let store_profile = extension_profile(HostProfiles::linux());
+    let repositories = BackendRepositories::open(&directory.0, &store_profile).unwrap();
+    let mut config_profile =
+        HostProfiles::linux().with_preference_extensions(vec![PreferenceExtensionSpec {
+            key: "visible".into(),
+            editable: true,
+            syncable: true,
+        }]);
+    config_profile
+        .deprecated_preference_keys
+        .push("localRules".into());
     let core = OpenLessBackend::new_with_repositories(
         BackendConfig {
             data_dir: directory.0.clone(),
@@ -518,7 +521,7 @@ fn legacy_settings_save_returns_the_extensions_committed_during_runtime_preparat
 
     let directory = Directory::new();
     directory.write(&json!({"localRules": "A", "visible": 1, "showCapsule": true}));
-    let profile = extension_profile(PlatformProfile::linux());
+    let profile = extension_profile(HostProfiles::linux());
     let core = backend(&directory, &profile);
     let mut legacy = serde_json::to_value(core.get_preferences()).unwrap();
     let fields = legacy.as_object_mut().unwrap();
@@ -539,13 +542,33 @@ fn legacy_settings_save_returns_the_extensions_committed_during_runtime_preparat
     assert_eq!(disk["showCapsule"], false);
     assert_eq!(disk["localRules"], "B");
     assert_eq!(disk["visible"], 2);
+
+    let other = Directory::new();
+    other.write(&json!({"localRules": "A", "visible": 1, "showCapsule": true}));
+    let backend = backend(&other, &profile);
+    let mut draft = backend.get_preferences();
+    draft.host_extensions.remove("visible");
+    draft
+        .host_extensions
+        .insert("localRules".into(), json!("C"));
+    let error = backend
+        .update_settings(
+            draft,
+            SettingsUpdateOptions::SETTINGS_DOCUMENT,
+            &UpdateDuringPrepare(&other),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, BackendErrorCode::Busy);
+    let saved = other.read();
+    assert_eq!(saved["localRules"], "B");
+    assert_eq!(saved["visible"], 2);
 }
 
 #[test]
 fn public_whole_document_setters_enforce_read_only_and_preserve_omitted_extensions() {
     for set in [PreferencesStore::set, PreferencesStore::set_preserving_current_style_preferences] {
         let directory = Directory::new();
-        let profile = extension_profile(PlatformProfile::linux());
+        let profile = extension_profile(HostProfiles::linux());
         directory.write(&json!({"visible": "receiver", "localRules": 1}));
         let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         let mut edit = store.get();
@@ -572,15 +595,19 @@ fn public_whole_document_setters_enforce_read_only_and_preserve_omitted_extensio
 #[test]
 fn disk_only_and_read_only_extensions_obey_ipc_event_and_whole_document_contracts() {
     let directory = Directory::new();
-    let profile = extension_profile(PlatformProfile::windows());
+    let profile = extension_profile(HostProfiles::windows());
     let disk_only = json!([{"nested":1},{"nested":2}]);
     let visible = json!({"nested":1});
     directory.write(&json!({"diskOnly":disk_only,"visible":visible}));
     let core = backend(&directory, &profile);
     let mut events = core.subscribe();
     for pointer in ["/diskOnly", "/visible", "/visible/nested"] {
-        assert_eq!(patch_preferences_with_profile(&core.get_preferences(), &edit(pointer, json!(2)), &profile)
-            .unwrap_err().code, BackendErrorCode::InvalidArgument);
+        assert_eq!(
+            patch_preferences(&core.get_preferences(), &edit(pointer, json!(2)), &profile)
+                .unwrap_err()
+                .code,
+            BackendErrorCode::InvalidArgument
+        );
     }
     for (key, value) in [("diskOnly", json!(3)), ("visible", json!({"nested":2}))] {
         let mut submitted = core.get_preferences();
@@ -619,7 +646,7 @@ fn disk_only_and_read_only_extensions_obey_ipc_event_and_whole_document_contract
 #[test]
 fn editable_extension_pointers_support_objects_escaping_and_anonymous_arrays() {
     let directory = Directory::new();
-    let profile = extension_profile(PlatformProfile::linux());
+    let profile = extension_profile(HostProfiles::linux());
     directory.write(&json!({"diskOnly":[{"nested":1},{"nested":2}],
         "stylePackHotkeys":[{"packId":"builtin.light","binding":{"primary":"F8","modifiers":[]},"future":{"keep":1}}]}));
     let core = backend(&directory, &profile);
@@ -647,7 +674,7 @@ fn editable_extension_pointers_support_objects_escaping_and_anonymous_arrays() {
 #[test]
 fn anonymous_extension_arrays_preserve_builtin_row_identity_reordering_and_deletion_rules() {
     let directory = Directory::new();
-    let profile = extension_profile(PlatformProfile::macos(false));
+    let profile = extension_profile(HostProfiles::macos(false));
     directory.write(&json!({
         "stylePackHotkeys":[
             {"packId":"builtin.light","binding":{"primary":"F8","modifiers":[]},"future":"light"},
@@ -683,12 +710,12 @@ fn anonymous_extension_arrays_preserve_builtin_row_identity_reordering_and_delet
 fn field_updates_retry_three_real_revision_conflicts_and_stop_after_the_third() {
     for conflicts in [2, 3] {
         let directory = Directory::new();
-        let profile = extension_profile(PlatformProfile::windows());
+        let profile = extension_profile(HostProfiles::windows());
         let core = backend(&directory, &profile);
         let mut attempts = 0;
-        let result = update_fields_with_profile(
+        let result = update_fields(
             &edit("/hostRules", json!([{"desired":true}])),
-            || (core.snapshot().preferences_revision, core.get_preferences()),
+            || core.settings_snapshot(),
             |preferences, revision| {
                 attempts += 1;
                 if attempts <= conflicts {
@@ -711,7 +738,7 @@ fn field_updates_retry_three_real_revision_conflicts_and_stop_after_the_third() 
 #[test]
 fn invalid_extension_edits_leave_live_state_revision_disk_and_events_untouched() {
     let directory = Directory::new();
-    let profile = extension_profile(PlatformProfile::windows());
+    let profile = extension_profile(HostProfiles::windows());
     let core = backend(&directory, &profile);
     save_fields(&core, &profile, &edit("/localRules", json!({"nested":1}))).unwrap();
     let mut events = core.subscribe();

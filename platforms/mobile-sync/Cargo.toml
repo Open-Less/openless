@@ -1,0 +1,19 @@
+[package]
+name = "openless-mobile-sync"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+openless-core = { path = "../../crates/core" }
+serde_json = "1"
+
+[dev-dependencies]
+openless-adapters-storage = { path = "../../crates/adapters-storage" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

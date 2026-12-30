@@ -252,6 +252,15 @@ pub enum ChannelMutation {
         kind: ChannelKind,
         id: String,
     },
+    DeleteMatching {
+        kind: ChannelKind,
+        target: ChannelSummary,
+    },
+    RecordMatchingTest {
+        kind: ChannelKind,
+        binding: ProviderBinding,
+        test: ChannelTestSummary,
+    },
     SetEnabled {
         kind: ChannelKind,
         id: String,
@@ -272,6 +281,15 @@ pub enum ChannelMutation {
 }
 
 impl ChannelMutation {
+    /// Vault adapters must clean up the same scope that metadata removes.
+    pub fn deletion_target(&self) -> Option<(ChannelKind, &str)> {
+        match self {
+            Self::Delete { kind, id } | Self::DeleteIfBlank { kind, id } => Some((*kind, id)),
+            Self::DeleteMatching { kind, target } => Some((*kind, &target.id)),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> ChannelKind {
         match self {
             ChannelMutation::ActivateLocalAsr { .. }
@@ -284,6 +302,8 @@ impl ChannelMutation {
             | ChannelMutation::DeleteIfBlank { kind, .. }
             | ChannelMutation::Rename { kind, .. }
             | ChannelMutation::Delete { kind, .. }
+            | ChannelMutation::DeleteMatching { kind, .. }
+            | ChannelMutation::RecordMatchingTest { kind, .. }
             | ChannelMutation::SetEnabled { kind, .. }
             | ChannelMutation::Reorder { kind, .. }
             | ChannelMutation::RecordTest { kind, .. } => *kind,
@@ -364,6 +384,9 @@ impl CredentialKey {
 /// surface. Core snapshots, events and errors can never serialize this type.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretValue(String);
+
+#[cfg(test)]
+static_assertions::assert_not_impl_any!(SecretValue: serde::Serialize, serde::Deserialize<'static>);
 
 impl SecretValue {
     pub fn new(value: impl Into<String>) -> Self {
@@ -937,6 +960,28 @@ impl CredentialMetadata {
                 find_channel_mut(&mut self.channels, kind, &id)?.name = name.trim().to_string();
                 (kind, ChannelMutationResult::Applied)
             }
+            ChannelMutation::DeleteMatching { kind, target } => {
+                let channels = self.channels.get_mut(&kind).ok_or_else(channel_changed)?;
+                let index = channels
+                    .iter()
+                    .position(|row| openless_domain::channel::channel_matches(row, &target))
+                    .ok_or_else(channel_changed)?;
+                channels.remove(index);
+                (kind, ChannelMutationResult::Applied)
+            }
+            ChannelMutation::RecordMatchingTest {
+                kind,
+                binding,
+                test,
+            } => {
+                let channel = self
+                    .channels
+                    .get_mut(&kind)
+                    .and_then(|rows| rows.iter_mut().find(|row| binding.matches(row)))
+                    .ok_or_else(channel_changed)?;
+                channel.last_test = Some(test);
+                (kind, ChannelMutationResult::Applied)
+            }
             ChannelMutation::Delete { kind, id } => {
                 let channels = self.channels.entry(kind).or_default();
                 let before = channels.len();
@@ -1139,12 +1184,7 @@ impl CredentialStore for InMemoryCredentialStore {
         mutation: ChannelMutation,
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
         let kind = mutation.kind();
-        let deleted = match &mutation {
-            ChannelMutation::DeleteIfBlank { id, .. } | ChannelMutation::Delete { id, .. } => {
-                Some(id.clone())
-            }
-            _ => None,
-        };
+        let deleted = mutation.deletion_target().map(|(_, id)| id.to_owned());
         let mut values = self
             .values
             .write()
@@ -1239,6 +1279,20 @@ fn find_channel_mut<'a>(
         .iter_mut()
         .find(|channel| channel.id == id)
         .ok_or_else(|| unknown_channel(kind, id))
+}
+
+pub(crate) fn channel_changed() -> BackendError {
+    let mut error = BackendError::new(BackendErrorCode::Busy, "Channel changed");
+    error.details = Some(serde_json::json!({ "reason": "channel_changed" }));
+    error
+}
+
+pub(crate) fn is_channel_changed(error: &BackendError) -> bool {
+    error.code == BackendErrorCode::Busy
+        && error
+            .details
+            .as_ref()
+            .is_some_and(|details| details["reason"] == "channel_changed")
 }
 
 fn unknown_channel(kind: ChannelKind, id: &str) -> BackendError {

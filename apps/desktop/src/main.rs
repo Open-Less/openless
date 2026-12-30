@@ -12,7 +12,6 @@ mod dictation_references;
 mod instance;
 mod mouse_dictation;
 mod persistence;
-mod qa_adapter;
 mod recorder;
 mod remote_server;
 mod shortcuts;
@@ -50,8 +49,6 @@ mod activity_app_icons;
 mod asr;
 #[cfg(target_os = "macos")]
 mod browser_scene;
-#[cfg_attr(target_os = "macos", path = "hang_diagnostics/macos.rs")]
-#[cfg_attr(windows, path = "hang_diagnostics/windows.rs")]
 mod hang_diagnostics;
 mod host_document;
 #[cfg_attr(target_os = "macos", path = "hotkey/macos.rs")]
@@ -71,7 +68,9 @@ use openless_core::polish::CodexOAuthCredentials;
 use openless_core::{
     net, shared_types as types, BackendConfig, BackendRepositories, HotkeyStatus, OpenLessBackend,
 };
-use openless_desktop_host::{capsule::capsule_style_menu, vocab_card_placement};
+use openless_desktop_host::capsule::capsule_style_menu;
+#[cfg(windows)]
+use openless_desktop_host::vocab_card_placement;
 use openless_ui::{Desktop, HostMessage};
 use parking_lot::Mutex;
 use persistence::{CredentialAccount, CredentialsSnapshot, CredentialsVault};
@@ -98,7 +97,7 @@ fn main() -> anyhow::Result<()> {
     if requested == Some(openless_core::CliIntent::ToggleQa) {
         anyhow::bail!(openless_core::qa_service::VOICE_QUESTIONS_UNAVAILABLE);
     }
-    openless_ui::startup::begin();
+    openless_core::startup::begin();
     diagnostics::init()?;
     filesystem::install();
     openless_remote_tls::install_tls_crypto_provider();
@@ -136,6 +135,7 @@ fn connect(
     messages: async_channel::Sender<HostMessage>,
     inbox: async_channel::Receiver<HostMessage>,
 ) -> anyhow::Result<Desktop> {
+    openless_host_profiles::platform_policy::install()?;
     let profile = build_identity::platform_profile();
     let config = BackendConfig {
         data_dir: root.clone(),
@@ -175,7 +175,6 @@ fn connect(
         repositories.preferences.clone(),
         usage,
         status.clone(),
-        Arc::default(),
     );
     deps.github_identity = Default::default();
     deps.mobile_product_whitelist = false;

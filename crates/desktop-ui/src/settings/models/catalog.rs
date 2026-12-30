@@ -1,40 +1,19 @@
 use super::*;
-use openless_core::{
-    FoundryRuntimeSource as Source, LocalAsrActivationRequest, LocalAsrMirror as Mirror,
-};
+use openless_core::{FoundryRuntimeSource as Source, LocalAsrMirror as Mirror};
 use std::path::PathBuf;
-#[derive(Clone, Copy)]
-enum Operation {
-    Fetch,
-    Cancel,
-    Prepare,
-    Test,
-    Clean,
-    Remove,
-}
+
 impl Workspace {
     pub(super) fn use_local_model(
         &mut self,
         target: LocalAsrTarget,
-        activate: bool,
+        selection: ModelSelection,
         cx: &mut Context<Self>,
     ) {
         let core = self.desktop.core.clone();
         let key = target.model_id().to_owned();
         self.model_op(
             key,
-            async move {
-                if activate {
-                    core.activate_local_asr(LocalAsrActivationRequest {
-                        provider_id: target.runtime.provider_id().into(),
-                        target,
-                    })
-                    .await?;
-                } else {
-                    core.services().local_asr.set_active_model(target).await?;
-                }
-                Ok(())
-            },
+            async move { Ok(core.select_local_model(target, selection).await?) },
             |s, _, cx| {
                 s.refresh_preferences();
                 s.toast(s.t("common.saved"), false, cx)
@@ -44,16 +23,9 @@ impl Workspace {
     }
     fn model_action(&mut self, target: LocalAsrTarget, action: Operation, cx: &mut Context<Self>) {
         let core = self.desktop.core.clone();
-        let api = core.services().local_asr.clone();
         let key = target.model_id().to_owned();
         let progress_key = key.clone();
-        let mirror = self
-            .settings
-            .models
-            .engines
-            .iter()
-            .find(|e| e.settings.runtime == target.runtime)
-            .map(|e| e.settings.mirror);
+        let mirror = self.settings.models.catalog.mirror_for(target.runtime);
         let lock = if matches!(action, Operation::Cancel) {
             format!("cancel-{key}")
         } else {
@@ -62,17 +34,9 @@ impl Workspace {
         self.model_op(
             lock,
             async move {
-                match action {
-                    Operation::Fetch => api.start_download(target, mirror).await?,
-                    Operation::Cancel => api.cancel_download(target).await?,
-                    Operation::Prepare => {
-                        api.prepare(target).await?;
-                    }
-                    Operation::Test => return Ok(Some(api.test_model(target).await?)),
-                    Operation::Clean => api.cleanup_incomplete(target).await?,
-                    Operation::Remove => api.delete_model(target).await?,
-                }
-                Ok(None)
+                Ok(core
+                    .run_local_model_operation(target, mirror, action)
+                    .await?)
             },
             move |s, test, cx| {
                 if matches!(
@@ -102,12 +66,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let api = self.desktop.core.services().local_asr.clone();
-        let mirror = state
-            .engines
-            .iter()
-            .find(|engine| engine.settings.runtime == target.runtime)
-            .map(|e| e.settings.mirror);
+        let core = self.desktop.core.clone();
+        let mirror = state.catalog.mirror_for(target.runtime);
         state.detail_seq = state.detail_seq.wrapping_add(1);
         let request = state.detail_seq;
         state.detail = Some(Detail {
@@ -120,13 +80,7 @@ impl Workspace {
         let current = target.clone();
         self.work(
             cx,
-            async move {
-                let (info, card) = tokio::join!(
-                    api.remote_info(target.clone(), mirror),
-                    api.model_card(target, mirror)
-                );
-                Ok((info.ok(), card.ok()))
-            },
+            async move { Ok(core.local_model_details(target, mirror).await) },
             move |s, result, _| {
                 if let Some(detail) = s
                     .settings
@@ -177,7 +131,7 @@ impl Workspace {
                     async move { Ok(api.set_models_base_dir(destination).await?) },
                     |s, status, cx| {
                         let needs_restart = status.restart_required;
-                        s.settings.models.storage = Some(status);
+                        s.settings.models.catalog.storage = Some(status);
                         if needs_restart {
                             let spec = crate::notifications::NotificationSpec::new(
                                 s.t("desktop.modelRestartTitle"),
@@ -186,10 +140,12 @@ impl Workspace {
                             )
                             .key("model-storage-restart")
                             .decision()
-                            .action(crate::notifications::NotifAction::primary(
-                                s.t("desktop.restartApp"),
-                                std::rc::Rc::new(|s, _, cx| s.request_restart(cx)),
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    s.t("desktop.restartApp"),
+                                    std::rc::Rc::new(|s, _, cx| s.request_restart(cx)),
+                                ),
+                            );
                             s.notify(spec, cx);
                         } else {
                             s.resolve_notification("model-storage-restart", cx);
@@ -261,8 +217,7 @@ impl Workspace {
                     .pt(dp(8.))
                     .gap(dp(10.))
                     .child(
-                        paragraph(self.t("localAsr.runtimeDownloadRestart"), 13., p.muted)
-                            .flex_1(),
+                        paragraph(self.t("localAsr.runtimeDownloadRestart"), 13., p.muted).flex_1(),
                     )
                     .child(
                         p.button("storage-restart-now", self.t("desktop.restartApp"))
@@ -297,13 +252,11 @@ impl Workspace {
                 self.t("localAsr.engineUnloaded")
             };
             let loaded = status.loaded;
-            let preparing = status.operation.is_some();
-            let key = if preparing {
-                "localAsr.foundryCancelPrepare"
-            } else if loaded {
-                "localAsr.releaseNow"
-            } else {
-                "localAsr.loadNow"
+            let command = status.command();
+            let key = match command {
+                RuntimeCommand::CancelPrepare => "localAsr.foundryCancelPrepare",
+                RuntimeCommand::Release => "localAsr.releaseNow",
+                RuntimeCommand::Preload => "localAsr.loadNow",
             };
             let btn_label = self.t(key);
             let control = p.morph(
@@ -312,19 +265,10 @@ impl Workspace {
                     .bg(p.surface)
                     .named(btn_label.clone())
                     .on_press(self.click(cx, move |s, _, cx| {
-                        let api = s.desktop.core.services().local_asr.clone();
+                        let core = s.desktop.core.clone();
                         s.model_op(
                             format!("engine-{index}"),
-                            async move {
-                                if preparing {
-                                    api.cancel_prepare(runtime).await?
-                                } else if loaded {
-                                    api.release(runtime).await?
-                                } else {
-                                    api.preload(runtime).await?
-                                }
-                                Ok(())
-                            },
+                            async move { Ok(core.control_local_runtime(runtime, command).await?) },
                             |_, _, _| {},
                             cx,
                         )
@@ -388,23 +332,23 @@ impl Workspace {
                 )
             }),
         ));
-        if runtime != Runtime::Generic {
-            let mut choices = vec![
-                ("", "foundryLanguageAuto"),
-                ("zh", "foundryLanguageZh"),
-                ("en", "foundryLanguageEn"),
-            ];
-            if runtime == Runtime::SherpaOnnx {
-                choices.extend([
-                    ("ja", "sherpaLanguageJa"),
-                    ("ko", "sherpaLanguageKo"),
-                    ("yue", "sherpaLanguageYue"),
-                ])
-            }
+        let choices = runtime.language_hints();
+        if !choices.is_empty() {
             let selected = settings.language_hint.as_deref().unwrap_or_default();
             let names = choices
                 .iter()
-                .map(|(id, key)| (self.t(&format!("localAsr.{key}")), *id == selected))
+                .map(|&id| {
+                    let key = match id {
+                        "" => "foundryLanguageAuto",
+                        "zh" => "foundryLanguageZh",
+                        "en" => "foundryLanguageEn",
+                        "ja" => "sherpaLanguageJa",
+                        "ko" => "sherpaLanguageKo",
+                        "yue" => "sherpaLanguageYue",
+                        _ => return (id.into(), id == selected),
+                    };
+                    (self.t(&format!("localAsr.{key}")), id == selected)
+                })
                 .collect::<Vec<_>>();
             let label = names
                 .iter()
@@ -415,7 +359,7 @@ impl Workspace {
                 "localAsr.foundryLanguageLabel",
                 "localAsr.foundryLanguageDesc",
                 self.picker(("lang", index), label, names, cx, move |s, i, _, cx| {
-                    let hint = choices[i].0.to_string();
+                    let hint = choices[i].to_string();
                     let api = s.desktop.core.services().local_asr.clone();
                     s.model_op(
                         format!("language-{index}"),
@@ -481,8 +425,9 @@ impl Workspace {
         let m = &self.settings.models;
         let target = &model.target;
         let key = target.model_id();
-        let active = engine.settings.active_model == key;
+        let active = engine.is_active(model);
         let downloading = m.download.get(key);
+        let installation = model.installation(downloading.is_some());
         let unit = model
             .size_bytes
             .map(bytes)
@@ -495,7 +440,7 @@ impl Workspace {
         let chosen = target.clone();
         let progress_body = if let Some((done, total)) = downloading {
             Some(div().pt(dp(9.)).child(progress_bar(*done, *total, p)))
-        } else if model.downloaded_bytes > 0 && !model.installed {
+        } else if matches!(installation, Installation::Missing { partial: true, .. }) {
             Some(div().pt(dp(9.)).child(progress_bar(
                 model.downloaded_bytes,
                 model.size_bytes.unwrap_or_default(),
@@ -713,68 +658,81 @@ impl Workspace {
             morph.into_any_element()
         };
         let mut actions = row().pt(dp(9.)).gap(dp(6.)).flex_wrap().justify_end();
-        if downloading.is_some() {
-            actions = actions.child(button(Operation::Cancel, "localAsr.cancelDownload", false));
-        } else if model.installed {
-            let folder = target.clone();
-            let selected = target.clone();
-            let activate = target.clone();
-            actions = actions
-                .child(
-                    p.tool(("folder", i), "folder", self.t("localAsr.revealDir"))
-                        .on_press(self.click(cx, move |s, _, cx| {
-                            let api = s.desktop.core.services().local_asr.clone();
-                            let location = folder.clone();
-                            s.work(
-                                cx,
-                                async move { Ok(api.model_dir(location).await?) },
-                                |s, result, cx| match result {
-                                    Ok(path) => cx.reveal_path(&path),
-                                    Err(e) => s.toast(e.to_string(), true, cx),
-                                },
-                            );
-                        })),
-                )
-                .child(button(Operation::Remove, "localAsr.delete", true))
-                .child(button(Operation::Test, "localAsr.test", false))
-                .when(!active, |d| {
-                    d.child(
-                        p.button(("select", i), self.t("localAsr.setActive"))
+        match installation {
+            Installation::Downloading => {
+                actions =
+                    actions.child(button(Operation::Cancel, "localAsr.cancelDownload", false));
+            }
+            Installation::Installed => {
+                let folder = target.clone();
+                let selected = target.clone();
+                let activate = target.clone();
+                actions = actions
+                    .child(
+                        p.tool(("folder", i), "folder", self.t("localAsr.revealDir"))
                             .on_press(self.click(cx, move |s, _, cx| {
-                                s.use_local_model(selected.clone(), false, cx)
+                                let api = s.desktop.core.services().local_asr.clone();
+                                let location = folder.clone();
+                                s.work(
+                                    cx,
+                                    async move { Ok(api.model_dir(location).await?) },
+                                    |s, result, cx| match result {
+                                        Ok(path) => cx.reveal_path(&path),
+                                        Err(e) => s.toast(e.to_string(), true, cx),
+                                    },
+                                );
                             })),
                     )
-                })
-                .child(
-                    p.primary(("activate", i), self.t("localAsr.setDefault"))
-                        .on_press(self.click(cx, move |s, _, cx| {
-                            s.use_local_model(activate.clone(), true, cx)
-                        })),
-                );
-        } else {
-            if model.downloaded_bytes > 0 {
-                actions = actions.child(button(
-                    Operation::Clean,
-                    "localAsr.cleanupIncomplete",
-                    false,
-                ))
+                    .child(button(Operation::Remove, "localAsr.delete", true))
+                    .child(button(Operation::Test, "localAsr.test", false))
+                    .when(!active, |d| {
+                        d.child(
+                            p.button(("select", i), self.t("localAsr.setActive"))
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    s.use_local_model(
+                                        selected.clone(),
+                                        ModelSelection::RuntimeOnly,
+                                        cx,
+                                    )
+                                })),
+                        )
+                    })
+                    .child(
+                        p.primary(("activate", i), self.t("localAsr.setDefault"))
+                            .on_press(self.click(cx, move |s, _, cx| {
+                                s.use_local_model(
+                                    activate.clone(),
+                                    ModelSelection::DefaultProvider,
+                                    cx,
+                                )
+                            })),
+                    );
             }
-            if target.runtime == Runtime::Foundry {
-                actions = actions.child(button(
-                    Operation::Prepare,
-                    "localAsr.foundryPrepare",
-                    false,
-                ))
-            } else {
-                actions = actions.child(button(
-                    Operation::Fetch,
-                    if model.downloaded_bytes > 0 {
-                        "localAsr.resume"
-                    } else {
-                        "localAsr.download"
-                    },
-                    false,
-                ))
+            Installation::Missing {
+                partial,
+                requires_prepare,
+            } => {
+                if partial {
+                    actions = actions.child(button(
+                        Operation::Clean,
+                        "localAsr.cleanupIncomplete",
+                        false,
+                    ))
+                }
+                if requires_prepare {
+                    actions =
+                        actions.child(button(Operation::Prepare, "localAsr.foundryPrepare", false))
+                } else {
+                    actions = actions.child(button(
+                        Operation::Fetch,
+                        if partial {
+                            "localAsr.resume"
+                        } else {
+                            "localAsr.download"
+                        },
+                        false,
+                    ))
+                }
             }
         }
         body.child(actions)
@@ -797,10 +755,10 @@ impl Workspace {
                     cx,
                 )),
         );
-        if let Some(storage) = &m.storage {
+        if let Some(storage) = &m.catalog.storage {
             content = content.child(self.storage_settings(storage, cx))
         }
-        let Some(first) = m.engines.first() else {
+        let Some(first) = m.catalog.engines.first() else {
             return content.child(
                 self.empty_state(
                     "local-models-unsupported",
@@ -843,11 +801,12 @@ impl Workspace {
         });
         let mut filters = vec![(self.t("localAsr.allEngines"), m.filter.is_none())];
         let engines = m
+            .catalog
             .engines
             .iter()
             .map(|e| e.settings.runtime)
             .collect::<Vec<_>>();
-        for engine in &m.engines {
+        for engine in &m.catalog.engines {
             filters.push((
                 self.provider_label_for_models(engine.settings.runtime),
                 m.filter == Some(engine.settings.runtime),
@@ -896,6 +855,7 @@ impl Workspace {
         );
         content = content.child(row().child(tabs));
         for (index, engine) in m
+            .catalog
             .engines
             .iter()
             .enumerate()
@@ -904,7 +864,7 @@ impl Workspace {
             let mut section = self.engine_options(engine, index, cx).gap(dp(8.));
             let mut count = 0;
             for (i, model) in engine.models.iter().enumerate() {
-                if m.library && !model.installed && model.downloaded_bytes == 0 {
+                if m.library && !model.in_library() {
                     continue;
                 }
                 section = section.child(self.install_row(engine, model, index * 1000 + i, cx));

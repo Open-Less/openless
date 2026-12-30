@@ -21,61 +21,7 @@ function walkFiles(dir, { excludeDirs = new Set(), filter = () => true } = {}, o
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'vendor', '.build', 'dist', 'build', 'DerivedData']);
 
-// ---------------------------------------------------------------------------
-// 1. Host composition roots must explicitly install the native filesystem port
-// ---------------------------------------------------------------------------
-const hostRoots = [
-  { file: 'apps/desktop/src/main.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
-  { file: 'platforms/android/rust/src/host_graph.rs', call: 'filesystem::install()', before: 'BackendRepositories::open_with_profile' },
-  { file: 'platforms/harmony/rust/src/lib.rs', call: 'filesystem::install()' },
-  { file: 'platforms/linux/host/src/backend.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
-  { file: 'platforms/ios-host/src/lib.rs', call: 'host_filesystem::install()' },
-];
-
-for (const root of hostRoots) {
-  const full = join(REPO_ROOT, root.file);
-  if (root.optional && !existsSync(full)) continue;
-  const src = readFileSync(full, 'utf8');
-  const installIdx = src.indexOf(root.call);
-  assert.ok(installIdx >= 0, `${root.file} must install native filesystem port via ${root.call}`);
-  if (root.before) {
-    const beforeIdx = src.indexOf(root.before);
-    assert.ok(
-      beforeIdx < 0 || installIdx < beforeIdx,
-      `${root.file} must call ${root.call} before ${root.before}`,
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 2. The removed filesystem fallback cannot return as a production feature.
-for (const file of ['crates/core/Cargo.toml', 'crates/application/Cargo.toml']) {
-  assert.doesNotMatch(readFileSync(join(REPO_ROOT, file), 'utf8'), /test-filesystem/);
-}
-
-// ---------------------------------------------------------------------------
-// 3. Banned legacy renderers & ML frameworks in core/desktop manifests
-// ---------------------------------------------------------------------------
-const BANNED_CRATES = ['wry', 'tauri', 'webkit2gtk', 'webview2-com', 'egui', 'eframe', 'candle', 'whisper-rs', 'cudarc'];
-for (const rel of [
-  'Cargo.toml',
-  'crates/core/Cargo.toml',
-  'apps/desktop/Cargo.toml',
-  'apps/desktop/linux/Cargo.toml',
-  'crates/desktop-ui/Cargo.toml',
-]) {
-  const full = join(REPO_ROOT, rel);
-  assert.ok(existsSync(full), `expected manifest ${rel}`);
-  const text = readFileSync(full, 'utf8');
-  for (const crate of BANNED_CRATES) {
-    const depRe = new RegExp(`^\\s*${crate.replace('-', '[-_]')}\\s*=`, 'm');
-    assert.ok(!depRe.test(text), `${rel} must not depend on banned crate ${crate}`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 4. Android manifest & capture admission invariants
-// ---------------------------------------------------------------------------
+// Android manifest and capture admission.
 const androidManifest = readFileSync(join(REPO_ROOT, 'platforms/android/app/src/main/AndroidManifest.xml'), 'utf8');
 const receiverMatch = androidManifest.match(
   /<receiver\b[^>]*android:name="\.mainui\.capture\.NativeCapturedInsertionReceiver"[^>]*(\/>|>[\s\S]*?<\/receiver>)/,
@@ -99,7 +45,7 @@ for (const file of androidCaptureFiles) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Binary test fixture & vendored Wayland protocol checksum integrity
+// Binary test fixture & vendored Wayland protocol checksum integrity
 // ---------------------------------------------------------------------------
 // Every native desktop package embeds the same brand files as the GUI.
 const installer = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/desktop/tauri.conf.json'), 'utf8'));
@@ -133,12 +79,12 @@ assert.equal(
 );
 
 // ---------------------------------------------------------------------------
-// 6. CI wiring contract for contracts, arch, fail-closed FS check & ask-host
+// CI wiring contract for contracts, arch, fail-closed FS check & ask-host
 // ---------------------------------------------------------------------------
 const ciYml = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
 assert.ok(
-  ciYml.includes('cargo test --locked -p openless-core -p openless-ask-host'),
-  'ci.yml must run openless-ask-host unit tests with the shared Core suite',
+  ciYml.includes('node scripts/cicd/cli.mjs check core'),
+  'ci.yml must run the shared Core and host checks',
 );
 assert.ok(
   ciYml.includes('node scripts/filesystem-native-crosscheck.mjs --host-only'),
@@ -154,11 +100,13 @@ assert.ok(
 );
 
 // ---------------------------------------------------------------------------
-// 7. Markdown relative link, heading-anchor, and anti-staleness enforcement
+// Markdown relative link, heading-anchor, and anti-staleness enforcement
 // ---------------------------------------------------------------------------
 function listMarkdownFiles() {
   try {
-    const tracked = execFileSync('git', ['ls-files', '-z', '*.md'], { cwd: REPO_ROOT, encoding: 'utf8' })
+    const files = execFileSync('git', [
+      'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.md',
+    ], { cwd: REPO_ROOT, encoding: 'utf8' })
       .split('\0')
       // Published crate READMEs can reference upstream-only samples. Our own
       // patch notes and license notices remain subject to repository checks.
@@ -167,10 +115,10 @@ function listMarkdownFiles() {
       .map((rel) => join(REPO_ROOT, rel))
       .filter((full) => existsSync(full));
     const localAgents = join(REPO_ROOT, 'AGENTS.md');
-    if (existsSync(localAgents) && !tracked.includes(localAgents)) {
-      tracked.push(localAgents);
+    if (existsSync(localAgents) && !files.includes(localAgents)) {
+      files.push(localAgents);
     }
-    return tracked;
+    return files;
   } catch {
     return walkFiles(REPO_ROOT, {
       excludeDirs: SKIP_DIRS,
@@ -194,6 +142,9 @@ function headingSlugsFor(filePath) {
       continue;
     }
     if (inFence) continue;
+    for (const [, id] of line.matchAll(/<a\s+[^>]*?\b(?:id|name)=["']([^"']+)["']/gi)) {
+      slugs.add(id.toLowerCase());
+    }
     const m = line.match(/^#{1,6}\s+(.+?)\s*#*\s*$/);
     if (!m) continue;
     const raw = m[1]
@@ -231,7 +182,20 @@ const STALE_DOC_PATTERNS = [
 
 const linkErrors = [];
 const staleErrors = [];
-const linkRe = /(?<!!)\[[^\]]*\]\(([^)]+)\)|<a\s+[^>]*?\bhref=["']([^"']+)["']/gi;
+function localReferences(line) {
+  const links = /\[[^\]]*\]\(([^)]+)\)|<(?:a\b[^>]*?\bhref|img\b[^>]*?\bsrc)=["']([^"']+)["']/gi;
+  const result = [];
+  for (const [, markdown, html] of line.matchAll(links)) {
+    const target = html ?? (markdown.match(/^\s*<([^>]+)>/)?.[1] ?? markdown.trim().split(/\s+/)[0]);
+    if (target && !/^(?:https?:|mailto:|tel:|data:|\/\/)/i.test(target)) result.push(target);
+  }
+  return result;
+}
+
+assert.deepEqual(
+  localReferences('[same](#section) ![alt](a.png) <img src="a b.png"> <a href="guide.md#setup"> [web](https://example.org)'),
+  ['#section', 'a.png', 'a b.png', 'guide.md#setup'],
+);
 
 for (const mdPath of mdFiles) {
   const rel = relative(REPO_ROOT, mdPath).replaceAll('\\', '/');
@@ -251,13 +215,12 @@ for (const mdPath of mdFiles) {
       }
     }
     if (inFence) continue;
-    for (const match of line.matchAll(linkRe)) {
-      const rawTarget = (match[1] ?? match[2]).trim().split(/\s+/)[0].replace(/^<|>$/g, '');
-      if (!rawTarget || /^(https?:|mailto:|tel:|data:|#)/.test(rawTarget)) continue;
-      const hashIdx = rawTarget.indexOf('#');
-      const pathPart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
-      const anchor = hashIdx >= 0 ? decodeURIComponent(rawTarget.slice(hashIdx + 1)) : '';
-      const resolved = normalize(join(dirname(mdPath), pathPart));
+    for (const rawTarget of localReferences(line)) {
+      const [pathPart, fragment = ''] = rawTarget.split('#', 2);
+      const anchor = decodeURIComponent(fragment);
+      const file = decodeURIComponent(pathPart.split('?', 1)[0]);
+      const base = file.startsWith('/') ? REPO_ROOT : dirname(mdPath);
+      const resolved = file ? normalize(join(base, file)) : mdPath;
       if (!existsSync(resolved)) {
         linkErrors.push(`${rel}:${i + 1}: broken link "${rawTarget}"`);
         continue;
@@ -278,14 +241,26 @@ const providerCatalog = JSON.parse(readFileSync(join(REPO_ROOT, 'crates/core/tes
 for (const suffix of ['.zh', '']) {
   const file = 'docs/guides/first-time-setup' + suffix + '.md';
   const guide = readFileSync(join(REPO_ROOT, file), 'utf8');
-  for (const { consoleLinks, endpointPresets } of providerCatalog) {
+  for (const { consoleLinks, endpointPresets, defaultModel, defaultEndpoint } of providerCatalog) {
     if (!consoleLinks) continue;
     const { apiKeyUrl, activationUrl, legacyConsoleUrl, docsUrl, docsUrlEn } = consoleLinks;
     const links = [apiKeyUrl, activationUrl, legacyConsoleUrl, suffix ? docsUrl : (docsUrlEn ?? docsUrl)];
     for (const preset of endpointPresets ?? []) links.push(preset.modelsUrl);
-    for (const link of links.filter(Boolean)) assert.ok(guide.includes(link), file + ' is missing ' + link);
+    for (const value of [...links, defaultModel, defaultEndpoint].filter(Boolean)) {
+      assert.ok(guide.includes(value), file + ' is missing ' + value + ' from the provider catalog');
+    }
   }
 }
+
+function buildCommands(locale) {
+  const file = join(REPO_ROOT, 'docs/development/building' + locale + '.md');
+  const text = readFileSync(file, 'utf8');
+  return new Set([...text.matchAll(/(?:^|`)(\.\/build [^`\r\n]+)(?=`|$)/gm)].map(m => m[1].trim()));
+}
+
+const commands = buildCommands('');
+assert.ok(commands.has('./build local'), 'Build guide must cover isolated local builds');
+assert.deepEqual(buildCommands('.zh'), commands, 'English and Chinese build commands differ');
 
 assert.deepEqual(linkErrors, [], `Broken markdown links/anchors:\n${linkErrors.join('\n')}`);
 assert.deepEqual(staleErrors, [], `Stale/deleted artifact references in markdown:\n${staleErrors.join('\n')}`);

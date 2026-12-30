@@ -1,5 +1,5 @@
+use host_profiles::HostProfiles;
 use openless_host_profiles as host_profiles;
-use host_profiles::HostProfileFactories as _;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -15,16 +15,16 @@ use openless_core::{
     SHARED_OMNI_PROVIDER_TYPES,
 };
 
-use crate::qa::LinuxQaRuntime;
 use crate::{
     Fcitx5TextInserter, LinuxCapabilitySnapshot, LinuxCpalRecorder, LinuxCredentialStore,
     LinuxHostActions, LinuxPlatformApi, LinuxSettingsRuntime,
 };
+use openless_desktop_host::qa::{DesktopQaRuntime, Targets};
 
 use openless_adapters_storage::filesystem;
 
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
-    let mut profile = PlatformProfile::linux().with_capabilities(capabilities);
+    let mut profile = HostProfiles::linux().with_capabilities(capabilities);
     profile.local_asr_storage_namespace = crate::INSTALL_DIRECTORY.into();
     profile
 }
@@ -34,6 +34,15 @@ pub fn default_linux_platform_profile() -> PlatformProfile {
         LinuxCapabilitySnapshot::from_environment(None, None, false, false).capabilities,
     )
 }
+
+/// Install the process ports before opening Linux host repositories.
+pub fn install_host_ports() -> Result<(), BackendError> {
+    host_profiles::platform_policy::install()?;
+    filesystem::install();
+    Ok(())
+}
+
+pub(crate) type LinuxBackendSlot = Arc<std::sync::Mutex<std::sync::Weak<OpenLessBackend>>>;
 
 pub struct LinuxBackendRuntime {
     pub backend: Arc<OpenLessBackend>,
@@ -113,7 +122,7 @@ impl LinuxBackendBuilder {
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
-        filesystem::install();
+        install_host_ports()?;
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
         let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
@@ -288,17 +297,15 @@ impl LinuxBackendBuilder {
     }
 
     pub fn build(self) -> Result<LinuxBackendRuntime, BackendError> {
-        filesystem::install();
+        install_host_ports()?;
         let task_spawner = match self.task_spawner {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),
         };
-        let repositories = BackendRepositories::open_with_profile(
-            &self.config.data_dir,
-            &self.config.platform_profile,
-        )?;
+        let repositories =
+            BackendRepositories::open(&self.config.data_dir, &self.config.platform_profile)?;
         crate::dictation_references::initialize(&self.config.data_dir);
-        let backend_slot = crate::qa::backend_slot();
+        let backend_slot = LinuxBackendSlot::default();
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {
             Arc::new(LinuxCpalRecorder::with_recordings_dir(None, recordings_dir)
@@ -362,15 +369,17 @@ impl LinuxBackendBuilder {
             dictation_engine.register_omni(*provider_type, Arc::clone(&omni))?;
         }
         #[cfg(target_os = "linux")]
-        let qa_runtime = Arc::new(LinuxQaRuntime::with_text_access(
-            Arc::clone(&backend_slot),
-            Arc::clone(&credential_store),
-            self.text_access,
-        ));
+        let selection = Arc::new(match self.text_access {
+            Some(access) => crate::LinuxSelectionRuntime::with_text_access(access),
+            None => crate::LinuxSelectionRuntime::new(),
+        });
         #[cfg(not(target_os = "linux"))]
-        let qa_runtime = Arc::new(LinuxQaRuntime::new(
-            Arc::clone(&backend_slot),
+        let selection = Arc::new(crate::LinuxSelectionRuntime::new());
+        let qa_backend = Arc::clone(&backend_slot);
+        let qa_runtime = Arc::new(DesktopQaRuntime::new(
+            move || qa_backend.lock().expect("Linux backend slot").upgrade(),
             Arc::clone(&credential_store),
+            Targets::Native(selection.clone()),
         ));
         let remote_runtime = Arc::new(crate::remote_input::LinuxRemoteInputRuntime::new(
             Arc::clone(&backend_slot),
@@ -411,7 +420,7 @@ impl LinuxBackendBuilder {
                 github_identity: Default::default(),
                 mobile_product_whitelist: false,
                 marketplace_config: self.marketplace_config,
-                selection_runtime: Some(qa_runtime.selection.clone()),
+                selection_runtime: Some(selection),
                 selection_polisher: Some(selection_polisher),
                 qa_runtime: Some(qa_runtime),
             },
@@ -422,7 +431,7 @@ impl LinuxBackendBuilder {
             // Core can still admit local input when the migration store is unavailable.
             log::warn!("Linux restore effects unavailable ({:?})", error.code);
         }
-        crate::qa::bind_backend(&backend_slot, &backend);
+        *backend_slot.lock().expect("Linux backend slot") = Arc::downgrade(&backend);
         crate::dictation_references::bind_backend(&backend);
         Ok(LinuxBackendRuntime {
             backend,
@@ -445,7 +454,7 @@ mod tests {
 
     #[test]
     fn session_capabilities_preserve_linux_hotkey_shortcut_asr_and_activity_rules() {
-        let baseline = PlatformProfile::linux();
+        let baseline = HostProfiles::linux();
         for (wayland, x11, session) in [
             (None, Some(":0"), crate::LinuxDesktopSession::X11),
             (
@@ -504,9 +513,10 @@ mod tests {
                         profile.front_app_label_has_bundle_id,
                         baseline.front_app_label_has_bundle_id
                     );
+                    assert_eq!(baseline.local_asr_storage_namespace, "OpenLess");
                     assert_eq!(
                         profile.local_asr_storage_namespace,
-                        baseline.local_asr_storage_namespace
+                        crate::INSTALL_DIRECTORY
                     );
                     assert_eq!(
                         profile.deprecated_preference_keys,
@@ -555,6 +565,7 @@ mod tests {
             HotkeyRuntimeTarget, PreferencesStore, ShortcutBinding, UserPreferences,
         };
 
+        install_host_ports().unwrap();
         let binding = ShortcutBinding {
             primary: "F9".into(),
             modifiers: vec!["ctrl".into()],
@@ -571,8 +582,7 @@ mod tests {
                 );
                 let data_dir = std::env::temp_dir()
                     .join(format!("openless-linux-profile-{}", uuid::Uuid::new_v4()));
-                let repositories =
-                    BackendRepositories::open_with_profile(&data_dir, &profile).unwrap();
+                let repositories = BackendRepositories::open(&data_dir, &profile).unwrap();
                 let preferences = Arc::clone(&repositories.preferences);
                 let mut saved = preferences.get();
                 assert!(saved.qa_hotkey.is_none());
@@ -604,7 +614,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    openless_core::preference_patch::patch_preferences_with_profile(
+                    openless_core::settings::patch::patch_preferences(
                         &loaded, &Default::default(), &profile,
                     )
                         .unwrap()

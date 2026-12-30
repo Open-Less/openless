@@ -25,6 +25,12 @@ runs:
       shell: bash
       run: python3 platforms/macos/scripts/macos-dmg-layout.test.py
 
+    - name: Exercise Info.plist usage descriptions and the zsh reminder hook
+      shell: bash
+      run: |
+        node scripts/contracts/macos-audio-usage-description-contract.test.mjs
+        node scripts/contracts/homebrew-openless-notify.test.mjs
+
     - name: Check the nonactivating AppKit access guide in both appearances
       shell: bash
       run: |

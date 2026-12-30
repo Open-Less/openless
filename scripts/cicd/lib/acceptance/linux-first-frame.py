@@ -1,17 +1,22 @@
 """Check painted surfaces on the isolated X11 smoke display, after window mapping."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     raise RuntimeError("screen capture requires a disposable hosted runner")
 
-window = sys.argv[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("window")
+parser.add_argument("--window-only", choices=("dictionary", "reopened"))
+args = parser.parse_args()
+window = args.window
 assert window.isdecimal()
 root = Path(os.environ["RUNNER_TEMP"])
-main = root / "native-initial.png"
+main = root / {None: "native-initial.png", "dictionary": "native-dictionary-initial.png",
+               "reopened": "native-reopened.png"}[args.window_only]
 capsule = root / "native-capsule.png"
 
 
@@ -33,18 +38,20 @@ attempts = 0
 while True:
     attempts += 1
     capture(window, main)
-    capture("root", capsule)
     content = colors(main, "-gravity", "Center", "-crop", "760x540+0+0", "+repage")
-    # This strip sits below the main window and covers the bottom-center
-    # recording control, excluding the window manager's frame and title bar.
-    control = colors(capsule, "-gravity", "South", "-crop", "220x42+0+0", "+repage")
+    control = None
+    if not args.window_only:
+        # Only the desktop preview launches the bottom-center recording control.
+        capture("root", capsule)
+        control = colors(capsule, "-gravity", "South", "-crop", "220x42+0+0", "+repage")
     elapsed = time.monotonic() - started
-    if content >= 32 and control >= 32:
+    if content >= 32 and (args.window_only or control >= 32):
         break
     if elapsed >= 8:
-        raise AssertionError(f"Unpainted desktop or capsule: main={content}, control={control}")
+        raise AssertionError(f"Unpainted surface: main={content}, control={control}")
     time.sleep(0.1)
 active = subprocess.check_output(["xdotool", "getactivewindow"], timeout=3, text=True).strip()
-assert active == window, "Capsule changed the foreground while painting"
-print(f"PASS painted desktop and capsule: main={content}, control={control} colors, "
+assert active == window, "Main window lost focus while painting"
+surface = args.window_only or "desktop and capsule"
+print(f"PASS painted {surface}: main={content}, control={control} colors, "
       f"{attempts} capture(s) in {elapsed:.3f}s including screenshot and decoding time")

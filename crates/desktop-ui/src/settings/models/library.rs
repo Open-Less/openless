@@ -72,15 +72,11 @@ impl Workspace {
         });
     }
 
-    fn prepare_library(&self, api: Arc<dyn SherpaLibrary>, cx: &mut Context<Self>) {
+    fn prepare_library(&self, cx: &mut Context<Self>) {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                core.ensure_runtime_ready()?;
-                api.prepare().await?;
-                Ok(())
-            },
+            async move { Ok(core.prepare_sherpa_library().await?) },
             |s, result, cx| {
                 if let Err(e) = result
                     && s.on_models()
@@ -148,8 +144,8 @@ impl Workspace {
             self.t("common.cancel"),
             self.t("common.retry"),
         ];
-        let controls = match phase {
-            Phase::Ready => {
+        let controls = match phase.library_action() {
+            LibraryAction::Remove => {
                 let trigger = p.tool_in(
                     "sherpa-delete",
                     "trash",
@@ -171,7 +167,7 @@ impl Workspace {
                     ))
                 }
             }
-            Phase::Loading => controls.child(
+            LibraryAction::Wait => controls.child(
                 p.morph(
                     "sherpa-action-morph",
                     p.control("sherpa-action")
@@ -185,7 +181,7 @@ impl Workspace {
                 .lock_labels(action_locks)
                 .busy(true),
             ),
-            Phase::Checking | Phase::Downloading | Phase::Verifying | Phase::Extracting => {
+            LibraryAction::Cancel => {
                 let cancel = self.t("common.cancel");
                 controls.child(
                     p.morph(
@@ -200,8 +196,8 @@ impl Workspace {
                     .lock_labels(action_locks),
                 )
             }
-            _ => {
-                let caption: SharedString = if matches!(phase, Phase::Error | Phase::Cancelled) {
+            action @ (LibraryAction::Prepare | LibraryAction::Retry) => {
+                let caption: SharedString = if action == LibraryAction::Retry {
                     self.t("common.retry")
                 } else {
                     action_locks[0].clone()
@@ -212,9 +208,7 @@ impl Workspace {
                         p.control("sherpa-action")
                             .bg(p.surface)
                             .named(caption.clone())
-                            .on_press(
-                                self.click(cx, move |s, _, cx| s.prepare_library(api.clone(), cx)),
-                            ),
+                            .on_press(self.click(cx, |s, _, cx| s.prepare_library(cx))),
                         caption,
                         p.text,
                     )
@@ -231,9 +225,11 @@ impl Workspace {
                     Phase::Downloading | Phase::Verifying | Phase::Extracting
                 )
                 .then(|| {
-                    div()
-                        .pt(dp(8.))
-                        .child(progress_bar(status.downloaded_bytes, status.total_bytes, p))
+                    div().pt(dp(8.)).child(progress_bar(
+                        status.downloaded_bytes,
+                        status.total_bytes,
+                        p,
+                    ))
                 }),
             })
             .child(crate::motion::Disclosure {

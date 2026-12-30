@@ -88,7 +88,8 @@ pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, TerminalCu
 pub use audio_cue::CueTone;
 pub use audio_player::ClipPlayer;
 pub use backend::{
-    default_linux_platform_profile, linux_platform_profile, LinuxBackendBuilder, LinuxBackendRuntime,
+    default_linux_platform_profile, install_host_ports, linux_platform_profile,
+    LinuxBackendBuilder, LinuxBackendRuntime,
 };
 pub use capabilities::{
     LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxDiscovery, LinuxPlatformApi, LinuxPlatformState,

@@ -3,11 +3,7 @@ use openless_core::local_store::{
     LocalRecoveryKind, LocalRecoveryReport, QuarantinedCandidateSummary,
 };
 
-enum RecoveryAction {
-    Retry,
-    Quarantine,
-    AcceptLocal(String),
-}
+use openless_core::local_store::recovery::actions::RecoveryAction;
 
 fn format_timestamp(raw: &str) -> Option<String> {
     openless_core::timestamps::local_timestamp(raw)
@@ -75,15 +71,7 @@ impl Workspace {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                match action {
-                    RecoveryAction::Retry => Ok(core.retry_local_sync_recovery().await?),
-                    RecoveryAction::Quarantine => Ok(core.quarantine_local_sync_recovery().await?),
-                    RecoveryAction::AcceptLocal(quarantine_id) => {
-                        Ok(core.accept_quarantined_local_state(&quarantine_id).await?)
-                    }
-                }
-            },
+            async move { Ok(action.execute(&core).await?) },
             move |s, result, cx| {
                 s.settings.cloud.busy = false;
                 let owner = modal.is_some_and(|id| s.modal_id() == id && s.has_dialog());

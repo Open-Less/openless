@@ -2,7 +2,7 @@ use super::*;
 
 impl Workspace {
     pub(super) fn channel_fieldset(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        if editor.scope == Scope::Suite {
+        if editor.draft.scope() == &Scope::Suite {
             return self
                 .group_card("modal.serviceViews.deepseek")
                 .gap(dp(12.))
@@ -36,16 +36,9 @@ impl Workspace {
                 ));
         }
         let p = self.p;
-        let kind = editor.scope.provider_kind();
-        let id = editor.scope.provider_id();
-        let options = descriptors(kind)
-            .iter()
-            .filter(|d| {
-                d.provider_type.as_str() == id
-                    || kind != Provider::Asr
-                    || selectable(d.provider_type.as_str())
-            })
-            .collect::<Vec<_>>();
+        let kind = editor.draft.scope().provider_kind();
+        let id = editor.draft.scope().provider_id();
+        let options = DESKTOP.choices(editor.draft.scope());
         let names = options
             .iter()
             .map(|d| {
@@ -70,19 +63,33 @@ impl Workspace {
             Provider::Llm => self.provider_llm(editor, cx),
             Provider::Omni => self.api_key_input(editor, "omni.api_key", cx),
         };
+        let capabilities = editor.draft.scope().capabilities();
+        let chinese = self.lang.code.starts_with("zh");
         let mut sheet = self
             .group_card("")
-            .gap(dp(12.))
+            .gap(dp(14.))
             .child(
                 col()
+                    .gap(dp(6.))
                     .child(self.setting("settings.channels.providerLabel", "", picker))
+                    .when(!capabilities.is_empty(), |d| {
+                        d.child(row().flex_wrap().gap(dp(6.)).children(
+                            capabilities.into_iter().map(|cap| {
+                                crate::ui::UiBadge::new(
+                                    p,
+                                    view_model::capability_label(cap, chinese),
+                                )
+                                .tone(crate::ui::StatusTone::Neutral)
+                            }),
+                        ))
+                    })
                     .child(self.documentation_links(editor, cx)),
             )
             .child(fields)
             .when(editor.endpoint_in_form, |d| {
                 d.child(self.endpoint_input(editor, cx))
             });
-        let model = editor.scope.model_key();
+        let model = editor.draft.scope().model_key();
         if editor.fields.contains_key(model) {
             sheet = sheet.child(self.provider_input(
                 editor,
@@ -105,30 +112,29 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.p;
-        let id = editor.scope.provider_id();
-        let model = editor.scope.model_key();
-        let mut models = editor.models.clone();
-        if models.is_empty()
-            && let Some(descriptor) = editor.scope.descriptor()
-        {
-            models = descriptor.static_models.clone()
-        }
+        let model = editor.draft.scope().model_key();
+        let models = editor.draft.scope().model_choices(&editor.models);
         let current = editor.value(model, cx);
         if !models.is_empty() {
             let entries = models
                 .iter()
                 .map(|m| (m.to_owned().into(), m == &current))
                 .collect::<Vec<_>>();
+            let count_label = format!(
+                "{} ({})",
+                self.t("settings.providers.presetListLabel"),
+                models.len()
+            );
             let picker = self.picker(
                 "model-list",
-                self.t("settings.providers.presetListLabel"),
+                count_label,
                 entries,
                 cx,
                 move |s, i, w, cx| s.set_channel_field(model, models[i].clone(), w, cx),
             );
-            controls = controls.child(div().min_w_0().max_w(relative(0.30)).child(picker));
+            controls = controls.child(div().min_w_0().max_w(relative(0.32)).child(picker));
         }
-        if !local_or_experimental(id) {
+        if editor.draft.scope().allows_model_fetch() {
             let fetch_label = self.t("settings.providers.fetchModels");
             let fetch_name = self.t(if editor.activity == Some(Activity::Models) {
                 "common.loading"
@@ -161,15 +167,19 @@ impl Workspace {
 
     fn test_connection(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let p = self.p;
-        let kind = editor.scope.provider_kind();
-        let id = editor.scope.provider_id();
-        let test = editor.scope.kind().is_none_or(|k| list::verifiable(k, id));
+        let kind = editor.draft.scope().provider_kind();
+        let id = editor.draft.scope().provider_id();
+        let test = editor
+            .draft
+            .scope()
+            .kind()
+            .is_none_or(|k| DESKTOP.verifiable(k, id));
         let running = editor.activity == Some(Activity::Test)
-            || editor.scope.kind().is_some_and(|k| {
+            || editor.draft.scope().kind().is_some_and(|k| {
                 self.settings
                     .services
                     .verifying
-                    .contains(&(k, editor.scope.id().unwrap().into()))
+                    .contains(&(k, editor.draft.scope().id().unwrap().into()))
             });
         let hint = if provider_rules::is_realtime_omni_provider(id) {
             "settings.channels.validationHintRealtime"
@@ -191,7 +201,13 @@ impl Workspace {
             "settings.channels.testConnection"
         });
         col()
-            .gap(dp(4.))
+            .w_full()
+            .gap(dp(8.))
+            .p(dp(12.))
+            .rounded(radius::md())
+            .bg(p.bg)
+            .border_1()
+            .border_color(p.hairline())
             .child(
                 self.setting(
                     "settings.channels.validationTitle",
@@ -217,33 +233,37 @@ impl Workspace {
                 ),
             )
             .when_some(editor.test_result.clone(), |d, (message, bad)| {
+                let (fg, bg) = p.tone_colors(if bad {
+                    crate::ui::StatusTone::Danger
+                } else {
+                    crate::ui::StatusTone::Success
+                });
                 d.child(
                     row()
                         .gap(dp(8.))
+                        .px(dp(10.))
+                        .py(dp(8.))
+                        .rounded(radius::sm())
+                        .bg(bg)
                         .items_start()
-                        .child(icon(
-                            if bad { "x" } else { "check" },
-                            14.,
-                            if bad { p.red } else { p.green },
-                        ))
-                        .child(paragraph(message, 13., if bad { p.red } else { p.green }).flex_1()),
+                        .child(icon(if bad { "x" } else { "check" }, 14., fg))
+                        .child(paragraph(message, 12.5, fg).flex_1()),
                 )
             })
     }
     fn provider_asr(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let id = editor.scope.provider_id();
+        let id = editor.draft.scope().provider_id();
         let body = col().gap(dp(12.));
         let p = self.p;
         match id {
             "volcengine" => {
-                let plan = editor.value("volcengine.service", cx) == "agent_plan";
-                let api_key = plan || editor.value("volcengine.auth_mode", cx) == "api_key";
-                if api_key {
+                let (service, auth) = editor.volcengine_auth(cx);
+                if auth == provider_settings::VolcengineAuthMode::ApiKey {
                     col().child(self.provider_input(
                         editor,
                         "volcengine.api_key",
                         "settings.providers.volcengineApiKeyLabel",
-                        if plan {
+                        if service == provider_settings::VolcengineService::AgentPlan {
                             "settings.providers.volcengineAgentPlanNote"
                         } else {
                             "settings.providers.volcengineApiKeyNote"
@@ -328,7 +348,8 @@ impl Workspace {
                 .children(status.map(|text| paragraph(text, 13., p.blue)))
             }
             _ if editor
-                .scope
+                .draft
+                .scope()
                 .descriptor()
                 .is_some_and(|v| v.auth_requirement == AuthRequirement::None) =>
             {
@@ -353,11 +374,11 @@ impl Workspace {
         }
     }
     fn provider_llm(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let id = editor.scope.provider_id();
+        let id = editor.draft.scope().provider_id();
         let p = self.p;
         let body = col().gap(dp(10.));
         if id == openless_core::siwc::PROVIDER_ID {
-            return self.account_form(editor.siwc.as_ref(), cx);
+            return self.account_form(editor.draft.siwc.as_ref(), cx);
         }
         if id == "codex_oauth" {
             return body.child(paragraph(
@@ -370,16 +391,11 @@ impl Workspace {
     }
 
     fn api_key_input(&self, editor: &Editor, key: &'static str, cx: &Context<Self>) -> Div {
-        let scope = &editor.scope;
-        let optional = if provider_rules::is_realtime_omni_provider(scope.provider_id()) {
-            editor.json("omni.realtime_options", cx)["authMode"].as_str() == Some("headers")
-        } else {
-            !provider_rules::api_key_required(
-                scope.provider_kind(),
-                scope.provider_id(),
-                Some(&editor.value(scope.endpoint_key(), cx)),
-            )
-        };
+        let scope = editor.draft.scope();
+        let optional = scope.api_key_optional(
+            &editor.value(scope.endpoint_key(), cx),
+            &editor.value("omni.realtime_options", cx),
+        );
         self.provider_input(
             editor,
             key,

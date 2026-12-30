@@ -23,13 +23,6 @@ impl BackendRepositories {
         data_dir: &std::path::Path,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        Self::open_with_profile(data_dir, profile)
-    }
-
-    pub fn open_with_profile(
-        data_dir: &std::path::Path,
-        profile: &crate::PlatformProfile,
-    ) -> Result<Self, BackendError> {
         Self::open_stores(data_dir, profile, false)
     }
 
@@ -101,9 +94,7 @@ impl OpenLessBackend {
         // A blocked backend must not touch either the failed data path or this placeholder.
         config.data_dir = isolated_path;
         let repositories = BackendRepositories {
-            preferences: Arc::new(PreferencesStore::in_memory_with_profile(
-                &config.platform_profile,
-            )),
+            preferences: Arc::new(PreferencesStore::in_memory(&config.platform_profile)),
             history: Arc::new(HistoryStore::at_path(std::path::PathBuf::new())),
             activity: Arc::new(ActivityStore::in_memory(&config.platform_profile)),
             expression_profile: Arc::new(Mutex::new(None)),
@@ -137,8 +128,7 @@ impl OpenLessBackend {
                 "data directory is required",
             ));
         }
-        let repositories =
-            BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
+        let repositories = BackendRepositories::open(&config.data_dir, &config.platform_profile)?;
         Self::new_with_repositories_and_clock(config, deps, repositories, Arc::new(SystemClock))
     }
 
@@ -153,8 +143,7 @@ impl OpenLessBackend {
                 "data directory is required",
             ));
         }
-        let repositories =
-            BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
+        let repositories = BackendRepositories::open(&config.data_dir, &config.platform_profile)?;
         Self::new_with_repositories_and_clock(config, deps, repositories, clock)
     }
 
@@ -219,7 +208,6 @@ impl OpenLessBackend {
         let events = Arc::new(EventBus::new(256));
         // Retention and time-range queries must use the backend's clock.
         repositories.history.attach_clock(Arc::clone(&clock));
-        let preferences_revision = Arc::new(AtomicU64::new(0));
         let style_pack_revision = Arc::new(AtomicU64::new(0));
         let input_history = Arc::new(crate::history::InputHistory::new(
             Arc::clone(&repositories.history),
@@ -336,7 +324,6 @@ impl OpenLessBackend {
                     model_store,
                     config.data_dir.join("models"),
                     BackendEventPublisher::new(Arc::clone(&events)),
-                    Arc::clone(&preferences_revision),
                     Arc::clone(&deps.credential_store),
                 )
                 .with_storage_namespace(&config.platform_profile.local_asr_storage_namespace)?,
@@ -356,15 +343,14 @@ impl OpenLessBackend {
             restore_guard.is_some(),
         );
         if let Some(marketplace_config) = deps.marketplace_config.take() {
-            let marketplace = Arc::new(crate::marketplace::MarketplaceService::new(
+            deps.services.marketplace = Arc::new(crate::marketplace::MarketplaceService::new(
                 marketplace_config,
                 Arc::clone(&github_identity),
                 Arc::clone(&repositories.preferences),
                 Arc::clone(&repositories.style_packs),
                 BackendEventPublisher::new(Arc::clone(&events)),
                 Arc::clone(&style_pack_revision),
-            )?);
-            deps.services.marketplace = marketplace;
+            ));
         }
         let local_migration_store = if restore_guard.is_some() {
             // Blocked startup must not depend on filesystem or credential availability.
@@ -563,7 +549,6 @@ impl OpenLessBackend {
             style_pack_revision,
             app_styles,
             preferences: repositories.preferences,
-            preferences_revision,
             dictation_provider_warmth: Mutex::new(None),
             provider_credentials_revision: Default::default(),
             settings_write_gate,

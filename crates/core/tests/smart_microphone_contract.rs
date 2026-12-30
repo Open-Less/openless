@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use openless_core::preference_patch::update_fields;
+use openless_core::settings::patch::update_fields;
 use openless_core::testing::{
     FixtureTextInserter, FixtureTextPolisher, FixtureTranscriptionEngine, RecordingHostActions,
 };
@@ -159,10 +159,7 @@ async fn smart_microphone_enabled_via_ui_patch_freezes_config_and_publishes_stat
     );
     update_fields(
         &edits,
-        || {
-            let (prefs, rev) = backend.settings_snapshot();
-            (rev, prefs)
-        },
+        || backend.settings_snapshot(),
         |next, revision| {
             backend.update_settings(
                 next,

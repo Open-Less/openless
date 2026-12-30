@@ -1117,6 +1117,7 @@ mod tests {
     use std::path::Path;
 
     fn test_backend(dir: &Path) -> OpenLessBackend {
+        crate::host_profiles::platform_policy::install().unwrap();
         crate::host_filesystem::install();
         let data_dir = dir.join("data");
         let cache_dir = dir.join("cache");

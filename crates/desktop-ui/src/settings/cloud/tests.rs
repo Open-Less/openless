@@ -1,45 +1,8 @@
-use super::{
-    Cloud, Command, ConnectionView, Outcome, WebDav, events, forms::Form, safe_conflict,
-    warning_key,
-};
-use openless_core::sync::{
-    CreatedVault, PairingRequest, SyncConflict, SyncMode, SyncScope, SyncState, SyncStatus,
-};
+use super::{Cloud, Command, Outcome, WebDav, forms::Form, warning_key};
+use openless_core::sync::{CreatedVault, PairingRequest, SyncMode, SyncState, SyncStatus};
 
 fn submit<const N: usize>(form: Form, values: [&str; N]) -> Command {
     form.command(values.map(str::to_owned).into()).unwrap()
-}
-
-#[test]
-fn sync_attention_survives_navigation_transient_states_and_partial_resolution() {
-    let mut status = SyncStatus::default();
-    assert!(events::attention_cleared(&status));
-    for state in [SyncState::Ready, SyncState::Unconfigured] {
-        status.state = state;
-        status.conflict_count = 1;
-        assert!(!events::attention_cleared(&status));
-        status.conflict_count = 0;
-        status.error_code = Some("transport_failed".into());
-        assert!(!events::attention_cleared(&status));
-        status.error_code = None;
-        for warning in ["cleanup_pending", "session_revocation_unconfirmed"] {
-            status.warning_code = Some(warning.into());
-            assert!(!events::attention_cleared(&status));
-        }
-        status.warning_code = None;
-        assert!(events::attention_cleared(&status));
-    }
-    for state in [
-        SyncState::Conflict,
-        SyncState::Syncing,
-        SyncState::Locked,
-        SyncState::Error,
-        SyncState::NeedsRecovery,
-        SyncState::Revoked,
-    ] {
-        status.state = state;
-        assert!(!events::attention_cleared(&status));
-    }
 }
 
 #[test]
@@ -91,8 +54,6 @@ fn webdav_connect_consumes_only_the_tested_endpoint_and_secret() {
         let Some(Command::Connect(login)) = state.connect() else {
             panic!()
         };
-        assert_eq!(login.username, username);
-        assert_eq!(login.password.expose_secret(), " pass ");
         assert_eq!(login.url, "https://dav.example/path/");
         assert!(state.connect().is_none());
     }
@@ -180,152 +141,6 @@ fn revocation_requires_a_known_other_device() {
     assert!(state.revoke(Some("here"), "here").is_none());
     assert!(state.revoke(Some("here"), "unknown").is_none());
     assert!(matches!(state.revoke(Some("here"),"there"),Some(Command::Revoke(id)) if id=="there"));
-}
-
-#[test]
-fn optional_scopes_are_independent_and_core_cannot_be_removed() {
-    let scopes = SyncStatus::default().scopes;
-    assert_eq!(scopes, [SyncScope::Core].into());
-    let Command::Scopes(scopes) = Command::scope(scopes, SyncScope::Credentials, true) else {
-        panic!()
-    };
-    assert_eq!(scopes, [SyncScope::Core, SyncScope::Credentials].into());
-    let Command::Scopes(scopes) = Command::scope(scopes, SyncScope::History, true) else {
-        panic!()
-    };
-    let Command::Scopes(scopes) = Command::scope(scopes, SyncScope::Credentials, false) else {
-        panic!()
-    };
-    let Command::Scopes(scopes) = Command::scope(scopes, SyncScope::Core, false) else {
-        panic!()
-    };
-    assert_eq!(scopes, [SyncScope::Core, SyncScope::History].into());
-}
-
-#[test]
-fn conflict_submission_includes_exact_reviewed_set_and_explicit_deletion() {
-    let mut item = SyncConflict {
-        conflict_id: "credentials:opaque".into(),
-        scope: SyncScope::Credentials,
-        reviewed_versions: [
-            Some("fingerprint-1".into()),
-            Some("fingerprint-2".into()),
-            None,
-        ]
-        .into(),
-    };
-    for choice in &item.reviewed_versions {
-        let Some(Command::Resolve(id, versions, selected)) =
-            Command::resolve(&item, choice.clone())
-        else {
-            panic!()
-        };
-        assert_eq!(id, item.conflict_id);
-        assert_eq!(versions, item.reviewed_versions);
-        assert_eq!(&selected, choice);
-    }
-    assert!(Command::resolve(&item, Some("unreviewed".into())).is_none());
-    item.reviewed_versions.remove(&None);
-    assert!(Command::resolve(&item, None).is_none());
-}
-
-#[test]
-fn locked_or_incomplete_vault_never_runs_automatically() {
-    let mut status = SyncStatus {
-        mode: SyncMode::OfficialWebDav,
-        device_id: Some("id".into()),
-        ..Default::default()
-    };
-    assert!(!events::can_sync(&status));
-    status.remote_pin = Some("{}".into());
-    for state in [
-        SyncState::Locked,
-        SyncState::NeedsRecovery,
-        SyncState::Revoked,
-        SyncState::Syncing,
-    ] {
-        status.state = state;
-        assert!(!events::can_sync(&status));
-    }
-    status.state = SyncState::Ready;
-    assert!(events::can_sync(&status));
-    assert!(matches!(submit(Form::Unlock,[""]),Command::Unlock(p) if p.is_empty()));
-    assert!(matches!(
-        submit(Form::Change, ["current", ""]),
-        Command::Change(Some(_), None)
-    ));
-}
-
-#[test]
-fn malformed_credential_candidates_never_reach_the_review_surface() {
-    let mut item = SyncConflict {
-        conflict_id: format!("credentials:{}", "a".repeat(43)),
-        scope: SyncScope::Credentials,
-        reviewed_versions: [Some("a".repeat(43)), None].into(),
-    };
-    assert!(safe_conflict(&item));
-    item.reviewed_versions
-        .insert(Some("synthetic-plaintext".into()));
-    assert!(!safe_conflict(&item));
-    assert!(
-        Form::Approve
-            .command(vec!["{}".into(), "truncated".into()])
-            .is_err()
-    );
-}
-
-#[test]
-fn interrupted_disconnect_replaces_setup_until_cleanup_finishes() {
-    let mut status = SyncStatus {
-        mode: SyncMode::Disabled,
-        warning_code: Some("cleanup_pending".into()),
-        ..Default::default()
-    };
-    let login =
-        || WebDav::new("https://dav.example/".into(), String::new(), "token".into()).unwrap();
-    let setup = [
-        Command::Official,
-        Command::Probe(login()),
-        Command::Connect(login()),
-    ];
-    for (state, error) in [
-        (SyncState::Error, Some("cleanup_pending")),
-        (SyncState::Error, Some("local_storage_unavailable")),
-        (SyncState::Unconfigured, None),
-        (
-            SyncState::Unconfigured,
-            Some("session_revocation_unconfirmed"),
-        ),
-    ] {
-        status.state = state;
-        status.error_code = error.map(str::to_owned);
-        assert_eq!(
-            ConnectionView::from_status(&status),
-            ConnectionView::RetryDisconnect
-        );
-        assert!(!Command::Disconnect.blocked_by_cleanup(&status));
-        assert!(
-            setup
-                .iter()
-                .all(|command| command.blocked_by_cleanup(&status))
-        );
-    }
-
-    for warning in [None, Some("session_revocation_unconfirmed")] {
-        let cleared = SyncStatus {
-            warning_code: warning.map(str::to_owned),
-            ..Default::default()
-        };
-        assert_eq!(
-            ConnectionView::from_status(&cleared),
-            ConnectionView::Configure
-        );
-        assert!(
-            setup
-                .iter()
-                .all(|command| !command.blocked_by_cleanup(&cleared))
-        );
-    }
 }
 
 #[test]

@@ -117,6 +117,26 @@ impl OpenLessBackend {
 
     pub fn dictation_picker_state(&self) -> Option<DictationPickerState> {
         let state = self.state.read().expect("backend state lock poisoned");
+        Self::picker_state(&state)
+    }
+
+    /// Input hooks must see the output target and picker epoch from the same capture.
+    pub fn hotkey_picker_state(&self) -> Option<DictationPickerState> {
+        let state = self.state.read().expect("backend state lock poisoned");
+        if matches!(
+            state.output_target(),
+            Some(
+                DictationOutputTarget::AskComposer
+                    | DictationOutputTarget::Qa
+                    | DictationOutputTarget::VoiceEdit
+            )
+        ) {
+            return None;
+        }
+        Self::picker_state(&state).filter(|target| target.enabled)
+    }
+
+    fn picker_state(state: &MutableState) -> Option<DictationPickerState> {
         if !state.running
             || !matches!(
                 state.dictation.phase,

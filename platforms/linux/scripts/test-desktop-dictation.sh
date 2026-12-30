@@ -8,9 +8,9 @@ if (( $# != 1 )); then
 fi
 app=$(realpath "$1")
 window_helpers=$(realpath "$(dirname "$0")/x11-fixture-windows.sh")
-history_surface=$(realpath "$(dirname "$0")/check-history-surface.py")
+history_surface=$(realpath "$(dirname "$0")/check-desktop-surface.py")
 test -x "$app"
-for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xwininfo xclip xmessage gnome-keyring-daemon \
+for tool in fc-list dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xwininfo xclip xmessage gnome-keyring-daemon \
     pulseaudio pactl pacat gdbus python3; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
@@ -24,6 +24,10 @@ env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
   bash -euo pipefail -s -- "$app" "$history_surface" "${OPENLESS_HISTORY_EVIDENCE:-}" "$window_helpers" <<'SESSION'
 cd "$HOME"
+if [[ -z "$(fc-list :lang=zh)" ]]; then
+  echo "The long transcript needs Chinese glyphs. Install fonts-noto-cjk." >&2
+  exit 2
+fi
 app=$1
 history_surface=$2
 evidence=$3
@@ -120,21 +124,21 @@ GLib.MainLoop().run()
 LOGIN1
 printf fixture | gnome-keyring-daemon --unlock --components=secrets --foreground >keyring.log 2>&1 &
 wallet=$!
-openbox >wm.log 2>&1 &
-pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix \
-  -L 'module-null-sink sink_name=ol_qa' >pulse.log 2>&1 &
-for i in {1..60}; do
-  if pactl info >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' &&
-     gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-       --method org.freedesktop.DBus.NameHasOwner org.freedesktop.login1 2>/dev/null | grep -q true &&
-     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-       --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets | grep -q true; then
-    break
-  fi
-  sleep .1
-done
-gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-  --method org.freedesktop.DBus.NameHasOwner org.freedesktop.login1 | grep -q true
+start_fixture_desktop
+wait_for_owner() {
+  local i
+  for i in {1..60}; do
+    if gdbus call "$1" --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner "$2" 2>/dev/null | grep -q true; then
+      return 0
+    fi
+    sleep .1
+  done
+  echo "Timed out waiting for $2" >&2
+  return 1
+}
+wait_for_owner --system org.freedesktop.login1
+wait_for_owner --session org.freedesktop.secrets
 pactl load-module module-remap-source master=ol_qa.monitor source_name=ol_fixture \
   source_properties=device.description=OpenLessFixture >/dev/null
 pactl set-default-source ol_fixture

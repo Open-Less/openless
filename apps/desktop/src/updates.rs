@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::BoxFuture;
 use minisign_verify::{PublicKey, Signature};
 use openless_desktop_host::update_source::artifact_fallback::update_get;
-use openless_ui::updates::{Finalize, Package, Progress, Release};
+use openless_core::updates::{Finalize, Package, Progress, Release};
 use semver::Version;
 use std::{
     fs::File,
@@ -177,7 +177,7 @@ pub(super) async fn check(channel: UpdateChannel) -> Result<Option<Release>> {
     Ok(Some(chosen.release()?))
 }
 
-async fn fetch(url: Url, tx: &Progress) -> Result<tempfile::NamedTempFile> {
+async fn fetch(url: Url, tx: &dyn Progress) -> Result<tempfile::NamedTempFile> {
     let timeout = if url.host_str() == Some("dl.aeoform.com") {
         120
     } else {
@@ -207,7 +207,7 @@ async fn fetch(url: Url, tx: &Progress) -> Result<tempfile::NamedTempFile> {
         );
         file.write_all(&chunk).await?;
         if last.elapsed() >= Duration::from_millis(100) {
-            tx.send_replace((received, total));
+            tx.report(received, total);
             last = Instant::now();
         }
     }
@@ -217,22 +217,22 @@ async fn fetch(url: Url, tx: &Progress) -> Result<tempfile::NamedTempFile> {
     );
     file.flush().await?;
     file.sync_all().await?;
-    tx.send_replace((received, total));
+    tx.report(received, total);
     Ok(tmp)
 }
 
 impl Package for Candidate {
-    fn prepare(&self, progress: Progress) -> BoxFuture<'static, Result<Finalize>> {
+    fn prepare(&self, progress: Box<dyn Progress>) -> BoxFuture<'static, Result<Finalize>> {
         let package = self.clone();
         Box::pin(async move {
             let resolved = source::resolve_artifact_download_url(package.url.as_str()).await;
-            let artifact = match fetch(Url::parse(&resolved)?, &progress).await {
+            let artifact = match fetch(Url::parse(&resolved)?, progress.as_ref()).await {
                 Ok(file) => file,
                 Err(error) => {
                     let Some(retry) = source::github_fallback_for_cdn_artifact(&resolved) else {
                         return Err(error);
                     };
-                    fetch(Url::parse(&retry)?, &progress).await?
+                    fetch(Url::parse(&retry)?, progress.as_ref()).await?
                 }
             };
             tokio::task::spawn_blocking(move || stage(&package, artifact)).await?

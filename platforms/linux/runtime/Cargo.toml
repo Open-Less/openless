@@ -3,6 +3,7 @@ name = "openless-linux-runtime"
 version = "0.1.0"
 license = "AGPL-3.0-only"
 edition = "2021"
+rust-version.workspace = true
 publish = false
 
 [[bin]]
@@ -17,13 +18,11 @@ openless-ask-host = { path = "../../../crates/ask-host", features = ["attachment
 openless-desktop-host = { path = "../../../crates/adapters-desktop" }
 serde_json = "1"
 base64 = "0.23.1"
-parking_lot = "0.12"
 tempfile = "3"
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
 log = "0.4"
 libc = "0.2"
-futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "signal"] }
 openless-core = { path = "../../../crates/core", features = ["ask-attachments"] }

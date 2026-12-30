@@ -64,7 +64,13 @@ function splitTopLevel(inner) {
   const terms = [];
   let depth = 0;
   let current = '';
+  let quoted = false;
   for (const ch of inner) {
+    if (ch === '"') quoted = !quoted;
+    if (quoted) {
+      current += ch;
+      continue;
+    }
     if (ch === '(') depth += 1;
     if (ch === ')') depth -= 1;
     if (ch === ',' && depth === 0) {
@@ -88,7 +94,7 @@ function evaluateTargetTriple(triple, targetOs) {
   return 'unknown';
 }
 
-function evaluateCfgTri(expression, targetOs) {
+function evaluateCfgTri(expression, targetOs, mentionedOs = null) {
   const text = String(expression ?? '').trim();
   if (!text) return true;
   const isCfg = text.startsWith('cfg(') && text.endsWith(')');
@@ -96,7 +102,7 @@ function evaluateCfgTri(expression, targetOs) {
   const call = /^(any|all|not)\(([\s\S]*)\)$/.exec(body);
   if (call) {
     const [, op, inner] = call;
-    const terms = splitTopLevel(inner).map((t) => evaluateCfgTri(t, targetOs));
+    const terms = splitTopLevel(inner).map((t) => evaluateCfgTri(t, targetOs, mentionedOs));
     if (op === 'any') {
       if (terms.includes(true)) return true;
       if (terms.includes('unknown')) return 'unknown';
@@ -107,18 +113,19 @@ function evaluateCfgTri(expression, targetOs) {
       if (terms.includes('unknown')) return 'unknown';
       return true;
     }
-    const child = terms[0] ?? 'unknown';
+    const child = terms.length === 1 ? terms[0] : 'unknown';
     if (child === 'unknown') return 'unknown';
     return !child;
   }
   if (body === 'unix') {
-    return ['macos', 'linux', 'android', 'ohos', 'ios'].includes(targetOs);
+    if (targetOs === 'windows') return false;
+    return ['macos', 'linux', 'android', 'ohos', 'ios'].includes(targetOs) ? true : 'unknown';
   }
-  if (body === 'windows') {
-    return targetOs === 'windows';
+  const os = body === 'windows' ? 'windows' : /^target_os\s*=\s*"([^"]+)"$/.exec(body)?.[1];
+  if (os) {
+    mentionedOs?.add(os);
+    return os === targetOs;
   }
-  const osMatch = /^target_os\s*=\s*"([^"]+)"$/.exec(body);
-  if (osMatch) return osMatch[1] === targetOs;
   if (!isCfg && /^[A-Za-z0-9_]+-[A-Za-z0-9_-]+$/.test(body)) {
     return evaluateTargetTriple(body, targetOs);
   }
@@ -127,6 +134,16 @@ function evaluateCfgTri(expression, targetOs) {
 
 export function evaluateCfg(expression, targetOs) {
   return evaluateCfgTri(expression, targetOs) !== false;
+}
+
+// Check each OS named by the expression and one unknown OS for all unmentioned targets.
+// Every other OS must evaluate to false, even when an architecture or feature is unknown.
+export function targetsOnly(expression, ...allowed) {
+  const text = String(expression ?? '').trim();
+  if (!text.startsWith('cfg(')) return allowed.some(os => evaluateTargetTriple(text, os) === true);
+  const mentioned = new Set([null]);
+  if (!allowed.some(os => evaluateCfgTri(text, os, mentioned) !== false)) return false;
+  return [...mentioned].every(os => allowed.includes(os) || evaluateCfgTri(text, os) === false);
 }
 
 function unavailableGraph(reason) {
@@ -356,17 +373,6 @@ function isRustSourceOrManifest(file) {
   return file.endsWith('.rs') || file.endsWith('/Cargo.toml') || file === 'Cargo.toml';
 }
 
-function isContractCheckedCrateFile(file) {
-  return (
-    file === 'crates/sherpa-engine/src/native.rs' ||
-    file === 'crates/core/src/polish_strategy.rs' ||
-    file === 'crates/core/src/style_packs.rs' ||
-    file.startsWith(builtinStyles) ||
-    file === 'crates/core/tests/fixtures/intent-reconstruction-evaluation.json' ||
-    file === 'crates/adapters-desktop/src/remote_server/transport.rs'
-  );
-}
-
 function findOwnerPackage(file, graph) {
   let best = null;
   for (const pkg of graph.packagesByDir.values()) {
@@ -386,6 +392,21 @@ export function classifyFileImpact(rawFile, graph) {
 }
 
 function classifyWithLazyGraph(file, getGraph) {
+  if (file === 'docs/guides/remote-input.md') return new Set(['contracts']);
+  const areas = platformImpact(file, getGraph);
+  // Contract fixtures span native code, UI assets and included documents.
+  // A second hand-maintained list of the files they read drifts on every move.
+  if (!isProseOrMeta(file) && /^(?:crates|apps|platforms|packaging)\//.test(file) &&
+      !file.startsWith('platforms/mobile-ime/')) {
+    areas.add('contracts');
+    if (isRustSourceOrManifest(file) || /^apps\/ios\/(?:App|Keyboard)\/.*\.swift$/.test(file)) {
+      areas.add('arch');
+    }
+  }
+  return areas;
+}
+
+function platformImpact(file, getGraph) {
   // The source lock covers every vendored byte, including notices and prose.
   if (file.startsWith('vendor/') && (isProseOrMeta(file) || file === 'vendor/sources.lock.json')) {
     return new Set(['arch']);
@@ -398,6 +419,11 @@ function classifyWithLazyGraph(file, getGraph) {
   // Both recipes are checked unconditionally by the plan job.
   if (file === 'Casks/openless.rb' || file === 'Casks/openless@beta.rb') return new Set();
 
+  // Ubuntu runs the shared suite. Native-only assertions also need their host.
+  if (file.startsWith('scripts/contracts/macos-') || file === 'scripts/contracts/homebrew-openless-notify.test.mjs') {
+    return new Set(['contracts', 'macos']);
+  }
+  if (file.startsWith('scripts/contracts/windows-')) return new Set(['contracts', 'windows']);
   if (
     file.startsWith('scripts/contracts/') ||
     file.startsWith('.github/ISSUE_TEMPLATE/') ||
@@ -408,8 +434,11 @@ function classifyWithLazyGraph(file, getGraph) {
   ) {
     return new Set(['contracts']);
   }
-  if (file === 'scripts/cicd/lib/arch.mjs' || file === 'deny.toml' || file === 'clippy.toml') {
+  if (file === 'scripts/cicd/lib/arch.mjs' || file === 'scripts/cicd/lib/dependencies.mjs' || file === 'deny.toml' || file === 'clippy.toml') {
     return new Set(['arch', 'contracts']);
+  }
+  if (file.startsWith('platforms/mobile-sync/')) {
+    return new Set(['contracts', 'arch', 'android', 'android_emulator', 'harmony']);
   }
   if (
     file.startsWith('platforms/mobile-ime/') ||
@@ -445,62 +474,18 @@ function classifyWithLazyGraph(file, getGraph) {
   if (file.startsWith('apps/desktop/') || file.startsWith('crates/desktop-ui/') || file.startsWith('packaging/desktop/')) {
     const targets = new Set(['macos', 'windows', 'linux', 'arch']);
     if (file.startsWith('crates/desktop-ui/src/capsule/')) targets.add('capsule');
-    if (
-      file.startsWith('crates/desktop-ui/assets/') ||
-      file.startsWith('packaging/desktop/') ||
-      file === 'apps/desktop/tauri.conf.json' ||
-      file === 'apps/desktop/updater.pub'
-    ) {
-      targets.add('contracts');
-    }
     return targets;
   }
 
   if (file.startsWith('platforms/ios-host/')) {
     return new Set(['ios', 'arch']);
   }
-  if (file === 'apps/ios/project.yml' || file.startsWith('apps/ios/Keyboard/')) {
-    return new Set(['ios', 'contracts']);
-  }
-  if (file.startsWith('apps/ios/')) {
-    return new Set(['ios']);
-  }
-
-  if (file.startsWith('platforms/macos/')) {
-    const targets = new Set(['macos']);
-    if (isRustSourceOrManifest(file)) targets.add('arch');
-    if (
-      file.startsWith('platforms/macos/scripts/') ||
-      file === 'platforms/macos/host/tests/accessibility-guide.m'
-    ) {
-      targets.add('contracts');
-    }
-    return targets;
-  }
-
-  if (file.startsWith('platforms/windows/')) {
-    const targets = new Set(['windows']);
-    if (isRustSourceOrManifest(file)) targets.add('arch');
-    if (
-      file.startsWith('platforms/windows/ime/') ||
-      file.startsWith('platforms/windows/nsis/') ||
-      file === 'platforms/windows/src/ime_protocol.rs' ||
-      file.startsWith('platforms/windows/scripts/') ||
-      file.startsWith('platforms/windows/wix/')
-    ) {
-      targets.add('contracts');
-    }
-    return targets;
-  }
+  if (file.startsWith('apps/ios/')) return new Set(['ios']);
+  if (file.startsWith('platforms/macos/')) return new Set(['macos']);
+  if (file.startsWith('platforms/windows/')) return new Set(['windows']);
 
   if (file === 'platforms/linux/host/package-revision') {
     return new Set(['linux', 'harmony', 'android', 'contracts']);
-  }
-  if (
-    file.startsWith('platforms/linux/scripts/') ||
-    file.startsWith('platforms/linux/fcitx5-plugin/protocols/')
-  ) {
-    return new Set(['linux', 'contracts']);
   }
   if (
     file.startsWith('platforms/linux/') &&
@@ -510,24 +495,8 @@ function classifyWithLazyGraph(file, getGraph) {
     return new Set(['linux']);
   }
 
-  if (file.startsWith('platforms/harmony/entry/src/main/ets/')) {
-    return new Set(['harmony', 'contracts']);
-  }
-  if (file.startsWith('platforms/harmony/')) {
-    return new Set(['harmony']);
-  }
-
-  if (
-    file === 'platforms/android/scripts/android-abi-matrix.mjs' ||
-    file === 'platforms/android/scripts/prepare-compact-apk.mjs' ||
-    file.startsWith('platforms/android/app/src/main/') ||
-    file === 'platforms/android/app/build.gradle.kts'
-  ) {
-    return new Set(['android', 'android_emulator', 'contracts']);
-  }
-  if (file.startsWith('platforms/android/')) {
-    return new Set(['android', 'android_emulator']);
-  }
+  if (file.startsWith('platforms/harmony/')) return new Set(['harmony']);
+  if (file.startsWith('platforms/android/')) return new Set(['android', 'android_emulator']);
 
   if (file.startsWith('shared/assets/remote-input/') || file === 'shared/motion.css') {
     return new Set(['contracts', 'macos', 'windows', 'linux']);
@@ -555,9 +524,6 @@ function classifyWithLazyGraph(file, getGraph) {
     }
     if (ACTIVE_PLATFORMS.some((platform) => reached.has(platform))) {
       reached.add('arch');
-    }
-    if (isContractCheckedCrateFile(file)) {
-      reached.add('contracts');
     }
   }
 
@@ -622,6 +588,10 @@ export function computeImpact({
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     );
+    const valid = new Set([...ALL_CORE_AREAS, 'desktop', 'linux-x11']);
+    if (!selected.size || [...selected].some(area => !valid.has(area))) {
+      throw new Error('Unknown CI area: ' + platformFilter);
+    }
     if (selected.has('desktop') || selected.has('capsule')) {
       for (const target of ['macos', 'windows', 'linux', 'capsule']) selected.add(target);
     }
@@ -695,5 +665,25 @@ export function computeImpact({
     linux: reached.has('linux') || validateLinux,
     ios: reached.has('ios'),
     capsule: reached.has('capsule'),
+  };
+}
+
+// One decision per job, used by both the job condition and the final gate.
+export function planChecks(impact, { platform = 'auto', runner = 'macos-latest', allowIos = true } = {}) {
+  const { contracts, arch, macos, windows, linux, capsule } = impact;
+  const ios = impact.ios && allowIos;
+  const shared = macos && ios && runner === 'xcode-27';
+  const core = macos || windows || linux || impact.ios || capsule ||
+    impact.files.some(path => /^platforms\/(?:(?:android|harmony)\/rust|mobile-sync)\//.test(path));
+  return {
+    checks: {
+      contracts, arch: arch || core, ios, macos: macos && !shared, windows, capsule, linux,
+      'linux-contracts': linux,
+      'core-tests': core,
+      'core-lints': core,
+      'linux-packages': linux && !['linux-x11', 'desktop'].includes(platform),
+    },
+    share_apple: shared,
+    macos_runner: runner,
   };
 }

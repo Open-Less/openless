@@ -3,7 +3,8 @@
 use crate::fs_ops::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
@@ -38,9 +39,7 @@ fn read_preferences(
             if read_only {
                 // Recovery owns the authoritative before/after images. Do not back up,
                 // migrate, or overwrite a partially restored file during construction.
-                return Ok(UserPreferences::salvage_from_json_bytes_with_profile(
-                    &bytes, profile,
-                ));
+                return Ok(UserPreferences::salvage_from_json_bytes(&bytes, profile));
             }
             log::error!(
                 "[prefs] strict decode of {} failed; backing up and salvaging",
@@ -51,7 +50,7 @@ fn read_preferences(
                 "[prefs] original unparseable preferences backed up to {}",
                 backup.display()
             );
-            let salvaged = UserPreferences::salvage_from_json_bytes_with_profile(&bytes, profile);
+            let salvaged = UserPreferences::salvage_from_json_bytes(&bytes, profile);
             match preferences_json_preserving_unknown(doc, &salvaged, profile)
                 .and_then(|value| {
                     serde_json::to_string_pretty(&value)
@@ -321,26 +320,13 @@ pub struct PreferencesStore {
     doc: Option<DocHandle>,
     profile: PlatformProfile,
     state: Mutex<UserPreferences>,
+    revision: Arc<AtomicU64>,
     document_authority: std::sync::Arc<crate::host_document::permission::DocumentAuthority>,
 }
 
 impl PreferencesStore {
     /// Opens a preferences document at a host-selected path.
     pub fn open(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Result<Self, BackendError> {
-        Self::open_with_profile(path, profile)
-    }
-
-    pub fn open_with_profile_defaults(
-        path: impl Into<PathBuf>,
-        profile: &PlatformProfile,
-    ) -> Result<Self, BackendError> {
-        Self::open_with_profile(path, profile)
-    }
-
-    pub fn open_with_profile(
-        path: impl Into<PathBuf>,
-        profile: &PlatformProfile,
-    ) -> Result<Self, BackendError> {
         let path = path.into();
         Self::open_declared(Scope::file(path), profile)
     }
@@ -375,6 +361,7 @@ impl PreferencesStore {
             doc: Some(doc),
             profile: profile.clone(),
             state: Mutex::new(preferences),
+            revision: Arc::default(),
             document_authority: Default::default(),
         })
     }
@@ -382,20 +369,12 @@ impl PreferencesStore {
     /// Creates an in-memory fallback. Mutating calls deliberately fail instead
     /// of writing to an implicit temporary or platform directory.
     pub fn in_memory(profile: &PlatformProfile) -> Self {
-        Self::in_memory_with_profile(profile)
-    }
-
-    pub fn in_memory_with_profile(profile: &PlatformProfile) -> Self {
-        Self::fallback_with_profile(PathBuf::new(), profile)
+        Self::fallback(PathBuf::new(), profile)
     }
 
     /// Creates a default-valued fallback at a path selected by the host.
     /// An empty path retains the memory-only, fail-on-write behavior.
     pub fn fallback(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Self {
-        Self::fallback_with_profile(path, profile)
-    }
-
-    pub fn fallback_with_profile(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Self {
         let path = path.into();
         let doc = (!path.as_os_str().is_empty())
             .then(|| DocHandle::open(&Scope::file(path.clone()), "preferences.json"));
@@ -404,6 +383,7 @@ impl PreferencesStore {
             doc,
             profile: profile.clone(),
             state: Mutex::new(UserPreferences::default_for_profile(profile)),
+            revision: Arc::default(),
             document_authority: Default::default(),
         }
     }
@@ -441,10 +421,23 @@ impl PreferencesStore {
     }
 
     pub fn get(&self) -> UserPreferences {
-        self.state
+        self.snapshot().0
+    }
+
+    pub(crate) fn snapshot(&self) -> (UserPreferences, u64) {
+        let state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.clone(), self.revision())
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn revision_clock(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.revision)
     }
 
     pub(crate) fn dictation_references_enabled(&self) -> bool {
@@ -470,10 +463,17 @@ impl PreferencesStore {
         (state.clone(), permit)
     }
 
-    fn document_transition(&self, previous: &UserPreferences, next: &UserPreferences) {
-        if previous.cursor_context_enabled != next.cursor_context_enabled {
+    // Restore and error recovery can replace the document without a UI event.
+    // Move the revision under the same lock as the value it identifies.
+    fn replace(&self, state: &mut UserPreferences, next: UserPreferences) -> u64 {
+        if *state == next {
+            return self.revision();
+        }
+        if state.cursor_context_enabled != next.cursor_context_enabled {
             self.document_authority.invalidate();
         }
+        *state = next;
+        self.revision.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     /// Immutable Host-selected path, used to check a write barrier before taking store locks.
@@ -483,15 +483,35 @@ impl PreferencesStore {
     }
 
     pub fn set(&self, preferences: UserPreferences) -> Result<(), BackendError> {
-        self.set_and_get(preferences).map(drop)
+        self.set_and_get(preferences, None).map(drop)
     }
 
     pub(crate) fn set_and_get(
         &self,
         mut preferences: UserPreferences,
-    ) -> Result<UserPreferences, BackendError> {
-        self.try_update(|current| {
+        expected: Option<(UserPreferences, u64)>,
+    ) -> Result<(UserPreferences, u64), BackendError> {
+        self.try_update_with_rows(None, |_, current| {
+            // A restore can commit while the host prepares runtime effects.
+            if let Some((mut previous, revision)) = expected {
+                // Omitted host fields belong to the current host, not a legacy submitter.
+                let extension_changed = preferences.host_extensions.keys().any(|key| {
+                    previous.host_extensions.get(key) != current.host_extensions.get(key)
+                });
+                previous
+                    .host_extensions
+                    .clone_from(&current.host_extensions);
+                if revision != self.revision() || extension_changed || previous != *current {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Busy,
+                        "Preferences changed while applying runtime settings",
+                    ));
+                }
+            }
             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
+            // The enum is authoritative after decoding either wire format.
+            preferences.windows_sendinput_insertion_only = preferences.windows_insertion_mode
+                == crate::shared_types::WindowsInsertionMode::SendInput;
             *current = preferences;
             Ok(current.clone())
         })
@@ -526,12 +546,11 @@ impl PreferencesStore {
             let next = match UserPreferences::decode_with_profile(&bytes, &self.profile) {
                 Ok(next) => next,
                 Err(_) if allow_salvage => {
-                    UserPreferences::salvage_from_json_bytes_with_profile(&bytes, &self.profile)
+                    UserPreferences::salvage_from_json_bytes(&bytes, &self.profile)
                 }
                 Err(_) => return Err(persistence_error("decode sync preferences")),
             };
-            self.document_transition(&state, &next);
-            *state = next;
+            self.replace(&mut state, next);
             disk_fields(&bytes)
         } else {
             Map::new()
@@ -611,8 +630,7 @@ impl PreferencesStore {
         let bytes = serde_json::to_string_pretty(&value)
             .map_err(|_| persistence_error("encode restored preferences"))?;
         self.write_text_for_sync(&bytes, permit)?;
-        self.document_transition(&state, &parsed);
-        *state = parsed;
+        self.replace(&mut state, parsed);
         Ok(())
     }
 
@@ -632,13 +650,14 @@ impl PreferencesStore {
         update: impl FnOnce(&mut UserPreferences) -> Result<R, BackendError>,
     ) -> Result<R, BackendError> {
         self.try_update_with_rows(None, |_, next| update(next))
+            .map(|(result, _)| result)
     }
 
     pub(crate) fn try_update_with_rows<R>(
         &self,
         rows: Option<&DocHandle>,
         update: impl FnOnce(&rusqlite::Transaction<'_>, &mut UserPreferences) -> Result<R, BackendError>,
-    ) -> Result<R, BackendError> {
+    ) -> Result<(R, u64), BackendError> {
         crate::local_store::gate::with_registered_mutation_deciding(&self.path, || {
             let mut state = self
                 .state
@@ -691,22 +710,22 @@ impl PreferencesStore {
                     .map_err(|_| persistence_error("encode preferences"))?;
                 Ok((json, (result, origin, next)))
             });
-            if saved
-                .as_ref()
-                .is_err_and(|e| e.code == BackendErrorCode::OutcomeUnknown)
-            {
+            if saved.as_ref().is_err_and(|e| {
+                matches!(
+                    e.code,
+                    BackendErrorCode::Busy | BackendErrorCode::OutcomeUnknown
+                )
+            }) {
                 if let Ok(Some(bytes)) = doc.document_bytes() {
                     if let Ok(current) = UserPreferences::decode_with_profile(&bytes, &self.profile)
                     {
-                        self.document_transition(&state, &current);
-                        *state = current;
+                        self.replace(&mut state, current);
                     }
                 }
             }
             let (result, origin, next) = saved?;
-            self.document_transition(&state, &next);
-            *state = next;
-            Ok((result, origin))
+            let revision = self.replace(&mut state, next);
+            Ok(((result, revision), origin))
         })
     }
 
@@ -725,10 +744,10 @@ impl PreferencesStore {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
-    use crate::shared_types::{builtin_style_pack_id, PolishMode};
     use crate::fs_ops as fs;
+    use crate::host_profiles::HostProfiles;
+    use crate::shared_types::{builtin_style_pack_id, PolishMode};
 
     fn temporary_preferences_path() -> (PathBuf, PathBuf) {
         let directory =
@@ -755,7 +774,7 @@ mod tests {
                 &crate::store::Scope::file(path.clone()),
                 "preferences.json",
             ),
-            &crate::PlatformProfile::windows(),
+            &HostProfiles::windows(),
         )
         .expect("read preferences");
         assert!(preferences.streaming_insert);
@@ -786,7 +805,7 @@ mod tests {
                 &crate::store::Scope::file(path.clone()),
                 "preferences.json",
             ),
-            &crate::PlatformProfile::windows(),
+            &HostProfiles::windows(),
         )
         .expect("salvage preferences");
         assert_eq!(preferences.active_asr_provider, "preserved-provider");
@@ -851,7 +870,7 @@ mod tests {
             "smartMicrophoneExcludedDevices": ["BlackHole 2ch"],
             "microphoneDeviceName": "Built-in Mic",
         });
-        strip_local_only_preferences(&mut value, &PlatformProfile::linux());
+        strip_local_only_preferences(&mut value, &HostProfiles::linux());
         assert!(value.get("lowLatencyDictationEnabled").is_none());
         assert!(value.get("echoCancellationEnabled").is_none());
         assert!(value.get("audioDsp").is_none());
@@ -869,16 +888,16 @@ mod tests {
     #[test]
     fn empty_missing_memory_and_fallback_stores_use_the_injected_defaults() {
         let (directory, path) = temporary_preferences_path();
-        let mut profile = PlatformProfile::windows();
+        let mut profile = HostProfiles::windows();
         profile.default_asr_provider = "injected".into();
-        let missing = PreferencesStore::open_with_profile(&path, &profile).unwrap();
+        let missing = PreferencesStore::open(&path, &profile).unwrap();
         fs::write(&path, b"").unwrap();
-        let empty = PreferencesStore::open_with_profile_defaults(&path, &profile).unwrap();
+        let empty = PreferencesStore::open(&path, &profile).unwrap();
         for store in [
             missing,
             empty,
-            PreferencesStore::in_memory_with_profile(&profile),
-            PreferencesStore::fallback_with_profile(&path, &profile),
+            PreferencesStore::in_memory(&profile),
+            PreferencesStore::fallback(&path, &profile),
         ] {
             let prefs = store.get();
             assert_eq!(prefs.active_asr_provider, "injected");
@@ -896,7 +915,7 @@ mod tests {
         use serde_json::json;
         let (directory, path) = temporary_preferences_path();
         let gate = crate::local_store::gate::open_for_data_dir(&directory).unwrap();
-        let profile = PlatformProfile::windows().with_preference_extensions(
+        let profile = HostProfiles::windows().with_preference_extensions(
             [("rules", true), ("localOnly", false), ("privateKey", true)]
                 .map(|(key, syncable)| crate::PreferenceExtensionSpec {
                     key: key.into(),
@@ -910,7 +929,7 @@ mod tests {
             br#"{"rules":[{"match":"foo"}],"diskOnly":[{"nested":1}]}"#,
         )
         .unwrap();
-        let store = PreferencesStore::open_with_profile(&path, &profile).unwrap();
+        let store = PreferencesStore::open(&path, &profile).unwrap();
         let generation = gate.generation().unwrap();
         store
             .update(|prefs| {

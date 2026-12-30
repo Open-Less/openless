@@ -411,11 +411,7 @@ impl Workspace {
     fn editor_header(&self, e: &Editor, cx: &Context<Self>) -> Div {
         let p = self.p;
         let pack = &e.draft;
-        let active = if self.packs.selection {
-            self.prefs.selection_polish_style_pack_id == pack.id
-        } else {
-            self.prefs.active_style_pack_id == pack.id
-        };
+        let active = pack.is_selected(&self.prefs, self.packs.selection);
         let badge = |text| {
             p.badge(text)
                 .bg(p.ink.opacity(0.06))
@@ -822,7 +818,7 @@ impl Workspace {
                 )
         };
         let id = e.initial.id.clone();
-        let publish = self.packs.market.signed_in;
+        let publish = self.packs.market.catalog.signed_in;
         let publish_key = if e.initial.origin_pack_id.is_some() {
             "style.pack.updateMarketplace"
         } else {

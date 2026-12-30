@@ -468,7 +468,14 @@ fn legacy_source_precedence_preserves_files_and_retries_unavailable_chunks() {
 
     let store = temporary_store();
     let legacy_home = store.metadata_path.parent().unwrap().join("supplied-home");
-    let legacy_path = legacy_home.join(".openless").join("credentials.json");
+    let legacy_dir = env!("OPENLESS_BUILD_LEGACY_DIR");
+    let legacy_path = legacy_home.join(legacy_dir).join("credentials.json");
+    if legacy_dir != ".openless" {
+        let official = legacy_home.join(".openless");
+        std::fs::create_dir_all(&official).unwrap();
+        std::fs::write(official.join("credentials.json"), "unrelated installation").unwrap();
+        assert!(read_legacy_file(&legacy_home).unwrap().is_none());
+    }
     std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
     std::fs::write(&legacy_path, LEGACY).unwrap();
     store
@@ -875,4 +882,67 @@ fn context_window_key_allows_blank_llm_draft_cleanup_and_removes_its_wallet_entr
     );
 
     let _ = std::fs::remove_dir_all(store.metadata_path.parent().unwrap());
+}
+
+#[test]
+fn confirmed_delete_checks_identity_before_removal_and_blocks_rebinding_until_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LinuxCredentialStore::open(dir.path()).unwrap();
+    let kind = ChannelKind::Asr;
+    let id = create_channel(&store, kind);
+    let key = CredentialKey::new(
+        CredentialNamespace::Asr,
+        Some(id.clone()),
+        ASR_API_KEY_ACCOUNT,
+    )
+    .unwrap();
+    store
+        .update_metadata(|state| {
+            state.keys.push(key.clone());
+            Ok(())
+        })
+        .unwrap();
+    let target = store
+        .snapshot()
+        .unwrap()
+        .metadata
+        .list_channels(kind)
+        .remove(0);
+    let mut stale = target.clone();
+    stale.name = "obsolete".into();
+    let before = std::fs::read(&store.metadata_path).unwrap();
+    let error = store
+        .mutate_channel_with(
+            ChannelMutation::DeleteMatching {
+                kind,
+                target: stale,
+            },
+            |_| panic!("a stale confirmation must never remove a wallet entry"),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, BackendErrorCode::Busy);
+    assert_eq!(std::fs::read(&store.metadata_path).unwrap(), before);
+
+    let mut removed = false;
+    store
+        .mutate_channel_with(ChannelMutation::DeleteMatching { kind, target }, |wallet| {
+            assert_eq!(wallet.key, &key);
+            let rename = ChannelMutation::Rename {
+                kind,
+                id: id.clone(),
+                name: "race".into(),
+            };
+            let result = store.mutate_channel_with(rename, |_| unreachable!());
+            assert_eq!(result.unwrap_err().code, BackendErrorCode::Busy);
+            removed = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(removed);
+    assert!(store
+        .snapshot()
+        .unwrap()
+        .metadata
+        .list_channels(kind)
+        .is_empty());
 }

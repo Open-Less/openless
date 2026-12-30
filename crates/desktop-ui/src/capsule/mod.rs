@@ -25,6 +25,7 @@ use openless_core::{
     BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, CapsulePayload,
     CapsuleState as Phase, CapsuleStyle, CapsuleTranscriptStyle, DictationPhase as D,
     DictationStateSnapshot as State, SessionId, UserPreferences, events::RecordingControlAction,
+    events::feedback::{Completion, DictationFailure, FailureRecovery, ProcessingJobs, foreground},
     types::TranscriptAccumulator,
 };
 use panel::Panel;
@@ -142,7 +143,7 @@ pub struct Overlay {
     polish: PolishedCaption,
     caption_hidden: Option<SessionId>,
     caption_seeded: Option<SessionId>,
-    jobs: Vec<State>,
+    jobs: ProcessingJobs,
     epoch: u64,
     preview: bool,
     #[cfg(target_os = "macos")]
@@ -466,10 +467,6 @@ impl Overlay {
     }
 }
 
-fn pending(job: &State) -> bool {
-    job.session_id.is_some() && matches!(job.phase, D::Transcribing | D::Polishing | D::Inserting)
-}
-
 fn phase(state: D) -> Phase {
     match state {
         D::Idle => Phase::Idle,
@@ -485,12 +482,8 @@ fn payload(state: &State) -> CapsulePayload {
     payload_with_style(state, CapsuleStyle::Classic)
 }
 
-fn waiting_for_audio(state: &State) -> bool {
-    matches!(state.phase, D::Starting | D::Recording) && !state.recording_ready
-}
-
 fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
-    let warming = waiting_for_audio(state);
+    let warming = state.waiting_for_audio();
     CapsulePayload {
         state: phase(state.phase),
         session_id: state.session_id.map(|id| id.to_string()),
@@ -512,37 +505,18 @@ fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
     }
 }
 
-fn insertion_message(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "insertFailed" => "desktop.insertRecovery",
-        "insertAccessRequired" => "desktop.insertBlocked",
-        "insertClipboardProtected" => "desktop.clipboardProtected",
-        "insertTargetChanged" | "input_target_changed" => "desktop.inputMoved",
-        "insertOutcomeUnknown" => "desktop.insertUnconfirmed",
-        _ => return None,
+fn failure_message(lang: Language, failure: DictationFailure) -> SharedString {
+    use DictationFailure::*;
+    lang.t(match failure {
+        EmptyTranscript => "capsule.emptyTranscript",
+        PermissionDenied => "desktop.openPermissions",
+        InsertFailed => "desktop.insertRecovery",
+        AccessRequired => "desktop.insertBlocked",
+        ClipboardProtected => "desktop.clipboardProtected",
+        TargetChanged => "desktop.inputMoved",
+        OutcomeUnknown => "desktop.insertUnconfirmed",
+        Other => "desktop.dictationFailedTitle",
     })
-}
-
-fn failure_message(lang: Language, code: Option<&str>) -> SharedString {
-    let code = code.unwrap_or_default();
-    let key = match code {
-        "empty_transcript" => "capsule.emptyTranscript",
-        "PermissionDenied" => "desktop.openPermissions",
-        _ => insertion_message(code).unwrap_or("desktop.dictationFailedTitle"),
-    };
-    lang.t(key)
-}
-
-fn should_report_failure_in_inbox(code: Option<&str>) -> bool {
-    code != Some("empty_transcript")
-}
-
-fn should_notify_background_polish_fallback(
-    completed_session: SessionId,
-    owner: Option<SessionId>,
-    polish_failed: bool,
-) -> bool {
-    polish_failed && Some(completed_session) != owner
 }
 
 fn polish_fallback_notification_key(session_id: SessionId) -> String {
@@ -698,7 +672,7 @@ impl Workspace {
             || current.phase != "recording"
             || current.selection_polish
             || current.qa
-            || current.warming != waiting_for_audio(state)
+            || current.warming != state.waiting_for_audio()
             || current.translation_active != state.translation_active
             || current.skip_auto_style != state.skip_auto_style
             || current.style_pack_id != state.style_pack_id
@@ -780,70 +754,62 @@ impl Workspace {
 
     fn report_dictation_failure(&mut self, state: &State, cx: &mut Context<Self>) {
         use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
-        if !should_report_failure_in_inbox(state.message.as_deref()) {
+        let failure = DictationFailure::classify(state.message.as_deref());
+        if !failure.reportable() {
             return;
         }
-        let code = state.message.as_deref().unwrap_or_default();
         let id = state.session_id.map(|s| s.to_string());
         let mut spec = NotificationSpec::new(
             self.t("desktop.dictationFailedTitle"),
-            failure_message(self.lang, Some(code)),
+            failure_message(self.lang, failure),
             NotifKind::Error,
         );
         if let Some(id) = id.as_ref() {
             spec = spec.key(format!("dictation-{id}"));
         }
-        spec = spec.action(self.history_notification_action(id.clone()));
-        if code == "insertAccessRequired" && cfg!(target_os = "macos") {
-            spec = spec.action(NotifAction::secondary(
-                self.t("desktop.openPermissions"),
-                Rc::new(|s, _, cx| s.open_permission("accessibility", cx)),
-            ));
-        } else if let Some(id) = id
-            && insertion_message(code).is_some()
-        {
-            spec = spec.action(NotifAction::secondary(
-                self.t("common.copy"),
-                Rc::new(move |s, _, cx| {
-                    let id = id.clone();
-                    let core = s.desktop.core.clone();
-                    s.work(
-                        cx,
-                        async move {
-                            Ok(
-                                tokio::task::spawn_blocking(move || core.read_history_entry(&id))
-                                    .await??,
-                            )
-                        },
-                        |s, result, cx| {
-                            let text = result.ok().flatten().map(|row| {
-                                if row.final_text.trim().is_empty() {
-                                    row.raw_transcript
+        spec = spec.action(self.history_notification_action(id));
+        match failure.recovery(state.session_id, cfg!(target_os = "macos")) {
+            FailureRecovery::OpenAccessibility => {
+                spec = spec.action(NotifAction::secondary(
+                    self.t("desktop.openPermissions"),
+                    Rc::new(|s, _, cx| s.open_permission("accessibility", cx)),
+                ));
+            }
+            FailureRecovery::Copy(id) => {
+                spec = spec.action(NotifAction::secondary(
+                    self.t("common.copy"),
+                    Rc::new(move |s, _, cx| {
+                        let core = s.desktop.core.clone();
+                        s.work(
+                            cx,
+                            async move {
+                                Ok(tokio::task::spawn_blocking(move || {
+                                    core.read_failed_dictation_text(id)
+                                })
+                                .await??)
+                            },
+                            |s, result, cx| {
+                                if let Ok(Some(text)) = result {
+                                    s.copy(text, cx);
                                 } else {
-                                    row.final_text
+                                    s.toast(s.t("insertFallbackCard.copyFailed"), true, cx);
                                 }
-                            });
-                            if let Some(text) = text.filter(|text| !text.is_empty()) {
-                                s.copy(text, cx);
-                            } else {
-                                s.toast(s.t("insertFallbackCard.copyFailed"), true, cx);
-                            }
-                        },
-                    );
-                }),
-            ));
+                            },
+                        );
+                    }),
+                ));
+            }
+            FailureRecovery::None => {}
         }
         self.notify(spec, cx);
     }
 
     fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
-        if payload.state == Phase::Error
-            && !payload.selection_polish
-            && !payload.qa
-            && payload.message.as_deref() != Some("empty_transcript")
-        {
-            payload.message =
-                Some(failure_message(self.lang, payload.message.as_deref()).to_string());
+        if payload.state == Phase::Error && !payload.selection_polish && !payload.qa {
+            let failure = DictationFailure::classify(payload.message.as_deref());
+            if failure != DictationFailure::EmptyTranscript {
+                payload.message = Some(failure_message(self.lang, failure).to_string());
+            }
         }
         if !self.prefs.show_capsule && !self.overlay.preview && !payload.selection_polish {
             self.overlay.close(cx);
@@ -983,20 +949,9 @@ impl Workspace {
             return;
         }
         let snapshot = self.desktop.core.snapshot();
-        let next_session = matches!(
-            snapshot.dictation.phase,
-            D::Starting | D::Recording | D::Transcribing | D::Polishing | D::Inserting
-        )
-        .then_some(snapshot.dictation.session_id)
-        .flatten()
-        .map(|id| id.to_string())
-        .or_else(|| {
-            snapshot
-                .processing_dictations
-                .iter()
-                .find(|job| pending(job))
-                .and_then(|job| job.session_id.map(|id| id.to_string()))
-        });
+        let next_session = foreground(&snapshot.dictation, &snapshot.processing_dictations)
+            .and_then(|state| state.session_id)
+            .map(|id| id.to_string());
         let effective_seq = preserve_live_sequence(
             self.overlay.frame.as_deref(),
             next_session.as_deref(),
@@ -1018,13 +973,13 @@ impl Workspace {
         jobs: Vec<State>,
         cx: &mut Context<Self>,
     ) {
-        let recording = matches!(capture.phase, D::Starting | D::Recording);
+        let recording = capture.is_capturing();
         let audio = capture.session_id.filter(|_| recording);
         if self.overlay.audio != audio {
             self.overlay.audio = audio;
             self.desktop.platform.set_recording_escape(audio.is_some());
         }
-        self.overlay.jobs = jobs.into_iter().filter(pending).collect();
+        self.overlay.jobs = ProcessingJobs::from_snapshot(jobs);
         if recording {
             self.overlay.preview = false;
             self.reset_feedback(cx);
@@ -1032,15 +987,7 @@ impl Workspace {
         if self.overlay.preview {
             return;
         }
-        let active = if capture.session_id.is_some()
-            && matches!(
-                capture.phase,
-                D::Starting | D::Recording | D::Transcribing | D::Polishing | D::Inserting
-            ) {
-            Some(&capture)
-        } else {
-            self.overlay.jobs.first()
-        };
+        let active = self.overlay.jobs.active(&capture);
         if let Some(active) = active {
             let value = payload(active);
             let active_session_id = active.session_id;
@@ -1079,7 +1026,7 @@ impl Workspace {
                 }
                 let snapshot = s.desktop.core.snapshot();
                 let state = snapshot.dictation;
-                if matches!(state.phase, D::Starting | D::Recording) && state.session_id.is_some() {
+                if state.is_capturing() && state.session_id.is_some() {
                     s.overlay.preview = false;
                     s.present_capsule(payload(&state), 1, cx);
                 }
@@ -1125,7 +1072,7 @@ impl Workspace {
             }
             Event::BackendStopping | Event::InsertFallback(_) => self.overlay.answers.close(cx),
             Event::DictationStateChanged(state)
-                if matches!(state.phase, D::Starting | D::Recording)
+                if state.is_capturing()
                     && self.overlay.audio != state.session_id =>
             {
                 self.overlay.answers.close(cx);
@@ -1158,7 +1105,7 @@ impl Workspace {
                 if state.phase == D::Failed {
                     self.report_dictation_failure(state, cx);
                 }
-                let capture = matches!(state.phase, D::Starting | D::Recording);
+                let capture = state.is_capturing();
                 if capture {
                     self.overlay.preview = false;
                     if state.session_id == self.overlay.audio {
@@ -1184,31 +1131,18 @@ impl Workspace {
                     if self.overlay.audio.is_some() || self.overlay.preview {
                         return;
                     }
-                    if state.session_id.is_some()
-                        && self.overlay.owner.is_some()
-                        && state.session_id != self.overlay.owner
-                    {
+                    if state.is_background_for(self.overlay.owner) {
                         return;
                     }
                 }
-                if matches!(state.phase, D::Cancelled | D::Failed | D::Completed)
-                    && self
-                        .overlay
-                        .jobs
-                        .iter()
-                        .any(|job| job.session_id != state.session_id)
+                if let Some(job) = self
+                    .overlay
+                    .jobs
+                    .next_after(state, || self.desktop.core.snapshot().processing_dictations)
                 {
-                    let snapshot = self.desktop.core.snapshot();
-                    self.overlay.jobs = snapshot
-                        .processing_dictations
-                        .into_iter()
-                        .filter(|job| job.session_id != state.session_id && pending(job))
-                        .collect();
-                    if let Some(job) = self.overlay.jobs.first() {
-                        let next = payload(job);
-                        self.present_capsule(next, event.sequence, cx);
-                        return;
-                    }
+                    let next = payload(job);
+                    self.present_capsule(next, event.sequence, cx);
+                    return;
                 }
                 if state.phase == D::Idle {
                     if let Some(job) = self.overlay.jobs.first() {
@@ -1249,9 +1183,9 @@ impl Workspace {
                 }
             }
             Event::DictationJobsChanged(jobs) => {
-                self.overlay.jobs = jobs.iter().filter(|v| pending(v)).cloned().collect();
+                self.overlay.jobs = ProcessingJobs::from_event(jobs);
                 let active = self.desktop.core.snapshot().dictation;
-                if !matches!(active.phase, D::Recording | D::Starting) && !self.overlay.preview {
+                if !active.is_capturing() && !self.overlay.preview {
                     if self.overlay.audio.take().is_some() {
                         self.desktop.platform.set_recording_escape(false);
                     }
@@ -1278,57 +1212,43 @@ impl Workspace {
                 }
             }
             Event::DictationCompleted(result) => {
-                if should_notify_background_polish_fallback(
-                    result.session_id,
-                    self.overlay.owner,
-                    result.polish_failed,
-                ) {
-                    let body = polish_fallback_summary(
-                        self.lang,
-                        &result.inserted,
-                        result.provider_failure,
-                    );
-                    let spec = crate::notifications::NotificationSpec::new(
-                        self.t("desktop.polishFallbackTitle"),
-                        body,
-                        crate::notifications::NotifKind::Warning,
-                    )
-                    .key(polish_fallback_notification_key(result.session_id))
-                    .action(
-                        self.history_notification_action(Some(result.session_id.to_string())),
-                    );
-                    self.notify(spec, cx);
-                    return;
-                }
-                if Some(result.session_id) != self.overlay.owner {
-                    return;
-                }
+                let delivery = result.completion_for(self.overlay.owner);
                 let mut status = payload(&State::default());
                 status.state = Phase::Done;
                 status.session_id = Some(result.session_id.to_string());
-                use openless_core::types::InsertStatus;
-                if result.polish_failed {
-                    status.message = Some(polish_fallback_summary(
-                        self.lang,
-                        &result.inserted,
-                        result.provider_failure,
-                    ));
-                } else {
-                    match result.inserted {
-                        InsertStatus::Inserted => {
-                            status.inserted_chars =
-                                Some(result.polished_text.chars().count() as u32)
+                match delivery {
+                    Completion::Ignore => return,
+                    Completion::BackgroundFallback | Completion::OriginalFallback => {
+                        let body = polish_fallback_summary(
+                            self.lang,
+                            &result.inserted,
+                            result.provider_failure,
+                        );
+                        if delivery == Completion::BackgroundFallback {
+                            let spec = crate::notifications::NotificationSpec::new(
+                                self.t("desktop.polishFallbackTitle"),
+                                body,
+                                crate::notifications::NotifKind::Warning,
+                            )
+                            .key(polish_fallback_notification_key(result.session_id))
+                            .action(
+                                self.history_notification_action(Some(
+                                    result.session_id.to_string(),
+                                )),
+                            );
+                            self.notify(spec, cx);
+                            return;
                         }
-                        InsertStatus::PasteSent => {
-                            status.message = Some(self.t("history.pasteSent").to_string())
-                        }
-                        InsertStatus::CopiedFallback => {
-                            status.message = Some(self.t("common.copied").to_string())
-                        }
-                        InsertStatus::NotRequested => {
-                            status.message = Some(self.t("common.saved").to_string())
-                        }
+                        status.message = Some(body);
                     }
+                    Completion::Inserted(count) => status.inserted_chars = Some(count),
+                    Completion::PasteSent => {
+                        status.message = Some(self.t("history.pasteSent").to_string())
+                    }
+                    Completion::Copied => {
+                        status.message = Some(self.t("common.copied").to_string())
+                    }
+                    Completion::Saved => status.message = Some(self.t("common.saved").to_string()),
                 }
                 status.elapsed_ms = result.duration_ms;
                 self.present_capsule(status, event.sequence, cx);
@@ -1473,22 +1393,14 @@ impl Workspace {
                     }
                     Completed => {
                         self.overlay.selection_pending = None;
-                        let text = match selection.insert_outcome {
-                            Some(openless_core::InsertOutcome::CopiedFallback) => {
-                                self.t("common.copied")
+                        use openless_core::selection_preview::SelectionResult;
+                        let text = match selection.selection_result() {
+                            SelectionResult::Copied => self.t("common.copied"),
+                            SelectionResult::PasteSent => self.t("history.pasteSent"),
+                            SelectionResult::Replaced => self.t("capsule.selectionPolish.replaced"),
+                            SelectionResult::OriginalInHistory => {
+                                crate::selection_voice::original_recovery_message(self.lang)
                             }
-                            Some(openless_core::InsertOutcome::PasteSent) => {
-                                self.t("history.pasteSent")
-                            }
-                            _ => selection
-                                .source_text
-                                .as_deref()
-                                .and_then(|src| {
-                                    crate::selection_voice::original_recovery_message(
-                                        self.lang, src,
-                                    )
-                                })
-                                .unwrap_or_else(|| self.t("capsule.selectionPolish.replaced")),
                         };
                         (Phase::Done, text.to_string())
                     }
@@ -1621,18 +1533,16 @@ impl Workspace {
     }
 }
 
-fn project_jobs(frame: &mut Frame, jobs: &[State]) {
+fn project_jobs(frame: &mut Frame, jobs: &ProcessingJobs) {
     let current = uuid::Uuid::parse_str(&frame.session_id)
         .ok()
         .map(SessionId::from_uuid);
-    let mut other = jobs
-        .iter()
-        .filter(|job| job.session_id.is_some() && job.session_id != current);
-    let first = other.next();
-    frame.processing_count = usize::from(first.is_some()) + other.count();
-    frame.processing_translation = first.is_some_and(|j| j.translation_active);
-    frame.processing_session_id = first.and_then(|j| j.session_id).map(|id| id.to_string());
+    let summary = jobs.others(current);
+    frame.processing_count = summary.count;
+    frame.processing_translation = summary.translating;
+    frame.processing_session_id = summary.session.map(|id| id.to_string());
 }
+
 #[derive(Default)]
 struct PolishedCaption {
     text: TranscriptAccumulator,
@@ -1895,14 +1805,15 @@ mod tests {
                 "insertClipboardProtected",
                 "insertOutcomeUnknown",
             ] {
-                let label = super::failure_message(lang, Some(reason));
+                let label =
+                    super::failure_message(lang, super::DictationFailure::classify(Some(reason)));
                 assert!(
                     !label.is_empty() && !label.contains(reason) && !label.starts_with("desktop.")
                 );
             }
             assert_ne!(
-                super::failure_message(lang, Some("insertFailed")),
-                super::failure_message(lang, Some("insertOutcomeUnknown"))
+                super::failure_message(lang, super::DictationFailure::InsertFailed),
+                super::failure_message(lang, super::DictationFailure::OutcomeUnknown)
             );
         }
     }
@@ -2109,37 +2020,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_transcript_is_excluded_from_inbox_while_real_errors_report() {
-        assert!(!super::should_report_failure_in_inbox(Some("empty_transcript")));
-        assert!(super::should_report_failure_in_inbox(Some("insertFailed")));
-        assert!(super::should_report_failure_in_inbox(Some("Platform")));
-        assert!(super::should_report_failure_in_inbox(None));
-    }
-
-    #[test]
-    fn background_polish_fallback_notifies_only_when_not_foreground_owner() {
+    fn polish_fallback_uses_localized_copy_and_a_distinct_notification_key() {
         use openless_core::{SessionId, types::InsertStatus};
-        let owner = SessionId::new();
         let earlier = SessionId::new();
-
-        assert!(super::should_notify_background_polish_fallback(
-            earlier,
-            Some(owner),
-            true,
-        ));
-        assert!(super::should_notify_background_polish_fallback(
-            earlier, None, true,
-        ));
-        assert!(!super::should_notify_background_polish_fallback(
-            owner,
-            Some(owner),
-            true,
-        ));
-        assert!(!super::should_notify_background_polish_fallback(
-            earlier,
-            Some(owner),
-            false,
-        ));
 
         for &(code, _) in crate::locale::LANGUAGES {
             let lang = crate::locale::Language::new(code);

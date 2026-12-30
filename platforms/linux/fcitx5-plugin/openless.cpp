@@ -137,10 +137,8 @@ public:
           primarySelectionReader_(openless_selection::readPrimarySelection),
           selectionCacheReader_([this]() { return readPrimaryWithProbeFallback(); }) {
 
-        // 1. 读取配置
         reloadConfig();
 
-        // 2. 注册 DBus 接口
         auto *dbusMod = instance_->addonManager().addon("dbus", true);
         if (dbusMod) {
             auto *bus = dbusMod->call<IDBusModule::bus>();
@@ -157,7 +155,6 @@ public:
                 << "DBus module not available";
         }
 
-        // 3. 快捷键事件监听。
         // PreInputMethod 在引擎 InputMethod 阶段之前运行，
         // filterAndAccept() 设 filtered+accepted → 引擎跳过 commit → 字符不泄漏。
         eventHandlers_.push_back(

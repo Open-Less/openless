@@ -1014,20 +1014,6 @@ fn activate_app_by_pid_with_window(pid: i32, window: Option<&macos_ax::FocusedEl
     macos_ax::raise_app_and_window(pid, window);
 }
 
-#[allow(dead_code)]
-pub(crate) fn capture_explicit_qa_selection() -> Option<openless_core::SelectionCapture> {
-    if current_front_app_pid().is_none_or(|pid| pid as u32 == std::process::id()) {
-        return None;
-    }
-    let text = macos_ax::read_explicit_qa_text();
-
-    text.filter(|text| !text.trim().is_empty())
-        .map(|text| openless_core::SelectionCapture {
-            text,
-            source_app: current_front_app(),
-        })
-}
-
 fn selection_text_matches(expected: &str, actual: Option<&str>) -> bool {
     actual.is_some_and(|actual| actual == expected)
 }

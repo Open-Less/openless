@@ -4,8 +4,6 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const source = path => readFileSync(new URL('../../platforms/' + path, import.meta.url), 'utf8');
-const android = source('android/rust/src/mobile_sync.rs');
-const harmony = source('harmony/rust/src/mobile_sync.rs');
 const main = 'harmony/entry/src/main/';
 const kotlin = source('android/kotlin/OpenLessCloudSyncActivity.kt');
 const ark = source(main + 'ets/pages/CloudSync.ets');
@@ -20,15 +18,6 @@ githubStartDeviceFlow githubPollDeviceFlow githubCancelDeviceFlow signOutAccount
 localSyncRecoveryStatus localSyncRecoveryReport retryLocalRecovery retryLocalSyncRecovery
 quarantineLocalSyncRecovery acceptQuarantinedLocalState inspectQuarantinedSyncRecovery`.split(/\s+/).sort();
 
-for (const rust of [android, harmony]) {
-  const commands = [...rust.matchAll(/^    "(\w+)",$/gm)].map(m => m[1]).sort();
-  const cases = [...rust.matchAll(/^        "(\w+)" =>/gm)].map(m => m[1]).sort();
-  assert.deepEqual(commands, expected);
-  assert.deepEqual(cases, expected);
-  assert.match(rust, /args\.get\("choice"\)\.is_none\(\)/);
-  assert.match(rust, /args\["reviewedVersions"\]/);
-}
-assert.equal(android.slice(android.indexOf('async fn invoke')), harmony.slice(harmony.indexOf('async fn invoke')));
 for (const command of expected.filter(c => /^(github|sync|signOut)/.test(c))) {
   assert.ok(kotlin.includes('"' + command + '"'), command);
   assert.ok(ark.includes("'" + command + "'"), command);
@@ -38,7 +27,7 @@ for (const platform of ['android', 'harmony']) {
   const root = platform === 'android' ? source('android/rust/src/host_graph.rs') : host;
   assert.match(root, /mobile_product_whitelist = true/);
   assert.match(root, /bind_restore_runtime_effects/);
-  assert.match(host, /mobile_sync::invoke/);
+  assert.match(host, /openless_mobile_sync::invoke/);
   const port = source(platform + '/rust/src/credentials.rs');
   for (const method of ['bind_sync_gate', 'export_sync_credentials_readonly', 'export_sync_credentials',
     'replace_sync_credentials', 'read_sync_secret', 'write_sync_secret', 'remove_sync_secret']) {

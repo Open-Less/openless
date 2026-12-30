@@ -134,8 +134,8 @@ impl Workspace {
             .p
             .control("toggle-rule-regex")
             .checkbox(regex_label.clone(), regex_active)
-            .px(dp(8.))
-            .h(dp(33.))
+            .px(dp(10.))
+            .h(dp(crate::ui::control_height::DEFAULT))
             .child(p.check(regex_active))
             .child(regex_label.clone())
             .on_press(self.click(cx, |s, _, cx| {
@@ -153,51 +153,43 @@ impl Workspace {
             .gap(dp(12.))
             .when_else(narrow, |d| d.w_full(), |d| d.flex_1())
             .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&pattern).rounded(radius::inner(radius::CARD, 16.))),
+                div().flex_1().child(
+                    Input::new(&pattern)
+                        .h(dp(crate::ui::control_height::DEFAULT))
+                        .rounded(radius::md()),
+                ),
             )
             .child(icon("arrowRight", 14., p.muted))
             .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&replacement).rounded(radius::inner(radius::CARD, 16.))),
+                div().flex_1().child(
+                    Input::new(&replacement)
+                        .h(dp(crate::ui::control_height::DEFAULT))
+                        .rounded(radius::md()),
+                ),
             );
         let input = row()
             .flex_wrap()
-            .gap(dp(8.))
+            .gap(dp(12.))
             .child(fields)
             .child(regex_toggle)
             .child(
                 p.primary("new-rule", submit_label)
                     .on_press(self.click(cx, |s, _, cx| {
-                        let source = s.input_value("pattern", cx).trim().to_owned();
-                        let corrected = s.input_value("replacement", cx).trim().to_owned();
+                        let pattern = s.input_value("pattern", cx);
+                        let replacement = s.input_value("replacement", cx);
                         let is_regex = s.vocabulary.rule_is_regex;
                         let editing_id = s.vocabulary.editing_rule_id.clone();
-                        if source.is_empty() || source == corrected {
-                            s.vocabulary.rule_error = Some(s.t("vocab.corrections.invalid"));
-                            cx.notify();
-                            return;
-                        }
                         s.vocabulary.rule_error = None;
                         let core = s.desktop.core.clone();
                         s.work(
                             cx,
                             async move {
-                                let rule = match editing_id.as_deref() {
-                                    Some(id) => core.save_correction_rule_with_mode(
-                                        Some(id),
-                                        source,
-                                        corrected,
-                                        None,
-                                        Some(is_regex),
-                                    )?,
-                                    None => core.add_correction_rule_with_mode(
-                                        source, corrected, is_regex,
-                                    )?,
-                                };
-                                Ok(rule)
+                                Ok(core.edit_correction_rule(
+                                    editing_id.as_deref(),
+                                    pattern,
+                                    replacement,
+                                    is_regex,
+                                )?)
                             },
                             |s, result, cx| match result {
                                 Ok(_) => {
@@ -227,13 +219,7 @@ impl Workspace {
                     "Regex mode: use $1 / ${name} for captures and $$ for literal $.".into()
                 })
         });
-        let learned = self
-            .vocabulary
-            .data
-            .rules
-            .iter()
-            .filter(|r| r.source == RuleSource::Learned)
-            .count();
+        let learned = self.vocabulary.data.learned_rules().count();
         let filter = self.vocabulary.learned_only && learned > 0;
         let settings = p
             .card()
@@ -293,9 +279,7 @@ impl Workspace {
                                     let keys = s
                                         .vocabulary
                                         .data
-                                        .rules
-                                        .iter()
-                                        .filter(|r| r.source == RuleSource::Learned)
+                                        .learned_rules()
                                         .map(|r| r.id.clone())
                                         .collect();
                                     s.remove_rules(
@@ -328,9 +312,9 @@ impl Workspace {
             if self.vocabulary.loading && !self.vocabulary.loaded && self.vocabulary.error.is_none()
             {
                 let skel_rows =
-                    crate::skeleton::fill_rows((self.size.height - 300.).max(250.), 59., 5, 16);
+                    crate::skeleton::fill_rows((self.size.height - 300.).max(250.), 54., 5, 16);
                 return page.child(div().flex_1().min_h_0().overflow_hidden().child(
-                    crate::skeleton::list_rows_sized("rules-skel", p, skel_rows, 59., 0., false),
+                    crate::skeleton::list_rows_sized("rules-skel", p, skel_rows, 54., 0., false),
                 ));
             }
             if let Some(raw) = &self.vocabulary.error {
@@ -350,19 +334,10 @@ impl Workspace {
                     EmptyKind::FirstUse,
                     self.t("emptyStates.firstUse.correctionsTitle"),
                 )
-                .description(self.t("vocab.corrections.tip"))
                 .icon("arrow-left-right"),
             );
         }
-        let indexes = self
-            .vocabulary
-            .data
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| !filter || rule.source == RuleSource::Learned)
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
+        let indexes = self.vocabulary.data.rule_indexes(filter);
         let pattern_edit = pattern.clone();
         let replacement_edit = replacement.clone();
         let count = indexes.len();
@@ -386,9 +361,11 @@ impl Workspace {
                     let row = row()
                         .id(("rule", i))
                         .w_full()
-                        .h(dp(59.))
-                        .px(dp(13.))
+                        .h(dp(54.))
+                        .px(dp(14.))
                         .gap(dp(14.))
+                        .rounded(radius::sm())
+                        .hover(move |s| s.bg(p.surface.opacity(0.55)))
                         .border_b_1()
                         .border_color(p.hairline())
                         .child(
@@ -463,7 +440,7 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         };
-        let stride = dp(59.).to_pixels(w.rem_size());
+        let stride = dp(54.).to_pixels(w.rem_size());
         let v = &self.vocabulary;
         let content = if v.staged.is_some() && matches!(v.removal, Some(Removal::Rule(_))) {
             collapsing_rows("rules-exit", p, &v.rule_scroll, count, stride, |range| {

@@ -2,7 +2,7 @@ use crate::widgets::{Palette, col, dp, radius, row};
 use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const PULSE_CYCLE_MS: f32 = 1400.0;
@@ -423,20 +423,6 @@ pub fn document_lines(id: impl Into<SharedString>, p: Palette, count: usize) -> 
         fill: false,
     }
 }
-
-#[allow(dead_code)]
-pub fn reset_clock(key: &str, window: &Window, cx: &mut App) {
-    if cx.has_global::<SkeletonClocks>() {
-        let handle = window.window_handle();
-        let key: SharedString = key.to_owned().into();
-        cx.global_mut::<SkeletonClocks>()
-            .starts
-            .remove(&(handle, key));
-    }
-}
-
-#[allow(dead_code)]
-const _CYCLE_GUARD: Duration = Duration::from_millis(1400);
 
 #[cfg(test)]
 mod tests {

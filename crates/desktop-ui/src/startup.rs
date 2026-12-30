@@ -1,50 +1,6 @@
-use std::{sync::OnceLock, time::Instant};
-static START: OnceLock<Instant> = OnceLock::new();
-static TIMES: [OnceLock<u64>; 6] = [const { OnceLock::new() }; 6];
-pub fn begin() {
-    START.get_or_init(Instant::now);
-}
-#[derive(Copy, Clone, Debug)]
-pub enum Step {
-    Host,
-    Platform,
-    Window,
-    Frame,
-    Core,
-    Data,
-}
-pub fn mark(step: Step) {
-    TIMES[step as usize].get_or_init(|| {
-        let us = START.get_or_init(Instant::now).elapsed().as_micros() as u64;
-        log::debug!("Startup {step:?} {:.2} ms", us as f64 / 1000.);
-        us
-    });
-}
-pub fn times() -> [Option<u64>; 6] {
-    std::array::from_fn(|i| TIMES[i].get().copied())
-}
-
 use crate::{locale::Language, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, spinner::Spinner};
-#[cfg(target_os = "macos")]
-static KEYCHAIN_READS: std::sync::LazyLock<tokio::sync::watch::Sender<usize>> =
-    std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
-
-#[cfg(target_os = "macos")]
-pub fn reading_keychain() -> Option<impl Drop> {
-    struct Read;
-    impl Drop for Read {
-        fn drop(&mut self) {
-            KEYCHAIN_READS.send_modify(|count| *count -= 1);
-        }
-    }
-    TIMES[Step::Host as usize].get().is_none().then(|| {
-        KEYCHAIN_READS.send_modify(|count| *count += 1);
-        Read
-    })
-}
-
 struct Waiting {
     failed: bool,
     keychain: bool,
@@ -61,9 +17,8 @@ impl Waiting {
             _watch: (!failed).then(|| {
                 _cx.spawn(async move |view, cx| {
                     Timer::after(std::time::Duration::from_millis(1200)).await;
-                    let mut reads = KEYCHAIN_READS.subscribe();
-                    loop {
-                        let busy = *reads.borrow_and_update() > 0;
+                    let mut reads = openless_core::startup::CredentialActivity::subscribe();
+                    while let Some(busy) = reads.next_busy().await {
                         if view
                             .update(cx, |s, cx| {
                                 if s.keychain != busy {
@@ -72,7 +27,6 @@ impl Waiting {
                                 }
                             })
                             .is_err()
-                            || reads.changed().await.is_err()
                         {
                             break;
                         }

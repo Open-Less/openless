@@ -4,6 +4,8 @@ use std::thread::JoinHandle;
 
 use futures_util::future::BoxFuture;
 #[cfg(target_os = "linux")]
+use openless_desktop_audio::backlog::{Backlog, Reservation, MAX_CALLBACKS};
+#[cfg(target_os = "linux")]
 use openless_desktop_audio::input::{
     capture_time, classify_input_error, select_input_device, start_native_input, InputError,
 };
@@ -17,7 +19,7 @@ use openless_core::{
 pub struct LinuxCpalRecorder {
     preferred_device_name: Option<String>,
     recordings_dir: Option<std::path::PathBuf>,
-    backend: crate::qa::LinuxBackendSlot,
+    backend: crate::backend::LinuxBackendSlot,
 }
 
 impl LinuxCpalRecorder {
@@ -29,7 +31,7 @@ impl LinuxCpalRecorder {
         }
     }
 
-    pub(crate) fn with_backend(mut self, backend: crate::qa::LinuxBackendSlot) -> Self {
+    pub(crate) fn with_backend(mut self, backend: crate::backend::LinuxBackendSlot) -> Self {
         self.backend = backend;
         self
     }
@@ -47,9 +49,6 @@ impl LinuxCpalRecorder {
 }
 
 #[cfg(target_os = "linux")]
-const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 64;
-
-#[cfg(target_os = "linux")]
 struct RawAudioFrame {
     captured_at: std::time::Instant,
     samples: Vec<f32>,
@@ -59,11 +58,78 @@ struct RawAudioFrame {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
+struct CaptureInput {
+    frames: SyncSender<(RawAudioFrame, Reservation)>,
+    backlog: Arc<Backlog>,
+}
+
+#[cfg(target_os = "linux")]
+fn capture_queue() -> (
+    CaptureInput,
+    std::sync::mpsc::Receiver<(RawAudioFrame, Reservation)>,
+) {
+    let (frames, receiver) = sync_channel(MAX_CALLBACKS);
+    let input = CaptureInput {
+        frames,
+        backlog: Arc::new(Backlog::default()),
+    };
+    (input, receiver)
+}
+
+#[cfg(target_os = "linux")]
+impl CaptureInput {
+    fn try_send(&self, frame: RawAudioFrame) -> Result<(), TrySendError<()>> {
+        let permit = self
+            .backlog
+            .reserve(&frame.samples, frame.channels, frame.input_sample_rate)
+            .ok_or(TrySendError::Full(()))?;
+        self.frames
+            .try_send((frame, permit))
+            .map_err(|error| match error {
+                TrySendError::Full(_) => TrySendError::Full(()),
+                TrySendError::Disconnected(_) => TrySendError::Disconnected(()),
+            })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn capture_backlog_accepts_the_same_audio_in_small_or_large_callbacks() {
+    for samples in [48, 480, 4800] {
+        let (input, pending) = capture_queue();
+        let frame = || RawAudioFrame {
+            captured_at: std::time::Instant::now(),
+            samples: vec![0.25; samples],
+            channels: 1,
+            input_sample_rate: 48_000,
+        };
+        for i in 0..(3 * 48_000 / samples) {
+            assert!(
+                input.try_send(frame()).is_ok(),
+                "rejected callback {i} of {samples} samples"
+            );
+        }
+        assert!(matches!(
+            input.try_send(frame()),
+            Err(TrySendError::Full(_))
+        ));
+        drop(pending.recv().unwrap());
+        assert!(input.try_send(frame()).is_ok());
+        drop(pending);
+        assert!(matches!(
+            input.try_send(frame()),
+            Err(TrySendError::Disconnected(_))
+        ));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
 struct LinuxRecordingOptions {
     preferred_device_name: Option<String>,
     recordings_dir: Option<std::path::PathBuf>,
     require_archive: bool,
-    backend: crate::qa::LinuxBackendSlot,
+    backend: crate::backend::LinuxBackendSlot,
     audio_processing: openless_core::AudioProcessingConfig,
     archive_processed: bool,
     archive_raw: bool,
@@ -90,7 +156,7 @@ impl AudioProcessingWorker {
         raw_writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
         far_end: Option<openless_core::FarEndQueue>,
         reference_slot: Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
-        receiver: std::sync::mpsc::Receiver<RawAudioFrame>,
+        receiver: std::sync::mpsc::Receiver<(RawAudioFrame, Reservation)>,
         finished: impl FnOnce() + Send + 'static,
     ) -> Result<Self, BackendError> {
         let started = std::time::Instant::now();
@@ -116,7 +182,7 @@ impl AudioProcessingWorker {
                             log::warn!("Linux raw recording write failed: {error}");
                         }
                     };
-                while let Ok(frame) = receiver.recv() {
+                while let Ok((frame, _permit)) = receiver.recv() {
                     if crate::session_lifecycle::capture_blocked() {
                         break;
                     }
@@ -263,7 +329,7 @@ struct LinuxPendingCapture {
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: EchoSlot,
     thread: Option<JoinHandle<()>>,
-    frames: Option<std::sync::mpsc::Receiver<RawAudioFrame>>,
+    frames: Option<std::sync::mpsc::Receiver<(RawAudioFrame, Reservation)>>,
     startup: Option<std::sync::mpsc::Receiver<Result<(), BackendError>>>,
     armed: Option<openless_desktop_audio::CaptureLease>,
 }
@@ -281,7 +347,7 @@ impl LinuxPendingCapture {
         let capture_guard = crate::session_lifecycle::admit_capture(&stop)?;
         let runtime_error = Arc::new(std::sync::Mutex::new(None));
         let reference_slot = EchoSlot::default();
-        let (frame_tx, frames) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+        let (frame_tx, frames) = capture_queue();
         let (startup_tx, startup) = sync_channel(1);
         let (thread_stop, thread_error, thread_reference, thread_device) = (
             stop.clone(),
@@ -451,7 +517,7 @@ impl MicrophoneMonitor {
                     ) {
                         break;
                     }
-                    let frame = match frames.recv_timeout(
+                    let (frame, _permit) = match frames.recv_timeout(
                         deadline
                             .saturating_duration_since(now)
                             .min(std::time::Duration::from_millis(100)),
@@ -882,7 +948,7 @@ type EchoSlot = Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuf
 #[cfg(target_os = "linux")]
 fn open_audio_stream(
     preferred_device_name: Option<&str>,
-    frame_tx: &SyncSender<RawAudioFrame>,
+    frame_tx: &CaptureInput,
     stop: &Arc<std::sync::atomic::AtomicBool>,
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: &EchoSlot,
@@ -1222,7 +1288,7 @@ fn try_start_audio_stream(
     host: &cpal::Host,
     backend: &str,
     preferred_device_name: Option<&str>,
-    frame_tx: &SyncSender<RawAudioFrame>,
+    frame_tx: &CaptureInput,
     stop: &Arc<std::sync::atomic::AtomicBool>,
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: &Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
@@ -1387,7 +1453,7 @@ fn set_monitor_passive(device: &mut cpal::Device, passive: bool) {
 fn try_start_microphone_stream(
     device: &cpal::Device,
     backend: &str,
-    frame_tx: &SyncSender<RawAudioFrame>,
+    frame_tx: &CaptureInput,
     stop: &Arc<std::sync::atomic::AtomicBool>,
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
 ) -> Result<cpal::Stream, BackendError> {
@@ -1493,7 +1559,7 @@ fn build_input_stream(
     sample_format: cpal::SampleFormat,
     input_sample_rate: u32,
     channels: usize,
-    frame_tx: SyncSender<RawAudioFrame>,
+    frame_tx: CaptureInput,
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
     accepting: Arc<std::sync::atomic::AtomicBool>,

@@ -4,11 +4,14 @@ use crate::{
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use openless_core::{RemoteInputConfig, credentials::SecretValue};
+use openless_core::{
+    credentials::SecretValue,
+    settings::edits::{NumberSetting, RemoteSettings},
+};
 
 #[derive(Default)]
 pub(super) struct Remote {
-    config: Option<(bool, u16, &'static str)>,
+    config: Option<RemoteSettings>,
     applying: bool,
     pin: Option<SecretValue>,
     pending: bool,
@@ -61,22 +64,13 @@ impl Workspace {
             return;
         }
         let core = self.desktop.core.clone();
-        let prefs = core.get_preferences();
-        let desired = (
-            prefs.remote_input_enabled,
-            prefs.remote_input_port,
-            self.lang.code,
-        );
+        let desired = core.remote_settings(self.lang.code);
         let state = &mut self.settings.remote;
-        if state.config == Some(desired) {
+        if state.config.as_ref() == Some(&desired) {
             return;
         }
-        let previous = state.config.replace(desired);
-        let (enabled, port, locale) = desired;
-        let reconfigure = previous.map_or(enabled, |(active, old, _)| {
-            active != enabled || enabled && old != port
-        });
-        if !enabled {
+        let previous = state.config.replace(desired.clone());
+        if !desired.enabled() {
             state.leave();
         }
         state.error = None;
@@ -84,14 +78,9 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let api = &core.services().remote_input;
-                if enabled {
-                    api.set_locale(locale.into()).await?;
-                }
-                if reconfigure && !cfg!(target_os = "linux") {
-                    api.configure(RemoteInputConfig { enabled, port }).await?;
-                }
-                Ok(())
+                Ok(core
+                    .apply_remote_settings(desired, previous, crate::DESKTOP)
+                    .await?)
             },
             |s, result, cx| {
                 s.settings.remote.applying = false;
@@ -145,10 +134,13 @@ impl Workspace {
             .tabular(p.button("phone-port", v.remote_input_port.to_string()))
             .on_press(self.click(cx, |s, w, cx| {
                 let name = s.t("settings.remoteInput.portLabel");
+                let field = NumberSetting::RemoteInputPort;
+                let bounds = field.bounds();
+                let (min, max) = (*bounds.start(), *bounds.end());
                 s.dialog(
                     crate::actions::DialogSpec::new(
                         name.clone(),
-                        "1024\u{00A0}–\u{00A0}65535",
+                        format!("{min}\u{00A0}–\u{00A0}{max}"),
                         s.t("channelEditor.save"),
                     )
                     .fields(vec![Field::new(
@@ -157,19 +149,16 @@ impl Workspace {
                     )]),
                     w,
                     cx,
-                    |s, fields, _, cx| {
+                    move |s, fields, _, cx| {
                         let range_err = s.lang.fmt(
                             "desktop.numberRangeError",
-                            &[("min", "1024".into()), ("max", "65535".into())],
+                            &[("min", min.to_string()), ("max", max.to_string())],
                         );
-                        let Ok(port) = fields[0].trim().parse::<u16>() else {
+                        let Some(port) = field.parse(&fields[0]) else {
                             return s.problem(range_err, cx);
                         };
-                        if port < 1024 {
-                            return s.problem(range_err, cx);
-                        }
                         s.confirmed(cx);
-                        s.edit("/remoteInputPort", port, cx)
+                        s.edit(field.key(), port, cx)
                     },
                 )
             }));

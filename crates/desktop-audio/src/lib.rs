@@ -1,5 +1,6 @@
 //! Desktop audio policies shared by the GPUI app and Linux CLI.
 
+pub mod backlog;
 pub mod cue;
 pub mod input;
 pub mod preview;

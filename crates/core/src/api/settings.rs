@@ -188,24 +188,15 @@ impl OpenLessBackend {
             .settings_write_gate
             .lock()
             .expect("settings writer gate poisoned");
-        (
-            self.preferences.get(),
-            self.preferences_revision.load(Ordering::Acquire),
-        )
+        self.preferences.snapshot()
     }
 
-    /// Consumes the "first launch of this major version" splash PV marker:
-    /// returns false when the config's `splash_seen_version` matches the
-    /// given current major (no replay); on mismatch it writes back the major
-    /// and returns true, and the frontend plays the bundled splash animation
-    /// (2.x upgrades and restarts within the same generation never replay).
-    /// Returns true even when the disk write fails — better to replay once
-    /// than silently swallow the first-launch experience; the marker retries
-    /// on next launch. A successful write goes through
-    /// publish_preferences_changed to bump the revision so in-flight settings
-    /// pages with optimistic submits re-reconcile instead of wiping the
-    /// marker with a stale document.
+    /// Replay on storage failure. Only a persisted marker advances the revision.
     pub fn take_splash_playback(&self, current_major: &str) -> bool {
+        let _write_guard = self
+            .settings_write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.preferences.update(|preferences| {
             if preferences.splash_seen_version == current_major {
                 false
@@ -285,17 +276,27 @@ impl OpenLessBackend {
 
     pub fn update_settings<R: crate::SettingsRuntime + ?Sized>(
         &self,
-        mut preferences: UserPreferences,
+        preferences: UserPreferences,
         options: crate::SettingsUpdateOptions,
         runtime: &R,
     ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        self.write_settings(preferences, options, runtime)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) fn write_settings<R: crate::SettingsRuntime + ?Sized>(
+        &self,
+        mut preferences: UserPreferences,
+        options: crate::SettingsUpdateOptions,
+        runtime: &R,
+    ) -> Result<(crate::SettingsUpdateOutcome, u64), BackendError> {
         self.ensure_runtime_ready()?;
         let _write_guard = self
             .settings_write_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (original, actual) = self.preferences.snapshot();
         if let Some(expected) = options.expected_preferences_revision {
-            let actual = self.preferences_revision.load(Ordering::Acquire);
             if actual != expected {
                 return Err(BackendError {
                     code: BackendErrorCode::Busy,
@@ -313,7 +314,7 @@ impl OpenLessBackend {
         preferences.auto_enter_after_insert_delay_ms = preferences
             .auto_enter_after_insert_delay_ms
             .min(crate::shared_types::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS);
-        let mut previous = self.preferences.get();
+        let mut previous = original.clone();
         crate::preferences::validate_whole_document_host_extensions(
             &previous,
             &preferences,
@@ -375,11 +376,8 @@ impl OpenLessBackend {
             )
         })?;
 
-        let effects = crate::SettingsEffectPlan::between_with_profile(
-            &previous,
-            &preferences,
-            self.platform_profile(),
-        );
+        let effects =
+            crate::SettingsEffectPlan::between(&previous, &preferences, self.platform_profile());
         let mut receipt = match runtime.prepare(&effects) {
             Ok(receipt) => receipt,
             Err(failure) => {
@@ -408,10 +406,13 @@ impl OpenLessBackend {
             ));
         }
 
-        let preferences = self.preferences.set_and_get(preferences).map_err(|error| {
-            let compensation = runtime.restore(&effects, &receipt).err();
-            settings_transaction_error(error, compensation.into_iter().collect())
-        })?;
+        let (preferences, revision) = self
+            .preferences
+            .set_and_get(preferences, Some((original, actual)))
+            .map_err(|error| {
+                let compensation = runtime.restore(&effects, &receipt).err();
+                settings_transaction_error(error, compensation.into_iter().collect())
+            })?;
 
         if effects.hotkeys.is_some()
             || previous.voice_activation_enabled != preferences.voice_activation_enabled
@@ -455,11 +456,12 @@ impl OpenLessBackend {
             }));
         }
         self.publish_preferences_changed();
-        Ok(crate::SettingsUpdateOutcome {
+        let outcome = crate::SettingsUpdateOutcome {
             preferences,
             reconciled_hotkey_count,
             effects,
-        })
+        };
+        Ok((outcome, revision))
     }
 
     pub(in crate::api) fn publish_preferences_changed(&self) {
@@ -474,7 +476,7 @@ impl OpenLessBackend {
                 state.dictation_style_picker_enabled = enabled;
             }
         }
-        let revision = self.preferences_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let revision = self.preferences.revision();
         self.events.publish(
             None,
             BackendEventKind::PreferencesChanged(PreferencesChange { revision }),
@@ -490,9 +492,8 @@ impl OpenLessBackend {
             .settings_write_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut preferences = self.preferences.get();
-        preferences.microphone_device_name = device_name;
-        self.preferences.set(preferences)?;
+        self.preferences
+            .update(|prefs| prefs.microphone_device_name = device_name)?;
         self.publish_preferences_changed();
         Ok(())
     }

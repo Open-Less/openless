@@ -11,18 +11,31 @@ on:
       - crates/application/**
       - crates/adapters-storage/**
       - crates/core/**
+      - crates/sync-client/**
+      - crates/sync-protocol/**
       - crates/micyou-dsp/**
       - crates/micyou-infer/**
       - shared/**
       - .github/actions/cache-ios-*/**
       - .github/actions/setup-rust/**
+      - .github/actions/save-rust-target-cache/**
       - scripts/cicd/**
       - scripts/rust-deps.mjs
       - scripts/read-cargo-toml.py
       - Cargo.toml
       - Cargo.lock
+      - .cargo/**
+      - .gitattributes
+      - rust-toolchain.toml
+      - clippy.toml
+      - version.json
       - .github/workflows/ios-dev-ipa.yml
   workflow_dispatch:
+    inputs:
+      simulator_smoke:
+        description: Also run app and UI smoke tests on a fresh iPhone simulator before the unsigned IPA build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,7 +48,7 @@ jobs:
   ios-test:
     name: iOS Tests
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: ${{ inputs.simulator_smoke && 100 || 40 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -59,14 +72,13 @@ jobs:
       - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
-      - name: Prepare LocalSpeech xcframeworks
-        run: bash apps/ios/scripts/bootstrap-local-speech.sh
-      - name: Test LocalSpeech SwiftPM package
-        timeout-minutes: 5
-        run: swift test --package-path apps/ios/Packages/LocalSpeech
-      - name: Run iOS host, Core, SwiftPM, prediction and audio checks
-        timeout-minutes: 25
+          include-device: 'false'
+          save-on-push: 'true'
+      - name: Run iOS device type, host, Core, SwiftPM, Rime and audio checks
         run: node scripts/cicd/cli.mjs check ios
+      - name: Run targeted iOS app and UI smoke tests
+        if: github.event_name == 'workflow_dispatch' && inputs.simulator_smoke
+        run: python3 apps/ios/scripts/test-simulator.py
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -86,14 +98,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Prepare isolated mobile Core
-        run: python3 apps/ios/scripts/prepare-core.py
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Resolve Xcode cache identity
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
+          save-on-push: 'true'
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
@@ -115,9 +129,6 @@ jobs:
           (cd "$IPA_OUT_DIR" && shasum -a 256 -c SHA256SUMS.txt)
       - name: Verify shared sources untouched
         run: git diff --exit-code -- Cargo.toml Cargo.lock crates platforms shared
-      - name: Test SenseVoice model installation
-        working-directory: apps/ios
-        run: swift test --package-path Packages/LocalSpeech
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -133,6 +144,12 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+      - name: Save the validated development device Core
+        if: github.event_name == 'push' && steps.ios_core.outputs.key != '' && steps.ios_core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.ios_core.outputs.key }}
+          path: ${{ steps.ios_core.outputs.paths }}
       - name: Clean owned build scratch directories
         if: always()
         run: rm -rf -- "${RUNNER_TEMP:?}/openless-ios-ipa"

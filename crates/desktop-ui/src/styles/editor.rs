@@ -3,24 +3,18 @@ mod view;
 use super::*;
 use crate::shell::Page;
 use gpui_component::input::{InputEvent, InputState};
-use openless_core::{StylePackExample, StylePackRuntimeDiagnostics};
+use openless_core::{
+    StylePackExample, StylePackRuntimeDiagnostics, style_packs::editing::Property,
+};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Property {
-    Name,
-    Author,
-    Version,
-    Tags,
-    Description,
-    Model,
-    Compatibility,
-    Dictation,
-    Selection,
-    Voice,
+trait PropertyPresentation {
+    fn field(self) -> &'static str;
+    fn height(self) -> f32;
+    fn placeholder(self) -> Option<&'static str>;
 }
 
-impl Property {
+impl PropertyPresentation for Property {
     fn field(self) -> &'static str {
         use Property::*;
         match self {
@@ -53,45 +47,6 @@ impl Property {
             Self::Voice => "style.pack.voiceEditPromptPlaceholder",
             _ => return None,
         })
-    }
-    fn text(self, pack: &StylePack) -> std::borrow::Cow<'_, str> {
-        use Property::*;
-        let value: &str = match self {
-            Name => &pack.name,
-            Author => pack.author.as_deref().unwrap_or_default(),
-            Version => &pack.version,
-            Tags => return pack.tags.join(", ").into(),
-            Description => &pack.description,
-            Model => pack.recommended_model.as_deref().unwrap_or_default(),
-            Compatibility => pack.compatible_app_version.as_deref().unwrap_or_default(),
-            Dictation => &pack.prompt,
-            Selection => &pack.selection_prompt,
-            Voice => &pack.voice_edit_prompt,
-        };
-        value.into()
-    }
-    fn set(self, pack: &mut StylePack, text: String) {
-        use Property::*;
-        let optional = |value: String| (!value.is_empty()).then_some(value);
-        match self {
-            Name => pack.name = text,
-            Author => pack.author = optional(text),
-            Version => pack.version = text,
-            Tags => {
-                pack.tags = text
-                    .split([',', '，'])
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            }
-            Description => pack.description = text,
-            Model => pack.recommended_model = optional(text),
-            Compatibility => pack.compatible_app_version = optional(text),
-            Dictation => pack.prompt = text,
-            Selection => pack.selection_prompt = text,
-            Voice => pack.voice_edit_prompt = text,
-        }
     }
 }
 
@@ -256,7 +211,7 @@ impl Editor {
                 let text = state.read(cx).value().to_string();
                 let e = &mut self.draft.examples[i];
                 match part {
-                    0 => e.title = (!text.is_empty()).then_some(text),
+                    0 => e.set_title(text),
                     1 => e.input = text,
                     _ => e.output = text,
                 }
@@ -289,7 +244,7 @@ impl Workspace {
             return;
         }
         if let Some(pack) = pack {
-            if pack.kind == StylePackKind::Imported {
+            if pack.is_editable() {
                 self.open_style_editor(pack, w, cx);
             }
             return;
@@ -301,11 +256,10 @@ impl Workspace {
         let epoch = self.packs.creating_epoch;
         self.ui.change_surface();
         w.focus(&self.focus);
-        let mut template: StylePack =
-            serde_json::from_value(DEFAULTS["template"].clone()).expect("shared style template");
-        template.id.clear();
-        template.name = self.t("style.pack.newName").to_string();
-        template.description = self.t("style.pack.newDescription").to_string();
+        let template = StylePack::from_local_template(
+            self.t("style.pack.newName").to_string(),
+            self.t("style.pack.newDescription").to_string(),
+        );
         let core = self.desktop.core.clone();
         let task = tokio::task::spawn_blocking(move || core.create_style_pack(template));
         let page = self.changed;
@@ -398,12 +352,12 @@ impl Workspace {
         ));
         w.focus(&self.focus);
         self.queue_style_preview(cx);
-        if !self.prefs.marketplace_dev_login.trim().is_empty() {
+        if self.prefs.marketplace_login().is_some() {
             let core = self.desktop.core.clone();
             self.work(
                 cx,
                 async move { Ok(core.github_auth_status().await?.signed_in) },
-                |s, r, _| s.packs.market.signed_in = r.unwrap_or(false),
+                |s, r, _| s.packs.market.catalog.signed_in = r.unwrap_or(false),
             );
         }
         cx.notify();
@@ -666,7 +620,7 @@ impl Workspace {
                         e.quit = false;
                         let conflict = err
                             .downcast_ref::<openless_core::BackendError>()
-                            .is_some_and(|e| e.message == "stylePackChanged");
+                            .is_some_and(openless_core::BackendError::is_style_pack_conflict);
                         e.problem = Some(if conflict {
                             s.lang.t("desktop.styleChanged")
                         } else {

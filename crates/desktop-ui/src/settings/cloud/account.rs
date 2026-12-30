@@ -46,7 +46,7 @@ impl Workspace {
                                 cx,
                                 async move { Ok(core.sign_out_account().await?) },
                                 |s, _, cx| {
-                                    s.edit("/marketplaceDevLogin", "", cx);
+                                    s.refresh_preferences();
                                     s.refresh_cloud(cx);
                                     s.toast(s.t("desktop.signedOut"), false, cx);
                                 },

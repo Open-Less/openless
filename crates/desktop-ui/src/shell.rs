@@ -13,6 +13,7 @@ use gpui_component::{Theme, ThemeMode};
 use openless_core::{
     BackendEvent, BackendEventKind as Event, DictationSession, NotificationLevel, StylePack,
     UserPreferences,
+    history::report::HistorySnapshot,
     shared_types::{CredentialsStatus, ThemeMode as Appearance},
 };
 use std::{
@@ -282,33 +283,7 @@ fn nav_hint_key(page: Page) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refresh {
-    All,
-    History,
-    Styles,
-}
-impl Refresh {
-    fn merge(self, pending: Option<Self>) -> Self {
-        if pending.is_some_and(|scope| scope != self) { Self::All } else { self }
-    }
-}
-struct Snapshot {
-    ui_read: bool,
-    history: Option<(u64, Vec<DictationSession>, Overview)>,
-    styles: Option<Vec<StylePack>>,
-    locale: String,
-    scale: String,
-    revision: Option<String>,
-}
-
-fn can_start_deferred_platform(
-    defer_platform_start: bool,
-    startup_guide_ready: bool,
-    guide_waits_for_access: bool,
-) -> bool {
-    defer_platform_start && startup_guide_ready && !guide_waits_for_access
-}
+pub(crate) use openless_core::api::workspace::Refresh;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CopyToast {
@@ -357,6 +332,7 @@ pub struct Workspace {
     pub ui: crate::actions::Interaction,
     pub motion: motion::Motion,
     pub(crate) tuning: motion::tuning::TuningPanel,
+    pub(crate) gallery: crate::ui::GalleryState,
     #[cfg(any(windows, target_os = "macos"))]
     pub tray: crate::tray::Tray,
     commands: std::collections::VecDeque<openless_core::CliIntent>,
@@ -379,7 +355,6 @@ pub struct Workspace {
     pub selected: Option<String>,
     pub loading: bool,
     pub ready: bool,
-    initialized_interface: bool,
     pub(crate) startup_guide_ready: bool,
     startup_guide_loading: bool,
     reload_after: Option<Refresh>,
@@ -429,20 +404,20 @@ impl Workspace {
         }
     }
 
-    pub fn new(desktop: Arc<Desktop>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        desktop: Arc<Desktop>,
+        (boot_typography, interface): (crate::settings::Typography, crate::settings::InterfaceBoot),
+        cx: &mut Context<Self>,
+    ) -> Self {
         let prefs = desktop.core.get_preferences();
         let services = desktop.core.snapshot().credentials;
-        let data_dir = desktop.core.config().data_dir.clone();
         let mut settings = crate::settings::Settings::default();
-        let boot_typography = crate::settings::Typography::load(&data_dir);
         let groups = boot_typography.sidebar_groups.map(|open| Branch {
             open,
             ..Branch::default()
         });
         settings.appearance.apply(boot_typography, cx);
-        let (locale, scale) = crate::settings::InterfaceBoot::load(&data_dir)
-            .map(|b| (b.locale, b.scale))
-            .unwrap_or_else(|| ("system".into(), "large".into()));
+        let crate::settings::InterfaceBoot { locale, scale } = interface;
         let lang = Language::new(&locale);
         gpui_component::set_locale(lang.code);
         let mut palette = Palette::new(false);
@@ -489,6 +464,7 @@ impl Workspace {
             ui,
             motion: Default::default(),
             tuning: Default::default(),
+            gallery: Default::default(),
             desktop,
             prefs,
             services,
@@ -525,7 +501,6 @@ impl Workspace {
             last_overlay_sync: None,
             copy_state: CopyTracker::default(),
             loading: false,
-            initialized_interface: false,
             startup_guide_ready: false,
             startup_guide_loading: false,
             reload_after: None,
@@ -564,7 +539,7 @@ impl Workspace {
     pub(crate) fn start_after_setup(&mut self, cx: &mut Context<Self>) {
         // Platform hotkeys depend on the lightweight guide/permission check rather than
         // full history/style snapshots so a slow or failing data read cannot stall startup.
-        if can_start_deferred_platform(
+        if openless_core::onboarding::can_start_deferred_platform(
             self.defer_platform_start,
             self.startup_guide_ready,
             self.guide_waits_for_access(),
@@ -580,52 +555,25 @@ impl Workspace {
         let core = self.desktop.core.clone();
         let configured = self.services.setup_complete();
         let task = tokio::spawn(async move {
-            let root = core.config().data_dir.clone();
-            let fallback_root = root.clone();
-            match tokio::task::spawn_blocking(move || crate::guide::Startup::load(&root)).await {
-                Ok(mut startup) => {
-                    startup.check(&core, configured).await;
-                    Ok(startup)
-                }
-                Err(error) => {
-                    let onboarded =
-                        crate::guide::onboarding_complete(&fallback_root) || configured;
-                    Err((error, onboarded))
-                }
-            }
+            core.startup_guide(
+                crate::guide::tutorial(),
+                env!("CARGO_PKG_VERSION"),
+                configured,
+                crate::DESKTOP,
+            )
+            .await
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.startup_guide_loading = false;
-                match result {
-                    Ok(Ok(startup)) => {
-                        let ready = s.guide_start(startup, cx);
-                        s.startup_guide_ready = ready;
-                    }
-                    Ok(Err((error, onboarded))) => {
-                        log::warn!("Initial guide check failed: {error}");
-                        if onboarded {
-                            s.startup_guide_ready = true;
-                        } else {
-                            // Never bypass first-time onboarding if the startup load task failed.
-                            s.startup_guide_ready =
-                                s.guide_start(crate::guide::Startup::fallback_new(), cx);
-                        }
-                    }
-                    Err(error) => {
-                        log::warn!("Initial guide task aborted: {error}");
-                        let onboarded =
-                            crate::guide::onboarding_complete(&s.desktop.core.config().data_dir)
-                                || s.services.setup_complete();
-                        if onboarded {
-                            s.startup_guide_ready = true;
-                        } else {
-                            s.startup_guide_ready =
-                                s.guide_start(crate::guide::Startup::fallback_new(), cx);
-                        }
-                    }
-                }
+                let startup = result.unwrap_or_else(|error| {
+                    log::warn!("Initial guide task aborted: {error}");
+                    s.desktop
+                        .core
+                        .startup_guide_fallback(s.services.setup_complete())
+                });
+                s.startup_guide_ready = startup.is_none_or(|startup| s.guide_start(startup, cx));
                 s.start_after_setup(cx);
                 cx.notify();
             });
@@ -651,7 +599,7 @@ impl Workspace {
             return;
         }
         self.resolve_notification("core-start-failed", cx);
-        crate::startup::mark(crate::startup::Step::Core);
+        openless_core::startup::mark(openless_core::startup::Step::Core);
         self.ready = true;
         self.refresh_preferences();
         self.services = self.desktop.core.snapshot().credentials;
@@ -914,64 +862,24 @@ impl Workspace {
         }
         self.loading = true;
         let core = self.desktop.core.clone();
-        let initial = !self.initialized_interface;
-        let scope = if initial { Refresh::All } else { scope };
         let generation = self.settings.appearance.generation;
-        let task = tokio::spawn(async move {
-            let ui = if scope == Refresh::All {
-                core.sync_ui_preferences_snapshot().await.ok()
-            } else {
-                None
-            };
-            let saved = ui.as_ref().and_then(|v| v.preferences.as_ref());
-            let ui_read = saved.is_some();
-            let (locale, scale) = if let Some(saved) = saved {
-                let values = serde_json::to_value(saved)?;
-                (
-                    values["locale"].as_str().unwrap_or("system").to_owned(),
-                    values["fontScale"].as_str().unwrap_or("large").to_owned(),
-                )
-            } else {
-                ("system".into(), "large".into())
-            };
-            tokio::task::spawn_blocking(move || {
-                let history = if scope != Refresh::Styles {
-                    // Sample before reading the database. A commit during this
-                    // load must leave a newer generation for reconciliation.
-                    let revision = core.history_revision();
-                    core.list_history().inspect_err(|e| {
-                        log::warn!("history view read failed ({:?})", e.code);
-                    }).ok().map(|records| {
-                        let overview = Overview::load(&core, &records);
-                        (revision, records, overview)
-                    })
-                } else {
-                    None
-                };
-                Ok::<_, anyhow::Error>(Snapshot {
-                    ui_read,
-                    history,
-                    styles: if scope != Refresh::History {
-                        core.list_style_packs(&core.get_preferences().active_style_pack_id)
-                            .ok()
-                    } else {
-                        None
-                    },
-                    locale,
-                    scale,
-                    revision: ui.and_then(|v| v.revision),
-                })
-            })
-            .await?
-        });
+        let task = tokio::spawn(core.workspace_snapshot(scope));
         cx.spawn(async move |this, cx| {
-            let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let result = task
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r.map_err(Into::into));
             let _ = this.update(cx, |s, cx| {
                 s.loading = false;
                 match result {
                     Ok(snapshot) => {
-                        crate::startup::mark(crate::startup::Step::Data);
-                        if let Some((revision, records, overview)) = snapshot.history {
+                        openless_core::startup::mark(openless_core::startup::Step::Data);
+                        if let Some(HistorySnapshot {
+                            revision,
+                            records,
+                            overview,
+                        }) = snapshot.history
+                        {
                             let prev_first = s.records.first().map(|r| r.id.clone());
                             let new_first = records.first().map(|r| r.id.clone());
                             let (recent_offset, recent_item_h) = {
@@ -1082,28 +990,18 @@ impl Workspace {
                             s.refresh_preferences();
                             s.services = s.desktop.core.snapshot().credentials;
                         }
-                        s.initialized_interface = true;
-                        if (snapshot.ui_read || initial)
+                        if let Some(interface) = snapshot.interface
                             && generation == s.settings.appearance.generation
                             && !s.settings.appearance.ui_write
                         {
+                            s.revision = interface.revision;
+                            let interface = interface.boot;
                             let changed =
-                                s.locale != snapshot.locale || s.scale != snapshot.scale;
-                            s.revision = snapshot.revision;
-                            if snapshot.ui_read {
-                                let dir = s.desktop.core.config().data_dir.clone();
-                                let boot = crate::settings::InterfaceBoot {
-                                    locale: snapshot.locale.clone(),
-                                    scale: snapshot.scale.clone(),
-                                };
-                                tokio::task::spawn_blocking(move || {
-                                    let _ = boot.write(&dir);
-                                });
-                            }
+                                s.locale != interface.locale || s.scale != interface.scale;
                             if changed {
-                                s.apply_locale(snapshot.locale);
+                                s.apply_locale(interface.locale);
                                 log::debug!("Snapshot ready, locale {}", s.lang.code);
-                                s.scale = snapshot.scale;
+                                s.scale = interface.scale;
                                 s.sync_tray();
                                 s.sync_live_capsule(0, cx);
                                 s.update_remote(cx);
@@ -1337,6 +1235,8 @@ impl Workspace {
         } else {
             base_label.clone()
         };
+        let bell_ico_key = SharedString::from(format!("bell-ico-{id}"));
+        let bell_sensor_key = SharedString::from(format!("bell-sensor-{id}"));
         row()
             .id(id)
             .disclosure(a11y_label, open)
@@ -1350,7 +1250,8 @@ impl Workspace {
             .when(open, |d| d.bg(p.active))
             .hover(move |s| s.bg(p.hover))
             .active(move |s| s.bg(p.pressed_bg()))
-            .child(icon("bell", 17., icon_color))
+            .child(crate::ui::hover_sensor(bell_ico_key.clone(), bell_sensor_key))
+            .child(crate::ui::AnimatedIcon::new("bell", 17., icon_color).key(bell_ico_key))
             .when_some(
                 unread_badge_text(count).zip(badge_color),
                 |d, (badge_text, badge_bg)| {
@@ -1750,8 +1651,11 @@ impl Workspace {
         let id = page.label();
         let hint = self.lang.find(nav_hint_key(page));
         let ws = ws.clone();
+        let ico_key = SharedString::from(format!("nav-ico-{id}"));
+        let sensor_key = SharedString::from(format!("nav-sensor-{id}"));
         row()
             .id(id)
+            .relative()
             .tab(self.t(id), active)
             .h(dp(NAV_ROW))
             .px(dp(space::CONTROL))
@@ -1766,7 +1670,10 @@ impl Workspace {
                 d.hover(move |s| s.bg(p.hover).text_color(p.ink))
             })
             .active(move |s| s.bg(p.active).text_color(p.ink))
-            .when_some(glyph, |d, g| d.child(icon(g, 16., color)))
+            .when_some(glyph, |d, g| {
+                d.child(crate::ui::hover_sensor(ico_key.clone(), sensor_key))
+                    .child(crate::ui::AnimatedIcon::new(g, 16., color).key(ico_key))
+            })
             .when(glyph.is_none(), |d| d.pl(dp(36.)))
             .when_some(hint, |d, h| {
                 d.hover_label_in("sidebar-nav", Placement::Right, h)
@@ -1822,8 +1729,11 @@ impl Workspace {
             window.request_animation_frame();
         }
         let ws_click = ws.clone();
+        let grp_ico_key = SharedString::from(format!("grp-ico-{id}"));
+        let grp_sensor_key = SharedString::from(format!("grp-sensor-{id}"));
         let button = row()
             .id(id)
+            .relative()
             .disclosure(self.t(id), state.open)
             .h(dp(NAV_ROW))
             .px(dp(space::CONTROL))
@@ -1838,7 +1748,8 @@ impl Workspace {
                 d.hover(move |s| s.bg(p.hover).text_color(p.ink))
             })
             .active(move |s| s.bg(p.active).text_color(p.ink))
-            .child(icon(glyph, 16., color))
+            .child(crate::ui::hover_sensor(grp_ico_key.clone(), grp_sensor_key))
+            .child(crate::ui::AnimatedIcon::new(glyph, 16., color).key(grp_ico_key))
             .child(
                 div()
                     .flex_1()
@@ -1967,6 +1878,9 @@ impl Workspace {
                     .flex_none()
                     .flex_wrap()
                     .gap(dp(4.))
+                    .pt(dp(8.))
+                    .border_t_1()
+                    .border_color(p.hairline())
                     .justify_between()
                     .children(
                         [(Page::Settings, "settings"), (Page::Usage, "overview")].map(
@@ -2222,6 +2136,7 @@ impl Render for Workspace {
         let style_editor = self.style_editor_layer(window, cx);
         let dialog = self.dialog_layer(window, cx);
         let tuning = self.tuning_layer(window, cx);
+        let gallery = self.gallery_layer(window, cx);
         let scope = (
             self.page,
             self.changed,
@@ -2284,7 +2199,8 @@ impl Render for Workspace {
             .children(preview)
             .children(style_editor)
             .children(dialog)
-            .children(tuning);
+            .children(tuning)
+            .children(gallery);
         crate::access::root(
             shell,
             (self.page, self.changed, self.modal_id(), self.has_dialog()),
@@ -2492,15 +2408,6 @@ mod tests {
             );
             assert!(badge_right < inner_right);
         }
-    }
-
-    #[test]
-    fn deferred_platform_start_gates_on_guide_check_not_data_snapshot() {
-        use super::can_start_deferred_platform;
-        assert!(!can_start_deferred_platform(false, true, false));
-        assert!(!can_start_deferred_platform(true, false, false));
-        assert!(!can_start_deferred_platform(true, true, true));
-        assert!(can_start_deferred_platform(true, true, false));
     }
 
     #[test]

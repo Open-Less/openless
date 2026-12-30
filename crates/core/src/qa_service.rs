@@ -542,7 +542,7 @@ impl QaService {
         };
 
         let session_id = SessionId::new();
-        let (previous, previous_bound, expected_preview_session, should_lookup_preview) = {
+        let (previous, expected_preview_session, should_lookup_preview) = {
             let _presentation = self
                 .presentation
                 .lock()
@@ -614,12 +614,7 @@ impl QaService {
             let should_lookup_preview = previous.edit_instruction_mode
                 && previous.conversation_id.is_some()
                 && selection_edit_rotation.is_none();
-            (
-                previous,
-                previous_bound,
-                expected_preview_session,
-                should_lookup_preview,
-            )
+            (previous, expected_preview_session, should_lookup_preview)
         };
         let had_bound_or_apply = expected_preview_session.is_some()
             || (previous.edit_instruction_mode
@@ -677,7 +672,6 @@ impl QaService {
                         Err(error) => Err(error),
                     }
                 } else {
-                    let _ = previous_bound;
                     self.runtime.prepare_text(session_id, text).await
                 }
             }
@@ -1475,7 +1469,6 @@ impl QaApi for QaService {
             BackendError::new(BackendErrorCode::Unsupported, "askReferenceUnavailable")
         })?;
         responder.reset(reference)?;
-        self.runtime.clear_pending_input();
         state.snapshot = QaSnapshot {
             panel_open: true,
             ..QaSnapshot::default()

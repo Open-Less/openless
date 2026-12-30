@@ -2,22 +2,20 @@ use super::*;
 
 impl Workspace {
     fn protocol_options(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let id = editor.scope.provider_id();
+        let id = editor.draft.scope().provider_id();
         let formats = editor
-            .scope
+            .draft
+            .scope()
             .descriptor()
             .map(|d| d.supported_request_formats.as_slice())
             .unwrap_or_default();
         if formats.is_empty() || !editor.fields.contains_key("ark.request_format") {
             return div();
         }
-        let default = openless_core::llm_protocol::LlmRequestFormat::default_for(id);
-        let current = editor.value("ark.request_format", cx);
-        let format = if current.is_empty() {
-            default
-        } else {
-            openless_core::llm_protocol::LlmRequestFormat::parse(&current).unwrap_or(default)
-        };
+        let format = editor
+            .draft
+            .scope()
+            .request_format(&editor.value("ark.request_format", cx));
         use openless_core::llm_protocol::LlmRequestFormat::*;
         let name = |format| match format {
             Responses => "Responses",
@@ -34,15 +32,10 @@ impl Workspace {
             options,
             cx,
             move |s, i, w, cx| {
-                s.set_channel_field(
-                    "ark.request_format",
-                    json!(formats[i]).as_str().unwrap().to_owned(),
-                    w,
-                    cx,
-                );
+                s.set_channel_field("ark.request_format", formats[i].as_str().into(), w, cx);
             },
         );
-        let show_tier = id == "ark" || id == "openai" && format != Messages;
+        let show_tier = format.supports_fast_tier(id);
         let tier_block = show_tier.then(|| {
             let fast = editor.value("ark.service_tier", cx) == "fast";
             let (title, hint) = if id == "ark" {
@@ -129,13 +122,13 @@ impl Workspace {
             })
     }
     fn advanced_asr(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let id = editor.scope.provider_id();
+        let id = editor.draft.scope().provider_id();
         let body = col().gap(dp(12.));
         let p = self.p;
         match id {
             "volcengine" => {
-                let plan = editor.value("volcengine.service", cx) == "agent_plan";
-                let api_key = plan || editor.value("volcengine.auth_mode", cx) == "api_key";
+                let (service, auth) = editor.volcengine_auth(cx);
+                let plan = service == provider_settings::VolcengineService::AgentPlan;
                 col()
                     .child(self.provider_pick(
                         editor,
@@ -182,7 +175,7 @@ impl Workspace {
                     )))
                     .child(crate::motion::Disclosure {
                         id: "volcengine-resource-note".into(),
-                        body: (api_key && !plan).then(|| {
+                        body: (!plan && auth == provider_settings::VolcengineAuthMode::ApiKey).then(|| {
                             div().pt(dp(12.)).child(paragraph(
                                 self.lang.fmt(
                                     "settings.providers.volcengineResourceIdNote",
@@ -200,9 +193,7 @@ impl Workspace {
                     .child(div().pt(dp(12.)).child(self.advanced_toggle(
                         editor,
                         ToggleOption {
-                            account: "asr.advanced_config",
-                            key: "enableDdc",
-                            default: false,
+                            field: options::DDC,
                             label: "settings.providers.asrAdvancedEnableDdcLabel",
                             hint: "settings.providers.asrAdvancedEnableDdcHint",
                         },
@@ -211,9 +202,7 @@ impl Workspace {
                     .child(div().pt(dp(12.)).child(self.advanced_toggle(
                         editor,
                         ToggleOption {
-                            account: "asr.advanced_config",
-                            key: "enableNonstream",
-                            default: false,
+                            field: options::NONSTREAM,
                             label: "settings.providers.asrAdvancedEnableNonstreamLabel",
                             hint: "settings.providers.asrAdvancedEnableNonstreamHint",
                         },
@@ -227,17 +216,8 @@ impl Workspace {
                         .child(self.option_pick(
                             editor,
                             SelectOption {
-                                account: "asr.advanced_config",
-                                key: "bailianProtocol",
+                                field: options::BAILIAN_PROTOCOL,
                                 label: "settings.providers.bailianProtocolLabel",
-                                items: &[
-                                    "auto",
-                                    "dashscope-realtime",
-                                    "qwen-realtime",
-                                    "multimodal",
-                                    "qwen-multimodal",
-                                    "async-transcription",
-                                ],
                                 prefix: "settings.providers.bailianProtocolOptions",
                             },
                             cx,
@@ -254,9 +234,7 @@ impl Workspace {
                     form = form.child(self.advanced_toggle(
                         editor,
                         ToggleOption {
-                            account: "asr.advanced_config",
-                            key: "enableItn",
-                            default: true,
+                            field: options::ITN,
                             label: "settings.providers.asrAdvancedEnableItnLabel",
                             hint: "settings.providers.asrAdvancedEnableItnHint",
                         },
@@ -264,17 +242,15 @@ impl Workspace {
                     ))
                 }
                 if id == "openai-compatible" {
-                    let chunk = editor.json("asr.advanced_config", cx)["chunkDurationMs"]
-                        .as_u64()
+                    let chunk = options::CHUNK_DURATION_MS
+                        .milliseconds(&editor.value(options::CHUNK_DURATION_MS.account, cx))
                         .map(|n| n.to_string())
                         .unwrap_or_default();
                     form = form
                         .child(self.advanced_toggle(
                             editor,
                             ToggleOption {
-                                account: "asr.advanced_config",
-                                key: "verboseJson",
-                                default: false,
+                                field: options::VERBOSE_JSON,
                                 label: "settings.providers.asrAdvancedVerboseJsonLabel",
                                 hint: "settings.providers.asrAdvancedVerboseJsonHint",
                             },
@@ -311,25 +287,15 @@ impl Workspace {
                                             w,
                                             cx,
                                             |s, v, w, cx| {
-                                                let size = if v[0].trim().is_empty() {
-                                                    Value::Null
-                                                } else if let Ok(n) =
-                                                    v[0].trim().parse::<std::num::NonZeroU32>()
-                                                {
-                                                    n.get().into()
-                                                } else {
+                                                let Ok(edit) =
+                                                    options::CHUNK_DURATION_MS.parse(&v[0])
+                                                else {
                                                     return s.problem(
                                                     s.t("settings.providers.asrAdvancedChunkHint"),
                                                     cx,
                                                 );
                                                 };
-                                                s.set_channel_option(
-                                                    "asr.advanced_config",
-                                                    "chunkDurationMs",
-                                                    size,
-                                                    w,
-                                                    cx,
-                                                );
+                                                s.set_channel_option(edit, w, cx);
                                                 s.confirmed(cx)
                                             },
                                         )
@@ -350,11 +316,10 @@ impl Workspace {
     }
 
     fn advanced_omni(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let scope = &editor.scope;
+        let scope = editor.draft.scope();
         let realtime = provider_rules::is_realtime_omni_provider(scope.provider_id());
         let mut body = col().gap(dp(12.));
         if realtime {
-            let account = "omni.realtime_options";
             let title = match scope.provider_id() {
                 "openai-realtime" => "settings.providers.realtimeOptions.openaiNotice",
                 "dashscope-realtime" => "settings.providers.realtimeOptions.dashscopeNotice",
@@ -365,10 +330,8 @@ impl Workspace {
                 .child(self.option_pick(
                     editor,
                     SelectOption {
-                        account,
-                        key: "authMode",
+                        field: options::AUTH_MODE,
                         label: "settings.providers.realtimeOptions.authLabel",
-                        items: &["bearer", "api-key", "headers"],
                         prefix: "settings.providers.realtimeOptions",
                     },
                     cx,
@@ -377,12 +340,8 @@ impl Workspace {
                     d.child(self.option_pick(
                         editor,
                         SelectOption {
-                            account,
-                            key: "reasoningEffort",
+                            field: options::REASONING_EFFORT,
                             label: "settings.providers.realtimeOptions.effortLabel",
-                            items: &[
-                                "auto", "omit", "none", "minimal", "low", "medium", "high", "xhigh",
-                            ],
                             prefix: "settings.providers.realtimeOptions",
                         },
                         cx,
@@ -390,9 +349,7 @@ impl Workspace {
                     .child(self.advanced_toggle(
                         editor,
                         ToggleOption {
-                            account,
-                            key: "reasoningFallback",
-                            default: true,
+                            field: options::REASONING_FALLBACK,
                             label: "settings.providers.realtimeOptions.fallbackLabel",
                             hint: "settings.providers.realtimeOptions.fallbackHint",
                         },
@@ -478,8 +435,8 @@ impl Workspace {
                 .child(picker)
                 .when(editor.custom_window, |d| {
                     let input = Input::new(field)
-                        .h(dp(37.))
-                        .rounded(radius::inner(radius::CARD, 16.))
+                        .h(dp(crate::ui::control_height::DEFAULT))
+                        .rounded(radius::md())
                         .text_size(dp(13.))
                         .disabled(editor.blocked());
                     d.child(crate::access::input(
@@ -559,8 +516,8 @@ impl Workspace {
     }
 
     fn advanced_fields(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let kind = editor.scope.provider_kind();
-        let id = editor.scope.provider_id();
+        let kind = editor.draft.scope().provider_kind();
+        let id = editor.draft.scope().provider_id();
         let mut body = col()
             .gap(dp(12.))
             .when(kind != Provider::Omni, |d| {
@@ -573,7 +530,10 @@ impl Workspace {
                 ))
             })
             .when(
-                !editor.endpoint_in_form && editor.fields.contains_key(editor.scope.endpoint_key()),
+                !editor.endpoint_in_form
+                    && editor
+                        .fields
+                        .contains_key(editor.draft.scope().endpoint_key()),
                 |d| d.child(self.endpoint_input(editor, cx)),
             );
         body = match kind {

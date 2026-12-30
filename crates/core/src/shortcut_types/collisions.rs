@@ -14,7 +14,7 @@ use super::{
 /// Fixed shortcut slots in descending priority order.
 /// Style-pack shortcuts are evaluated after all fixed slots, in slice order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
+pub(super) enum Slot {
     Dictation,
     Translation,
     Qa,
@@ -58,7 +58,7 @@ impl Slot {
         }
     }
 
-    fn binding(self, preferences: &UserPreferences) -> Option<&ShortcutBinding> {
+    pub(super) fn binding(self, preferences: &UserPreferences) -> Option<&ShortcutBinding> {
         match self {
             Self::Dictation => Some(&preferences.dictation_hotkey),
             Self::Translation => Some(&preferences.translation_hotkey),

@@ -1,159 +1,303 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  checkCoreBoundary,
-  checkDependencyGraph,
-  checkRepository,
-  checkSourceBoundaries,
-} from '../cicd/lib/arch.mjs';
+import { checkDependencyGraph } from '../cicd/lib/dependencies.mjs';
+import { checkRepository } from '../cicd/lib/arch.mjs';
 
+const registry = 'registry+https://github.com/rust-lang/crates.io-index';
 function unit(name, dependencies = [], extra = {}) {
   return {
     id: name,
     name,
-    dependencies: dependencies.map(dep =>
-      typeof dep === 'string' ? { name: dep, path: '../' + dep } : dep),
+    source: null,
+    dependencies: dependencies.map(dep => {
+      if (typeof dep === 'string') return { name: dep, path: '../' + dep, source: null };
+      return { source: dep.path ? null : registry, ...dep };
+    }),
     ...extra,
   };
 }
 
 const graph = (...packages) => checkDependencyGraph({ packages, workspace_default_members: [] });
-assert.throws(() => graph(unit('openless-core', [{ name: 'chrono', rename: 'clock' }])), /Jiff/);
 const domain = unit('openless-domain');
 const application = unit('openless-application', ['openless-domain']);
-graph(domain, application, unit('openless-core', ['openless-application']), unit('openless-desktop', ['openless-core']));
-
-// Inner layers reject infrastructure, including optional and renamed deps.
-for (const name of ['tokio', 'reqwest', 'rusqlite', 'keyring', 'gpui', 'tempfile', 'jni', 'ndk-sys']) {
-  assert.throws(() => graph(unit('openless-application', [{ name, optional: true }])), /infrastructure/);
-}
-assert.throws(() => graph(unit('openless-domain', [{ name: 'tokio', rename: 'rt' }])), /infrastructure/);
-assert.throws(() => graph(unit('openless-sync-protocol', [{ name: 'reqwest' }])), /infrastructure/);
-
-// Outward, cross-platform, UI, entry-point, cycle, and future-host checks.
 const protocol = unit('openless-sync-protocol');
 const client = unit('openless-sync-client', ['openless-sync-protocol', 'openless-application']);
-graph(domain, application, protocol, client, unit('openless-core', ['openless-sync-client']));
-assert.throws(() => graph(unit('openless-sync-protocol', ['openless-domain']), domain), /Outward/);
-assert.throws(() => graph(unit('openless-core', ['openless-sync-protocol']), protocol), /Outward/);
-assert.throws(() => graph(unit('openless-sync-client', ['openless-core']), unit('openless-core')), /Outward/);
-assert.throws(() => graph(unit('openless-capsule', ['openless-desktop-host']), unit('openless-desktop-host')), /Outward/);
-assert.throws(() => graph(unit('openless-ios-host', ['openless-macos']), unit('openless-macos')), /Outward/);
-assert.throws(() => graph(unit('openless-desktop', ['openless-linux-host']), unit('openless-linux-host')), /Outward/);
-assert.throws(() => graph(unit('openless-android-host', ['openless-harmony-host']), unit('openless-harmony-host')), /entry point/);
-assert.throws(() => graph(unit('openless-core', [{ name: 'gpui' }])), /UI framework/);
-assert.throws(() => graph(unit('x', ['y']), unit('y', ['x'])), /cycle/);
-assert.throws(() => graph(unit('openless-ui'), unit('storage', [{ name: 'openless-ui', path: '../openless-ui', kind: 'dev' }])), /UI/);
-assert.throws(() => graph(unit('openless-desktop'), unit('storage', ['openless-desktop'])), /entry point/);
+const core = unit('openless-core');
+const storage = unit('openless-adapters-storage');
+const mobileSync = unit('openless-mobile-sync', ['openless-core']);
+graph(domain, application, unit(core.name, [application.name]), unit('openless-desktop', [core.name]));
+graph(domain, application, protocol, client, unit(core.name, [client.name]));
+graph(core, mobileSync, unit('openless-android-host', [mobileSync.name]), unit('openless-harmony-host', [mobileSync.name]));
+
+// Cargo expands aliases, workspace inheritance, platform and dependency kinds without fetching crates.
+const fixture = mkdtempSync(join(tmpdir(), 'openless-cargo-graph-'));
+try {
+  const dir = join(fixture, 'crates/domain');
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'src/lib.rs'), '');
+  writeFileSync(join(fixture, 'Cargo.toml'), `[workspace]
+resolver = "3"
+members = ["crates/domain"]
+[workspace.dependencies]
+database = { package = "diesel", version = "2" }
+`);
+  const metadata = manifest => {
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]
+name = "openless-domain"
+version = "0.1.0"
+edition = "2021"
+${manifest}
+`);
+    return JSON.parse(execFileSync('cargo', [
+      'metadata', '--format-version', '1', '--locked', '--offline', '--no-deps',
+      '--manifest-path', join(fixture, 'Cargo.toml'),
+    ], { encoding: 'utf8' }));
+  };
+  const portable = metadata('[dependencies]\ncodec = { package = "serde", version = "1" }');
+  checkDependencyGraph(portable);
+  assert.throws(() => checkDependencyGraph(portable, { requireResolved: true }), /resolved/i);
+  for (const [manifest, forbidden] of [
+    [`[target.'cfg(windows)'.dependencies]
+database = { workspace = true, optional = true }`, /diesel/],
+    ['[dependencies]\nasync-fs = "2"', /async-fs/],
+    ['[build-dependencies]\nview = { package = "iced", version = "0.13" }', /iced/],
+    ['[dev-dependencies]\niced = "0.13"', /iced/],
+  ]) {
+    const workspace = metadata(manifest);
+    assert.throws(() => checkDependencyGraph(workspace), forbidden);
+  }
+
+  // A crate can put its library outside its directory without declaring a dependency.
+  writeFileSync(join(fixture, 'other.rs'), '');
+  const escaped = metadata('[lib]\npath = "../../other.rs"');
+  assert.throws(() => checkDependencyGraph(escaped), /target.*outside/i);
+  mkdirSync(join(fixture, 'foreign'));
+  writeFileSync(join(fixture, 'foreign/lib.rs'), '');
+  symlinkSync(join(fixture, 'foreign'), join(dir, 'foreign'), process.platform === 'win32' ? 'junction' : 'dir');
+  const symlinked = metadata('[lib]\npath = "foreign/lib.rs"');
+  assert.throws(() => checkDependencyGraph(symlinked), /target.*outside/i);
+} finally {
+  rmSync(fixture, { recursive: true, force: true });
+}
+
+for (const layer of [domain.name, application.name, protocol.name]) {
+  graph(unit(layer, [{ name: 'serde', rename: 'serialization' }]));
+  for (const name of ['tokio', 'reqwest', 'rusqlite', 'keyring', 'tempfile', 'jni', 'ndk-sys', 'new-adapter']) {
+    assert.throws(() => graph(unit(layer, [{ name, optional: true, rename: 'utility' }])), /infrastructure/);
+  }
+  assert.throws(() => graph(unit(layer, [{ name: 'serde', source: 'git+file:///tmp/serde' }])), /registry|source/);
+}
+for (const [from, to] of [
+  [protocol, domain], [core, protocol], [client, core], [unit('openless-capsule'), unit('openless-desktop-host')],
+  [unit('openless-ios-host'), unit('openless-macos')], [unit('openless-desktop'), unit('openless-linux-host')],
+  [unit('openless-ios-host'), mobileSync], [mobileSync, storage],
+]) {
+  assert.throws(() => graph(unit(from.name, [to.name]), unit(to.name)), /Outward/);
+}
+for (const kind of [null, 'dev', 'build']) {
+  const local = name => ({ name, path: '../' + name, kind, rename: 'impl' });
+  assert.throws(() => graph(unit(domain.name, [local(storage.name)]), storage), /Outward/);
+  assert.throws(() => graph(unit('openless-android-host', [local('openless-harmony-host')]),
+    unit('openless-harmony-host')), /entry point/);
+  assert.throws(() => graph(unit('openless-ui'), unit(storage.name, [local('openless-ui')])), /UI/);
+  assert.throws(() => graph(unit('openless-desktop'), unit(storage.name, [local('openless-desktop')])), /entry point/);
+  const fixtureGraph = () => graph(unit(core.name, [local(storage.name)]), storage);
+  if (kind === 'dev') fixtureGraph();
+  else assert.throws(fixtureGraph, /Outward/);
+  const buildGraph = () => graph(unit('openless-desktop', [local('openless-build-support')]), unit('openless-build-support'));
+  if (kind === 'build') buildGraph();
+  else assert.throws(buildGraph, /Outward/);
+}
+graph(unit(core.name, [{ name: 'openless-host-profiles', path: '../profiles', kind: 'dev' }]),
+  unit('openless-host-profiles', [core.name]));
+assert.throws(() => graph(unit(domain.name, [application.name]), application), /cycle/);
 assert.throws(() => checkDependencyGraph({
   packages: [unit('openless-harmony-host')], workspace_default_members: ['openless-harmony-host'],
 }), /default build/);
 
 const loopback = { name: client.name, rename: 'sync', path: '../sync-client', features: ['test-loopback'] };
-graph(protocol, application, domain, client, unit('openless-core', [{ ...loopback, kind: 'dev' }]));
-assert.throws(() => graph(client, protocol, application, domain, unit('openless-core', [loopback])), /test-loopback/);
+graph(protocol, application, domain, client, unit(core.name, [{ ...loopback, kind: 'dev' }]));
+assert.throws(() => graph(client, protocol, application, domain, unit(core.name, [loopback])), /test-loopback/);
 for (const feature of ['sync/test-loopback', 'sync?/test-loopback']) {
   assert.throws(() => graph(protocol, application, domain, client,
-    unit('openless-core', [{ ...loopback, features: [] }], { features: { default: [feature] } })), /test-loopback/);
+    unit(core.name, [{ ...loopback, features: [] }], { features: { default: [feature] } })), /test-loopback/);
 }
 assert.throws(() => graph(unit(client.name, [], { features: { default: ['test-loopback'] } })), /test-loopback/);
-assert.throws(() => graph(domain, unit('openless-application', [
-  { name: domain.name, rename: 'rules', source: 'registry+example' },
-])), /workspace implementation/);
+for (const name of [core.name, application.name]) {
+  assert.throws(() => graph(unit(name, [], { features: { 'test-filesystem': [] } })), /test-filesystem/);
+  assert.throws(() => graph(unit(name, [{ name: 'serde', features: ['test-filesystem'] }])), /test-filesystem/);
+}
+assert.throws(() => graph(domain, unit(application.name, [{ name: domain.name, rename: 'rules' }])), /workspace implementation/);
+assert.throws(() => graph(unit(core.name, [{ name: 'openless_domain' }])), /workspace implementation/);
+assert.throws(() => graph(unit(domain.name, [{ name: 'serde', rename: 'openless_core' }])), /alias/);
+assert.throws(() => graph(unit(core.name, [{ name: 'host' }])), /depends on host/);
+assert.throws(() => graph(unit(core.name, [{ name: 'chrono', rename: 'clock' }])), /Jiff/);
+for (const name of ['openless-core', 'openless-linux-host']) {
+  assert.throws(() => graph(unit(name, [], { features: { 'legacy-preferences-write': [] } })), /legacy preferences/);
+}
+for (const name of ['csv', 'encoding_rs', 'zip']) {
+  assert.throws(() => graph(unit('openless-ui', [{ name, rename: 'parser' }])), /import parser/);
+}
+for (const name of ['csv', 'encoding_rs']) {
+  assert.throws(() => graph(unit(core.name, [{ name }])), /opted-in hosts/);
+  graph(unit(core.name, [{ name, optional: true }]));
+}
 
-for (const file of ['apps/desktop/src/main.rs', 'platforms/android/rust/src/host_graph.rs',
-  'platforms/harmony/rust/src/lib.rs', 'platforms/ios-host/src/lib.rs', 'platforms/linux/host/src/backend.rs']) {
-  checkCoreBoundary(file, 'PreferencesStore::at_data_dir_with_profile(dir, profile)');
-  for (const constructor of ['open', 'open_with_profile_defaults', 'open_with_profile', 'fallback', 'fallback_with_profile']) {
-    assert.throws(() => checkCoreBoundary(file, `openless_core::PreferencesStore :: ${constructor}(path, profile)`),
-      /data-directory preferences/);
+graph(unit('openless-desktop', [{ name: core.name, rename: 'backend', path: '../core' }]), core);
+assert.throws(() => graph(unit('openless-desktop', [{
+  name: storage.name, path: '../storage', features: ['test-support'],
+}]), storage), /test-support/);
+assert.throws(() => graph(unit(core.name, [{ name: 'csv', optional: true, rename: 'parser' }], {
+  features: { default: ['files'], files: ['dep:parser'] },
+})), /opted-in hosts/);
+
+function platformGraph(target, os = 'macos') {
+  const name = 'openless-' + os;
+  graph(unit('openless-desktop', [{ name, path: '../' + name, target }]), unit(name));
+}
+for (const target of [
+  'cfg(target_os = "macos")', 'aarch64-apple-darwin', 'cfg(not(not(target_os = "macos")))',
+  'cfg(all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64"), not(debug_assertions)))',
+  'cfg(any(all(target_os = "macos", unix), all(target_os = "macos", feature = "f")))',
+  'cfg(all(any(target_os = "macos", windows), not(windows)))',
+]) platformGraph(target);
+platformGraph('cfg(windows)', 'windows');
+platformGraph('cfg(all(target_os = "windows", target_arch = "x86_64"))', 'windows');
+for (const target of [
+  null, 'cfg(not(target_os = "windows"))', 'cfg(unix)', 'cfg(target_vendor = "apple")',
+  'cfg(any(target_os = "macos", target_os = "haiku"))', 'cfg(any(target_os = "macos", debug_assertions))',
+  'cfg(all(unix, any(target_os = "macos", target_arch = "aarch64")))', 'cfg(not(target_os = "macos"))',
+]) assert.throws(() => platformGraph(target), /target_os/);
+
+for (const name of ['reqwest', 'diesel', 'async-fs', 'keyring', 'objc2', 'new-adapter']) {
+  assert.throws(() => graph(unit('openless-ui', [{ name, optional: true, rename: 'utility' }])), /UI/);
+}
+graph(unit('openless-ui', [{ name: 'gpui' }, { name: 'tokio', features: ['sync', 'time'] }]));
+assert.throws(() => graph(unit('openless-ui', [{ name: 'tokio', features: ['full'] }])), /UI/);
+assert.throws(() => graph(unit('openless-ui', [{ name: 'tokio', rename: 'rt' }],
+  { features: { default: ['rt?/net'] } })), /UI/);
+assert.throws(() => graph(unit('openless-ui', [{ name: 'windows' }])), /target_os/);
+assert.throws(() => graph(unit('openless-ui', [{ name: 'windows', target: 'cfg(windows)',
+  features: ['Win32_Networking_WinSock'] }])), /UI feature/);
+assert.throws(() => graph(unit('openless-ui', [{ name: 'tray-icon', target: 'cfg(unix)' }])), /target_os/);
+graph(unit('openless-ui', [{ name: 'tray-icon', target: 'cfg(any(target_os = "macos", windows))' }]));
+
+for (const name of ['wry', 'tauri', 'webkit2gtk', 'webview2-com', 'egui', 'eframe', 'candle', 'whisper_rs', 'cudarc']) {
+  assert.throws(() => graph(unit('openless-desktop', [{ name, rename: 'utility' }])), /forbidden/i);
+}
+assert.throws(() => graph(unit(core.name, [{ name: 'gpui' }])), /UI framework/);
+
+for (const name of ['windows-sys', 'winreg', 'objc2', 'jni', 'new-host-library']) {
+  for (const kind of [null, 'build']) {
+    assert.throws(() => graph(unit(core.name, [{ name, kind, target: 'cfg(windows)', rename: 'alias' }])),
+      /unreviewed.*openless-core/i);
   }
 }
+graph(unit(core.name, [{ name: 'reqwest' }, { name: 'rusqlite' }, { name: 'static_assertions', kind: 'dev' }]));
 
-// Platform-gated local edges remain allowed; ungated or inverted cfgs fail.
-graph(
-  unit('openless-desktop', [
-    { name: 'openless-macos', path: '../openless-macos', target: 'cfg(target_os = "macos")' },
-    { name: 'openless-windows', path: '../openless-windows', target: 'cfg(all(target_os = "windows", target_arch = "x86_64"))' },
-  ]),
-  unit('openless-macos'),
-  unit('openless-windows'),
-);
-assert.throws(() => graph(unit('openless-desktop', ['openless-macos']), unit('openless-macos')), /target_os/);
-assert.throws(() => graph(
-  unit('openless-desktop', [{ name: 'openless-macos', path: '../openless-macos', target: 'cfg(not(target_os = "windows"))' }]),
-  unit('openless-macos'),
-), /target_os/);
+const wsRoot = join(tmpdir(), 'workspace', 'openless');
+const okDomain = unit(domain.name, [], { manifest_path: join(wsRoot, 'crates/domain/Cargo.toml') });
+const okApp = unit(application.name, [
+  { name: domain.name, path: join(wsRoot, 'crates/domain') },
+], { manifest_path: join(wsRoot, 'crates/application/Cargo.toml') });
+const workspaceGraph = (...packages) => checkDependencyGraph({
+  workspace_root: wsRoot, workspace_default_members: [], packages,
+});
+workspaceGraph(okDomain, okApp);
+assert.throws(() => workspaceGraph(unit('new-crate', [], { manifest_path: join(wsRoot, 'new/Cargo.toml') })), /Unclassified/);
+assert.throws(() => workspaceGraph({ ...okDomain, manifest_path: join(wsRoot + '-evil', 'Cargo.toml') }), /escapes root/);
+assert.throws(() => workspaceGraph({ ...okDomain, manifest_path: join(wsRoot, 'crates/other/Cargo.toml') }), /path mismatch/);
+assert.throws(() => workspaceGraph(okDomain, { ...okApp, dependencies: [
+  { name: domain.name, path: join(wsRoot, 'crates/other'), source: null },
+] }), /path mismatch/);
 
-// Workspace classification, root containment, and dep.path agreement.
-const wsRoot = '/workspace/openless';
-const okDomain = unit('openless-domain', [], { manifest_path: wsRoot + '/crates/domain/Cargo.toml' });
-const okApp = unit('openless-application', [
-  { name: 'openless-domain', path: wsRoot + '/crates/domain', source: null },
-], { manifest_path: wsRoot + '/crates/application/Cargo.toml' });
-checkDependencyGraph({ workspace_root: wsRoot, workspace_default_members: [], packages: [okDomain, okApp] });
-assert.throws(() => checkDependencyGraph({
-  workspace_root: wsRoot,
-  workspace_default_members: [],
-  packages: [unit('new-crate', [], { manifest_path: wsRoot + '/crates/new/Cargo.toml' })],
-}), /Unclassified/);
-assert.throws(() => checkDependencyGraph({
-  workspace_root: wsRoot,
-  workspace_default_members: [],
-  packages: [unit('openless-domain', [], { manifest_path: wsRoot + '-evil/crates/domain/Cargo.toml' })],
-}), /escapes root/);
-assert.throws(() => checkDependencyGraph({
-  workspace_root: wsRoot,
-  workspace_default_members: [],
-  packages: [okDomain, unit('openless-application', [
-    { name: 'openless-domain', path: wsRoot + '/crates/other', source: null },
-  ], { manifest_path: wsRoot + '/crates/application/Cargo.toml' })],
-}), /path mismatch/);
+const mounted = unit('openless-desktop', [], {
+  manifest_path: join(wsRoot, 'apps/desktop/Cargo.toml'),
+  targets: [{ src_path: join(wsRoot, 'apps/desktop/linux/main.rs') }],
+});
+assert.throws(() => workspaceGraph(mounted), /outside owning package/);
+assert.throws(() => graph(unit(core.name, [{ name: 'openless-adapters-storage', source: null }])), /workspace implementation/);
+assert.throws(() => graph(unit(core.name, [{ name: 'unclassified', source: null }])), /source/);
+assert.throws(() => graph(unit(core.name, ['unknown'])), /Unmanaged/);
 
-// Core and inner-layer source checks (including braced std IO imports).
-checkCoreBoundary('crates/core/src/lib.rs', '#[cfg(test)]\n#[path = "../../../platforms/shared/src/lib.rs"]\nmod host_profiles;');
-assert.throws(() => checkCoreBoundary('crates/core/src/lib.rs', '/* #[cfg(test)] */ #[path = "../../../platforms/shared/src/lib.rs"] mod host_profiles;'), /owning module/);
-for (const source of [
-  '#[path = "../storage.rs"] mod storage;',
-  '#[cfg_attr(test, path = "../storage.rs")] mod storage;',
-  '#[path = r#"../storage.rs"#] mod storage;',
-  'include!("other_tests.rs");',
-]) {
-  assert.throws(() => checkCoreBoundary('crates/core/src/api/sync.rs', source), /owning module/);
+// A registry package can have two versions. Follow the selected IDs and dependency kinds, never the display alias.
+function resolvedGraph(root, middle, target, kind = null) {
+  const node = (id, dep, edgeKind) => ({
+    id, deps: dep ? [{ name: 'renamed', pkg: dep, dep_kinds: [{ kind: edgeKind, target: null }] }] : [],
+  });
+  const packages = [
+    unit(root, [{ name: middle, kind }]),
+    unit(middle, [], { id: 'v1', source: registry }),
+    unit(middle, [], { id: 'v2', source: registry }),
+    unit(target, [], { id: 'hidden', source: registry }),
+  ];
+  return {
+    packages, workspace_members: [root], workspace_default_members: [],
+    resolve: { nodes: [node(root, 'v1', kind), node('v1', 'hidden', 'build'), node('v2'), node('hidden')] },
+  };
 }
-for (const layer of ['domain', 'application', 'sync-protocol']) {
-  checkCoreBoundary('crates/' + layer + '/src/foo.rs', 'use std::net::IpAddr;\n// std::fs::read(p)');
-  for (const bad of [
-    'std::fs::read(path)',
-    'use std::{collections::HashMap, fs};',
-    'use ::std::net::{IpAddr, TcpStream};',
-    'use std::net::*;',
-    'use std::env::var;',
-  ]) {
-    assert.throws(() => checkCoreBoundary('crates/' + layer + '/src/foo.rs', bad), /host port/);
+for (const root of [core.name, 'openless-linux-host', 'openless-desktop-host']) {
+  for (const kind of [null, 'build', 'dev']) {
+    const bad = resolvedGraph(root, 'regex', 'iced', kind);
+    assert.throws(() => checkDependencyGraph(bad), /regex.*iced/);
+    bad.resolve.nodes[0].deps[0].pkg = 'v2';
+    checkDependencyGraph(bad);
   }
+  for (const name of ['gpui', 'tauri-runtime', 'webkit2gtk-sys', 'egui', 'eframe', 'candle-core']) {
+    assert.throws(() => checkDependencyGraph(resolvedGraph(root, 'regex', name)), new RegExp(name));
+  }
+  checkDependencyGraph(resolvedGraph(root, 'regex', 'gethostname'));
+  checkDependencyGraph(resolvedGraph(root, 'regex', 'iced-x86'));
 }
+assert.throws(() => checkDependencyGraph(resolvedGraph(domain.name, 'serde', 'tokio')), /serde.*tokio/);
+const redirected = resolvedGraph(domain.name, 'serde', 'codec');
+redirected.packages[1].source = 'git+file:///tmp/serde';
+assert.throws(() => checkDependencyGraph(redirected), /source/);
+const incomplete = resolvedGraph(core.name, 'regex', 'iced');
+incomplete.resolve.nodes.pop();
+assert.throws(() => checkDependencyGraph(incomplete), /missing|incomplete/i);
+const patch = resolvedGraph(core.name, 'regex', 'serde');
+patch.packages[3].source = null;
+patch.packages[3].manifest_path = join(wsRoot, 'crates/other/Cargo.toml');
+assert.throws(() => checkDependencyGraph(patch), /Unmanaged|Unclassified/);
 
-for (const key of ['sync.refresh', 'cloudSync.syncNow', 'webDav.refresh']) {
-  assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/settings.rs', `label("${key}")`), /manual refresh/);
-}
+const filtered = resolvedGraph(core.name, 'regex', 'codec');
+filtered.packages[0].features = { attachments: ['dep:regex'] };
+filtered.resolve.nodes[0].features = [];
+assert.throws(() => checkDependencyGraph(filtered), /all-features/);
+filtered.resolve.nodes[0].features.push('attachments');
+checkDependencyGraph(filtered);
+filtered.resolve.nodes[0].deps.length = 0;
+assert.throws(() => checkDependencyGraph(filtered), /incomplete|missing/i);
 
-// Only the Core unit-test fixture may compile another package’s source.
+const replacement = resolvedGraph(core.name, 'regex', 'openless-desktop-host');
+assert.throws(() => checkDependencyGraph(replacement), /workspace implementation/);
+const host = resolvedGraph(core.name, 'regex', 'host');
+assert.throws(() => checkDependencyGraph(host), /host/);
+const indirectDev = resolvedGraph(core.name, 'regex', 'iced');
+indirectDev.resolve.nodes[1].deps[0].dep_kinds = [{ kind: 'dev' }];
+checkDependencyGraph(indirectDev);
+indirectDev.resolve.nodes[1].deps[0].dep_kinds.push({ kind: null, target: 'cfg(windows)' });
+assert.throws(() => checkDependencyGraph(indirectDev), /iced/);
+
 const tmpRepo = mkdtempSync(join(tmpdir(), 'openless-arch-test-'));
 try {
   mkdirSync(join(tmpRepo, 'crates/desktop-ui/src'), { recursive: true });
   mkdirSync(join(tmpRepo, 'crates/adapters-desktop/src'), { recursive: true });
-  mkdirSync(join(tmpRepo, 'apps/desktop/src/selection'), { recursive: true });
-  mkdirSync(join(tmpRepo, 'platforms/shared/src'), { recursive: true });
-  writeFileSync(join(tmpRepo, 'apps/desktop/src/selection/windows.rs'), '');
-  writeFileSync(join(tmpRepo, 'platforms/shared/src/lib.rs'), '');
+  mkdirSync(join(tmpRepo, 'apps/desktop/src'), { recursive: true });
   mkdirSync(join(tmpRepo, 'platforms/macos/host/src'), { recursive: true });
-  const lock = 'name = "cpal"\nname = "gpui"\nname = "alsa-sys"\nname = "axum"\n';
-  writeFileSync(join(tmpRepo, 'Cargo.lock'), lock + 'name = "axum"\n');
+  const entry = name => '[[package]]\nname = "' + name + '"\nversion = "1.0.0"\n';
+  const lock = ['cpal', 'gpui', 'alsa-sys', 'axum'].map(entry).join('');
+  writeFileSync(join(tmpRepo, 'Cargo.toml'), '[workspace]\n');
+  writeFileSync(join(tmpRepo, 'Cargo.lock'), lock + entry('axum').replace('1.0.0', '2.0.0'));
   assert.throws(() => checkRepository(['Cargo.lock'], { repoRoot: tmpRepo }), /one locked version of axum/);
   writeFileSync(join(tmpRepo, 'Cargo.lock'), lock);
+  writeFileSync(join(tmpRepo, 'Cargo.toml'), '[workspace.dependencies]\nweb = { package = "wry", version = "1" }\n');
+  assert.throws(() => checkRepository(['Cargo.lock'], { repoRoot: tmpRepo }), /Forbidden workspace dependency: wry/);
+  writeFileSync(join(tmpRepo, 'Cargo.toml'), '[workspace]\n# wry = "1"\n');
   writeFileSync(join(tmpRepo, 'platforms/macos/host/src/ok.rs'), '');
   const pkgRoots = [
     { name: 'openless-core', dir: 'crates/core' },
@@ -165,44 +309,6 @@ try {
     { name: 'openless-ui', dir: 'crates/desktop-ui' },
   ].sort((a, b) => b.dir.length - a.dir.length);
   const opts = { repoRoot: tmpRepo, packageRoots: pkgRoots };
-
-  checkSourceBoundaries('crates/desktop-ui/src/locale.rs', 'include!(concat!(env!("OUT_DIR"), "/messages.rs"));', opts);
-  checkSourceBoundaries('apps/desktop/src/main.rs', '#[cfg_attr(windows, path = "selection/windows.rs")] mod selection;', opts);
-  assert.throws(
-    () => checkSourceBoundaries('platforms/windows/host/tests/old.rs', '#[path = "../src/host_document/old.rs"] mod old;', opts),
-    /Missing Rust module/,
-  );
-  checkSourceBoundaries('crates/core/src/lib.rs', '#[cfg(test)]\n#[path = "../../../platforms/shared/src/lib.rs"] mod host_profiles;', opts);
-  for (const target of ['macos/host/src/ok.rs', 'windows/host/src/core_adapters.rs', 'shared/src/lib.rs']) {
-    assert.throws(
-      () => checkSourceBoundaries('apps/desktop/src/main.rs', `#[cfg_attr(windows, path = "../../../platforms/${target}")] mod leaked;`, opts),
-      /Cross-crate/,
-    );
-  }
-  checkSourceBoundaries('crates/desktop-ui/src/window_manager/macos.rs', 'unsafe extern "C" { fn f(); }', opts);
-  checkSourceBoundaries('platforms/macos/src/permissions.rs', '// never invoke tccutil', opts);
-
-  assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../../outside.rs"] mod x;', opts), /escapes repository/);
-  assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../vendor/cpal/src/lib.rs"] mod x;', opts), /excluded tree/);
-  assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = r#"../../../platforms/linux/host/src/ok.rs"#] mod x;', opts), /Cross-crate/);
-  assert.throws(() => checkSourceBoundaries('crates/adapters-desktop/src/lib.rs', '#[path = "../../../platforms/macos/host/src/ok.rs"] mod x;', opts), /Cross-crate/);
-  assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/locale.rs', 'include!(concat!(env!("OUT_DIR"), "/../../escape.rs"));', opts), /OUT_DIR/);
-  assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/shell.rs', 'use std::{fs, io};', opts), /host ports/);
-  assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/shell.rs', 'unsafe impl Send for Foo {}', opts), /platform adapters/);
-  assert.throws(() => checkSourceBoundaries('platforms/macos/src/permissions.rs', 'let _ = Command::new("tccutil");', opts), /Permission queries/);
-
-  assert.throws(
-    () => checkSourceBoundaries('crates/desktop-ui/src/a.rs', '#[path = "../../../platforms/windows/host/src/a.rs"] mod a;', opts),
-    /Cross-crate/,
-  );
-  assert.throws(
-    () => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../platforms/shared/live_settings.rs"] mod settings;', opts),
-    /Cross-crate/,
-  );
-  assert.throws(
-    () => checkSourceBoundaries('crates/desktop-ui/src/window_manager/windows/extra.rs', 'unsafe fn f() {}', opts),
-    /platform adapters/,
-  );
 
   const outsideDir = mkdtempSync(join(tmpdir(), 'openless-outside-'));
   try {

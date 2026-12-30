@@ -3,102 +3,29 @@ mod editor;
 mod form;
 mod list;
 mod removal;
+mod view_model;
 
 use crate::{
+    DESKTOP,
     shell::{Page, Workspace},
     widgets::*,
 };
 use gpui::{prelude::*, *};
 use openless_core::{
-    AuthRequirement, ChannelKind as Kind, ChannelSummary, OpenLessBackend,
-    ProviderDescriptor as Descriptor, ProviderKind as Provider, ProviderRequest, SecretValue,
-    credential_accounts::credential_key,
+    AuthRequirement, ChannelKind as Kind, ChannelSummary, ProviderKind as Provider, SecretValue,
     provider_rules,
+    provider_settings::{
+        self, AccountAction, ChannelCheck, ChannelDirectory, FieldError, ProviderDraft,
+        ProviderFields, ProviderScope as Scope, ProviderSwitch, ProviderTarget, descriptor, local,
+        provider,
+    },
     shared_types::{PipelineMode, effective_pipeline_mode},
 };
-use std::{collections::HashSet, sync::LazyLock};
+use std::collections::HashSet;
 
-static LLM: LazyLock<Vec<Descriptor>> =
-    LazyLock::new(|| provider_rules::provider_descriptors(Provider::Llm));
-static ASR: LazyLock<Vec<Descriptor>> =
-    LazyLock::new(|| provider_rules::provider_descriptors(Provider::Asr));
-static OMNI: LazyLock<Vec<Descriptor>> =
-    LazyLock::new(|| provider_rules::provider_descriptors(Provider::Omni));
-
-fn provider(kind: Kind) -> Provider {
-    match kind {
-        Kind::Asr => Provider::Asr,
-        Kind::Llm => Provider::Llm,
-    }
-}
-fn descriptors(kind: Provider) -> &'static [Descriptor] {
-    match kind {
-        Provider::Asr => &ASR,
-        Provider::Llm => &LLM,
-        Provider::Omni => &OMNI,
-    }
-}
-fn descriptor(kind: Provider, id: &str) -> Option<&'static Descriptor> {
-    descriptors(kind)
-        .iter()
-        .find(|item| item.provider_type.as_str() == id)
-}
-fn retired(id: &str) -> bool {
-    cfg!(target_os = "macos")
-        && matches!(
-            id,
-            "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
-        )
-}
-fn selectable(id: &str) -> bool {
-    if id.starts_with("experimental-") || retired(id) {
-        return false;
-    }
-    match id {
-        "local-qwen3-mlx"
-        | "local-qwen3-c"
-        | "local-qwen3"
-        | "local-whisper"
-        | "bailian-qwen3-realtime"
-        | "bailian-fun-asr-flash" => false,
-        "apple-speech" => cfg!(target_os = "macos"),
-        "foundry-local-whisper" => cfg!(windows),
-        "sherpa-onnx-local" => !cfg!(target_os = "macos"),
-        _ => true,
-    }
-}
-#[derive(Default)]
-struct Directory {
-    asr: Vec<list::Channel>,
-    llm: Vec<list::Channel>,
-}
-impl Directory {
-    fn active_id(&self, kind: Kind) -> Option<&str> {
-        openless_core::credentials::first_enabled_channel(
-            self.rows(kind).iter().map(|row| &row.value),
-        )
-        .map(|channel| channel.id.as_str())
-    }
-
-    fn rows_mut(&mut self, kind: Kind) -> &mut Vec<list::Channel> {
-        if kind == Kind::Llm {
-            &mut self.llm
-        } else {
-            &mut self.asr
-        }
-    }
-
-    fn rows(&self, kind: Kind) -> &[list::Channel] {
-        if kind == Kind::Llm {
-            &self.llm
-        } else {
-            &self.asr
-        }
-    }
-}
 #[derive(Default)]
 pub(crate) struct Services {
-    directory: Directory,
+    directory: ChannelDirectory,
     loaded: bool,
     loading: bool,
     again: bool,
@@ -122,36 +49,22 @@ pub(crate) enum Next {
     Provider(String),
     Test,
     Models,
-    Account(&'static str, Option<String>),
+    Account(AccountAction),
     Quit,
 }
 
-async fn read(
-    core: &OpenLessBackend,
-    id: Option<&str>,
-    account: &str,
-) -> anyhow::Result<Option<SecretValue>> {
-    Ok(core
-        .read_credential(credential_key(account, id.map(str::to_owned))?)
-        .await?)
-}
-async fn write(
-    core: &OpenLessBackend,
-    id: Option<&str>,
-    account: &str,
-    value: String,
-) -> anyhow::Result<()> {
-    let key = credential_key(account, id.map(str::to_owned))?;
-    if value.trim().is_empty() {
-        core.remove_credential(key).await?;
-    } else {
-        core.set_credential(key, SecretValue::new(value)).await?;
-    }
-    Ok(())
-}
 impl Workspace {
     pub(crate) fn channel_editor_ready(&self) -> bool {
         self.settings.services.editor.is_some()
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    pub(crate) fn channel_advanced_open(&self) -> bool {
+        self.settings
+            .services
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.advanced)
     }
     pub(crate) fn add_service_channel(&mut self, cx: &mut Context<Self>) -> bool {
         if self.settings.services.editor.is_some()
@@ -206,11 +119,7 @@ impl Workspace {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let (llm, asr) =
-                    tokio::try_join!(list::load(&core, Kind::Llm), list::load(&core, Kind::Asr))?;
-                Ok(Directory { llm, asr })
-            },
+            async move { Ok(core.channel_directory().await?) },
             |s, result, cx| {
                 let state = &mut s.settings.services;
                 state.loading = false;
@@ -278,33 +187,28 @@ impl Workspace {
         if self.before_channel_change(Next::Pipeline(mode), cx) {
             return;
         }
-        if mode == PipelineMode::Deepseek {
-            let core = self.desktop.core.clone();
-            self.settings.services.suite = true;
-            cx.notify();
-            self.work(
-                cx,
-                async move { account::ensure_suite(&core).await },
-                move |s, result, cx| {
-                    s.settings.services.suite = false;
-                    match result {
-                        Ok(()) => s.apply_pipeline(mode, cx),
-                        Err(_) => s.toast(s.t("settings.providers.readFailed"), true, cx),
-                    }
-                },
-            )
-        } else {
-            self.apply_pipeline(mode, cx)
+        match provider_settings::pipeline_change(mode) {
+            provider_settings::PipelineChange::Ready(patch) => self.apply_pipeline(patch, cx),
+            provider_settings::PipelineChange::PrepareSuite => {
+                let core = self.desktop.core.clone();
+                self.settings.services.suite = true;
+                cx.notify();
+                self.work(
+                    cx,
+                    async move { Ok(core.prepare_deepseek_pipeline().await?) },
+                    |s, result, cx| {
+                        s.settings.services.suite = false;
+                        match result {
+                            Ok(patch) => s.apply_pipeline(patch, cx),
+                            Err(_) => s.toast(s.t("settings.providers.readFailed"), true, cx),
+                        }
+                    },
+                )
+            }
         }
     }
-    fn apply_pipeline(&mut self, mode: PipelineMode, cx: &mut Context<Self>) {
-        self.edit_many(
-            [
-                ("/pipelineMode", serde_json::json!(mode)),
-                ("/multimodalPipelineEnabled", true.into()),
-            ],
-            cx,
-        );
+    fn apply_pipeline(&mut self, patch: provider_settings::PipelinePatch, cx: &mut Context<Self>) {
+        self.edit_many(patch, cx);
         if self.page == Page::Settings && self.settings.section == "services" {
             self.route_settings("services", "", cx);
         }
@@ -320,8 +224,8 @@ impl Workspace {
     }
     pub(crate) fn channel_header(&self) -> Option<(SharedString, SharedString)> {
         let (draft, status) = if let Some(editor) = self.settings.services.editor.as_ref() {
-            editor.scope.kind()?;
-            (editor.draft, editor.save_status())
+            editor.draft.scope().kind()?;
+            (editor.draft.is_new(), editor.save_status())
         } else {
             (self.settings.services.opening_channel?, "common.loading")
         };
@@ -465,16 +369,19 @@ impl Workspace {
                                 .fold(0_f32, f32::max);
                             segments
                                 .equal_item(id, title, selected == id)
+                                .relative()
+                                .px(dp(if can_miss { 10. } else { 4. }))
                                 .min_w(dp(word_width + if can_miss { 22. } else { 12. }))
                                 .min_h(dp(34.))
-                                .when(can_miss, |d| {
+                                .when(missing, |d| {
+                                    // Keep the label centered even when the status dot changes.
                                     d.child(
-                                        div()
-                                            .size(dp(6.))
-                                            .flex_shrink_0()
-                                            .rounded_full()
-                                            .bg(p.red)
-                                            .opacity(if missing { 1. } else { 0. }),
+                                        row()
+                                            .absolute()
+                                            .right(dp(3.))
+                                            .top_0()
+                                            .bottom_0()
+                                            .child(div().size(dp(6.)).rounded_full().bg(p.red)),
                                     )
                                 })
                                 .when(!available || missing, |d| {

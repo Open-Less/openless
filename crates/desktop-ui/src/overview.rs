@@ -6,8 +6,12 @@ use crate::{
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use jiff::{Span, ZonedDateTime, civil::Date};
-use openless_core::{DictationSession, OpenLessBackend, shared_types::PipelineMode};
+use jiff::{ZonedDateTime, civil::Date};
+use openless_core::{
+    DayStats,
+    history::report::{ActivityMetric, OverviewReport, ReportPeriod},
+    shared_types::PipelineMode,
+};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
 const RECENT_ROW_HEIGHT: f32 = 75.;
@@ -42,18 +46,6 @@ pub(crate) fn format_compact_count(n: u128) -> String {
     n.to_string()
 }
 
-pub fn local_time(record: &DictationSession) -> Option<ZonedDateTime> {
-    openless_core::timestamps::local_timestamp(&record.created_at)
-}
-
-fn build_recent_buckets(today: Date, activity: &HashMap<Date, [u64; 3]>) -> Vec<(Date, [u64; 3])> {
-    (0..30i64)
-        .rev()
-        .filter_map(|offset| today.checked_sub(Span::new().days(offset)).ok())
-        .map(|date| (date, activity.get(&date).copied().unwrap_or_default()))
-        .collect()
-}
-
 fn seconds_until_next_local_day(now: &ZonedDateTime) -> u64 {
     let midnight = now
         .date()
@@ -72,19 +64,7 @@ fn seconds_until_next_local_day(now: &ZonedDateTime) -> u64 {
 
 #[derive(Default)]
 pub struct Overview {
-    chars: u64,
-    segments: u64,
-    duration: u64,
-    buckets: Vec<(Date, [u64; 3])>,
-    year: i16,
-    active: usize,
-    peak: u32,
-    total: u64,
-    days: u64,
-    heat: Arc<Vec<(Date, u32)>>,
-    apps: Vec<(String, u32)>,
-    failed: bool,
-    ranking_failed: bool,
+    report: OverviewReport,
     icon_key: Vec<String>,
     icons: HashMap<String, Arc<Image>>,
     pub(crate) calendar_view: Option<Entity<calendar::CalendarHeatmap>>,
@@ -93,8 +73,8 @@ pub struct Overview {
     reset_calendar: bool,
     expanded: bool,
     expand_anim: crate::motion::Scalar,
-    month: bool,
-    metric: usize,
+    period: ReportPeriod,
+    metric: ActivityMetric,
     anim: Option<Instant>,
     previous: Vec<f32>,
 }
@@ -112,110 +92,28 @@ impl Render for OverviewUpperView {
     }
 }
 impl Overview {
-    pub fn load(core: &OpenLessBackend, records: &[DictationSession]) -> Self {
-        let today = ZonedDateTime::now().date();
-        let year = today.year();
-        let mut data = Self {
-            year,
-            ..Default::default()
-        };
-        for record in records
-            .iter()
-            .filter(|r| local_time(r).is_some_and(|t| t.date() == today))
-        {
-            data.chars += record.final_text.chars().count() as u64;
-            data.segments += 1;
-            data.duration += record.duration_ms.unwrap_or(0);
+    pub fn update(&mut self, report: OverviewReport) {
+        let report = report.with_fallback(&self.report);
+        self.reset_calendar = report.activity_unavailable || self.report.year != report.year;
+        if self.report.recent != report.recent && !self.report.recent.is_empty() {
+            self.previous = self.bars();
+            self.anim = Some(Instant::now());
+        } else {
+            self.previous.clear();
+            self.anim = None;
         }
-        let entries = core.list_activity();
-        data.failed = entries.is_err();
-        let activity: HashMap<_, _> = entries
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|a| {
-                openless_core::timestamps::parse_day(&a.date)
-                    .map(|date| (date, [a.count as u64, a.chars, a.duration_ms]))
-            })
-            .collect();
-        data.buckets = build_recent_buckets(today, &activity);
-        data.populate_year_heatmap(year, &activity);
-        let ranking = core.list_activity_apps(year as u32);
-        data.ranking_failed = ranking.is_err();
-        data.apps = ranking.unwrap_or_default();
-        data.apps
-            .sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        data.apps.truncate(5);
-        data
+        self.report = report;
     }
-    fn populate_year_heatmap(&mut self, year: i16, activity: &HashMap<Date, [u64; 3]>) {
-        self.days = 0;
-        self.active = 0;
-        self.peak = 0;
-        self.total = 0;
-        let (Ok(first), Ok(last)) = (Date::new(year, 1, 1), Date::new(year, 12, 31)) else {
-            return;
-        };
-        self.days = u64::try_from(first.days_in_year()).unwrap_or(0);
-        let lead = i64::from(first.weekday().to_sunday_zero_offset());
-        let Ok(mut day) = first.checked_sub(Span::new().days(lead)) else {
-            return;
-        };
-        let mut heat = Vec::with_capacity(378);
-        while day <= last || !heat.len().is_multiple_of(7) {
-            let count = if day.year() == year {
-                activity.get(&day).map_or(0, |a| a[0] as u32)
-            } else {
-                0
-            };
-            self.active += usize::from(count > 0);
-            self.peak = self.peak.max(count);
-            self.total += u64::from(count);
-            heat.push((day, count));
-            let Ok(next) = day.tomorrow() else {
-                break;
-            };
-            day = next;
-        }
-        if !self.failed {
-            self.heat = Arc::new(heat);
-        }
+
+    fn points(&self) -> &[(Date, DayStats)] {
+        self.report.points(self.period)
     }
-    pub fn update(&mut self, mut new: Self) {
-        new.icon_key = std::mem::take(&mut self.icon_key);
-        new.icons = std::mem::take(&mut self.icons);
-        new.calendar_view = self.calendar_view.take();
-        new.upper_view = self.upper_view.take();
-        new.upper_key = self.upper_key;
-        new.reset_calendar = new.failed || self.year != new.year;
-        if new.failed && self.year == new.year && !self.heat.is_empty() {
-            new.heat = self.heat.clone();
-            new.buckets = self.buckets.clone();
-            new.active = self.active;
-            new.peak = self.peak;
-            new.total = self.total;
-        }
-        if new.ranking_failed && self.year == new.year {
-            new.apps = std::mem::take(&mut self.apps)
-        }
-        new.month = self.month;
-        new.metric = self.metric;
-        new.expanded = self.expanded;
-        new.expand_anim = std::mem::take(&mut self.expand_anim);
-        if self.buckets != new.buckets && !self.buckets.is_empty() {
-            new.previous = self.bars();
-            new.anim = Some(Instant::now());
-        }
-        *self = new;
-    }
-    fn points(&self) -> &[(Date, [u64; 3])] {
-        let n = if self.month { 30 } else { 7 };
-        &self.buckets[self.buckets.len().saturating_sub(n)..]
-    }
+
     fn bars(&self) -> Vec<f32> {
         let max = self
             .points()
             .iter()
-            .map(|(_, v)| v[self.metric])
+            .map(|(_, v)| self.metric.value(v))
             .max()
             .unwrap_or(1)
             .max(1) as f32;
@@ -232,7 +130,7 @@ impl Overview {
             .iter()
             .enumerate()
             .map(|(i, (_, v))| {
-                let target = 0.88 * v[self.metric] as f32 / max;
+                let target = 0.88 * self.metric.value(v) as f32 / max;
                 let from = self
                     .previous
                     .len()
@@ -242,17 +140,17 @@ impl Overview {
             })
             .collect()
     }
-    fn change(&mut self, month: bool, metric: usize) {
-        if month == self.month && metric == self.metric {
+    fn change(&mut self, period: ReportPeriod, metric: ActivityMetric) {
+        if period == self.period && metric == self.metric {
             return;
         }
         self.previous = self.bars();
-        self.month = month;
+        self.period = period;
         self.metric = metric;
         self.anim = Some(Instant::now());
     }
     fn number(&self, n: u64, l: Language) -> SharedString {
-        if self.metric != 2 || n == 0 {
+        if self.metric != ActivityMetric::Duration || n == 0 {
             return format_compact_count(n.into()).into();
         }
         let secs = n.saturating_add(500) / 1000;
@@ -273,7 +171,7 @@ impl Overview {
     }
 
     fn exact(&self, n: u64) -> String {
-        if self.metric == 2 {
+        if self.metric == ActivityMetric::Duration {
             format!("{n} ms")
         } else {
             n.to_string()
@@ -285,7 +183,8 @@ impl Workspace {
     pub(crate) fn check_date(&mut self, cx: &mut Context<Self>) {
         if self
             .overview
-            .buckets
+            .report
+            .recent
             .last()
             .is_some_and(|(day, _)| *day != ZonedDateTime::now().date())
         {
@@ -307,6 +206,7 @@ impl Workspace {
     pub(crate) fn load_rank_icons(&mut self, cx: &mut Context<Self>) {
         let mut key = self
             .overview
+            .report
             .apps
             .iter()
             .map(|(name, _)| name.clone())
@@ -364,13 +264,11 @@ impl Workspace {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         let o = &self.overview;
-        o.chars.hash(&mut h);
-        o.segments.hash(&mut h);
-        o.duration.hash(&mut h);
-        o.month.hash(&mut h);
+        o.report.today.hash(&mut h);
+        o.period.hash(&mut h);
         o.metric.hash(&mut h);
-        o.failed.hash(&mut h);
-        o.buckets.hash(&mut h);
+        o.report.activity_unavailable.hash(&mut h);
+        o.report.recent.hash(&mut h);
         self.history.snapshot_generation.hash(&mut h);
         self.copied.hash(&mut h);
         self.loading.hash(&mut h);
@@ -453,25 +351,25 @@ impl Workspace {
         let compact = self.size.height < 661.;
         let narrow = self.size.width < 1229.;
         let l = self.lang;
-        let avg = o.duration.checked_div(o.segments).unwrap_or_default();
+        let avg = o.report.average_duration_ms();
         let metrics = [
             (
                 "hash",
                 "overview.metricChars",
-                SharedString::from(format_compact_count(o.chars.into())),
-                o.chars.to_string(),
+                SharedString::from(format_compact_count(o.report.today.chars.into())),
+                o.report.today.chars.to_string(),
                 l.count(
                     "overview.metricSegments",
-                    format_compact_count(o.segments.into()),
+                    format_compact_count(o.report.today.count.into()),
                 ),
             ),
             (
                 "mic",
                 "overview.metricDuration",
-                l.elapsed_time(o.duration),
-                format!("{} ms", o.duration),
-                if o.duration > 0 {
-                    l.count("overview.activityCount", o.segments)
+                l.elapsed_time(o.report.today.duration_ms),
+                format!("{} ms", o.report.today.duration_ms),
+                if o.report.today.duration_ms > 0 {
+                    l.count("overview.activityCount", o.report.today.count)
                 } else {
                     self.t("overview.metricNoData")
                 },
@@ -481,7 +379,7 @@ impl Workspace {
                 "overview.metricAvg",
                 l.elapsed_time(avg),
                 format!("{avg} ms"),
-                self.t(if o.segments > 0 {
+                self.t(if o.report.today.count > 0 {
                     "overview.metricAvgTrend"
                 } else {
                     "overview.metricNoData"
@@ -540,7 +438,12 @@ impl Workspace {
         });
         let services = row()
             .hover_group("overview-services")
-            .gap(dp(8.))
+            .gap(dp(4.))
+            .p(dp(3.))
+            .rounded(radius::md())
+            .bg(p.card)
+            .border_1()
+            .border_color(p.hairline())
             .when_else(
                 self.services.pipeline_mode == PipelineMode::Multimodal,
                 |d| d.child(status("omni", "sparkle", self.services.recognition_ready())),
@@ -612,7 +515,7 @@ impl Workspace {
                                     if compact { 11. } else { 12. },
                                     p.muted,
                                 )
-                                .exact(o.segments.to_string())
+                                .exact(o.report.today.count.to_string())
                                 .into_any_element()
                             } else {
                                 paragraph(sub, if compact { 11. } else { 12. }, p.muted)
@@ -644,11 +547,11 @@ impl Workspace {
     fn period(&self, ws: &Entity<Workspace>, compact: bool, narrow: bool, w: &Window) -> Div {
         let p = self.p;
         let o = &self.overview;
-        let dense = o.month;
+        let dense = o.period == ReportPeriod::Last30Days;
         let l = self.lang;
-        let total = o.points().iter().map(|(_, v)| v[o.metric]).sum::<u64>();
-        let n = o.points().len().max(1) as u64;
-        let average = o.number(total.saturating_add(n / 2) / n, l);
+        let (total, daily_average) = o.report.trend(o.period, o.metric);
+        let n = o.points().len().max(1);
+        let average = o.number(daily_average, l);
         let segments = p.segments();
         let buttons = segments
             .track()
@@ -662,25 +565,29 @@ impl Workspace {
                     .item(key, self.t(key), dense == month)
                     .when(narrow, |d| d.px(dp(6.)))
                     .on_press(Self::ws_click(ws, move |s, _, cx| {
-                        s.overview.change(month, s.overview.metric);
+                        let period = if month {
+                            ReportPeriod::Last30Days
+                        } else {
+                            ReportPeriod::Last7Days
+                        };
+                        s.overview.change(period, s.overview.metric);
                         cx.notify();
                     }))
             }));
         let segments = p.segments();
         let metrics = segments.track().children(
             [
-                "overview.metricName.count",
-                "overview.metricName.chars",
-                "overview.metricName.duration",
+                (ActivityMetric::Count, "overview.metricName.count"),
+                (ActivityMetric::Characters, "overview.metricName.chars"),
+                (ActivityMetric::Duration, "overview.metricName.duration"),
             ]
             .into_iter()
-            .enumerate()
-            .map(|(i, key)| {
+            .map(|(metric, key)| {
                 segments
-                    .item(key, self.t(key), o.metric == i)
+                    .item(key, self.t(key), o.metric == metric)
                     .when(narrow, |d| d.px(dp(6.)))
                     .on_press(Self::ws_click(ws, move |s, _, cx| {
-                        s.overview.change(s.overview.month, i);
+                        s.overview.change(s.overview.period, metric);
                         cx.notify();
                     }))
             }),
@@ -777,118 +684,127 @@ impl Workspace {
                         .exact(format!("{} / {n}", o.exact(total))),
                     ),
             )
-            .child(if o.buckets.is_empty() && (self.loading || !self.ready) {
-                crate::skeleton::chart_bars("overview-period-skel", p, if o.month { 15 } else { 7 })
+            .child(
+                if o.report.recent.is_empty() && (self.loading || !self.ready) {
+                    crate::skeleton::chart_bars(
+                        "overview-period-skel",
+                        p,
+                        if dense { 15 } else { 7 },
+                    )
                     .into_any_element()
-            } else if o.failed && total == 0 {
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .child(
-                        self.empty_state(
-                            "overview-period-failed",
-                            EmptySize::Card,
-                            EmptyKind::Failed,
-                            self.t("emptyStates.failed.overviewPeriodTitle"),
-                        )
-                        .icon("circle-alert")
-                        .primary(
-                            EmptyAction::new(
-                                "retry-period",
-                                self.t("emptyStates.tryAgain"),
-                                Self::ws_click(ws, |s, _, cx| {
-                                    s.refresh(crate::shell::Refresh::History, cx)
-                                }),
+                } else if o.report.activity_unavailable && total == 0 {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .child(
+                            self.empty_state(
+                                "overview-period-failed",
+                                EmptySize::Card,
+                                EmptyKind::Failed,
+                                self.t("emptyStates.failed.overviewPeriodTitle"),
                             )
-                            .retry(self.loading),
-                        ),
-                    )
-                    .into_any_element()
-            } else if total == 0 && self.records.is_empty() && self.ready {
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .child(
-                        self.empty_state(
-                            "overview-period-empty",
-                            EmptySize::Card,
-                            EmptyKind::FirstUse,
-                            self.t("emptyStates.firstUse.overviewActivityTitle"),
-                        )
-                        .icon("chart-bar")
-                        .primary(EmptyAction::new(
-                            "period-shortcuts",
-                            self.t("emptyStates.firstUse.viewShortcuts"),
-                            Self::ws_click(ws, |s, _, cx| s.open_settings("shortcuts", "", cx)),
-                        )),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .hover_group("overview-period")
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(dp(if dense { 2. } else { 8. }))
-                    .children(points.iter().zip(bars).enumerate().map(
-                        |(i, ((date, values), height))| {
-                            let value = values[o.metric];
-                            let last = i + 1 == points.len();
-                            let color = if last { p.blue } else { p.muted };
-                            let caption = o.number(value, l);
-                            let desc = SharedString::from(format!("{date} · {}", o.exact(value)));
-                            col()
-                                .id(("bar", i))
-                                .flex_1()
-                                .h_full()
-                                .overflow_hidden()
-                                .justify_end()
-                                .items_center()
-                                .gap(dp(4.))
-                                .rounded(dp(4.))
-                                .when(value != 0, |d| d.hover(move |s| s.bg(p.hover.opacity(0.6))))
-                                .when(!dense && !compact, |d| {
-                                    d.child(
-                                        row()
-                                            .h(dp(14.))
-                                            .flex_shrink_0()
-                                            .justify_center()
-                                            .max_w_full()
-                                            .overflow_hidden()
-                                            .child(
-                                                p.numeric(caption, 9.5, color)
-                                                    .whitespace_nowrap()
-                                                    .overflow_hidden()
-                                                    .max_w_full(),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    div().flex().flex_1().w_full().min_h_0().items_end().child(
-                                        div()
-                                            .w_full()
-                                            .h(relative(height))
-                                            .min_h(dp(2.))
-                                            .rounded(dp(if dense { 2. } else { 4. }))
-                                            .bg(color.opacity(if value == 0 {
-                                                0.15
-                                            } else if last {
-                                                1.
-                                            } else {
-                                                0.85
-                                            })),
-                                    ),
+                            .icon("circle-alert")
+                            .primary(
+                                EmptyAction::new(
+                                    "retry-period",
+                                    self.t("emptyStates.tryAgain"),
+                                    Self::ws_click(ws, |s, _, cx| {
+                                        s.refresh(crate::shell::Refresh::History, cx)
+                                    }),
                                 )
-                                .hover_label_in("overview-period", Placement::Top, desc)
-                        },
-                    ))
-                    .into_any_element()
-            })
+                                .retry(self.loading),
+                            ),
+                        )
+                        .into_any_element()
+                } else if total == 0 && self.records.is_empty() && self.ready {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .child(
+                            self.empty_state(
+                                "overview-period-empty",
+                                EmptySize::Card,
+                                EmptyKind::FirstUse,
+                                self.t("emptyStates.firstUse.overviewActivityTitle"),
+                            )
+                            .icon("chart-bar")
+                            .primary(EmptyAction::new(
+                                "period-shortcuts",
+                                self.t("emptyStates.firstUse.viewShortcuts"),
+                                Self::ws_click(ws, |s, _, cx| s.open_settings("shortcuts", "", cx)),
+                            )),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .hover_group("overview-period")
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(dp(if dense { 2. } else { 8. }))
+                        .children(points.iter().zip(bars).enumerate().map(
+                            |(i, ((date, values), height))| {
+                                let value = o.metric.value(values);
+                                let last = i + 1 == points.len();
+                                let color = if last { p.blue } else { p.muted };
+                                let caption = o.number(value, l);
+                                let desc =
+                                    SharedString::from(format!("{date} · {}", o.exact(value)));
+                                col()
+                                    .id(("bar", i))
+                                    .flex_1()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap(dp(4.))
+                                    .rounded(dp(4.))
+                                    .when(value != 0, |d| {
+                                        d.hover(move |s| s.bg(p.hover.opacity(0.6)))
+                                    })
+                                    .when(!dense && !compact, |d| {
+                                        d.child(
+                                            row()
+                                                .h(dp(14.))
+                                                .flex_shrink_0()
+                                                .justify_center()
+                                                .max_w_full()
+                                                .overflow_hidden()
+                                                .child(
+                                                    p.numeric(caption, 9.5, color)
+                                                        .whitespace_nowrap()
+                                                        .overflow_hidden()
+                                                        .max_w_full(),
+                                                ),
+                                        )
+                                    })
+                                    .child(
+                                        div().flex().flex_1().w_full().min_h_0().items_end().child(
+                                            div()
+                                                .w_full()
+                                                .h(relative(height))
+                                                .min_h(dp(2.))
+                                                .rounded_t(dp(if dense { 2. } else { 4. }))
+                                                .bg(color.opacity(if value == 0 {
+                                                    0.15
+                                                } else if last {
+                                                    1.
+                                                } else {
+                                                    0.85
+                                                })),
+                                        ),
+                                    )
+                                    .hover_label_in("overview-period", Placement::Top, desc)
+                            },
+                        ))
+                        .into_any_element()
+                },
+            )
             .when(
-                !(o.buckets.is_empty() && (self.loading || !self.ready))
-                    && !(o.failed && total == 0)
+                !(o.report.recent.is_empty() && (self.loading || !self.ready))
+                    && !(o.report.activity_unavailable && total == 0)
                     && !(total == 0 && self.records.is_empty() && self.ready),
                 |d| d.child(dates),
             )
@@ -1018,7 +934,8 @@ impl Workspace {
                         )
                         .surface(p.card)
                         .flex_1()
-                        .min_h_0(),
+                        .min_h_0()
+                        .pb(dp(6.)),
                     )
                 },
             )
@@ -1123,10 +1040,10 @@ impl Workspace {
         let panel_h = closed_h + (expanded_h - closed_h) * progress;
         let preview_alpha = (1. - progress * 2.2).clamp(0., 1.);
         let list_alpha = ((progress - 0.12) / 0.88).clamp(0., 1.);
-        let year = if o.year == 0 {
+        let year = if o.report.year == 0 {
             ZonedDateTime::now().year()
         } else {
-            o.year
+            o.report.year
         };
         let title_size = if large { 16. } else { 14. };
         let title = row()
@@ -1137,13 +1054,13 @@ impl Workspace {
                     p,
                     l.count(
                         "overview.activityCount",
-                        format_compact_count(o.total.into()),
+                        format_compact_count(o.report.total.into()),
                     ),
                     title_size,
                     p.ink,
                 )
                 .font_weight(FontWeight::MEDIUM)
-                .exact(o.total.to_string()),
+                .exact(o.report.total.to_string()),
             )
             .child(p.numeric(year.to_string(), title_size, p.muted));
         let stats = div()
@@ -1178,18 +1095,25 @@ impl Workspace {
                 [
                     (
                         "overview.activityActiveDays",
-                        l.number(o.active),
-                        o.active.to_string(),
+                        l.number(o.report.active_days),
+                        o.report.active_days.to_string(),
                     ),
                     (
                         "overview.activityPeakDay",
-                        format_compact_count(o.peak.into()),
-                        o.peak.to_string(),
+                        format_compact_count(o.report.peak.into()),
+                        o.report.peak.to_string(),
                     ),
                     (
                         "overview.activityDailyAverage",
-                        l.decimal(o.total as f64 / o.days.max(1) as f64),
-                        format!("{} / {}", o.total, o.days.max(1)),
+                        {
+                            let avg = o.report.daily_average();
+                            if o.report.total > 0 && avg < 0.05 {
+                                "<0.1".into()
+                            } else {
+                                l.decimal(avg)
+                            }
+                        },
+                        format!("{} / {}", o.report.total, o.report.days_in_year.max(1)),
                     ),
                 ]
                 .into_iter()
@@ -1220,7 +1144,7 @@ impl Workspace {
         } else {
             (heading.child(stats), None)
         };
-        let top_apps: Vec<_> = o.apps.iter().take(3).collect();
+        let top_apps: Vec<_> = o.report.apps.iter().take(3).collect();
         let avatar_size = if compact { 22. } else { 26. };
         let avatar_step = avatar_size + 4.;
         let reserved_stack_w = avatar_size + 2. * avatar_step;
@@ -1344,8 +1268,8 @@ impl Workspace {
                 .w_full()
                 .px(dp(8.))
                 .pb(dp(8.))
-                .when(o.apps.is_empty(), |d| {
-                    let row_empty = if o.ranking_failed {
+                .when(o.report.apps.is_empty(), |d| {
+                    let row_empty = if o.report.ranking_unavailable {
                         self.empty_state(
                             "overview-apps-failed",
                             EmptySize::Row,
@@ -1372,7 +1296,7 @@ impl Workspace {
                     };
                     d.child(div().flex_none().px(dp(4.)).py(dp(4.)).child(row_empty))
                 })
-                .children(o.apps.iter().enumerate().map(|(i, (name, count))| {
+                .children(o.report.apps.iter().enumerate().map(|(i, (name, count))| {
                     row()
                         .gap(dp(8.))
                         .h(dp(34.))
@@ -1459,9 +1383,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Date, HashMap, Language, Overview, build_recent_buckets, seconds_until_next_local_day,
-    };
+    use super::{ActivityMetric, Language, Overview, seconds_until_next_local_day};
     use jiff::{Timestamp, tz::TimeZone};
 
     #[test]
@@ -1484,77 +1406,10 @@ mod tests {
         assert_eq!(overview.number(980, lang), "980");
         assert_eq!(overview.number(1_234, lang), "1.2K");
         assert_eq!(overview.exact(1_234), "1234");
-        overview.metric = 2;
+        overview.metric = ActivityMetric::Duration;
         assert_eq!(overview.number(59_000, lang), "59s");
         assert_eq!(overview.number(60_100, lang), "1 min");
         assert_eq!(overview.exact(60_100), "60100 ms");
-    }
-
-    #[test]
-    fn recent_buckets_cross_year_and_leap_day() {
-        let mut activity = HashMap::new();
-        let leap = Date::new(2024, 2, 29).unwrap();
-        let end = Date::new(2024, 3, 10).unwrap();
-        activity.insert(leap, [4, 40, 4000]);
-        activity.insert(end, [2, 20, 2000]);
-        let buckets = build_recent_buckets(end, &activity);
-        assert_eq!(buckets.len(), 30);
-        assert_eq!(buckets.first().unwrap().0, Date::new(2024, 2, 10).unwrap());
-        assert_eq!(buckets.last().unwrap(), &(end, [2, 20, 2000]));
-        assert!(buckets.contains(&(leap, [4, 40, 4000])));
-
-        let new_year = Date::new(2026, 1, 10).unwrap();
-        let crossed = build_recent_buckets(new_year, &HashMap::new());
-        assert_eq!(crossed.first().unwrap().0, Date::new(2025, 12, 12).unwrap());
-        assert_eq!(crossed.last().unwrap().0, new_year);
-    }
-
-    #[test]
-    fn year_heatmap_aligns_sunday_to_saturday_and_excludes_padding() {
-        let mut activity = HashMap::new();
-        activity.insert(Date::new(2023, 12, 31).unwrap(), [99, 0, 0]);
-        activity.insert(Date::new(2024, 2, 29).unwrap(), [5, 0, 0]);
-        activity.insert(Date::new(2024, 12, 31).unwrap(), [3, 0, 0]);
-        activity.insert(Date::new(2025, 1, 1).unwrap(), [88, 0, 0]);
-        let mut overview = Overview::default();
-        overview.populate_year_heatmap(2024, &activity);
-        assert_eq!(overview.days, 366);
-        assert_eq!(overview.active, 2);
-        assert_eq!(overview.peak, 5);
-        assert_eq!(overview.total, 8);
-        assert_eq!(overview.heat.len(), 371);
-        assert_eq!(
-            overview.heat.first().unwrap(),
-            &(Date::new(2023, 12, 31).unwrap(), 0)
-        );
-        assert_eq!(
-            overview.heat.last().unwrap(),
-            &(Date::new(2025, 1, 4).unwrap(), 0)
-        );
-        for (i, (day, _)) in overview.heat.iter().enumerate() {
-            assert_eq!(day.weekday().to_sunday_zero_offset() as usize, i % 7);
-        }
-
-        let mut leap_2028 = Overview::default();
-        leap_2028.populate_year_heatmap(2028, &HashMap::new());
-        assert_eq!(leap_2028.days, 366);
-        assert_eq!(leap_2028.heat.len(), 378);
-        assert_eq!(
-            leap_2028.heat.first().unwrap().0,
-            Date::new(2027, 12, 26).unwrap()
-        );
-        assert_eq!(
-            leap_2028.heat.last().unwrap().0,
-            Date::new(2029, 1, 6).unwrap()
-        );
-
-        let mut failed = Overview {
-            failed: true,
-            ..Default::default()
-        };
-        failed.populate_year_heatmap(2024, &activity);
-        assert_eq!(failed.days, 366);
-        assert!(failed.heat.is_empty());
     }
 
     #[test]

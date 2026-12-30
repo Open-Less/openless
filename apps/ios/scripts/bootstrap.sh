@@ -1,16 +1,36 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-mkdir -p "$ROOT/.vendor" "$ROOT/.build-tools"
+case "${1:-}" in
+  ''|--rime-only) ;;
+  *) echo "Usage: $0 [--rime-only]" >&2; exit 2 ;;
+esac
+mkdir -p "$ROOT/.vendor"
 checkout() {
   local url="$1" dir="$2" commit="$3"
-  if [ ! -d "$dir/.git" ]; then git init "$dir"; git -C "$dir" remote add origin "$url"; fi
-  if ! git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null; then git -C "$dir" fetch --depth 1 origin "$commit"; fi
-  test "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" = "$commit" || git -C "$dir" checkout --detach "$commit"
+  local head
+  if [ ! -d "$dir/.git" ]; then git init "$dir"; fi
+  if ! git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    git -C "$dir" remote add origin "$url"
+  fi
+  if ! git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    git -C "$dir" fetch --depth 1 origin "$commit"
+  fi
+  head="$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null || true)"
+  if [ -z "$head" ]; then
+    # A restore can provide source files without a checkout. Replace only these
+    # generated files when initializing or resuming an unborn dependency tree.
+    git -C "$dir" checkout --detach --force "$commit"
+  elif [ "$head" != "$commit" ]; then
+    git -C "$dir" checkout --detach "$commit"
+  fi
 }
-if ! command -v xcodegen >/dev/null 2>&1; then
-  checkout https://github.com/yonaskolb/XcodeGen.git "$ROOT/.build-tools/XcodeGen" 21ac9944b0ab546a07422dbed86f33dd2ebd76f8
-  swift build --package-path "$ROOT/.build-tools/XcodeGen" -c release --product xcodegen
+XCODEGEN="$ROOT/.build-tools/XcodeGen"
+if [ "${1:-}" != --rime-only ] && ! command -v xcodegen >/dev/null 2>&1 &&
+  { [ ! -x "$XCODEGEN/.build/release/xcodegen" ] || [ ! -f "$XCODEGEN/SettingPresets/base.yml" ]; }; then
+  mkdir -p "$ROOT/.build-tools"
+  checkout https://github.com/yonaskolb/XcodeGen.git "$XCODEGEN" 21ac9944b0ab546a07422dbed86f33dd2ebd76f8
+  swift build --package-path "$XCODEGEN" -c release --product xcodegen
 fi
 checkout https://github.com/rime/librime.git "$ROOT/.vendor/librime" 1c23358157934bd6e6d6981f0c0164f05393b497
 git -C "$ROOT/.vendor/librime" submodule update --init --recursive --depth 1
@@ -27,6 +47,7 @@ if [ ! -d "$ROOT/.vendor/boost_1_85_0/boost" ]; then
   tar -xjf "$BOOST" -C "$ROOT/.vendor" boost_1_85_0/boost boost_1_85_0/LICENSE_1_0.txt
   rm -f "$BOOST"
 fi
+if [ "${1:-}" = --rime-only ]; then exit 0; fi
 if ! rustup toolchain list | grep -q '^1\.99\.0'; then
   rustup toolchain install 1.99.0 --profile minimal
 fi

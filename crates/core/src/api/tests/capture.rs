@@ -67,20 +67,16 @@ async fn disabling_testing_features_cancels_capture_and_preserves_configuration(
 async fn front_app_is_captured_without_reading_documents_when_cursor_context_is_disabled() {
     for (profile, bundle_id, name) in [
         (
-            crate::PlatformProfile::macos(false),
+            HostProfiles::macos(false),
             Some("com.apple.Terminal"),
             "Terminal",
         ),
         (
-            crate::PlatformProfile::windows(),
+            HostProfiles::windows(),
             None,
             "Terminal (com.apple.Terminal)",
         ),
-        (
-            crate::PlatformProfile::linux(),
-            None,
-            "Terminal (com.apple.Terminal)",
-        ),
+        (HostProfiles::linux(), None, "Terminal (com.apple.Terminal)"),
     ] {
         let data_dir = TestDataDir::new("host-context-privacy");
         let host_context = Arc::new(FakeHostContext::default());
@@ -415,7 +411,7 @@ async fn unconfigured_cloud_capture_switches_only_with_an_installed_local_model(
     let mut backend = backend_with_config_and_engine(
         BackendConfig {
             data_dir: data_dir.path().to_path_buf(),
-            ..BackendConfig::for_profile(crate::PlatformProfile::windows())
+            ..BackendConfig::for_profile(HostProfiles::windows())
         },
         Arc::new(FakeEngine),
     );
@@ -1224,7 +1220,7 @@ async fn stalled_input_location_is_bounded_before_recording_and_stop_stays_bound
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data.path().into(),
-            ..BackendConfig::for_profile(crate::PlatformProfile::macos(false))
+            ..BackendConfig::for_profile(HostProfiles::macos(false))
         },
         deps,
     )

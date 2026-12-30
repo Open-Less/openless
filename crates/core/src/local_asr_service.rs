@@ -207,7 +207,6 @@ pub(crate) struct LocalAsrService {
     default_models_root: PathBuf,
     storage_namespace: String,
     events: BackendEventPublisher,
-    preferences_revision: Arc<AtomicU64>,
     credentials: Arc<dyn CredentialStore>,
     activation_generation: Arc<AtomicU64>,
     activation_lock: Arc<tokio::sync::Mutex<()>>,
@@ -220,7 +219,6 @@ impl LocalAsrService {
         model_store: Arc<crate::model_store::ModelStore>,
         default_models_root: PathBuf,
         events: BackendEventPublisher,
-        preferences_revision: Arc<AtomicU64>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
         let storage_namespace = preferences
@@ -234,7 +232,6 @@ impl LocalAsrService {
             default_models_root,
             storage_namespace,
             events,
-            preferences_revision,
             credentials,
             activation_generation: Arc::new(AtomicU64::new(0)),
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -256,7 +253,7 @@ impl LocalAsrService {
         update: impl FnOnce(&mut UserPreferences),
     ) -> Result<(), BackendError> {
         self.preferences.update(update)?;
-        let revision = self.preferences_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let revision = self.preferences.revision();
         self.events.publish(
             None,
             BackendEventKind::PreferencesChanged(PreferencesChange { revision }),
@@ -623,7 +620,6 @@ impl LocalAsrApi for LocalAsrService {
         let model_store = Arc::clone(&self.model_store);
         let credentials = Arc::clone(&self.credentials);
         let events = self.events.clone();
-        let preferences_revision = Arc::clone(&self.preferences_revision);
         let generation_clock = Arc::clone(&self.activation_generation);
         let activation_lock = Arc::clone(&self.activation_lock);
         Box::pin(async move {
@@ -698,7 +694,7 @@ impl LocalAsrApi for LocalAsrService {
                 }
             };
 
-            let revision = preferences_revision.fetch_add(1, Ordering::SeqCst) + 1;
+            let revision = preferences.revision();
             events.publish(
                 None,
                 BackendEventKind::PreferencesChanged(PreferencesChange { revision }),
@@ -853,7 +849,6 @@ impl LocalAsrApi for LocalAsrService {
         let model_store = Arc::clone(&self.model_store);
         let preferences = Arc::clone(&self.preferences);
         let events = self.events.clone();
-        let revision = Arc::clone(&self.preferences_revision);
         let adapter = Arc::clone(&self.runtime);
         let default_models_root = self.default_models_root.clone();
         let storage_namespace = self.storage_namespace.clone();
@@ -930,7 +925,7 @@ impl LocalAsrApi for LocalAsrService {
             if rebind == StorageRebind::Applied {
                 model_store.finish_pending_relocation()?;
             }
-            let revision = revision.fetch_add(1, Ordering::SeqCst) + 1;
+            let revision = preferences.revision();
             events.publish(
                 None,
                 BackendEventKind::PreferencesChanged(PreferencesChange { revision }),
@@ -1382,7 +1377,6 @@ mod tests {
                 model_store,
                 default_root.clone(),
                 BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(16))),
-                Arc::new(AtomicU64::new(0)),
                 Arc::new(crate::InMemoryCredentialStore::default()),
             )
             .with_storage_namespace(namespace)
@@ -1436,7 +1430,6 @@ mod tests {
                 model_store,
                 default_root.clone(),
                 BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(16))),
-                Arc::new(AtomicU64::new(0)),
                 Arc::new(crate::InMemoryCredentialStore::default()),
             )
             .with_storage_namespace(invalid)

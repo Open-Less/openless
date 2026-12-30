@@ -86,6 +86,24 @@ impl fmt::Display for StrategyError {
     }
 }
 
+/// Rhai sources are bounded in UTF-8 bytes both at edit time and during evaluation.
+pub fn script_fits(script: &str) -> bool {
+    script.len() <= MAX_SCRIPT_BYTES
+}
+
+pub fn editor_prompt(text: &str) -> String {
+    let draft = if text.trim().is_empty() {
+        "(empty — write the strategy from scratch)"
+    } else {
+        text
+    };
+    let longest = draft.split(|c| c != '~').map(str::len).max().unwrap_or(0);
+    let fence = "~".repeat((longest + 1).max(3));
+    include_str!("polish_strategy/editor.txt")
+        .replace("~~~", &fence)
+        .replace("__OPENLESS_EDITOR_DRAFT__", draft)
+}
+
 /// Evaluates a polish strategy, returning None on error to fail open.
 pub fn evaluate(
     config: &PolishStrategyConfig,
@@ -112,7 +130,7 @@ fn evaluate_inner(
     if config.script.trim().is_empty() {
         return Err(StrategyError::Empty);
     }
-    if config.script.len() > MAX_SCRIPT_BYTES {
+    if !script_fits(&config.script) {
         return Err(StrategyError::ScriptTooLarge);
     }
     if input.text.len() > MAX_INPUT_TEXT_BYTES {
@@ -365,5 +383,16 @@ mod tests {
     fn script_size_limit_fails_open() {
         let script = "x".repeat(MAX_SCRIPT_BYTES + 1);
         assert_eq!(evaluate(&config(&script), &input("hello")), None);
+    }
+
+    #[test]
+    fn editor_uses_utf8_bytes_and_never_closes_the_fence_inside_the_draft() {
+        let at_limit = "🎧".repeat(MAX_SCRIPT_BYTES / 4);
+        assert!(script_fits(&at_limit));
+        assert!(!script_fits(&(at_limit + "a")));
+        let text = "  original\n~~~~\n__OPENLESS_EDITOR_DRAFT__\n ";
+        assert!(editor_prompt(text).contains(&format!("~~~~~rhai\n{text}\n~~~~~")));
+        assert!(editor_prompt(" \n ")
+            .contains("~~~rhai\n(empty — write the strategy from scratch)\n~~~"));
     }
 }

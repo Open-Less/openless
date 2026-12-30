@@ -6,9 +6,7 @@ use crate::window_manager::{self, CapsuleMetrics};
 use crate::{Desktop, locale::Language, widgets::*};
 use gpui::{prelude::*, *};
 use openless_capsule::{Action, Frame, ThemeMode, motion::Presence};
-use openless_core::{
-    CapsuleStyle, DictationStyleSelection, SessionId, ports::CapsuleMenu as Picker,
-};
+use openless_core::{CapsuleStyle, SessionId, ports::CapsuleMenu as Picker};
 use std::{
     cell::Cell,
     rc::Rc,

@@ -524,6 +524,19 @@ impl OpenLessBackend {
         Ok(rule)
     }
 
+    pub fn edit_correction_rule(
+        &self,
+        id: Option<&str>,
+        pattern: String,
+        replacement: String,
+        is_regex: bool,
+    ) -> Result<CorrectionRule, BackendError> {
+        if pattern.trim() == replacement.trim() {
+            return Err(BackendError::new(BackendErrorCode::InvalidArgument, "unchanged correction"));
+        }
+        self.save_correction_rule_with_mode(id, pattern, replacement, None, Some(is_regex))
+    }
+
     pub fn save_correction_rule_with_mode(
         &self,
         id: Option<&str>,

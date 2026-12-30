@@ -105,11 +105,16 @@ const syntheticMetadata = {
     pkg('openless-ios-host', 'platforms/ios-host', [
       ['openless-core', 'crates/core'],
     ]),
+    pkg('openless-mobile-sync', 'platforms/mobile-sync', [
+      ['openless-core', 'crates/core'],
+    ]),
     pkg('openless-android-host', 'platforms/android/rust', [
       ['openless-core', 'crates/core'],
+      ['openless-mobile-sync', 'platforms/mobile-sync'],
     ]),
     pkg('openless-harmony-host', 'platforms/harmony/rust', [
       ['openless-core', 'crates/core'],
+      ['openless-mobile-sync', 'platforms/mobile-sync'],
     ]),
   ],
 };
@@ -167,6 +172,32 @@ if (commandExists('cargo')) {
   console.log('[impact-test] cargo not on PATH; verified synthetic metadata + lazy docs + conservative fallback');
 }
 
+for (const [platform, deps] of activeGraph.closures) {
+  assert.equal(deps.has('openless-mobile-sync'), ['android', 'harmony'].includes(platform), platform);
+}
+
+for (const [file, required] of [
+  ['crates/core/src/polish_strategy/editor.txt', ['contracts', 'arch']],
+  ['crates/desktop-ui/src/settings/advanced/mod.rs', ['contracts', 'arch', 'linux']],
+  ['docs/guides/remote-input.md', ['contracts']],
+  ['scripts/contracts/macos-accessibility-guide.test.mjs', ['contracts', 'macos']],
+  ['scripts/contracts/macos-audio-usage-description-contract.test.mjs', ['contracts', 'macos']],
+  ['scripts/contracts/homebrew-openless-notify.test.mjs', ['contracts', 'macos']],
+  ['scripts/contracts/windows-msi-release-contract.test.mjs', ['contracts', 'windows']],
+  ['apps/ios/App/AppController.swift', ['ios', 'arch']],
+  ['apps/ios/Keyboard/KeyboardViewController.swift', ['ios', 'arch', 'contracts']],
+  ['platforms/linux/native/src/lib.rs', ['linux', 'arch']],
+  ['platforms/android/rust/src/lib.rs', ['arch', 'contracts']],
+  ['platforms/harmony/rust/src/lib.rs', ['arch', 'contracts']],
+]) {
+  const plan = computeImpact({
+    changedFiles: [file], graph: activeGraph, pausedPlatforms: new Set(['android', 'harmony']),
+  });
+  for (const key of required) assert.equal(plan[key], true, file + ' requires ' + key);
+  assert.equal(plan.android, false);
+  assert.equal(plan.harmony, false);
+}
+
 // 4. Lazy loading without Rust (docs-only must NEVER invoke cargo metadata)
 let unexpectedCargoCall = false;
 const failIfCargoInvoked = () => {
@@ -211,8 +242,8 @@ const iosOnly = computeImpact({
 assert.equal(iosOnly.mode, 'incremental');
 assert.deepEqual(
   Object.keys(iosOnly).filter((key) => iosOnly[key] === true),
-  ['ios'],
-  'iOS-only Swift changes must not invoke cargo or wake desktop/mobile checks',
+  ['contracts', 'arch', 'ios'],
+  'Swift UI sources need source and contract checks without unrelated client builds',
 );
 
 const iosCoreHost = computeImpact({
@@ -227,6 +258,22 @@ for (const file of ['apps/ios/project.yml', 'apps/ios/Keyboard/KeyboardViewContr
   const impact = computeImpact({ changedFiles: [file] });
   assert.ok(impact.contracts && impact.ios, file);
 }
+
+for (const file of ['platforms/mobile-sync/Cargo.toml', 'platforms/mobile-sync/src/lib.rs',
+  'platforms/mobile-sync/tests/commands.rs']) {
+  const plan = computeImpact({ changedFiles: [file], env: { PATH: '' }, run: failIfCargoInvoked });
+  assert.deepEqual(
+    Object.keys(plan).filter(key => plan[key] === true).sort(),
+    ['android', 'android_emulator', 'arch', 'contracts', 'harmony'],
+    file,
+  );
+  const paused = computeImpact({
+    changedFiles: [file], pausedPlatforms: new Set(['android', 'harmony']),
+    env: { PATH: '' }, run: failIfCargoInvoked,
+  });
+  assert.deepEqual(Object.keys(paused).filter(key => paused[key] === true), ['contracts', 'arch'], file);
+}
+assert.equal(unexpectedCargoCall, false);
 
 const iosExplicit = computeImpact({ platformFilter: 'ios' });
 assert.equal(iosExplicit.ios, true);
@@ -418,7 +465,7 @@ for (const file of [
 ]) {
   const impact = computeImpact({ changedFiles: [file], graph: syntheticGraph });
   const expected = ['android', 'arch', 'harmony', 'ios', 'linux', 'macos', 'windows'];
-  if (file.includes('builtin_styles')) expected.push('contracts');
+  expected.push('contracts');
   assert.deepEqual(enabled(impact), expected.sort(), file);
   assert.equal(computeImpact({ changedFiles: [file], graph: { available: false } }).linux, true);
 }
@@ -445,7 +492,7 @@ const nativeCapsuleChange = computeImpact({
 });
 assert.deepEqual(
   Object.keys(nativeCapsuleChange).filter((key) => nativeCapsuleChange[key] === true).sort(),
-  ['arch', 'capsule', 'linux', 'macos', 'windows'],
+  ['arch', 'capsule', 'contracts', 'linux', 'macos', 'windows'],
 );
 
 const contractsOnly = computeImpact({
@@ -564,6 +611,10 @@ assert.deepEqual(
   Object.keys(archExplicit).filter((key) => archExplicit[key] === true),
   ['arch'],
 );
+
+for (const platformFilter of ['ioss', 'linux,typo', ' , ']) {
+  assert.throws(() => computeImpact({ platformFilter }), /Unknown CI area/);
+}
 
 const contractsExplicit = computeImpact({ platformFilter: 'contracts' });
 assert.deepEqual(

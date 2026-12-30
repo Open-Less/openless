@@ -6,7 +6,7 @@ fn fresh_windows_profile_accepts_a_strict_settings_save() {
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: dir.path().into(),
-            ..BackendConfig::for_profile(crate::PlatformProfile::windows())
+            ..BackendConfig::for_profile(HostProfiles::windows())
         },
         BackendDependencies::unsupported(),
     )
@@ -280,6 +280,65 @@ fn capsule_display_whole_settings_updates_preserve_v2_intent() {
             Some(mode)
         );
     }
+}
+
+#[test]
+fn a_restore_during_runtime_commit_cannot_be_overwritten_by_the_old_settings_draft() {
+    struct RestoreDuringCommit<'a> {
+        backend: &'a OpenLessBackend,
+        compensated: AtomicBool,
+    }
+
+    impl crate::SettingsRuntime for RestoreDuringCommit<'_> {
+        fn commit(
+            &self,
+            _: &crate::SettingsEffectPlan,
+            _: &mut crate::SettingsEffectReceipt,
+        ) -> Result<(), crate::SettingsEffectFailure> {
+            let gate =
+                crate::local_store::gate::open_for_data_dir(self.backend.data_dir()).unwrap();
+            let permit = gate.try_exclusive().unwrap();
+            let store = &self.backend.preferences;
+            let mut replacement = store.sync_snapshot(&permit).unwrap();
+            replacement["historyRetentionDays"] = serde_json::json!(41);
+            store.sync_replace_raw(replacement, &permit).unwrap();
+            Ok(())
+        }
+
+        fn restore(
+            &self,
+            _: &crate::SettingsEffectPlan,
+            _: &crate::SettingsEffectReceipt,
+        ) -> Result<(), BackendError> {
+            self.compensated.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    let (backend, _) = backend();
+    let runtime = RestoreDuringCommit {
+        backend: &backend,
+        compensated: AtomicBool::new(false),
+    };
+    let (mut draft, revision) = backend.settings_snapshot();
+    assert_ne!(draft.history_retention_days, 41);
+    let initial_microphone = draft.microphone_device_name.clone();
+    draft.microphone_device_name = "old draft".into();
+    let result = backend.update_settings(
+        draft,
+        crate::SettingsUpdateOptions::STRICT.at_revision(revision),
+        &runtime,
+    );
+    let (saved, version) = backend.settings_snapshot();
+    assert_eq!(saved.history_retention_days, 41);
+    assert_eq!(saved.microphone_device_name, initial_microphone);
+    assert_eq!(
+        version,
+        revision + 1,
+        "only the restore may advance the revision"
+    );
+    assert_eq!(result.unwrap_err().code, BackendErrorCode::Busy);
+    assert!(runtime.compensated.load(Ordering::Acquire));
 }
 
 #[test]
@@ -969,4 +1028,211 @@ fn style_deletion_preserves_assets_and_references_on_preference_failure() {
     backend.remove_style_pack(&pack.id).unwrap();
     assert!(!assets.exists());
     assert_ne!(backend.get_preferences().active_style_pack_id, pack.id);
+}
+
+#[test]
+fn field_commits_keep_the_revision_of_their_own_document_and_reject_stale_edits() {
+    use crate::settings::patch::PreferencePatch;
+    let (backend, _) = backend();
+    let edit =
+        |days| PreferencePatch::from([("/historyRetentionDays".into(), serde_json::json!(days))]);
+    let strict = crate::SettingsUpdateOptions::STRICT;
+    let runtime = crate::NoopSettingsRuntime;
+    let (_, start) = backend.settings_snapshot();
+    let (first, first_revision) = backend
+        .commit_preference_patch(&edit(19), strict.at_revision(start), &runtime)
+        .unwrap();
+    let (second, second_revision) = backend
+        .commit_preference_patch(&edit(21), strict, &runtime)
+        .unwrap();
+    assert_eq!(
+        (first.history_retention_days, first_revision),
+        (19, start + 1)
+    );
+    assert_eq!(
+        (second.history_retention_days, second_revision),
+        (21, start + 2)
+    );
+    let stale = backend
+        .commit_preference_patch(&edit(7), strict.at_revision(first_revision), &runtime)
+        .unwrap_err();
+    assert_eq!(stale.code, BackendErrorCode::Busy);
+    assert_eq!(backend.settings_snapshot(), (second, second_revision));
+}
+
+#[test]
+fn a_restore_after_persistence_cannot_relabel_the_original_commit() {
+    struct Hook(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl crate::TaskSpawner for Hook {
+        fn spawn(&self, _task: BoxFuture<'static, ()>) {
+            if let Some(callback) = self.0.lock().unwrap().take() {
+                callback();
+            }
+        }
+    }
+
+    let dir = TestDataDir::new("post-write-restore");
+    let hook = Arc::new(Hook(Mutex::new(None)));
+    let backend = OpenLessBackend::new(
+        BackendConfig {
+            data_dir: dir.path().into(),
+            ..Default::default()
+        },
+        BackendDependencies {
+            task_spawner: hook.clone(),
+            ..BackendDependencies::unsupported()
+        },
+    )
+    .unwrap();
+    let runtime = crate::NoopSettingsRuntime;
+    let strict = crate::SettingsUpdateOptions::STRICT;
+    let mut initial = backend.get_preferences();
+    initial.testing_features_enabled = true;
+    backend.update_settings(initial, strict, &runtime).unwrap();
+
+    // Disabling testing dispatches cleanup after persistence and before publication.
+    let store = backend.preferences.clone();
+    let gate = crate::local_store::gate::open_for_data_dir(backend.data_dir()).unwrap();
+    *hook.0.lock().unwrap() = Some(Box::new(move || {
+        let permit = gate.try_exclusive().unwrap();
+        let mut replacement = store.sync_snapshot(&permit).unwrap();
+        replacement["historyRetentionDays"] = serde_json::json!(41);
+        store.sync_replace_raw(replacement, &permit).unwrap();
+    }));
+    let patch = crate::settings::patch::PreferencePatch::from([
+        ("/testingFeaturesEnabled".into(), serde_json::json!(false)),
+        ("/historyRetentionDays".into(), serde_json::json!(19)),
+    ]);
+    let (reported, revision) = backend
+        .commit_preference_patch(&patch, strict, &runtime)
+        .unwrap();
+    let (live, current) = backend.settings_snapshot();
+    assert_eq!(reported.history_retention_days, 19);
+    assert_eq!(live.history_retention_days, 41);
+    assert_eq!(current, revision + 1);
+    assert_eq!(backend.snapshot().preferences_revision, current);
+}
+
+#[test]
+fn an_uncertain_commit_invalidates_the_draft_if_reread_confirms_the_write() {
+    let (backend, _) = backend();
+    let (mut old, revision) = backend.settings_snapshot();
+    let strict = crate::SettingsUpdateOptions::STRICT;
+    let runtime = crate::NoopSettingsRuntime;
+    let mut next = old.clone();
+    next.show_capsule = !old.show_capsule;
+    crate::store::fail_next_store_write(&backend.data_dir().join("preferences.json"), true);
+    let failed = backend
+        .update_settings(next, strict.at_revision(revision), &runtime)
+        .unwrap_err();
+    let (saved, after) = backend.settings_snapshot();
+    assert_ne!(saved.show_capsule, old.show_capsule);
+    old.microphone_device_name = "USB mic".into();
+    assert_eq!(failed.code, BackendErrorCode::OutcomeUnknown);
+    assert_eq!(after, revision + 1);
+    let stale = backend
+        .update_settings(old, strict.at_revision(revision), &runtime)
+        .unwrap_err();
+    assert_eq!(stale.code, BackendErrorCode::Busy);
+    assert_eq!(backend.settings_snapshot(), (saved, after));
+}
+
+#[test]
+fn windows_mode_round_trips_before_an_unrelated_save() {
+    use crate::shared_types::WindowsInsertionMode;
+    let root = TestDataDir::new("windows-insertion");
+    let backend = OpenLessBackend::new(
+        BackendConfig {
+            data_dir: root.path().into(),
+            ..BackendConfig::for_profile(HostProfiles::windows())
+        },
+        BackendDependencies::unsupported(),
+    )
+    .unwrap();
+    let (mut draft, revision) = backend.settings_snapshot();
+    draft.windows_insertion_mode = WindowsInsertionMode::SendInput;
+    let strict = crate::SettingsUpdateOptions::STRICT;
+    let runtime = crate::NoopSettingsRuntime;
+    let first = backend
+        .update_settings(draft, strict.at_revision(revision), &runtime)
+        .unwrap();
+    let (mut next, current) = backend.settings_snapshot();
+    assert_eq!(first.preferences, next);
+    let disk = crate::store::debug_document_bytes(root.path(), "preferences.json").unwrap();
+    let decoded =
+        crate::UserPreferences::decode_with_profile(&disk, backend.platform_profile()).unwrap();
+    next.microphone_device_name = "USB mic".into();
+    assert_eq!(
+        next.windows_sendinput_insertion_only,
+        decoded.windows_sendinput_insertion_only
+    );
+    let saved = backend
+        .update_settings(next, strict.at_revision(current), &runtime)
+        .unwrap();
+    assert_eq!(
+        saved.preferences.windows_insertion_mode,
+        WindowsInsertionMode::SendInput
+    );
+    let mut reset = saved.preferences;
+    reset.windows_insertion_mode = WindowsInsertionMode::Tsf;
+    let reset = backend.update_settings(reset, strict, &runtime).unwrap();
+    assert!(!reset.preferences.windows_sendinput_insertion_only);
+}
+
+#[test]
+fn a_rejected_host_extension_edit_refreshes_the_next_draft() {
+    use crate::{NoopSettingsRuntime, SettingsUpdateOptions};
+    let root = TestDataDir::new("extension-conflict");
+    let profile =
+        HostProfiles::linux().with_preference_extensions(vec![crate::PreferenceExtensionSpec {
+            key: "localRules".into(),
+            editable: true,
+            syncable: false,
+        }]);
+    let backend = OpenLessBackend::new(
+        BackendConfig {
+            data_dir: root.path().into(),
+            ..BackendConfig::for_profile(profile)
+        },
+        BackendDependencies::unsupported(),
+    )
+    .unwrap();
+    let strict = SettingsUpdateOptions::STRICT;
+    let runtime = NoopSettingsRuntime;
+    let mut initial = backend.get_preferences();
+    initial
+        .host_extensions
+        .insert("localRules".into(), serde_json::json!("A"));
+    backend.update_settings(initial, strict, &runtime).unwrap();
+    let (mut stale, revision) = backend.settings_snapshot();
+    let mut disk: serde_json::Value = serde_json::from_slice(
+        &crate::store::debug_document_bytes(root.path(), "preferences.json").unwrap(),
+    )
+    .unwrap();
+    disk["localRules"] = serde_json::json!("B");
+    crate::store::write_document_payload(
+        root.path(),
+        "preferences.json",
+        &serde_json::to_vec(&disk).unwrap(),
+    )
+    .unwrap();
+    stale
+        .host_extensions
+        .insert("localRules".into(), serde_json::json!("C"));
+    let refused = backend
+        .update_settings(stale, strict.at_revision(revision), &runtime)
+        .unwrap_err();
+    assert_eq!(refused.code, BackendErrorCode::Busy);
+    let (fresh, latest) = backend.settings_snapshot();
+    let patch = crate::settings::patch::PreferencePatch::from([(
+        "/historyRetentionDays".into(),
+        serde_json::json!(19),
+    )]);
+    assert_eq!(fresh.host_extensions["localRules"], "B");
+    assert!(latest > revision);
+    let (saved, _) = backend
+        .commit_preference_patch(&patch, strict.at_revision(latest), &runtime)
+        .unwrap();
+    assert_eq!(saved.host_extensions["localRules"], "B");
+    assert_eq!(saved.history_retention_days, 19);
 }

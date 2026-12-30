@@ -2,49 +2,20 @@ mod catalog;
 mod experimental;
 mod library;
 use super::*;
+use crate::DESKTOP;
 use openless_core::{
     BackendEventKind as Event, LocalAsrDownloadPhase as DownloadPhase, LocalAsrModel,
-    LocalAsrModelCard, LocalAsrRemoteInfo, LocalAsrRuntime as Runtime, LocalAsrRuntimeStatus,
-    LocalAsrSettings, LocalAsrStorageSettings, LocalAsrTarget, LocalAsrTestResult,
-    experimental_asr::ExperimentalAsrStatus,
+    LocalAsrModelCard, LocalAsrRemoteInfo, LocalAsrRuntime as Runtime, LocalAsrStorageSettings,
+    LocalAsrTarget, LocalAsrTestResult,
+    provider_settings::local_models::{
+        Catalog, CatalogPreferences, Engine, Installation, LibraryAction, Operation,
+        RuntimeCommand, Selection as ModelSelection,
+    },
 };
 use std::{
     collections::{BTreeMap, HashSet},
     time::{Duration, Instant},
 };
-
-#[derive(PartialEq, Eq)]
-struct ModelPrefs {
-    local_asr_mirror: String,
-    local_asr_keep_loaded_secs: u32,
-    local_asr_models_base_dir: String,
-    foundry_local_asr_model: String,
-    foundry_local_runtime_source: String,
-    foundry_local_asr_language_hint: String,
-    foundry_local_asr_keep_loaded_secs: u32,
-    sherpa_onnx_model: String,
-    sherpa_onnx_language_hint: String,
-    sherpa_onnx_keep_loaded_secs: u32,
-    local_asr_fallback_enabled: bool,
-}
-
-impl ModelPrefs {
-    fn from_prefs(p: &openless_core::UserPreferences) -> Self {
-        Self {
-            local_asr_mirror: p.local_asr_mirror.clone(),
-            local_asr_keep_loaded_secs: p.local_asr_keep_loaded_secs,
-            local_asr_models_base_dir: p.local_asr_models_base_dir.clone(),
-            foundry_local_asr_model: p.foundry_local_asr_model.clone(),
-            foundry_local_runtime_source: p.foundry_local_runtime_source.clone(),
-            foundry_local_asr_language_hint: p.foundry_local_asr_language_hint.clone(),
-            foundry_local_asr_keep_loaded_secs: p.foundry_local_asr_keep_loaded_secs,
-            sherpa_onnx_model: p.sherpa_onnx_model.clone(),
-            sherpa_onnx_language_hint: p.sherpa_onnx_language_hint.clone(),
-            sherpa_onnx_keep_loaded_secs: p.sherpa_onnx_keep_loaded_secs,
-            local_asr_fallback_enabled: p.local_asr_fallback_enabled,
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Models {
@@ -53,12 +24,10 @@ pub(super) struct Models {
     again: bool,
     error: Option<SharedString>,
     error_from_scan: bool,
-    last_prefs: Option<ModelPrefs>,
+    last_prefs: Option<CatalogPreferences>,
     last_scan_at: Option<Instant>,
-    experimental: Vec<ExperimentalAsrStatus>,
+    catalog: Catalog,
     watch: Option<Task<()>>,
-    storage: Option<LocalAsrStorageSettings>,
-    engines: Vec<Engine>,
     busy: HashSet<String>,
     download: BTreeMap<String, (u64, u64)>,
     preparing: Option<String>,
@@ -69,11 +38,6 @@ pub(super) struct Models {
     filter: Option<Runtime>,
     library: bool,
     pub(super) support: Option<library::Support>,
-}
-struct Engine {
-    settings: LocalAsrSettings,
-    status: Option<LocalAsrRuntimeStatus>,
-    models: Vec<LocalAsrModel>,
 }
 struct Detail {
     target: LocalAsrTarget,
@@ -168,6 +132,7 @@ impl Workspace {
                         models.error_from_scan = false;
                     }
                     let model_name = models
+                        .catalog
                         .engines
                         .iter()
                         .flat_map(|e| e.models.iter())
@@ -179,15 +144,18 @@ impl Workspace {
                     } else if update.phase == DownloadPhase::Finished {
                         let spec = crate::notifications::NotificationSpec::new(
                             self.t("desktop.modelDownloadedTitle"),
-                            self.lang.fmt("desktop.modelReadyBody", &[("name", model_name)]),
+                            self.lang
+                                .fmt("desktop.modelReadyBody", &[("name", model_name)]),
                             crate::notifications::NotifKind::Success,
                         )
-                        .action(crate::notifications::NotifAction::primary(
-                            self.t("desktop.openModels"),
-                            std::rc::Rc::new(|s, _, cx| {
-                                s.open_settings("advanced", "localModels", cx)
-                            }),
-                        ));
+                        .action(
+                            crate::notifications::NotifAction::primary(
+                                self.t("desktop.openModels"),
+                                std::rc::Rc::new(|s, _, cx| {
+                                    s.open_settings("advanced", "localModels", cx)
+                                }),
+                            ),
+                        );
                         self.notify(spec, cx);
                     } else if update.phase == DownloadPhase::Failed {
                         let body = update
@@ -200,12 +168,14 @@ impl Workspace {
                             body,
                             crate::notifications::NotifKind::Error,
                         )
-                        .action(crate::notifications::NotifAction::primary(
-                            self.t("desktop.openModels"),
-                            std::rc::Rc::new(|s, _, cx| {
-                                s.open_settings("advanced", "localModels", cx)
-                            }),
-                        ));
+                        .action(
+                            crate::notifications::NotifAction::primary(
+                                self.t("desktop.openModels"),
+                                std::rc::Rc::new(|s, _, cx| {
+                                    s.open_settings("advanced", "localModels", cx)
+                                }),
+                            ),
+                        );
                         self.notify(spec, cx);
                     }
                 }
@@ -236,26 +206,16 @@ impl Workspace {
                 }
             }
             Event::LocalAsrEngineChanged(state) => {
-                let mut found = false;
-                if let Some(engine) = self
-                    .settings
-                    .models
-                    .engines
-                    .iter_mut()
-                    .find(|e| e.settings.runtime == state.runtime)
-                {
-                    engine.status = Some(state.clone());
-                    found = true;
-                }
+                let found = self.settings.models.catalog.update_status(state);
                 if visible {
-                    if !found && !cfg!(target_os = "macos") {
+                    if !found && !DESKTOP.experimental_models() {
                         self.fetch_models(cx);
                     }
                     cx.notify()
                 }
             }
             Event::PreferencesChanged(_) if visible => {
-                let current = ModelPrefs::from_prefs(&self.prefs);
+                let current = CatalogPreferences::from(&self.prefs);
                 if self.settings.models.last_prefs.as_ref() != Some(&current) {
                     self.fetch_models(cx);
                 }
@@ -268,7 +228,7 @@ impl Workspace {
             self.watch_library(cx);
         }
         let core = self.desktop.core.clone();
-        let current_prefs = ModelPrefs::from_prefs(&self.prefs);
+        let current_prefs = CatalogPreferences::from(&self.prefs);
         let models = &mut self.settings.models;
         if models.loading {
             models.again = true;
@@ -281,39 +241,7 @@ impl Workspace {
         let generation = models.scan;
         self.work(
             cx,
-            async move {
-                let mut engines = Vec::new();
-                let mut experimental = Vec::new();
-                let mut storage = None;
-                if cfg!(target_os = "macos") {
-                    if let Some(api) = core.services().experimental_asr.clone() {
-                        experimental = tokio::task::spawn_blocking(move || api.status()).await??;
-                    }
-                } else {
-                    let api = &core.services().local_asr;
-                    storage = api.storage_settings().await.ok();
-                    for runtime in [Runtime::SherpaOnnx, Runtime::Foundry, Runtime::Generic] {
-                        if runtime == Runtime::Foundry && !cfg!(windows) {
-                            continue;
-                        }
-                        let (settings, models, status) = tokio::join!(
-                            api.settings(runtime),
-                            api.list_models(runtime),
-                            api.runtime_status(runtime)
-                        );
-                        if let (Ok(settings), Ok(models)) = (settings, models)
-                            && !models.is_empty()
-                        {
-                            engines.push(Engine {
-                                settings,
-                                models,
-                                status: status.ok(),
-                            })
-                        }
-                    }
-                }
-                Ok((engines, experimental, storage))
-            },
+            async move { Ok(core.local_model_catalog(DESKTOP).await?) },
             move |s, result, cx| {
                 let state = &mut s.settings.models;
                 if generation != state.scan {
@@ -322,10 +250,8 @@ impl Workspace {
                 state.loading = false;
                 let ok = result.is_ok();
                 match result {
-                    Ok((engines, experimental, storage)) => {
-                        state.engines = engines;
-                        state.experimental = experimental;
-                        state.storage = storage;
+                    Ok(catalog) => {
+                        state.catalog = catalog;
                         if state.error_from_scan {
                             state.error = None;
                             state.error_from_scan = false;
@@ -347,14 +273,9 @@ impl Workspace {
         );
     }
     fn watch_model_progress(&mut self, cx: &mut Context<Self>) {
-        use openless_core::experimental_asr::ExperimentalAsrPhase::*;
         let m = &mut self.settings.models;
         m.watch = None;
-        if !m
-            .experimental
-            .iter()
-            .any(|v| matches!(v.phase, Downloading | Preparing | Removing))
-        {
+        if !m.catalog.has_pending_operations() {
             return;
         }
         m.watch = Some(cx.spawn(async move |weak, cx| {
@@ -400,8 +321,8 @@ impl Workspace {
         let state = &self.settings.models;
         let p = self.p;
         if let Some(text) = &state.error
-            && state.engines.is_empty()
-            && state.experimental.is_empty()
+            && state.catalog.engines.is_empty()
+            && state.catalog.experimental.is_empty()
         {
             return col().child(self.empty_failed(
                 "models-failed",
@@ -443,37 +364,32 @@ impl Workspace {
                 id: "models-support-slot".into(),
                 body: support_card,
             });
-        if state.loading && state.engines.is_empty() && state.experimental.is_empty() {
-            let skel_rows = crate::skeleton::fill_rows(
-                (self.size.height - 260.).clamp(260., 540.),
-                56.,
-                5,
-                9,
-            );
-            return body.child(
-                self.group_card("")
-                    .child(crate::skeleton::settings_rows("models-skel", p, skel_rows)),
-            );
+        if state.loading
+            && state.catalog.engines.is_empty()
+            && state.catalog.experimental.is_empty()
+        {
+            let skel_rows =
+                crate::skeleton::fill_rows((self.size.height - 260.).clamp(260., 540.), 56., 5, 9);
+            return body.child(self.group_card("").child(crate::skeleton::settings_rows(
+                "models-skel",
+                p,
+                skel_rows,
+            )));
         }
-        if cfg!(target_os = "macos") {
+        if DESKTOP.experimental_models() {
             body.child(self.experimental_models(cx))
         } else {
             body.child(self.model_library(cx))
         }
     }
     pub(crate) fn local_model_choice(&self, provider: &str, cx: &Context<Self>) -> Div {
-        let Some(engine) = self.settings.models.engines.iter().find(|v| {
-            v.settings.provider_id == provider || v.settings.runtime.provider_id() == provider
-        }) else {
+        let Some(choices) = self.settings.models.catalog.installed_for(provider) else {
             return div();
         };
         let mut options = Vec::new();
         let mut targets = Vec::new();
-        for item in engine.models.iter().filter(|v| v.installed) {
-            options.push((
-                SharedString::from(item.display_name.clone()),
-                engine.settings.active_model == item.target.model_id(),
-            ));
+        for (item, active) in choices {
+            options.push((SharedString::from(item.display_name.clone()), active));
             targets.push(item.target.clone())
         }
         if options.is_empty() {
@@ -510,7 +426,9 @@ impl Workspace {
                 name,
                 options,
                 cx,
-                move |s, index, _, cx| s.use_local_model(targets[index].clone(), false, cx),
+                move |s, index, _, cx| {
+                    s.use_local_model(targets[index].clone(), ModelSelection::RuntimeOnly, cx)
+                },
             ),
         )
     }

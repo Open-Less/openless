@@ -862,8 +862,6 @@ pub trait ActiveRecording: Send {
     fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// Legacy capture handles retained below are intentionally defined after the
-/// optional staging contract so both paths share the same resource ownership.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextStreamChunk {

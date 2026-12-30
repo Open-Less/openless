@@ -6,7 +6,7 @@ fn patch_preferences(
     current: &UserPreferences,
     edits: &BTreeMap<String, Value>,
 ) -> Result<UserPreferences, BackendError> {
-    openless_core::preference_patch::patch_preferences_with_profile(
+    openless_core::settings::patch::patch_preferences(
         current,
         edits,
         &crate::default_linux_platform_profile(),
@@ -16,7 +16,7 @@ fn patch_preferences(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openless_core::preference_patch::{revision_conflict, update_fields_with_profile};
+    use openless_core::settings::patch::{revision_conflict, update_fields};
     use openless_core::BackendErrorCode;
     use std::sync::Arc;
 
@@ -121,13 +121,10 @@ mod tests {
                 &openless_core::NoopSettingsRuntime,
             )
         };
-        let update_fields = |edits: &BTreeMap<String, Value>| {
-            update_fields_with_profile(
+        let commit_edits = |edits: &BTreeMap<String, Value>| {
+            update_fields(
                 edits,
-                || {
-                    let (preferences, revision) = backend.settings_snapshot();
-                    (revision, preferences)
-                },
+                || backend.settings_snapshot(),
                 save_strict,
                 backend.platform_profile(),
             )
@@ -179,16 +176,13 @@ mod tests {
             }
             let patch = BTreeMap::from([(format!("/{key}"), value.clone())]);
             let mut attempts = 0;
-            update_fields_with_profile(
+            update_fields(
                 &patch,
-                || {
-                    let (preferences, revision) = backend.settings_snapshot();
-                    (revision, preferences)
-                },
+                || backend.settings_snapshot(),
                 |draft, revision| {
                     attempts += 1;
                     if attempts == 1 {
-                        update_fields(&BTreeMap::from([(
+                        commit_edits(&BTreeMap::from([(
                             "/microphoneDeviceName".into(),
                             Value::String(key.clone()),
                         )]))?;

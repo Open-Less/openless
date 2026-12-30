@@ -1878,7 +1878,7 @@ impl Element for AnchoredBubble {
             PaintTransform::new(bounds.center(), size(1., 1.), Point::default(), self.opacity)
         });
         window.with_paint_transform(transform, |w| {
-            w.with_absolute_element_offset(origin, |w| self.content.paint(w, cx));
+            self.content.paint(w, cx);
         });
     }
 }

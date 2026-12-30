@@ -42,7 +42,7 @@ impl Render for PackFixture {
 }
 
 fn exercise_pack_grid(desktop: Arc<Desktop>, cx: &mut App) {
-    let workspace = cx.new(|cx| Workspace::new(desktop, cx));
+    let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
     for (width, height, columns) in [(760., 520., 1), (1000., 700., 2), (1240., 740., 3)] {
         workspace.update(cx, |s, _| {
             s.size = size(width, height);
@@ -343,7 +343,150 @@ fn press(w: &mut Window, cx: &mut App, key: &str) {
     w.draw(cx).clear();
 }
 
+fn exercise_gallery(desktop: Arc<Desktop>, cx: &mut App) {
+    let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
+    workspace.update(cx, |s, _| {
+        s.size = size(760., 520.);
+        s.scale = "medium".into();
+        s.lang = crate::locale::Language::new("en");
+        assert!(!s.gallery.open);
+    });
+    let window: AnyWindowHandle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Point::default(),
+                    size(px(760.), px(520.)),
+                ))),
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |w, cx| {
+                w.set_rem_size(px(16.));
+                let ws = workspace.clone();
+                cx.new(|cx| gpui_component::Root::new(ws, w, cx))
+            },
+        )
+        .expect("open hidden gallery fixture")
+        .into();
+    window
+        .update(cx, |_, w, cx| {
+            w.focus(&workspace.read(cx).focus);
+            w.draw(cx).clear();
+            let shortcut = if cfg!(target_os = "macos") {
+                "cmd-shift-g"
+            } else {
+                "ctrl-shift-g"
+            };
+            press(w, cx, shortcut);
+            assert!(
+                workspace.read(cx).gallery.open,
+                "gallery shortcut did not open the sheet"
+            );
+            for tab in 0..4 {
+                workspace.update(cx, |s, cx| {
+                    s.gallery.tab = tab;
+                    cx.notify();
+                });
+                w.draw(cx).clear();
+            }
+            // At minimum width the first tab must be clickable below the title.
+            click(w, cx, point(px(90.), px(108.)));
+            assert!(
+                workspace.read(cx).gallery.open,
+                "tab click dismissed the sheet"
+            );
+            assert_eq!(workspace.read(cx).gallery.tab, 0, "Tokens tab is obscured");
+            press(w, cx, "escape");
+            assert!(
+                !workspace.read(cx).gallery.open,
+                "escape should close gallery"
+            );
+            w.remove_window();
+        })
+        .expect("exercise component gallery");
+    println!("PASS component gallery: opens, renders all 4 tabs, closes on Escape");
+}
+
+fn exercise_vocabulary_no_switches(desktop: Arc<Desktop>, cx: &mut App) {
+    let entry = desktop
+        .core
+        .add_vocabulary("OpenLessTestWord".into(), None)
+        .expect("seed vocab word");
+    let workspace = cx.new(|cx| Workspace::new(desktop.clone(), Default::default(), cx));
+    let grid = workspace.update(cx, |s, cx| {
+        s.size = size(1000., 700.);
+        s.lang = crate::locale::Language::new("en");
+        s.page = crate::shell::Page::Vocab;
+        s.load_vocabulary_sync_for_selftest(cx)
+    });
+    let window: AnyWindowHandle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Point::default(),
+                    size(px(1000.), px(700.)),
+                ))),
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |w, cx| {
+                w.set_rem_size(px(16.));
+                let ws = workspace.clone();
+                cx.new(|cx| gpui_component::Root::new(ws, w, cx))
+            },
+        )
+        .expect("open hidden vocab fixture")
+        .into();
+    window
+        .update(cx, |_, w, cx| {
+            w.focus(&workspace.read(cx).focus);
+            w.draw(cx).clear();
+            let card = {
+                let layout = grid.0.borrow();
+                // With a single seeded word the content is exactly one row.
+                let row = layout
+                    .last_item_size
+                    .expect("vocabulary grid rendered")
+                    .contents;
+                let bounds = layout.base_handle.bounds();
+                // Hit the term label, away from the edit and delete controls.
+                bounds.origin + point(row.height, row.height / 2.)
+            };
+            assert!(!workspace.read(cx).has_dialog());
+            click(w, cx, card);
+            assert!(
+                workspace.read(cx).has_dialog(),
+                "no editor after clicking the term at {card:?}"
+            );
+            assert_eq!(workspace.read(cx).dialog_field_value(0, cx), entry.phrase);
+            press(w, cx, "escape");
+            assert!(
+                !workspace.read(cx).has_dialog(),
+                "escape must dismiss the editor"
+            );
+            w.remove_window();
+        })
+        .expect("exercise vocabulary click");
+    let words = desktop.core.vocabulary_snapshot().unwrap().words;
+    let saved = words
+        .iter()
+        .find(|word| word.id == entry.id)
+        .expect("word retained");
+    assert_eq!(saved.phrase, entry.phrase);
+    assert!(saved.enabled);
+    desktop
+        .core
+        .remove_vocabulary_entries(&std::collections::HashSet::from([entry.id]))
+        .expect("remove fixture word");
+    println!("PASS vocabulary: clicked term, checked editor, cancelled and reread unchanged word");
+}
+
 pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
+    exercise_gallery(desktop.clone(), cx);
+    exercise_vocabulary_no_switches(desktop.clone(), cx);
     exercise_pack_grid(desktop, cx);
     let probe = Rc::new(Probe::default());
     let focus = cx.focus_handle();

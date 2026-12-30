@@ -453,6 +453,7 @@ mod tests {
         Arc<openless_core::testing::RecordingRemoteInputRuntime>,
         std::path::PathBuf,
     ) {
+        openless_host_profiles::platform_policy::install().unwrap();
         crate::filesystem::install();
         let data_dir = std::env::temp_dir().join(format!(
             "openless-remote-ws-contract-{}",

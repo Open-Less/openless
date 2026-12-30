@@ -119,6 +119,10 @@ impl SmartMicStatus {
     }
 }
 
+pub fn smart_mic_included(excluded: &[String], name: &str) -> bool {
+    !excluded.iter().any(|item| item.trim() == name.trim())
+}
+
 /// Filter and stably order participating input devices for Smart Microphone.
 ///
 /// Preferred device (if participating) is placed first so it acts as the initial
@@ -130,15 +134,11 @@ pub fn select_participating_devices(
     excluded: &[String],
 ) -> Vec<MicrophoneDevice> {
     let preferred = preferred_device.map(str::trim).filter(|s| !s.is_empty());
-    let is_excluded = |name: &str| {
-        let trimmed = name.trim();
-        excluded.iter().any(|item| item.trim() == trimmed)
-    };
     let mut seen = std::collections::HashSet::new();
     let mut participating: Vec<MicrophoneDevice> = devices
         .iter()
         .filter(|device| !device.name.trim().is_empty())
-        .filter(|device| !is_excluded(&device.name))
+        .filter(|device| smart_mic_included(excluded, &device.name))
         .filter(|device| seen.insert(device.name.clone()))
         .cloned()
         .collect();

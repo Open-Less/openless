@@ -19,31 +19,15 @@ use crate::{
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use openless_core::{BackendEventKind as Event, OpenLessBackend, SecretValue, sync::*};
-use operations::{Command, Outcome, WebDav};
-use recovery::PendingRecovery;
-use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ConnectionView {
-    Configure,
-    Manage,
-    RetryDisconnect,
-}
-
-impl ConnectionView {
-    fn from_status(status: &SyncStatus) -> Self {
-        // Core persists this warning before deleting secrets. After a restart
-        // the error may be absent or describe the remote session instead.
-        if status.warning_code.as_deref() == Some("cleanup_pending") {
-            Self::RetryDisconnect
-        } else if status.mode == SyncMode::Disabled {
-            Self::Configure
-        } else {
-            Self::Manage
-        }
-    }
-}
+use openless_core::{
+    BackendEventKind as Event,
+    sync::{
+        workflow::{
+            self, Command, Outcome, PendingRecovery, SetupStage as Screen, WebDav, safe_conflict,
+        },
+        *,
+    },
+};
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
@@ -53,16 +37,6 @@ enum Panel {
     Invite,
     LostKey,
     Advanced,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Screen {
-    Method,
-    Vault,
-    SaveKey,
-    Manage,
-    Blocked,
-    Cleanup,
 }
 
 #[derive(Default)]
@@ -103,22 +77,7 @@ impl Workspace {
 
 impl Cloud {
     fn screen(&self, status: &SyncStatus) -> Screen {
-        if self.created.is_some() {
-            return Screen::SaveKey;
-        }
-        match ConnectionView::from_status(status) {
-            ConnectionView::RetryDisconnect => Screen::Cleanup,
-            _ if matches!(
-                status.state,
-                SyncState::Locked | SyncState::NeedsRecovery | SyncState::Revoked
-            ) =>
-            {
-                Screen::Blocked
-            }
-            ConnectionView::Configure => Screen::Method,
-            ConnectionView::Manage if status.remote_pin.is_none() => Screen::Vault,
-            ConnectionView::Manage => Screen::Manage,
-        }
+        status.setup_stage(self.created.is_some())
     }
 
     pub(super) fn leave(&mut self) {
@@ -143,7 +102,7 @@ impl Cloud {
     }
 
     fn official(&self) -> Option<Command> {
-        (self.marketplace == Some(true)).then_some(Command::Official)
+        Command::official(self.marketplace)
     }
 
     fn clear_stale_official_sign_in(&mut self, reason: &str, official_mode: bool) {
@@ -157,9 +116,7 @@ impl Cloud {
     }
 
     fn revoke(&self, current: Option<&str>, target: &str) -> Option<Command> {
-        (current.is_some_and(|id| id != target)
-            && self.devices.as_ref()?.iter().any(|id| id == target))
-        .then(|| Command::Revoke(target.to_owned()))
+        Command::revoke(current, target, self.devices.as_deref()?)
     }
 
     fn acknowledge(&mut self) -> bool {
@@ -203,26 +160,6 @@ impl Cloud {
             Outcome::Updated => {}
         }
     }
-}
-
-fn full_fingerprint(value: &str) -> bool {
-    value.len() == 43
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
-fn safe_conflict(item: &SyncConflict) -> bool {
-    item.scope != SyncScope::Credentials
-        || (item
-            .conflict_id
-            .strip_prefix("credentials:")
-            .is_some_and(full_fingerprint)
-            && item
-                .reviewed_versions
-                .iter()
-                .flatten()
-                .all(|text| full_fingerprint(text)))
 }
 
 fn error_reason(error: &anyhow::Error) -> &str {

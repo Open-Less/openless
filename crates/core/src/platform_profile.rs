@@ -6,6 +6,13 @@ use crate::shared_types::{
 };
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopPlatform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
 pub trait ShortcutPlatformRules: Send + Sync + std::fmt::Debug {
     fn cmd_maps_to_ctrl(&self) -> bool;
     fn symbol_implies_shift(&self) -> bool {

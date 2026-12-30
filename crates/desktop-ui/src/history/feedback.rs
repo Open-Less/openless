@@ -1,6 +1,19 @@
 use super::*;
 use crate::actions::Field;
-use std::time::Duration;
+use openless_core::history::record::RepolishError;
+
+fn repolish_error(lang: &Language, error: &anyhow::Error) -> SharedString {
+    match error.downcast_ref::<RepolishError>() {
+        Some(RepolishError::Timeout) => lang.t("history.repolish.timeout"),
+        Some(RepolishError::Provider(error)) => {
+            crate::error_map::format_provider_error(lang, error)
+        }
+        None => {
+            let sanitized = openless_core::BackendError::sanitize_detail(&error.to_string());
+            crate::error_map::map_error(lang, ErrorScope::Generic, &sanitized).description
+        }
+    }
+}
 
 pub(super) fn evict_oldest_cache_entry<V>(
     map: &mut std::collections::HashMap<String, V>,
@@ -59,31 +72,40 @@ impl Workspace {
         }
     }
 
+    pub(super) fn show_repolish(&mut self, id: &str, cx: &mut Context<Self>) {
+        let original = self
+            .records
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.style_pack_id.as_deref());
+        let style =
+            record::preferred_style(original, &self.prefs.active_style_pack_id, &self.styles);
+        self.history.polish.get_or_insert_with(|| Polishing {
+            pack: style.map(|p| p.id.clone()).unwrap_or_default(),
+            ..Default::default()
+        });
+        self.history.tab = Tab::Polish;
+        self.history.content.set_offset(Point::default());
+        cx.notify()
+    }
+
     pub(super) fn repolish(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.history.pending.is_some() {
             return;
         }
-        let Some(record) = self
-            .records
-            .iter()
-            .find(|r| r.id == id && !original_transcript(r).is_empty())
-        else {
-            return;
-        };
         let Some(state) = &mut self.history.polish else {
             return;
         };
         let pack = state.pack.clone();
-        let selected = self.styles.iter().find(|s| s.enabled && s.id == pack);
-        if !pack.is_empty() && selected.is_none() {
+        let Some((request, selected)) = self
+            .records
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.prepare_repolish(&pack, &self.styles))
+        else {
             return;
-        }
-        state.error = None;
-        let request = openless_core::RepolishRequest {
-            raw_text: original_transcript(record).to_owned(),
-            style_pack_id: (!pack.is_empty()).then_some(pack.clone()),
-            front_app: record.app_name.clone(),
         };
+        state.error = None;
         let title = selected.map_or_else(
             || self.t("history.repolish.retryResultTitle"),
             |p| self.style_label(p),
@@ -96,13 +118,7 @@ impl Workspace {
         cx.notify();
         self.work(
             cx,
-            async move {
-                Ok(tokio::time::timeout(
-                    Duration::from_secs(30),
-                    core.services().auxiliary.repolish(request),
-                )
-                .await??)
-            },
+            async move { Ok(core.repolish_history(request).await?) },
             move |s, result, cx| {
                 if generation != s.history.generation {
                     let open_id = target_id.clone();
@@ -144,22 +160,7 @@ impl Workspace {
                             s.notify(spec, cx);
                         }
                         Err(e) => {
-                            let detail = if e.is::<tokio::time::error::Elapsed>() {
-                                s.lang.t("history.repolish.timeout")
-                            } else if let Some(err) =
-                                e.downcast_ref::<openless_core::BackendError>()
-                            {
-                                crate::error_map::format_provider_error(&s.lang, err)
-                            } else {
-                                let sanitized =
-                                    openless_core::BackendError::sanitize_detail(&e.to_string());
-                                crate::error_map::map_error(
-                                    &s.lang,
-                                    ErrorScope::Generic,
-                                    &sanitized,
-                                )
-                                .description
-                            };
+                            let detail = repolish_error(&s.lang, &e);
                             log::warn!(
                                 "[openless:repolish] {}",
                                 openless_core::BackendError::sanitize_detail(&e.to_string())
@@ -213,16 +214,7 @@ impl Workspace {
                         );
                     }
                     Err(e) => {
-                        let detail = if e.is::<tokio::time::error::Elapsed>() {
-                            s.lang.t("history.repolish.timeout")
-                        } else if let Some(err) = e.downcast_ref::<openless_core::BackendError>() {
-                            crate::error_map::format_provider_error(&s.lang, err)
-                        } else {
-                            let sanitized =
-                                openless_core::BackendError::sanitize_detail(&e.to_string());
-                            crate::error_map::map_error(&s.lang, ErrorScope::Generic, &sanitized)
-                                .description
-                        };
+                        let detail = repolish_error(&s.lang, &e);
                         log::warn!(
                             "[openless:repolish] {}",
                             openless_core::BackendError::sanitize_detail(&e.to_string())
@@ -497,17 +489,13 @@ impl Workspace {
         self.history.materials_inspected = true;
         let generation = self.history.generation;
         let revision = self.history.materials_revision;
-        let root = self.desktop.core.data_dir().to_owned();
+        let core = self.desktop.core.clone();
         let lookup_id = id.clone();
         self.work(
             cx,
             async move {
                 Ok(tokio::task::spawn_blocking(move || {
-                    openless_core::recording_retention::resolve_history_materials(
-                        &root,
-                        &lookup_id,
-                        &references,
-                    )
+                    core.available_history_materials(&lookup_id, &references)
                 })
                 .await?)
             },
@@ -516,21 +504,10 @@ impl Workspace {
                     && s.history.materials_revision == revision
                     && s.selected.as_deref() == Some(id.as_str())
                     && let Ok(resolved) = result
+                    && s.history.verified_materials != resolved
                 {
-                    let had_any = s
-                        .history
-                        .verified_materials
-                        .iter()
-                        .any(|(entry_id, _)| entry_id == &id);
-                    if had_any || !resolved.is_empty() {
-                        s.history
-                            .verified_materials
-                            .retain(|(entry_id, _)| entry_id != &id);
-                        for (sequence, _) in resolved {
-                            s.history.verified_materials.insert((id.clone(), sequence));
-                        }
-                        s.history.materials_revision = s.history.materials_revision.wrapping_add(1);
-                    }
+                    s.history.verified_materials = resolved;
+                    s.history.materials_revision = s.history.materials_revision.wrapping_add(1);
                 }
             },
         )
@@ -539,23 +516,25 @@ impl Workspace {
     fn preview_material(
         &mut self,
         id: String,
-        sequence: u32,
-        file_name: String,
+        reference: openless_core::HistoryReference,
         cx: &mut Context<Self>,
     ) {
-        let root = self.desktop.core.data_dir().to_owned();
+        let core = self.desktop.core.clone();
         let lookup_id = id.clone();
+        let revision = self.history.materials_revision;
+        let sequence = reference.sequence;
         self.work(
             cx,
             async move {
                 Ok(tokio::task::spawn_blocking(move || {
-                    openless_core::recording_retention::locate_history_material(
-                        &root, &lookup_id, &file_name,
-                    )
+                    core.history_material_for_preview(&lookup_id, &reference)
                 })
-                .await?)
+                .await??)
             },
             move |s, result, cx| {
+                if s.history.materials_revision != revision || s.selected.as_ref() != Some(&id) {
+                    return;
+                }
                 if let Ok(Some(path)) = result {
                     cx.open_with_system(&path);
                 } else if s.history.verified_materials.remove(&(id, sequence)) {
@@ -590,15 +569,10 @@ impl Workspace {
                         .unwrap_or_default()
                         .into()
                 };
-                let stored_file = reference
-                    .stored_file
-                    .as_deref()
-                    .filter(|_| {
-                        self.history
-                            .verified_materials
-                            .contains(&(r.id.clone(), reference.sequence))
-                    })
-                    .map(str::to_owned);
+                let available = self
+                    .history
+                    .verified_materials
+                    .contains(&(r.id.clone(), reference.sequence));
                 row()
                     .gap(dp(8.))
                     .p(dp(8.))
@@ -618,7 +592,9 @@ impl Workspace {
                             .truncated(print.clone(), 13., FontWeight::NORMAL, p.text)
                             .flex_1(),
                     })
-                    .when_some(stored_file, |d, file_name| {
+                    .when(available, |d| {
+                        let preview = reference.clone();
+                        let expected = reference.clone();
                         let id = r.id.clone();
                         let preview_id = r.id.clone();
                         let seq = reference.sequence;
@@ -640,12 +616,7 @@ impl Workspace {
                                     )
                                     .rounded(radius::sm())
                                     .on_press(Self::ws_click(ws, move |s, _, cx| {
-                                        s.preview_material(
-                                            preview_id.clone(),
-                                            seq,
-                                            file_name.clone(),
-                                            cx,
-                                        )
+                                        s.preview_material(preview_id.clone(), preview.clone(), cx)
                                     })),
                                 )
                                 .child(Popconfirm::new(
@@ -671,26 +642,29 @@ impl Workspace {
                                         let core = s.desktop.core.clone();
                                         let target = id.clone();
                                         let removed = id.clone();
+                                        let expected = expected.clone();
                                         s.work(
                                             cx,
                                             async move {
                                                 Ok(tokio::task::spawn_blocking(move || {
-                                                    core.delete_history_reference_image(
-                                                        &target, seq,
+                                                    core.delete_matching_history_image(
+                                                        &target, &expected,
                                                     )
                                                 })
                                                 .await??)
                                             },
                                             move |s, result, cx| match result {
                                                 Ok(_) => {
-                                                    s.history
-                                                        .verified_materials
-                                                        .remove(&(removed, seq));
-                                                    s.history.materials_inspected = false;
-                                                    s.history.materials_revision = s
-                                                        .history
-                                                        .materials_revision
-                                                        .wrapping_add(1);
+                                                    if s.selected.as_ref() == Some(&removed) {
+                                                        s.history
+                                                            .verified_materials
+                                                            .remove(&(removed, seq));
+                                                        s.history.materials_inspected = false;
+                                                        s.history.materials_revision = s
+                                                            .history
+                                                            .materials_revision
+                                                            .wrapping_add(1);
+                                                    }
                                                     s.toast(s.t("common.deleted"), false, cx);
                                                 }
                                                 Err(error) => s.toast(error.to_string(), true, cx),

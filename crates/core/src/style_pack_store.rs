@@ -21,6 +21,36 @@ use crate::style_packs::{
 };
 use crate::types::PolishMode;
 
+/// Validated bytes and media type for hosts that decode their own images.
+pub struct StyleIcon {
+    mime: &'static str,
+    extension: String,
+    bytes: Vec<u8>,
+}
+
+impl StyleIcon {
+    pub fn mime_type(&self) -> &'static str {
+        self.mime
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// Only a committed reset can issue an undo for the affected pack.
+pub struct StyleIconUndo {
+    pack_id: String,
+    reset_at: Option<String>,
+    previous: StyleIcon,
+}
+
+enum IconChange<'a> {
+    SetPng(Option<&'a [u8]>),
+    Reset,
+    Undo(&'a StyleIconUndo),
+}
+
 pub struct StylePackStore {
     doc: Option<DocHandle>,
     asset_root: Option<PathBuf>,
@@ -431,7 +461,7 @@ impl StylePackStore {
                 {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidState,
-                        "stylePackChanged",
+                        crate::style_packs::editing::STYLE_PACK_CHANGED,
                     ));
                 }
                 slot.name = required_text(&incoming.name, "style pack name")?;
@@ -458,6 +488,24 @@ impl StylePackStore {
 
     /// Saves or clears a style pack's PNG icon (max 64 KiB).
     pub fn update_icon(&self, id: &str, png: Option<&[u8]>) -> Result<StylePack, BackendError> {
+        self.apply_icon(id, IconChange::SetPng(png))
+            .map(|(pack, _)| pack)
+    }
+
+    pub(crate) fn reset_icon(&self, id: &str) -> Result<Option<StyleIconUndo>, BackendError> {
+        self.apply_icon(id, IconChange::Reset).map(|(_, undo)| undo)
+    }
+
+    pub(crate) fn undo_icon(&self, undo: &StyleIconUndo) -> Result<(), BackendError> {
+        self.apply_icon(&undo.pack_id, IconChange::Undo(undo))
+            .map(|_| ())
+    }
+
+    fn apply_icon(
+        &self,
+        id: &str,
+        change: IconChange<'_>,
+    ) -> Result<(StylePack, Option<StyleIconUndo>), BackendError> {
         crate::local_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
             crate::local_store::gate::ChangeOrigin::User,
@@ -476,12 +524,35 @@ impl StylePackStore {
                     .iter()
                     .position(|pack| pack.id == id)
                     .ok_or_else(|| not_found(id))?;
-                let old_path = packs[index].icon_path.clone();
-                let new_path = if let Some(bytes) = png {
+                let current = &packs[index];
+                let old_path = current.icon_path.clone();
+                // Capture under the same mutation gate as the reset. A missing
+                // or unreadable old asset must not prevent clearing its path.
+                let mut previous = None;
+                let replacement = match change {
+                    IconChange::SetPng(png) => png.map(|bytes| ("png", bytes)),
+                    IconChange::Reset => {
+                        previous = self.icon_bytes_for_pack(current).ok().flatten();
+                        None
+                    }
+                    IconChange::Undo(undo) => {
+                        if old_path.is_some() || current.updated_at != undo.reset_at {
+                            return Err(BackendError::new(
+                                BackendErrorCode::InvalidState,
+                                crate::style_packs::editing::STYLE_PACK_CHANGED,
+                            ));
+                        }
+                        Some((
+                            undo.previous.extension.as_str(),
+                            undo.previous.bytes.as_slice(),
+                        ))
+                    }
+                };
+                let new_path = if let Some((extension, bytes)) = replacement {
                     if bytes.len() > MAX_ICON_BYTES {
                         return Err(invalid_icon("style pack icon exceeds 64 KiB"));
                     }
-                    validate_icon_content("png", bytes).map_err(archive_error)?;
+                    validate_icon_content(extension, bytes).map_err(archive_error)?;
                     let root = self
                         .asset_root
                         .as_ref()
@@ -501,8 +572,10 @@ impl StylePackStore {
                             "style pack icon directory is outside its asset root",
                         ));
                     }
-                    let target =
-                        directory.join(format!("icon-{}.png", uuid::Uuid::new_v4().simple()));
+                    let target = directory.join(format!(
+                        "icon-{}.{extension}",
+                        uuid::Uuid::new_v4().simple()
+                    ));
                     atomic_write(&target, bytes)?;
                     Some(target)
                 } else {
@@ -525,14 +598,20 @@ impl StylePackStore {
                 *packs = next;
                 if let (Some(root), Some(old)) = (&self.asset_root, old_path) {
                     let old = Path::new(&old);
-                    if let (Ok(owned), Some(parent)) = (crate::fs_ops::canonicalize(root.join(id)), old.parent())
+                    if let (Ok(owned), Some(parent)) =
+                        (crate::fs_ops::canonicalize(root.join(id)), old.parent())
                     {
                         if crate::fs_ops::canonicalize(parent).ok().as_ref() == Some(&owned) {
                             let _ = fs::remove_file(old);
                         }
                     }
                 }
-                Ok(saved)
+                let undo = previous.map(|previous| StyleIconUndo {
+                    pack_id: saved.id.clone(),
+                    reset_at: saved.updated_at.clone(),
+                    previous,
+                });
+                Ok((saved, undo))
             },
         )
     }
@@ -547,6 +626,20 @@ impl StylePackStore {
         &self,
         pack: &StylePack,
     ) -> Result<Option<String>, BackendError> {
+        Ok(self
+            .icon_bytes_for_pack(pack)?
+            .map(|StyleIcon { mime, bytes, .. }| {
+                format!(
+                    "data:{mime};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            }))
+    }
+
+    pub(crate) fn icon_bytes_for_pack(
+        &self,
+        pack: &StylePack,
+    ) -> Result<Option<StyleIcon>, BackendError> {
         let Some(path) = &pack.icon_path else {
             return Ok(None);
         };
@@ -585,10 +678,11 @@ impl StylePackStore {
             return Err(invalid_icon("style pack icon exceeds 64 KiB"));
         }
         validate_icon_content(&extension, &bytes).map_err(archive_error)?;
-        Ok(Some(format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        )))
+        Ok(Some(StyleIcon {
+            mime,
+            extension,
+            bytes,
+        }))
     }
 
     pub fn set_origin(
@@ -697,10 +791,12 @@ impl StylePackStore {
             .as_ref()
             .ok_or_else(|| persistence_error("style pack store is memory only"))?;
         self.remove_with(id, |expected, packs| {
-            preferences.try_update_with_rows(Some(doc), |tx, next| {
-                Self::replace_if_current(tx, expected, packs)?;
-                Ok(update(next, packs))
-            })
+            preferences
+                .try_update_with_rows(Some(doc), |tx, next| {
+                    Self::replace_if_current(tx, expected, packs)?;
+                    Ok(update(next, packs))
+                })
+                .map(|(result, _)| result)
         })
     }
 

@@ -5,6 +5,9 @@ set -euo pipefail
 app=$(realpath "$1")
 window_helpers=$(realpath "$(dirname "$0")/x11-fixture-windows.sh")
 test -x "$app"
+for tool in dbus-run-session xvfb-run openbox xdotool xmessage xprop xwininfo pulseaudio pactl; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
+done
 sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 env -i PATH="$PATH" HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" \
@@ -26,13 +29,7 @@ cleanup() {
   for child in $(jobs -pr); do kill "$child" 2>/dev/null || true; done
 }
 trap cleanup EXIT
-openbox >wm.log 2>&1 &
-pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix \
-  -L 'module-null-sink sink_name=ol_qa' >pulse.log 2>&1 &
-for i in {1..60}; do
-  if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && pactl info >/dev/null 2>&1; then break; fi
-  sleep .1
-done
+start_fixture_desktop
 xmessage -title 'Editor fixture' 'Keep focus here' >/dev/null 2>&1 &
 editor=$(mapped_client 'Editor fixture' 10)
 timeout 5 xdotool windowactivate --sync "$editor"
@@ -64,12 +61,7 @@ fi
 track_focus
 OPENLESS_PREVIEW_CAPSULE=classic "$app" --toggle-dictation >app.log 2>&1 &
 pid=$!
-for i in {1..100}; do
-  kill -0 "$pid"
-  if timeout 3 "$app" ctl status --json >status.json 2>/dev/null; then break; fi
-  sleep .15
-done
-python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
+wait_for_desktop_control "$app" "$pid" 15
 sleep 1
 check_focus
 timeout 6 "$app" --cancel-dictation
@@ -99,7 +91,7 @@ test "$(xdotool getactivewindow)" = "$main"
 test "$(xdotool getwindowfocus)" = "$main"
 xdotool key --clearmodifiers --delay 65 alt+F4
 for i in {1..60}; do
-  xdotool search --onlyvisible --name '^OpenLess$' >/dev/null || break
+  xprop -root _NET_CLIENT_LIST | grep -qF "$(printf '0x%x' "$main")" || break
   sleep .1
 done
 assert_main_hidden

@@ -2540,25 +2540,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
-name = "enigo"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cf6f550bbbdd5fe66f39d429cb2604bcdacbf00dca0f5bbe2e9306a0009b7c6"
-dependencies = [
- "core-foundation 0.10.0",
- "core-graphics 0.24.0",
- "foreign-types-shared 0.3.1",
- "libc",
- "log",
- "objc2 0.5.3",
- "objc2-app-kit 0.2.2",
- "objc2-foundation 0.2.2",
- "windows 0.58.0",
- "xkbcommon",
- "xkeysym",
-]
-
-[[package]]
 name = "enum-iterator"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2793,12 +2774,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "field-offset"
-version = "0.3.6"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
- "rustc_version",
 ]
 
 [[package]]
@@ -6346,11 +6326,11 @@ dependencies = [
  "openless-adapters-storage",
  "openless-core",
  "openless-host-profiles",
+ "openless-mobile-sync",
  "parking_lot",
  "serde",
  "serde_json",
  "sherpa-onnx",
- "thiserror 2.0.21",
  "tokio",
  "zeroize",
 ]
@@ -6401,6 +6381,12 @@ dependencies = [
 [[package]]
 name = "openless-build-support"
 version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde_json",
+ "syn 2.0.119",
+ "tempfile",
+]
 
 [[package]]
 name = "openless-capsule"
@@ -6419,6 +6405,8 @@ dependencies = [
  "base64 0.23.1",
  "bzip2 0.6.1",
  "chacha20poly1305",
+ "csv",
+ "encoding_rs",
  "ferrous-opencc",
  "futures-util",
  "getrandom 0.4.4",
@@ -6448,10 +6436,12 @@ dependencies = [
  "roxmltree 0.21.3",
  "rsa",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.3",
+ "static_assertions",
  "tar",
  "thiserror 2.0.21",
  "tokio",
@@ -6479,7 +6469,6 @@ dependencies = [
  "cpal",
  "dispatch2",
  "embed-resource",
- "enigo",
  "env_logger",
  "flate2",
  "foundry-local-sdk",
@@ -6519,7 +6508,6 @@ dependencies = [
  "windows 0.58.0",
  "windows-core 0.58.0",
  "windows-sys 0.61.2",
- "winreg",
  "zeroize",
  "zip",
 ]
@@ -6555,7 +6543,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
@@ -6599,6 +6586,7 @@ dependencies = [
  "openless-adapters-storage",
  "openless-core",
  "openless-host-profiles",
+ "openless-mobile-sync",
  "serde_json",
  "tokio",
 ]
@@ -6627,7 +6615,6 @@ dependencies = [
  "security-framework-sys",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tokio",
  "uuid",
  "zeroize",
@@ -6639,7 +6626,6 @@ version = "2.0.5-Beta.5"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
- "cpal",
  "openless-core",
  "openless-desktop-audio",
  "openless-desktop-host",
@@ -6655,7 +6641,6 @@ dependencies = [
 name = "openless-linux-host"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "cpal",
  "dbus 0.9.12",
  "fs2",
@@ -6674,7 +6659,6 @@ dependencies = [
  "openless-linux-native",
  "openless-sherpa-engine",
  "parking_lot",
- "reqwest",
  "roxmltree 0.21.3",
  "serde",
  "serde_json",
@@ -6703,7 +6687,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "futures-util",
  "libc",
  "log",
  "openless-adapters-storage",
@@ -6714,7 +6697,6 @@ dependencies = [
  "openless-desktop-host",
  "openless-linux-host",
  "openless-sherpa-engine",
- "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
@@ -6737,6 +6719,17 @@ dependencies = [
  "openless-core",
  "parking_lot",
  "serde",
+ "tokio",
+]
+
+[[package]]
+name = "openless-mobile-sync"
+version = "0.1.0"
+dependencies = [
+ "openless-adapters-storage",
+ "openless-core",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -6824,8 +6817,6 @@ dependencies = [
  "async-channel 2.5.0",
  "base64 0.23.1",
  "cc",
- "csv",
- "encoding_rs",
  "flate2",
  "futures-util",
  "gpui",
@@ -6842,7 +6833,6 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "roxmltree 0.21.3",
- "semver",
  "serde",
  "serde_json",
  "sys-locale",
@@ -6851,12 +6841,10 @@ dependencies = [
  "tray-icon",
  "unicode-normalization",
  "unicode-segmentation",
- "url",
  "uuid",
  "windows 0.58.0",
  "windows 0.62.2",
  "x11rb 0.13.2",
- "zip",
 ]
 
 [[package]]
@@ -11889,9 +11877,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -11948,9 +11936,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -12291,9 +12279,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -12320,9 +12308,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

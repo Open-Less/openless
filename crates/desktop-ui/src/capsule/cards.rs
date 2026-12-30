@@ -9,6 +9,7 @@ use gpui::{prelude::*, *};
 use openless_core::{
     BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, DictationPhase, PendingCorrection,
     SessionId,
+    events::feedback::{Fallback, RecoveryText, reconcile_unsaved_recovery_plan},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -59,39 +60,6 @@ pub(crate) fn unsaved_dictation_notification_spec(
 
 fn vocab_height(rows: usize) -> f32 {
     72. + 36. * rows as f32
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct UnsavedRecoveryPlan {
-    to_present: Vec<(SessionId, Duration)>,
-    to_schedule: Vec<(SessionId, Duration)>,
-}
-
-fn reconcile_unsaved_recovery_plan(
-    live: &[(SessionId, Duration)],
-    presented: &mut HashSet<SessionId>,
-    existing_in_inbox: &[SessionId],
-    has_timer: impl Fn(SessionId) -> bool,
-    rebuild: bool,
-) -> UnsavedRecoveryPlan {
-    presented.retain(|id| live.iter().any(|(live_id, _)| live_id == id));
-
-    let mut plan = UnsavedRecoveryPlan::default();
-    if !rebuild {
-        return plan;
-    }
-
-    for &(id, remaining) in live {
-        let already_in_inbox = existing_in_inbox.contains(&id);
-        let first_time = presented.insert(id);
-        if first_time && !already_in_inbox {
-            plan.to_present.push((id, remaining));
-        }
-        if !has_timer(id) {
-            plan.to_schedule.push((id, remaining));
-        }
-    }
-    plan
 }
 
 #[derive(Default)]
@@ -152,30 +120,14 @@ impl Workspace {
     pub(crate) fn feedback_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
         let core = &self.desktop.core;
         match &event.kind {
-            Event::InsertFallback(payload)
-                if payload.reason == openless_core::history::UNSAVED_DICTATION =>
-            {
-                if event.session_id.is_none() {
-                    return;
-                }
-                self.sync_unsaved_dictations(cx);
-            }
             Event::InsertFallback(payload) => {
-                if core
-                    .snapshot()
-                    .dictation
-                    .session_id
-                    .is_some_and(|id| Some(id) != event.session_id)
-                {
-                    return;
-                }
-                if let Some(text) = payload
-                    .copied_text
-                    .as_ref()
-                    .filter(|v| !v.trim().is_empty())
-                {
-                    self.overlay.cards.fallback = Some(text.clone());
-                    self.show_feedback(cx);
+                match payload.recovery(event.session_id, || core.snapshot().dictation.session_id) {
+                    Fallback::Ignore => {}
+                    Fallback::ReconcileUnsaved => self.sync_unsaved_dictations(cx),
+                    Fallback::OfferCopy(text) => {
+                        self.overlay.cards.fallback = Some(text.to_owned());
+                        self.show_feedback(cx);
+                    }
                 }
             }
             Event::VocabularySuggestionsChanged(_) => {
@@ -184,10 +136,7 @@ impl Workspace {
                 }
             }
             Event::DictationStateChanged(state)
-                if matches!(
-                    state.phase,
-                    DictationPhase::Starting | DictationPhase::Recording
-                ) =>
+                if state.is_capturing() =>
             {
                 self.reset_feedback(cx);
             }
@@ -300,17 +249,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let notif_key = unsaved_dictation_key(id);
-        let Some(text) = self.desktop.core.unsaved_dictation_text(id, original) else {
-            let shown_in_inbox = if !self.desktop.core.has_unsaved_dictation(id) {
-                self.prune_unsaved_dictations(cx);
-                false
-            } else {
-                self.finish_unsaved_copy_feedback(&notif_key, action_idx, false, cx)
-            };
-            if !shown_in_inbox {
-                self.toast(self.t("insertFallbackCard.copyFailed"), true, cx);
+        let text = match self.desktop.core.read_unsaved_result(id, original) {
+            RecoveryText::Available(text) => text,
+            missing => {
+                let shown = if matches!(missing, RecoveryText::Expired) {
+                    self.prune_unsaved_dictations(cx);
+                    false
+                } else {
+                    self.finish_unsaved_copy_feedback(&notif_key, action_idx, false, cx)
+                };
+                if !shown {
+                    self.toast(self.t("insertFallbackCard.copyFailed"), true, cx);
+                }
+                return;
             }
-            return;
         };
         let copy_key = format!("{notif_key}:{action_idx}");
         self.copy_for_key_result(copy_key, text, cx, move |ws, ok, _seq, cx| {
@@ -599,18 +551,7 @@ impl Card {
         let core = self.desktop.core.clone();
         let send = self.desktop.messages.clone();
         let epoch = self.epoch;
-        let job = tokio::task::spawn_blocking(move || {
-            if accept {
-                match core.accept_pending_correction(&id) {
-                    Err(error) if error.message == "learningSourceExpired" => {
-                        Ok(core.reject_pending_correction(&id))
-                    }
-                    result => result.map(|v| v.is_some()),
-                }
-            } else {
-                Ok(core.reject_pending_correction(&id))
-            }
-        });
+        let job = tokio::task::spawn_blocking(move || core.resolve_pending_correction(&id, accept));
         cx.spawn(async move |view, cx| match job.await {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => {
@@ -891,12 +832,8 @@ impl Render for Card {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        UnsavedRecoveryPlan, reconcile_unsaved_recovery_plan, unsaved_dictation_key,
-        unsaved_session_id,
-    };
+    use super::{unsaved_dictation_key, unsaved_session_id};
     use openless_core::SessionId;
-    use std::{collections::HashSet, time::Duration};
 
     #[test]
     fn unsaved_session_id_parses_only_dictation_uuid_keys() {
@@ -906,138 +843,5 @@ mod tests {
         assert_eq!(unsaved_session_id("dictation-not-a-uuid"), None);
         assert_eq!(unsaved_session_id(&format!("other-{id}")), None);
         assert_eq!(unsaved_session_id("app-update"), None);
-    }
-
-    #[test]
-    fn reconcile_recovery_plan_handles_drop_replay_dismiss_expiry_and_replacement() {
-        let ids: Vec<SessionId> = (0..5).map(|_| SessionId::new()).collect();
-        let mut presented = HashSet::new();
-        let mut timers = HashSet::new();
-
-        // Dropped event: rebuild preserves Core's remaining TTL rather than a fixed 10 minutes.
-        let ttl0 = Duration::from_secs(42);
-        let plan = reconcile_unsaved_recovery_plan(
-            &[(ids[0], ttl0)],
-            &mut presented,
-            &[],
-            |id| timers.contains(&id),
-            true,
-        );
-        assert_eq!(
-            plan,
-            UnsavedRecoveryPlan {
-                to_present: vec![(ids[0], ttl0)],
-                to_schedule: vec![(ids[0], ttl0)],
-            }
-        );
-        timers.insert(ids[0]);
-
-        // Replay or refresh does not re-present or reset the active timer.
-        let replay = reconcile_unsaved_recovery_plan(
-            &[(ids[0], Duration::from_secs(12))],
-            &mut presented,
-            &[ids[0]],
-            |id| timers.contains(&id),
-            true,
-        );
-        assert_eq!(replay, UnsavedRecoveryPlan::default());
-
-        // Manual close leaves the ID in `presented`, so rebuild will not resurrect it.
-        let after_dismiss = reconcile_unsaved_recovery_plan(
-            &[(ids[0], Duration::from_secs(10))],
-            &mut presented,
-            &[],
-            |id| timers.contains(&id),
-            true,
-        );
-        assert_eq!(after_dismiss, UnsavedRecoveryPlan::default());
-        assert!(presented.contains(&ids[0]));
-
-        // Already-in-inbox entry (e.g. pushed outside reconcile) is adopted without re-pushing.
-        let adopted = reconcile_unsaved_recovery_plan(
-            &[(ids[0], Duration::from_secs(10)), (ids[1], Duration::from_secs(90))],
-            &mut presented,
-            &[ids[1]],
-            |id| timers.contains(&id),
-            true,
-        );
-        assert_eq!(
-            adopted,
-            UnsavedRecoveryPlan {
-                to_present: vec![],
-                to_schedule: vec![(ids[1], Duration::from_secs(90))],
-            }
-        );
-        timers.insert(ids[1]);
-
-        // Prune-only mode removes expired entries from `presented` without rebuilding live ones.
-        let prune_only = reconcile_unsaved_recovery_plan(
-            &[(ids[1], Duration::from_secs(80)), (ids[2], Duration::from_secs(120))],
-            &mut presented,
-            &[ids[1]],
-            |id| timers.contains(&id),
-            false,
-        );
-        assert_eq!(prune_only, UnsavedRecoveryPlan::default());
-        assert!(!presented.contains(&ids[0]));
-        assert!(presented.contains(&ids[1]));
-        assert!(!presented.contains(&ids[2]));
-
-        // Fill to four entries, then replace oldest with a fifth entry.
-        timers.clear();
-        presented.clear();
-        let initial_four = [
-            (ids[0], Duration::from_secs(30)),
-            (ids[1], Duration::from_secs(60)),
-            (ids[2], Duration::from_secs(90)),
-            (ids[3], Duration::from_secs(120)),
-        ];
-        let filled = reconcile_unsaved_recovery_plan(
-            &initial_four,
-            &mut presented,
-            &[],
-            |id| timers.contains(&id),
-            true,
-        );
-        assert_eq!(filled.to_present.len(), 4);
-        assert_eq!(filled.to_schedule.len(), 4);
-        for (id, _) in initial_four {
-            timers.insert(id);
-        }
-
-        let replaced_live = [
-            (ids[1], Duration::from_secs(50)),
-            (ids[2], Duration::from_secs(80)),
-            (ids[3], Duration::from_secs(110)),
-            (ids[4], Duration::from_secs(150)),
-        ];
-        timers.retain(|id| replaced_live.iter().any(|(live_id, _)| live_id == id));
-        let replaced = reconcile_unsaved_recovery_plan(
-            &replaced_live,
-            &mut presented,
-            &[ids[1], ids[2], ids[3]],
-            |id| timers.contains(&id),
-            true,
-        );
-        assert!(!presented.contains(&ids[0]));
-        assert!(presented.contains(&ids[4]));
-        assert_eq!(
-            replaced,
-            UnsavedRecoveryPlan {
-                to_present: vec![(ids[4], Duration::from_secs(150))],
-                to_schedule: vec![(ids[4], Duration::from_secs(150))],
-            }
-        );
-
-        // Full expiry clears all tracked IDs.
-        let expired = reconcile_unsaved_recovery_plan(
-            &[],
-            &mut presented,
-            &[],
-            |id| timers.contains(&id),
-            false,
-        );
-        assert_eq!(expired, UnsavedRecoveryPlan::default());
-        assert!(presented.is_empty());
     }
 }

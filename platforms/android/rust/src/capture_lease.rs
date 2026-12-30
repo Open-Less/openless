@@ -660,5 +660,4 @@ fn prune_settled(state: &mut State) {
 }
 
 #[cfg(test)]
-#[path = "capture_lease/tests.rs"]
 mod tests;

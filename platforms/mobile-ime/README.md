@@ -1,23 +1,21 @@
 # OpenLess Mobile Rime
 
-[English](README.md) | [简体中文](README.zh.md)
+[简体中文](README.zh.md)
 
-Builds use `scripts/mobile/build-mobile-rime.py`; dependencies, dictionaries, and build outputs default to `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/mobile-rime`. The engine version and input resource revision are pinned in the script; development builds neither download personal dictionaries nor upload keystroke data.
+Android and HarmonyOS share a Rime engine and offline dictionary data. [The build script](../../scripts/mobile/build-mobile-rime.py) pins librime and the public dictionary revisions. Standalone builds store dependencies and output under `$OPENLESS_CACHE_ROOT/mobile-rime`, or under `${XDG_CACHE_HOME:-$HOME/.cache}/openless/mobile-rime` by default. The build downloads public sources and dictionaries.
 
-First build:
+For Android staging, see the [Android build guide](../../docs/development/future-platforms.md#stage-native-libraries-and-assemble-an-apk). With the HarmonyOS toolchain configured, build the shared engine separately using `python3 scripts/mobile/build-mobile-rime.py harmony` from the repository root. The [HarmonyOS packaging workflow](../../docs/development/future-platforms.md#harmonyos) builds Rime if its dependencies are missing.
 
-```bash
-python3 scripts/mobile/build-mobile-rime.py harmony
-python3 scripts/mobile/build-mobile-rime.py android --ndk /path/to/android-ndk
-```
-
-Android supports `--abi arm64-v8a|armeabi-v7a|x86|x86_64`. `--stage` requires an absolute directory and `rime_deployer`. It stages the ABI libraries in `jniLibs/` and keyboard data in `generatedAssets/` for the native Gradle payload check.
 ## Dictionaries and privacy
 
-Ordinary input learns on-device. Android keyboard settings support personal dictionary export, merge import and fuzzy sounds. Back up the dictionary separately before changing devices. Migration files and encrypted sync omit it. Recreate input sessions after import, export or redeployment.
+The current [Android host](../android/rust/src/lib.rs) reports cloud pinyin and public dictionary updates as unsupported. The keyboard keeps using its local dictionary. The network behavior below applies to hosts that implement those calls.
 
-Cloud candidates are off by default. Enabling them sends current pinyin and separators to Google without surrounding text or the personal dictionary. Passwords, unknown privacy settings and fields that prohibit learning suppress requests. Offline input stays available.
+Ordinary input learns on the device. Android keyboard settings support personal dictionary export, merge import, and fuzzy pinyin. Export the dictionary separately before changing devices. Migration files and encrypted sync omit the dictionary. Reopen the input session after import, export, or redeployment.
 
-Public dictionaries update automatically unless disabled in keyboard tools or settings. Updates fetch public tables and license files without sending keystrokes or personal entries. Offline dictionaries and learning work with cloud candidates disabled.
+Cloud candidates are off by default. If enabled, the request contains the current pinyin and apostrophe separators. Google receives the request. Surrounding text and personal dictionary entries stay on the device. Password fields and editors with unknown privacy status suppress requests on both platforms. Android also suppresses requests when the editor prohibits learning.
 
-`rime_levers_api.h` comes verbatim from librime 1.17.0, whose installer exports only `rime_api.h`.
+Automatic public dictionary updates are on by default. Turn them off in Android keyboard settings or HarmonyOS keyboard tools. Updates fetch public dictionary data and license files. Offline input and local learning work with cloud candidates off.
+
+## License
+
+[`rime_levers_api.h`](rime_levers_api.h) is the BSD-licensed header from librime 1.17.0. The librime installer exports `rime_api.h`. Keep the license files generated with the packaged Rime resources, including `librime-LICENSE` and the dictionary licenses.

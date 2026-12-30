@@ -22,8 +22,8 @@ pub(super) fn selection_actions(visible_len: usize, selected_len: usize) -> Sele
     }
 }
 
-pub(super) fn learned_bar_visible(filter: usize, visible_len: usize) -> bool {
-    filter == 1 && visible_len > 0
+pub(super) fn learned_bar_visible(filter: WordFilter, visible_len: usize) -> bool {
+    filter == WordFilter::Learned && visible_len > 0
 }
 
 impl Vocabulary {
@@ -147,7 +147,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Vocabulary, delete_colors, learned_bar_visible, selection_actions};
+    use super::{Vocabulary, WordFilter, delete_colors, learned_bar_visible, selection_actions};
     use crate::widgets::{Palette, contrast_ratio};
 
     #[test]
@@ -176,10 +176,10 @@ mod tests {
 
     #[test]
     fn learned_bar_visibility_only_depends_on_filter_and_results() {
-        assert!(learned_bar_visible(1, 5));
-        assert!(!learned_bar_visible(1, 0));
-        assert!(!learned_bar_visible(0, 5));
-        assert!(!learned_bar_visible(2, 5));
+        assert!(learned_bar_visible(WordFilter::Learned, 5));
+        assert!(!learned_bar_visible(WordFilter::Learned, 0));
+        assert!(!learned_bar_visible(WordFilter::All, 5));
+        assert!(!learned_bar_visible(WordFilter::Manual, 5));
     }
 
     #[test]

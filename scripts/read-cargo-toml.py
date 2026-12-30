@@ -51,8 +51,13 @@ try:
 except (OSError, ValueError) as error:
     sys.exit(f"Could not parse {request['lockPath']}: {error}")
 
+workspace = load(request["workspacePath"]).get("workspace", {}) if request.get("workspacePath") else {}
 keys = ("name", "version", "source", "checksum")
 json.dump({
+    "workspaceDependencies": [
+        spec.get("package", key) if isinstance(spec, dict) else key
+        for key, spec in workspace.get("dependencies", {}).items()
+    ],
     "lockPackages": [
         {key: package[key] for key in keys if isinstance(package.get(key), str)}
         for package in packages

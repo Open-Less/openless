@@ -13,6 +13,7 @@ use std::sync::{
 use uuid::Uuid;
 
 mod provider_tokens;
+pub mod report;
 mod retention;
 use retention::{retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
 

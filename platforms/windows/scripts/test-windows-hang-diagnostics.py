@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actions-only harness importing the production sink, without Tauri/native DLLs.
+"""Exercise the production sink without loading native DLLs.
 
 The real Windows writer is compiled by the feature-on host check. Unit tests use
 injected memory/failing writers, never the user's session file. The facade binary
@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-source = Path(__file__).resolve().parents[3] / "apps/desktop/src/hang_diagnostics/windows.rs"
+source = Path(__file__).resolve().parents[3] / "apps/desktop/src/hang_diagnostics.rs"
 with tempfile.TemporaryDirectory(prefix="openless-hang-tests-") as directory:
     root = Path(directory)
     (root / "src/bin").mkdir(parents=True)
@@ -28,6 +28,7 @@ serde_json = "1"
     module = "#[path = " + json.dumps(str(source), ensure_ascii=False) + "]\nmod hang_diagnostics;\n"
     (root / "src/lib.rs").write_text(module, encoding="utf-8")
     (root / "src/bin/facade.rs").write_text(module + '''fn main() {
+    assert_eq!(hang_diagnostics::enabled(), cfg!(all(windows, feature = "issue-1266-diagnostics")));
     if !hang_diagnostics::enabled() {
         hang_diagnostics::initialize();
         let health = serde_json::to_value(hang_diagnostics::health()).unwrap();

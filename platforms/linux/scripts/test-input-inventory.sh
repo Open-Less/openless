@@ -6,7 +6,7 @@ cli=$(realpath "$1")
 test -x "$cli"
 contract=""
 if [[ ${2:-} == --audio ]]; then
-  contract=$(cargo test --locked -p openless-linux-host --test cpal_contract --no-run --message-format=json |
+  contract=$(cargo test --locked -p openless-desktop-host -p openless-linux-host -p openless-linux-runtime --test cpal_contract --no-run --message-format=json |
     python3 -c 'import json,sys; print(*[e["executable"] for e in map(json.loads,sys.stdin) if e.get("executable") and e["target"]["name"]=="cpal_contract"])')
   test -x "$contract"
 fi
@@ -79,6 +79,8 @@ if [[ -n "$2" ]]; then
   pactl load-module module-remap-source master=ol_qa.monitor source_name=ol_fixture \
     source_properties=device.description=OpenLessFixture >/dev/null
   pactl set-default-source ol_fixture
+  timeout 25 "$2" --ignored --exact cpal_device_discovery_and_lifecycle_are_classified --format pretty | tee discovery.log
+  grep -Fq 'test cpal_device_discovery_and_lifecycle_are_classified ... ok' discovery.log
   parec --device=ol_qa.monitor --raw --format=s16le --rate=16000 --channels=1 --latency-msec=15 >speaker.pcm &
   monitor=$!
   for i in {1..80}; do
@@ -86,7 +88,8 @@ if [[ -n "$2" ]]; then
     sleep .05
   done
   test -s speaker.pcm
-  timeout 30 "$2" --ignored --nocapture --exact isolated_pulse_session_owns_feedback_and_restores_only_the_original_sink
+  timeout 30 "$2" --ignored --exact isolated_pulse_session_owns_feedback_and_restores_only_the_original_sink --show-output --format pretty | tee feedback.log
+  grep -Fq 'test isolated_pulse_session_owns_feedback_and_restores_only_the_original_sink ... ok' feedback.log
   kill -INT "$monitor"
   wait "$monitor" || true
   python3 - <<'WAVE'
@@ -135,9 +138,10 @@ start() {
   for i in {1..60}; do [[ -S "$HOME/pipewire-0" ]] && break; sleep .05; done
   wireplumber >wp.log 2>&1 &
   manager=$!
-  pw-cli create-node adapter '{ factory.name = support.null-audio-sink node.name = ol_sink node.description = OpenLessOutput media.class = Audio/Sink object.linger = true audio.position = [ FL FR ] }'
+  # An idle null sink can accept a mute command without applying the change.
+  pw-cli create-node adapter '{ factory.name = support.null-audio-sink node.name = ol_sink node.always-process = true node.description = OpenLessOutput media.class = Audio/Sink object.linger = true audio.position = [ FL FR ] }'
   for i in {1..60}; do
-    if wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null |grep -q ol_sink; then return; fi
+    if wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -F ol_sink >/dev/null; then return; fi
     sleep .05
   done
   tail -8 wp.log; wpctl status; exit 1
@@ -146,10 +150,10 @@ start
 
 wpctl set-mute @DEFAULT_AUDIO_SINK@ 0
 wpctl status | sed -n '1p'
-timeout 25 "$1" --ignored --exact isolated_pipewire_replaced_server_is_not_unmuted &
+timeout 25 "$1" --ignored --exact isolated_pipewire_replaced_server_is_not_unmuted --format pretty >restarted.log 2>&1 &
 check=$!
 for i in {1..150}; do
-  kill -0 "$check"
+  kill -0 "$check" || { cat restarted.log; exit 1; }
   [[ -f "$HOME/restart" ]] && break
   sleep .04
 done
@@ -161,6 +165,8 @@ start
 wpctl status | sed -n '1p'
 wpctl set-mute @DEFAULT_AUDIO_SINK@ 1
 touch "$HOME/replaced"
-wait "$check"
+wait "$check" || { cat restarted.log; exit 1; }
+cat restarted.log
+grep -Fq 'test isolated_pipewire_replaced_server_is_not_unmuted ... ok' restarted.log
 PWT
 fi

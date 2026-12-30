@@ -32,6 +32,7 @@ mod selection_runtime;
 mod services;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use native::finish_live_fixture_twice;
+#[cfg(windows)]
 pub(crate) use native::VocabPlacementState;
 use selection_runtime::NativeSelectionRuntime;
 use services::{NativePlatformApi, NativeRemoteInputRuntimeAdapter};
@@ -62,7 +63,6 @@ pub(crate) fn backend_dependencies(
     preferences: Arc<openless_core::PreferencesStore>,
     usage_recorder: Option<Arc<openless_core::usage_ledger::UsageRecorder>>,
     hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>,
-    qa_host_context: Arc<crate::qa_adapter::QaHostContext>,
 ) -> openless_core::BackendDependencies {
     let task_spawner: Arc<dyn openless_core::TaskSpawner> = Arc::new(NativeTaskSpawner);
     let model_store = crate::persistence::models_root_for_base_dir(Some(
@@ -178,10 +178,11 @@ pub(crate) fn backend_dependencies(
         )
         .with_native_transcription(provider_native_transcription),
     );
-    dependencies.qa_runtime = Some(Arc::new(crate::qa_adapter::NativeQaRuntimeAdapter::new(
-        Arc::clone(&backend),
+    let qa_backend = Arc::clone(&backend);
+    dependencies.qa_runtime = Some(Arc::new(openless_desktop_host::qa::DesktopQaRuntime::new(
+        move || qa_backend.lock().as_ref()?.upgrade(),
         Arc::clone(&credential_store),
-        Arc::clone(&qa_host_context),
+        openless_desktop_host::qa::Targets::Prebound,
     )));
 
     {
@@ -198,7 +199,7 @@ pub(crate) fn backend_dependencies(
     ));
     dependencies.selection_runtime = Some(Arc::new(NativeSelectionRuntime::new(backend)));
     dependencies.selection_polisher = Some(polisher);
-    dependencies.host_actions = Arc::new(WindowActions::new(app, qa_host_context));
+    dependencies.host_actions = Arc::new(WindowActions::new(app));
     dependencies.dictation_engine = dictation;
     dependencies
 }

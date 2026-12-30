@@ -17,6 +17,8 @@ use crate::github_identity::GithubIdentity;
 use crate::types::StylePackChange;
 use crate::{PreferencesStore, StylePack, StylePackStore};
 
+pub mod catalog;
+
 pub use crate::github_identity::MARKETPLACE_GITHUB_TOKEN_ACCOUNT;
 pub const MARKETPLACE_BASE_URL: &str = "https://apic.openless.top";
 
@@ -27,36 +29,25 @@ pub struct MarketplaceConfig {
 
 impl MarketplaceConfig {
     pub fn new(base_url: impl AsRef<str>) -> Result<Self, BackendError> {
-        let parse = |value: &str, name: &str| {
-            reqwest::Url::parse(value).map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::InvalidArgument,
-                    format!("invalid {name} URL"),
-                )
-            })
-        };
-        Ok(Self {
-            base_url: parse(base_url.as_ref(), "marketplace")?,
-        })
+        let base_url = reqwest::Url::parse(base_url.as_ref()).map_err(|_| {
+            BackendError::new(BackendErrorCode::InvalidArgument, "invalid marketplace URL")
+        })?;
+        Ok(Self { base_url })
     }
 
     pub fn production() -> Self {
         Self::new(MARKETPLACE_BASE_URL).expect("built-in Marketplace URLs are valid")
     }
 }
+
 #[derive(Clone)]
 pub(crate) struct MarketplaceService {
     config: MarketplaceConfig,
     identity: Arc<GithubIdentity>,
-    #[allow(dead_code)]
     preferences: Arc<PreferencesStore>,
-    #[allow(dead_code)]
     style_packs: Arc<StylePackStore>,
-    #[allow(dead_code)]
     events: BackendEventPublisher,
-    #[allow(dead_code)]
     style_pack_revision: Arc<AtomicU64>,
-    #[allow(dead_code)]
     install_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -68,8 +59,8 @@ impl MarketplaceService {
         style_packs: Arc<StylePackStore>,
         events: BackendEventPublisher,
         style_pack_revision: Arc<AtomicU64>,
-    ) -> Result<Self, BackendError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             config,
             identity,
             preferences,
@@ -77,7 +68,7 @@ impl MarketplaceService {
             events,
             style_pack_revision,
             install_lock: Arc::new(tokio::sync::Mutex::new(())),
-        })
+        }
     }
 
     pub(crate) fn public_url(&self, path: &str) -> Result<reqwest::Url, BackendError> {

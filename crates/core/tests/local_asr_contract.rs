@@ -1,5 +1,3 @@
-use openless_host_profiles as host_profiles;
-use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, AsrRoute, BackendConfig,
@@ -10,6 +8,7 @@ use openless_core::{
     LocalAsrTarget, LocalAsrTestResult, ModelRuntimeAdapter, ModelStore, ModelStoreConfig,
     NativeModelState, OpenLessBackend, PreferencesStore, ProviderSlot, SecretValue,
 };
+use openless_host_profiles::HostProfiles;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -516,6 +515,7 @@ fn local_asr_backend_with_config(
     active_provider: Option<&str>,
     config: BackendConfig,
 ) -> (PathBuf, Arc<RecordingLocalAsrRuntime>, OpenLessBackend) {
+    openless_host_profiles::platform_policy::install().unwrap();
     openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-local-asr-contract-{}",
@@ -549,24 +549,16 @@ fn local_asr_backend_with_config(
 
 #[tokio::test]
 async fn opening_a_backend_uses_one_profile_for_capabilities_activity_and_asr_storage() {
-    use openless_core::{BackendRepositories, PlatformCapabilities, PlatformProfile};
+    use openless_core::{BackendRepositories, PlatformCapabilities};
     assert_eq!(
         BackendConfig::default().platform_capabilities(),
         &PlatformCapabilities::default()
     );
     for (profile, filename, namespace) in [
+        (HostProfiles::windows(), "activity-apps-v2.json", "OpenLess"),
+        (HostProfiles::macos(false), "activity-apps.json", "OpenLess"),
         (
-            PlatformProfile::windows(),
-            "activity-apps-v2.json",
-            "OpenLess",
-        ),
-        (
-            PlatformProfile::macos(false),
-            "activity-apps.json",
-            "OpenLess",
-        ),
-        (
-            PlatformProfile::macos(true),
+            HostProfiles::macos(true),
             "activity-apps.json",
             "OpenLess Dev",
         ),
@@ -594,8 +586,7 @@ async fn opening_a_backend_uses_one_profile_for_capabilities_activity_and_asr_st
         let saved =
             openless_core::store::document_json(&dir, filename).expect("activity apps document");
         assert_eq!(saved["2025-06-01"]["Editor"], 1);
-        let reopened =
-            BackendRepositories::open_with_profile(&dir, backend.platform_profile()).unwrap();
+        let reopened = BackendRepositories::open(&dir, backend.platform_profile()).unwrap();
         assert_eq!(
             reopened.activity.app_counts("2025-").unwrap(),
             vec![("Editor".to_string(), 1)]
@@ -764,7 +755,7 @@ async fn cloud_route_switches_to_local_when_unconfigured_or_disabled() {
     let (data_dir, _, backend) = local_asr_backend_with_config(
         Arc::new(InMemoryCredentialStore::default()),
         None,
-        BackendConfig::for_profile(openless_core::PlatformProfile::windows()),
+        BackendConfig::for_profile(HostProfiles::windows()),
     );
     let target =
         LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, "sense-voice-small-zh").unwrap();

@@ -3,7 +3,6 @@ use gpui::{prelude::*, *};
 use openless_core::shared_types::{
     CapsuleStyle, CapsuleTranscriptStyle, HotkeyMode, PasteShortcut, WindowsInsertionMode,
 };
-use serde_json::json;
 
 impl Workspace {
     pub(super) fn general_settings(
@@ -17,11 +16,7 @@ impl Workspace {
             "textInput" => self.text_settings(cx),
             "capsule" => self.capsule_settings(cx),
             "translation" => {
-                let count = self
-                    .prefs
-                    .translation_shift_tap_count
-                    .map(|n| n.get())
-                    .unwrap_or(1);
+                let count = self.prefs.translation_shift_tap_count();
                 let mut counts = vec![1, 2, 3, count];
                 counts.sort_unstable();
                 counts.dedup();
@@ -446,11 +441,9 @@ impl Workspace {
                 id: "voice-activation-timeout-seconds".into(),
                 body: v.voice_activation_timeout_enabled.then(|| {
                     self.number_row(
-                        "/voiceActivationTimeoutSeconds",
+                        openless_core::settings::edits::NumberSetting::VoiceActivationTimeout,
                         "settings.recording.voiceActivationTimeoutSeconds",
                         "",
-                        v.voice_activation_timeout_seconds,
-                        5..=300,
                         cx,
                     )
                 }),
@@ -508,14 +501,20 @@ impl Workspace {
             })
             .when(cfg!(windows), |d| {
                 let modes = [
-                    ("tsf", "settings.recording.windowsInsertionModeTsf"),
                     (
-                        "sendInput",
+                        WindowsInsertionMode::Tsf,
+                        "settings.recording.windowsInsertionModeTsf",
+                    ),
+                    (
+                        WindowsInsertionMode::SendInput,
                         "settings.recording.windowsInsertionModeSendInput",
                     ),
-                    ("paste", "settings.recording.windowsInsertionModePaste"),
+                    (
+                        WindowsInsertionMode::Paste,
+                        "settings.recording.windowsInsertionModePaste",
+                    ),
                 ];
-                let selected = json!(&v.windows_insertion_mode);
+                let selected = v.windows_insertion_mode;
                 let options = modes
                     .iter()
                     .map(|(value, key)| (self.t(key), selected == *value))
@@ -528,13 +527,10 @@ impl Workspace {
                     .clone();
                 let picker =
                     self.picker("insertion-mode", title, options, cx, move |s, i, _, cx| {
-                        s.edit_many(
-                            [
-                                ("/windowsInsertionMode", modes[i].0.into()),
-                                ("/windowsSendInputInsertionOnly", (i == 1).into()),
-                            ],
+                        s.edit_patch(
+                            openless_core::settings::edits::windows_insertion_edit(modes[i].0),
                             cx,
-                        )
+                        );
                     });
                 d.child(self.setting(
                     "settings.recording.plainTextInsertionLabel",
@@ -624,11 +620,9 @@ impl Workspace {
                 id: "auto-enter-after-insert-delay".into(),
                 body: v.auto_enter_after_insert.then(|| {
                     self.number_row(
-                        "/autoEnterAfterInsertDelayMs",
+                        openless_core::settings::edits::NumberSetting::AutoEnterDelay,
                         "settings.recording.autoEnterAfterInsertDelayLabel",
                         "settings.recording.autoEnterAfterInsertDelayDesc",
-                        v.auto_enter_after_insert_delay_ms,
-                        0..=openless_core::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS,
                         cx,
                     )
                 }),

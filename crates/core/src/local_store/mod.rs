@@ -614,6 +614,24 @@ impl CoreSyncStore {
         self.set_ui_preferences_inner(value, None).await
     }
 
+    /// Serialize the startup mirror with preference writes and restore. A delayed
+    /// refresh may have read its snapshot before a later save completed.
+    pub(crate) async fn cache_interface_if_current(
+        &self,
+        interface: openless_application::desktop_files::InterfaceBoot,
+        revision: Option<String>,
+    ) {
+        let _metadata = self.inner.metadata.lock().await;
+        let Ok(current) = self.extensions().read_ui_revision().await else {
+            return;
+        };
+        if current != revision {
+            return;
+        }
+        let root = self.inner.data_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || interface.write(&root)).await;
+    }
+
     pub async fn set_ui_preferences_checked(
         &self,
         value: SecretJson,

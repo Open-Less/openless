@@ -1,6 +1,7 @@
 //! Style selection, assignments and pack lifecycle.
 
 use super::*;
+use crate::style_pack_store::{StyleIcon, StyleIconUndo};
 
 impl OpenLessBackend {
     /// A host may provide a recognition-only fallback until the first successful refresh.
@@ -174,6 +175,32 @@ impl OpenLessBackend {
         Ok(pack)
     }
 
+    /// Only reset offers undo. New custom icons must still be PNGs.
+    pub fn change_style_pack_icon(
+        &self,
+        id: &str,
+        png: Option<&[u8]>,
+    ) -> Result<Option<StyleIconUndo>, BackendError> {
+        if let Some(bytes) = png {
+            self.set_style_pack_icon(id, Some(bytes))?;
+            return Ok(None);
+        }
+        let undo = self.style_packs.reset_icon(id)?;
+        self.publish_style_packs_changed();
+        Ok(undo)
+    }
+
+    pub fn undo_style_pack_icon(&self, undo: &StyleIconUndo) -> Result<(), BackendError> {
+        self.style_packs.undo_icon(undo)?;
+        self.publish_style_packs_changed();
+        Ok(())
+    }
+
+    pub fn read_style_pack_icon_bytes(&self, id: &str) -> Result<Option<StyleIcon>, BackendError> {
+        self.style_packs
+            .icon_bytes_for_pack(&self.get_style_pack(id)?)
+    }
+
     pub fn read_style_pack_icon(&self, id: &str) -> Result<Option<String>, BackendError> {
         self.style_packs.icon_data_url(id)
     }
@@ -230,16 +257,29 @@ impl OpenLessBackend {
                         crate::style_packs::default_active_style_pack_id();
                 }
                 sync_style_pack_preferences(preferences, packs);
-                crate::SettingsEffectPlan::between_with_profile(
-                    &previous,
-                    preferences,
-                    self.platform_profile(),
-                )
+                crate::SettingsEffectPlan::between(&previous, preferences, self.platform_profile())
             },
         )?;
         self.publish_preferences_changed();
         self.publish_style_packs_changed();
         Ok(crate::StylePackRemovalOutcome { effects })
+    }
+
+    /// A runtime failure is a warning because removal has already committed.
+    pub fn remove_style_pack_with_runtime<R: crate::SettingsRuntime + ?Sized>(
+        &self,
+        id: &str,
+        runtime: &R,
+    ) -> Result<Option<BackendError>, BackendError> {
+        let plan = self.remove_style_pack(id)?.effects;
+        Ok(if plan.hotkeys.is_some() {
+            runtime
+                .commit(&plan, &mut Default::default())
+                .err()
+                .map(crate::SettingsEffectFailure::into_error)
+        } else {
+            None
+        })
     }
 
     pub fn import_style_pack_bytes(&self, bytes: &[u8]) -> Result<StylePack, BackendError> {

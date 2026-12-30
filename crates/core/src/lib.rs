@@ -68,6 +68,8 @@ mod marketplace;
 pub mod model_store;
 pub mod net;
 pub mod omni;
+pub mod onboarding;
+pub mod permissions;
 pub mod output_cleaning;
 mod persistence;
 pub mod platform_policy;
@@ -75,7 +77,7 @@ pub mod platform_profile;
 pub mod timestamps;
 mod ui_preferences;
 pub use platform_profile::{
-    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec, ShortcutPlatformRules,
+    DesktopPlatform, HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec, ShortcutPlatformRules,
 };
 pub mod assistant;
 pub mod assistant_api;
@@ -90,6 +92,7 @@ pub mod prompts;
 pub mod provider_registry;
 mod provider_resolution;
 pub mod provider_rules;
+pub mod provider_settings;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
@@ -103,6 +106,7 @@ pub mod settings;
 pub mod shared_types;
 pub mod silence_auto_stop;
 pub mod siwc;
+pub mod startup;
 pub mod store;
 pub mod streaming_insert;
 mod style_pack_archive;
@@ -110,6 +114,7 @@ pub mod style_pack_store;
 pub mod style_packs;
 pub mod testing;
 pub mod types;
+pub mod updates;
 pub mod usage_ledger;
 pub mod vocabulary;
 pub mod voice_activation;
@@ -315,6 +320,7 @@ pub use local_asr_service::{
     LocalAsrRuntimeLease, ModelPrepareProgressSink, ModelRuntimeAdapter, NativeModelState,
     StorageRebind,
 };
+pub use marketplace::catalog as marketplace_catalog;
 pub use marketplace::{MarketplaceConfig, MARKETPLACE_BASE_URL, MARKETPLACE_GITHUB_TOKEN_ACCOUNT};
 pub use model_store::{
     extract_archive_safely, merge_hf_tree_pages, merge_hf_tree_pages_with_base, model_mirror_base,
@@ -389,7 +395,8 @@ pub use shortcut_types::{
     reject_modifier_only_action_shortcut, reject_side_specific_non_dictation,
     shifted_shortcut_base, sync_dictation_hotkey_legacy_fields, validate_shortcut_binding,
     validate_shortcut_binding_with_rules, validate_skip_auto_style_hotkey,
-    validate_skip_auto_style_hotkey_with_rules, ShortcutBindingError, SideModifier,
+    validate_skip_auto_style_hotkey_with_rules, ShortcutBindingError, ShortcutCommand,
+    ShortcutEditError, SideModifier,
     MOUSE_NON_DICTATION_MSG, SIDE_SPECIFIC_NON_DICTATION_MSG,
 };
 pub use silence_auto_stop::{SilenceAutoStop, SilenceDecision};
@@ -436,4 +443,3 @@ pub use voice_edit_session::{
 pub mod dictation_references;
 pub mod ime_cloud;
 pub mod ime_dictionary;
-pub mod preference_patch;

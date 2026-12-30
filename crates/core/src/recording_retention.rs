@@ -110,6 +110,81 @@ pub fn session_cap(max_entries: Option<u32>) -> usize {
         .unwrap_or(HISTORY_CAP)
 }
 
+pub struct RecordingExport {
+    pub file_name: String,
+    pub destination: Option<PathBuf>,
+}
+
+pub fn plan_export(
+    session_id: &str,
+    scope: crate::history::record::HistoryScope,
+    preferences: &crate::UserPreferences,
+) -> Option<RecordingExport> {
+    let file_name = recording_export_file_name(session_id)?;
+    let directory = preferences.quick_note_export_directory.trim();
+    let destination = (scope == crate::history::record::HistoryScope::QuickNotes
+        && !directory.is_empty())
+    .then(|| Path::new(directory).join(&file_name));
+    Some(RecordingExport {
+        file_name,
+        destination,
+    })
+}
+
+impl crate::OpenLessBackend {
+    pub fn recording_for_playback(&self, id: &str) -> Result<PathBuf, RecordingArchiveError> {
+        locate_recording(self.data_dir(), id)
+    }
+
+    pub fn export_history_audio(
+        &self,
+        id: &str,
+        destination: &Path,
+    ) -> Result<(), RecordingArchiveError> {
+        export_recording(self.data_dir(), id, destination)
+    }
+
+    pub fn available_history_materials(
+        &self,
+        id: &str,
+        references: &[crate::HistoryReference],
+    ) -> std::collections::HashSet<(String, u32)> {
+        resolve_history_materials(self.data_dir(), id, references)
+            .into_iter()
+            .map(|(sequence, _)| (id.to_owned(), sequence))
+            .collect()
+    }
+
+    /// A file can outlive a removed or replaced reference in an older snapshot.
+    pub fn history_material_for_preview(
+        &self,
+        id: &str,
+        reference: &crate::HistoryReference,
+    ) -> Result<Option<PathBuf>, crate::BackendError> {
+        let Some(name) = reference.stored_file.as_deref() else {
+            return Ok(None);
+        };
+        if !self
+            .read_history_entry(id)?
+            .is_some_and(|entry| entry.references.contains(reference))
+        {
+            return Ok(None);
+        }
+        Ok(locate_history_material(self.data_dir(), id, name))
+    }
+
+    pub fn recording_duration(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<u64>, RecordingArchiveError> {
+        match inspect_recording(self.data_dir(), session_id) {
+            Ok(Some(info)) => Ok(Some(info.duration_ms)),
+            Ok(None) | Err(RecordingArchiveError::UnsafePath) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{expired_recordings, session_cap};
@@ -231,5 +306,26 @@ mod tests {
             .is_empty());
 
         let _ = crate::fs_ops::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_quick_notes_use_the_saved_export_directory() {
+        use crate::history::record::HistoryScope;
+        let mut prefs = crate::UserPreferences::default();
+        assert!(super::plan_export(A, HistoryScope::QuickNotes, &prefs)
+            .unwrap()
+            .destination
+            .is_none());
+        prefs.quick_note_export_directory = "  Audio  ".into();
+        let note = super::plan_export(A, HistoryScope::QuickNotes, &prefs).unwrap();
+        assert_eq!(
+            note.destination,
+            Some(PathBuf::from("Audio").join(note.file_name))
+        );
+        assert!(super::plan_export(A, HistoryScope::All, &prefs)
+            .unwrap()
+            .destination
+            .is_none());
+        assert!(super::plan_export("invalid", HistoryScope::QuickNotes, &prefs).is_none());
     }
 }

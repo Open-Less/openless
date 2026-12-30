@@ -195,14 +195,6 @@ unsafe fn uia_range_position(
     ))
 }
 
-pub(crate) fn read_qa_selection() -> Option<String> {
-    read_selection_with_limit(16_000)
-}
-
-pub(crate) fn read_selection_full() -> Option<String> {
-    read_selection_with_limit(-1)
-}
-
 fn win32_edit_is_password(hwnd: HWND) -> bool {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -385,7 +377,7 @@ fn read_win32_edit_selection() -> Option<String> {
     }
 }
 
-fn read_selection_with_limit(max_length: i32) -> Option<String> {
+pub(crate) fn read_selection_full() -> Option<String> {
     let uia_result = with_voice_edit_uia(|uia| unsafe {
         let element = uia
             .GetFocusedElement()
@@ -425,7 +417,7 @@ fn read_selection_with_limit(max_length: i32) -> Option<String> {
             return Ok(None);
         }
         let text = range
-            .GetText(max_length)
+            .GetText(-1)
             .map_err(|_| "selectionUnavailable".to_string())?
             .to_string();
         if !uia.CompareElements(&element, &uia.GetFocusedElement()

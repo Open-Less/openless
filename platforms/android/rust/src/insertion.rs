@@ -255,5 +255,4 @@ impl TextInsertionSession for InsertionSession {
     }
 }
 #[cfg(test)]
-#[path = "insertion/tests.rs"]
 mod tests;

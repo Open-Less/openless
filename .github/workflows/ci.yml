@@ -6,7 +6,9 @@ on:
   pull_request:
     # Exercise follow-up changes against the integration branch before it lands on beta.
     branches: [main, beta, refactor/openless-clean-architecture]
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, edited]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       platform:
@@ -34,15 +36,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
-      contracts: ${{ steps.impact.outputs.contracts }}
-      arch: ${{ steps.impact.outputs.arch }}
-      macos: ${{ steps.impact.outputs.macos }}
-      windows: ${{ steps.impact.outputs.windows }}
-      linux: ${{ steps.impact.outputs.linux }}
-      ios: ${{ steps.impact.outputs.ios }}
-      macos_runner: ${{ steps.apple.outputs.runner }}
-      share_apple: ${{ steps.apple.outputs.shared }}
-      capsule: ${{ steps.impact.outputs.capsule }}
+      checks: ${{ steps.impact.outputs.checks }}
+      macos_runner: ${{ steps.impact.outputs.macos_runner }}
+      share_apple: ${{ steps.impact.outputs.share_apple }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,9 +66,19 @@ jobs:
       - name: Compute dependency-graph impact matrix
         id: impact
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           INPUT_PLATFORM: ${{ inputs.platform || 'auto' }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          ALLOW_IOS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          # A saturated Xcode 27 pool must not also prevent standalone desktop checks.
+          MACOS_RUNNER: >-
+            ${{ (github.event_name == 'workflow_dispatch' && inputs.macos_runner) ||
+                (github.event_name == 'pull_request' &&
+                 github.event.pull_request.head.repo.full_name == github.repository &&
+                 (contains(github.event.pull_request.labels.*.name, 'ci:macos-15') && 'macos-15' ||
+                  contains(github.event.pull_request.labels.*.name, 'ci:macos-latest') && 'macos-latest' ||
+                  contains(github.event.pull_request.labels.*.name, 'ci:xcode-27') && 'xcode-27')) ||
+                'macos-latest' }}
         run: |
           set -euo pipefail
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
@@ -83,36 +89,13 @@ jobs:
             BASE_SHA=''
           fi
           node scripts/cicd/cli.mjs impact --base "$BASE_SHA" --compare-trees \
-            --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --github-output
-
-      - name: Select Apple hardware
-        id: apple
-        env:
-          MACOS: ${{ steps.impact.outputs.macos }}
-          IOS: ${{ steps.impact.outputs.ios }}
-          # Re-running a PR cannot supply dispatch inputs. Keep the selected ARM64
-          # image stable across retries and allow a maintainer to reroute a queued PR.
-          MACOS_RUNNER: >-
-            ${{ (github.event_name == 'workflow_dispatch' && inputs.macos_runner) ||
-                (github.event_name == 'pull_request' &&
-                 github.event.pull_request.head.repo.full_name == github.repository &&
-                 (contains(github.event.pull_request.labels.*.name, 'ci:macos-15') && 'macos-15' ||
-                  contains(github.event.pull_request.labels.*.name, 'ci:macos-latest') && 'macos-latest' ||
-                  'xcode-27')) ||
-                'macos-latest' }}
-        run: |
-          set -euo pipefail
-          shared=false
-          if [[ "$MACOS" == true && "$IOS" == true && "$MACOS_RUNNER" == xcode-27 ]]; then
-            shared=true
-          fi
-          echo "runner=$MACOS_RUNNER" >> "$GITHUB_OUTPUT"
-          echo "shared=$shared" >> "$GITHUB_OUTPUT"
+            --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --macos-runner "$MACOS_RUNNER" \
+            --allow-ios "$ALLOW_IOS" --jobs --github-output
 
   contracts:
     name: Repository & Platform Contracts
     needs: [plan]
-    if: needs.plan.outputs.contracts == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['contracts']
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -145,7 +128,7 @@ jobs:
   arch:
     name: Architecture Gate
     needs: [plan]
-    if: needs.plan.outputs.arch == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['arch']
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -235,7 +218,7 @@ jobs:
       macos_result: ${{ steps.desktop.outcome }}
     needs: [plan]
     if: >-
-      needs.plan.outputs.ios == 'true' &&
+      fromJSON(needs.plan.outputs.checks)['ios'] &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: xcode-27
@@ -268,25 +251,23 @@ jobs:
       - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
-
-      - name: Prepare LocalSpeech xcframeworks
-        run: bash apps/ios/scripts/bootstrap-local-speech.sh
-
-      - name: Type-check the complete iOS app and keyboard against the device SDK
-        run: bash apps/ios/scripts/check-catalyst-types.sh --device
-
-      - name: Test LocalSpeech SwiftPM package
-        run: swift test --package-path apps/ios/Packages/LocalSpeech
+          include-device: 'false'
 
       - name: Exercise Core cancellation, credential redirects, audio segmentation and Windows restore on Apple hosts
         run: |
-          cargo test --locked -p openless-core --lib -- \
-            recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents \
-            async_policy_request_does_not_follow_redirects_with_credentials \
-            seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail \
+          set -euo pipefail
+          cases=(
+            recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents
+            async_policy_request_does_not_follow_redirects_with_credentials
+            seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail
             windows_to_macos_keeps_local_runtime_and_preserves_the_windows_profile
+          )
+          cargo test --locked -p openless-core --lib -- --format pretty "${cases[@]}" | tee "$RUNNER_TEMP/apple-core.log"
+          for name in "${cases[@]}"; do
+            grep -Fq "::$name ... ok" "$RUNNER_TEMP/apple-core.log"
+          done
 
-      - name: Run iOS host, SwiftPM, prediction and audio checks
+      - name: Run iOS device type, host, SwiftPM, Rime and audio checks
         id: ios_checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests
 
@@ -310,7 +291,7 @@ jobs:
   macos:
     name: macOS Checks
     needs: [plan]
-    if: needs.plan.outputs.macos == 'true' && needs.plan.outputs.share_apple != 'true'
+    if: fromJSON(needs.plan.outputs.checks)['macos']
     runs-on: ${{ needs.plan.outputs.macos_runner }}
     timeout-minutes: 65
     outputs:
@@ -354,7 +335,7 @@ jobs:
   windows:
     name: Windows Checks
     needs: [plan]
-    if: needs.plan.outputs.windows == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['windows']
     runs-on: windows-latest
     timeout-minutes: 70
     env:
@@ -398,7 +379,7 @@ jobs:
   capsule:
     name: Shared capsule behavior
     needs: [plan]
-    if: needs.plan.outputs.capsule == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['capsule']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -425,7 +406,7 @@ jobs:
   linux:
     name: Linux Checks
     needs: [plan]
-    if: needs.plan.outputs.linux == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['linux']
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -459,14 +440,15 @@ jobs:
         if: inputs.platform != 'linux-x11'
 
       - name: Exercise real X11 clipboard transfers
-        if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux' || inputs.platform == 'linux-x11'
         working-directory: .
         run: |
+          set -euo pipefail
           sudo apt-get install -y --no-install-recommends xvfb xauth xclip
           # The server must stay ready between tests when the last X11 client disconnects.
           for suite in references_x11_ x11_hotkeys::tests::xvfb::; do
             xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
-              cargo test --locked -p openless-linux-host --lib "$suite" -- --ignored --test-threads=1
+              cargo test --locked -p openless-linux-host --lib "$suite" -- --ignored --test-threads=1 | tee "$RUNNER_TEMP/x11-$suite.log"
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/x11-$suite.log"
           done
 
       - uses: ./.github/actions/save-rust-target-cache
@@ -479,7 +461,7 @@ jobs:
   linux-contracts:
     name: Linux Host Contracts
     needs: [plan]
-    if: needs.plan.outputs.linux == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['linux-contracts']
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -536,10 +518,30 @@ jobs:
               --exact --nocapture --test-threads=1 | tee "$RUNNER_TEMP/x11-editor.log"
           grep -F 'PASS portal and AT-SPI writeback with the same X11 keyboard owner' "$RUNNER_TEMP/x11-editor.log"
 
+      - name: Verify accessibility edits in a private GTK Wayland window
+        if: inputs.platform != 'linux-x11'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends dbus-daemon sway wtype at-spi2-core \
+            libglib2.0-bin python3-dbus python3-gi gir1.2-gtk-3.0
+          # Ubuntu installs the GTK and D-Bus bindings for its system Python.
+          PATH="/usr/bin:$PATH" bash platforms/linux/scripts/test-real-gtk-field.sh "$RUNNER_TEMP"
+
+      - name: Verify the CLI and recording lifecycle on private audio servers
+        if: inputs.platform != 'linux-x11'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils pipewire pipewire-bin wireplumber
+          bash platforms/linux/scripts/test-input-inventory.sh target/debug/openless-cli --audio
+
       - name: Verify legacy credential interoperability in a private wallet
         run: |
+          set -euo pipefail
           sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools libglib2.0-bin dbus-daemon
-          cargo test --locked --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime --lib -- private_wallet_roundtrip --ignored --nocapture
+          cargo test --locked --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime --lib -- private_wallet_roundtrip --ignored --show-output --format pretty | tee "$RUNNER_TEMP/wallet.log"
+          grep -Fq '::private_wallet_roundtrip ... ok' "$RUNNER_TEMP/wallet.log"
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -551,17 +553,19 @@ jobs:
   core-tests:
     name: Shared Core Tests
     needs: [plan]
-    if: >-
-      needs.plan.outputs.linux == 'true' || needs.plan.outputs.macos == 'true' ||
-      needs.plan.outputs.windows == 'true' || needs.plan.outputs.ios == 'true' ||
-      needs.plan.outputs.capsule == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['core-tests']
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
+
+      - name: Check out the pinned sync service without the marketplace
+        run: |
+          git submodule update --init --depth 1 -- services/cloud-sync
+          test -f services/cloud-sync/Cargo.toml
 
       - uses: actions/setup-node@v6
         with:
@@ -574,25 +578,16 @@ jobs:
           registry-key: linux-cargo-registry
           profile: check
           cache-on-failure: 'false'
-          workspaces: . -> target
+          workspaces: |
+            . -> target
+            services/cloud-sync -> target
 
-      - name: Test Core, its inner layers, native storage and the Ask host
-        run: >-
-          cargo test --locked -p openless-core -p openless-ask-host
-          -p openless-domain -p openless-application -p openless-adapters-storage
-
-      - name: Record synthetic request sizes for the four dictation fixtures
-        run: cargo test --locked -p openless-core -p openless-ask-host --test prompt_contract report_dictation_request_sizes -- --exact --nocapture
-
-      - name: Measure complete synthetic PCM replay with the virtual clock
-        run: >-
-          cargo test --locked -p openless-core -p openless-ask-host --lib
-          dictation_engine::tests::stable_capture_spills_only_when_archive_matches_processed_pcm
-          -- --exact --nocapture
+      - name: Run Core, portable host tests and dictation measurements
+        run: node scripts/cicd/cli.mjs check core
 
       - name: Verify Epsilon+ WebDAV sync and independent interoperability vectors
-        timeout-minutes: 15
-        run: bash scripts/cicd/lib/acceptance/portable-storage.sh
+        timeout-minutes: 30
+        run: bash scripts/cicd/lib/acceptance/portable-storage.sh --with-server
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -604,10 +599,7 @@ jobs:
   core-lints:
     name: Shared Core Lints & Boundaries
     needs: [plan]
-    if: >-
-      needs.plan.outputs.linux == 'true' || needs.plan.outputs.macos == 'true' ||
-      needs.plan.outputs.windows == 'true' || needs.plan.outputs.ios == 'true' ||
-      needs.plan.outputs.capsule == 'true'
+    if: fromJSON(needs.plan.outputs.checks)['core-lints']
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -635,20 +627,13 @@ jobs:
       - name: Lint shared Core and test desktop host TLS contracts
         working-directory: .
         run: |
-          cargo clippy --locked -p openless-core --all-targets -- -D warnings
+          cargo clippy --locked -p openless-core -p openless-ask-host --all-targets -- -D warnings
           cargo test --locked -p openless-remote-tls --target-dir target
 
-      - name: Verify shared core and Linux host boundaries
+      - name: Verify native filesystem port contracts
         working-directory: .
         run: |
           node scripts/filesystem-native-crosscheck.mjs --host-only
-          pwsh -NoProfile -File scripts/check-core-deps.ps1
-          pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
-          pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
-          pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
-          node scripts/cicd/lib/acceptance/core-runtime-seam.mjs
-          pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
-          pwsh -NoProfile -File platforms/linux/scripts/check-linux-public-surface.ps1
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -659,7 +644,7 @@ jobs:
 
   linux-packages:
     needs: plan
-    if: needs.plan.outputs.linux == 'true' && inputs.platform != 'linux-x11' && inputs.platform != 'desktop'
+    if: fromJSON(needs.plan.outputs.checks)['linux-packages']
     uses: ./.github/workflows/linux-packages.yml
     with:
       source_sha: ${{ github.sha }}
@@ -687,53 +672,29 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Verify required CI job outcomes
+        shell: node {0}
         env:
-          PLAN: ${{ needs.plan.result }}
-          CONTRACTS: ${{ needs.contracts.result }}
-          ARCH: ${{ needs.arch.result }}
-          IOS_REQUIRED: ${{ needs.plan.outputs.ios == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-          MACOS_REQUIRED: ${{ needs.plan.outputs.macos }}
-          IOS_TESTS: ${{ needs.ios.outputs.ios_result }}
-          MACOS_TESTS: ${{ needs.plan.outputs.share_apple == 'true' && needs.ios.outputs.macos_result || needs.macos.outputs.macos_result }}
-          IOS: ${{ needs.ios.result }}
-          MACOS: ${{ needs.macos.result }}
-          WINDOWS: ${{ needs.windows.result }}
-          CAPSULE: ${{ needs.capsule.result }}
-          LINUX: ${{ needs.linux.result }}
-          LINUX_CONTRACTS: ${{ needs.linux-contracts.result }}
-          CORE_TESTS: ${{ needs.core-tests.result }}
-          CORE_LINTS: ${{ needs.core-lints.result }}
-          LINUX_PACKAGES: ${{ needs.linux-packages.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          [ "$PLAN" = "success" ] || { echo "::error::plan job failed ($PLAN)"; exit 1; }
-          failed=()
-          if [[ "$IOS_REQUIRED" == true && "$IOS_TESTS" != success ]]; then
-            failed+=("ios-tests=${IOS_TESTS:-missing}")
-          fi
-          if [[ "$MACOS_REQUIRED" == true && "$MACOS_TESTS" != success ]]; then
-            failed+=("macos-tests=${MACOS_TESTS:-missing}")
-          fi
-          for pair in \
-            "contracts:$CONTRACTS" \
-            "arch:$ARCH" \
-            "ios:$IOS" \
-            "macos:$MACOS" \
-            "windows:$WINDOWS" \
-            "capsule:$CAPSULE" \
-            "linux:$LINUX" \
-            "linux-contracts:$LINUX_CONTRACTS" \
-            "core-tests:$CORE_TESTS" \
-            "core-lints:$CORE_LINTS" \
-            "linux-packages:$LINUX_PACKAGES"; do
-            name="${pair%%:*}"
-            res="${pair##*:}"
-            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
-              failed+=("$name=$res")
-            fi
-          done
-          if [ "${#failed[@]}" -gt 0 ]; then
-            echo "::error::CI Gate failed due to: ${failed[*]}"
-            exit 1
-          fi
-          echo "CI Gate passed."
+          const { plan, ...results } = JSON.parse(process.env.NEEDS);
+          if (plan?.result !== 'success') throw new Error('Plan did not succeed');
+          const checks = JSON.parse(plan.outputs.checks);
+          const shared = plan.outputs.share_apple;
+          if (!['true', 'false'].includes(shared) || (shared === 'true' && (!checks.ios || checks.macos))) {
+            throw new Error('Invalid Apple job plan');
+          }
+          const failures = [];
+          for (const id of new Set([...Object.keys(checks), ...Object.keys(results)])) {
+            const required = checks[id];
+            const actual = results[id]?.result;
+            if (typeof required !== 'boolean' || (actual !== 'success' && !(actual === 'skipped' && !required))) {
+              failures.push(id + '=' + (actual || 'missing'));
+            }
+          }
+          if (checks.ios && results.ios?.outputs?.ios_result !== 'success') failures.push('ios-tests');
+          const desktop = shared === 'true' ? results.ios : results.macos;
+          if ((checks.macos || shared === 'true') && desktop?.outputs?.macos_result !== 'success') {
+            failures.push('macos-tests');
+          }
+          if (failures.length) throw new Error('CI Gate failed for ' + failures.join(', '));
+          console.log('CI Gate passed.');

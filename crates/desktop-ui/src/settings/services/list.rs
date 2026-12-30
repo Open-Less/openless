@@ -1,32 +1,7 @@
 use super::*;
 use gpui_component::Disableable;
 use openless_core::shared_types::BackupChannel;
-use serde_json::json;
-use std::time::Instant;
 
-pub(super) struct Channel {
-    pub value: ChannelSummary,
-    model: String,
-}
-pub(super) async fn load(core: &OpenLessBackend, kind: Kind) -> anyhow::Result<Vec<Channel>> {
-    let rows = core.list_channels(kind).await?;
-    let account = if kind == Kind::Asr {
-        openless_core::credentials::ASR_MODEL_ACCOUNT
-    } else {
-        openless_core::credentials::LLM_MODEL_ACCOUNT
-    };
-    let mut result = Vec::with_capacity(rows.len());
-    for value in rows {
-        let model = read(core, Some(&value.id), account)
-            .await
-            .ok()
-            .flatten()
-            .map(SecretValue::into_exposed)
-            .unwrap_or_default();
-        result.push(Channel { value, model })
-    }
-    Ok(result)
-}
 #[derive(Clone)]
 struct Drag {
     kind: Kind,
@@ -48,25 +23,6 @@ impl Render for Drag {
     }
 }
 
-pub(super) fn local(id: &str) -> bool {
-    matches!(
-        id,
-        "foundry-local-whisper"
-            | "sherpa-onnx-local"
-            | "local-qwen3"
-            | "local-qwen3-mlx"
-            | "local-qwen3-c"
-            | "local-whisper"
-    )
-}
-pub(super) fn verifiable(kind: Kind, id: &str) -> bool {
-    !retired(id)
-        && !id.starts_with("experimental-")
-        && (local(id)
-            || descriptor(provider(kind), id)
-                .is_some_and(|v| v.validation_probe != openless_core::ValidationProbe::Unsupported))
-}
-
 impl Workspace {
     pub(super) fn channel_name(&self, kind: Kind, value: &ChannelSummary) -> SharedString {
         if value.name.trim().is_empty() {
@@ -80,22 +36,9 @@ impl Workspace {
         if from == to || state.mutating || state.collapsing.is_some() {
             return;
         }
-        let list = state.directory.rows_mut(kind);
-        let Some(a) = list.iter().position(|v| v.value.id == from) else {
+        let Some(ids) = state.directory.move_channel(DESKTOP, kind, from, to) else {
             return;
         };
-        let Some(b) = list.iter().position(|v| v.value.id == to) else {
-            return;
-        };
-        if list[a].value.enabled != list[b].value.enabled
-            || retired(&list[a].value.provider_type)
-            || retired(&list[b].value.provider_type)
-        {
-            return;
-        }
-        let item = list.remove(a);
-        list.insert(b, item);
-        let ids = list.iter().map(|v| v.value.id.clone()).collect();
         state.mutating = true;
         let core = self.desktop.core.clone();
         self.work(
@@ -117,14 +60,9 @@ impl Workspace {
         if state.mutating || state.collapsing.is_some() {
             return;
         }
-        let list = state.directory.rows_mut(kind);
-        let Some(row) = list.iter_mut().find(|v| v.value.id == id) else {
-            return;
-        };
-        if retired(&row.value.provider_type) {
+        if !state.directory.toggle(DESKTOP, kind, &id, enabled) {
             return;
         }
-        row.value.enabled = enabled;
         state.mutating = true;
         let core = self.desktop.core.clone();
         self.work(
@@ -137,28 +75,23 @@ impl Workspace {
     pub(super) fn check_channel(
         &mut self,
         kind: Kind,
-        id: String,
-        provider_id: String,
+        target: ChannelSummary,
         cx: &mut Context<Self>,
     ) {
-        if !verifiable(kind, &provider_id)
+        let id = target.id.clone();
+        if !DESKTOP.verifiable(kind, &target.provider_type)
             || !self.settings.services.verifying.insert((kind, id.clone()))
         {
             return;
         }
         let core = self.desktop.core.clone();
-        let request = ProviderRequest {
-            kind: provider(kind),
-            channel_id: Some(id.clone()),
-            thinking_enabled: self.prefs.llm_thinking_enabled,
-        };
-        let channel = id.clone();
+        let thinking_enabled = self.prefs.llm_thinking_enabled;
         let state = &mut self.settings.services;
         let generation = state.generation;
         let editing = state.editor.as_mut().is_some_and(|editor| {
-            if editor.scope.kind() != Some(kind)
-                || editor.scope.id() != Some(id.as_str())
-                || editor.scope.provider_id() != provider_id
+            if editor.draft.scope().kind() != Some(kind)
+                || editor.draft.scope().id() != Some(id.as_str())
+                || editor.draft.scope().provider_id() != target.provider_type
             {
                 return false;
             }
@@ -170,54 +103,14 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let started = Instant::now();
-                let result = if kind == Kind::Asr && local(&provider_id) {
-                    core.services()
-                        .local_asr
-                        .test_channel(channel.clone())
-                        .await
-                        .map(|_| true)
-                } else {
-                    core.services()
-                        .provider
-                        .validate(request)
-                        .await
-                        .map(|value| value.ok)
-                };
-                let elapsed = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                let (ok, code, failure) = match result {
-                    Ok(true) => (true, None, None),
-                    Ok(false) => (false, Some("validateFailed".to_owned()), None),
-                    Err(error) => (
-                        false,
-                        Some(crate::error_map::channel_test_error_code(&error)),
-                        Some(error),
-                    ),
-                };
-                let same = core
-                    .list_channels(kind)
-                    .await?
-                    .iter()
-                    .any(|v| v.id == channel && v.provider_type == provider_id);
-                if same {
-                    core.record_channel_test(
-                        kind,
-                        channel,
-                        ok,
-                        ok.then_some(elapsed),
-                        code.clone(),
-                    )
-                    .await?;
-                }
-                Ok((same, code, failure))
+                Ok(core.check_channel(kind, target, thinking_enabled).await?)
             },
             move |s, result, cx| {
                 s.settings.services.verifying.remove(&(kind, id.clone()));
-                let advanced =
-                    matches!(&result, Ok((true, Some(code), _)) if editor::advanced_failure(code));
+                let advanced = matches!(&result, Ok(ChannelCheck::Failed { code, .. }) if editor::advanced_failure(code));
                 let notice = match result {
-                    Ok((false, _, _)) => (s.t("settings.channels.errChannelMissing"), true),
-                    Ok((true, None, _)) => (
+                    Ok(ChannelCheck::Changed) => (s.t("settings.channels.errChannelMissing"), true),
+                    Ok(ChannelCheck::Passed) => (
                         s.t(if kind == Kind::Asr {
                             "settings.providers.validateSuccessAudio"
                         } else {
@@ -225,10 +118,10 @@ impl Workspace {
                         }),
                         false,
                     ),
-                    Ok((true, Some(_), Some(err))) => {
+                    Ok(ChannelCheck::Failed {error: Some(err), ..}) => {
                         (crate::error_map::format_provider_error(&s.lang, &err), true)
                     }
-                    Ok((true, Some(code), None)) => (
+                    Ok(ChannelCheck::Failed {code, error: None}) => (
                         crate::error_map::format_channel_test_hint(&s.lang, &code),
                         true,
                     ),
@@ -238,8 +131,8 @@ impl Workspace {
                 if editing
                     && state.generation == generation
                     && let Some(editor) = &mut state.editor
-                    && editor.scope.id() == Some(id.as_str())
-                    && editor.scope.kind() == Some(kind)
+                    && editor.draft.scope().id() == Some(id.as_str())
+                    && editor.draft.scope().kind() == Some(kind)
                 {
                     editor.pending = false;
                     editor.activity = None;
@@ -262,41 +155,20 @@ impl Workspace {
             _ => self.lang.count("settings.channels.daysAgo", age / 86400),
         }
     }
-    fn backup_channels(&self, kind: Kind, active: Option<&str>, cx: &Context<Self>) -> Option<Div> {
+    fn backup_channels(&self, kind: Kind, cx: &Context<Self>) -> Option<Div> {
         let p = self.p;
-        let rows = self.settings.services.directory.rows(kind);
-        let supported = |v: &Channel| {
-            v.value.enabled
-                && !retired(&v.value.provider_type)
-                && descriptor(provider(kind), &v.value.provider_type).is_some_and(|d| {
-                    kind == Kind::Llm
-                        || d.auth_requirement != AuthRequirement::None
-                        // On-device engines back up the cloud and vice versa.
-                        || openless_core::is_local_backup_asr(&v.value.provider_type)
-                })
-        };
-        let first = rows.iter().find(|v| Some(v.value.id.as_str()) == active)?;
-        if !supported(first) || first.value.provider_type == "lmstudio" {
-            return None;
-        }
-        let approved = if kind == Kind::Llm {
-            &self.prefs.llm_failover_channels
-        } else {
-            &self.prefs.asr_failover_channels
-        };
-        let mut count = 0;
+        let choices = self
+            .settings
+            .services
+            .directory
+            .backups(DESKTOP, kind, &self.prefs);
+        let count = choices.iter().filter(|(_, _, checked)| *checked).count();
         let mut items = vec![];
-        for (i, channel) in rows.iter().enumerate() {
-            if !supported(channel) || first.value.id == channel.value.id {
-                continue;
-            }
-            let value = &channel.value;
-            let id = value.id.clone();
-            let ty = value.provider_type.clone();
-            let checked = approved.iter().any(|v| v.id == id && v.provider_type == ty);
-            if checked {
-                count += 1;
-            }
+        for (i, value, checked) in choices {
+            let backup = BackupChannel {
+                id: value.id.clone(),
+                provider_type: value.provider_type.clone(),
+            };
             let name = self.channel_name(kind, value);
             let switch = self.switch_control(
                 ("backup", i),
@@ -304,25 +176,9 @@ impl Workspace {
                 checked,
                 cx,
                 move |s, enabled, _, cx| {
-                    let (key, mut next) = if kind == Kind::Llm {
-                        (
-                            "/llmFailoverChannels",
-                            s.prefs.llm_failover_channels.clone(),
-                        )
-                    } else {
-                        (
-                            "/asrFailoverChannels",
-                            s.prefs.asr_failover_channels.clone(),
-                        )
-                    };
-                    next.retain(|v| v.id != id);
-                    if enabled {
-                        next.push(BackupChannel {
-                            id: id.clone(),
-                            provider_type: ty.clone(),
-                        })
-                    }
-                    s.edit(key, json!(next), cx);
+                    let (key, patch) =
+                        provider_settings::backup_change(&s.prefs, kind, backup.clone(), enabled);
+                    s.edit(key, patch, cx);
                 },
             );
             items.push(
@@ -408,23 +264,27 @@ impl Workspace {
         };
         let add =
             move |s: &mut Self, _: &mut Window, cx: &mut Context<Self>| s.new_channel(kind, cx);
-        let top = row()
-            .gap(dp(9.))
+        let top = col()
+            .gap(dp(4.))
+            .pb(dp(8.))
             .child(
-                col()
-                    .gap(dp(4.))
-                    .flex_1()
-                    .child(label(self.t(key), 16., p.ink).font_weight(FontWeight::SEMIBOLD))
-                    .child(paragraph(
-                        self.t("settings.channels.orderHint"),
-                        12.,
-                        p.muted,
-                    )),
+                row()
+                    .gap(dp(9.))
+                    .child(
+                        paragraph(self.t(key), 16., p.ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1(),
+                    )
+                    .child(
+                        p.primary("new-channel", self.t("settings.channels.add"))
+                            .on_press(self.click(cx, add)),
+                    ),
             )
-            .child(
-                p.primary("new-channel", self.t("settings.channels.add"))
-                    .on_press(self.click(cx, add)),
-            );
+            .child(paragraph(
+                self.t("settings.channels.orderHint"),
+                12.,
+                p.muted,
+            ));
         let mut card = self.group_card("").child(top);
         if !state.loaded {
             let skel_rows =
@@ -471,14 +331,14 @@ impl Workspace {
             let value = &row_data.value;
             let name = self.channel_name(kind, value);
             let id = value.id.clone();
-            let ty = value.provider_type.clone();
-            let slug = self.provider_label(provider(kind), &ty);
-            let old = retired(&ty);
+            let ty = value.provider_type.as_str();
+            let slug = self.provider_label(provider(kind), ty);
+            let old = DESKTOP.retired(ty);
             let selected = active == Some(&id);
             let testing = state.verifying.contains(&(kind, id.clone()));
-            let can_test = verifiable(kind, &ty);
+            let can_test = DESKTOP.verifiable(kind, ty);
             let model = if row_data.model.is_empty() {
-                self.t(if local(&ty) {
+                self.t(if local(ty) {
                     "settings.channels.localModelManaged"
                 } else {
                     "settings.channels.modelNotSet"
@@ -486,15 +346,30 @@ impl Workspace {
             } else {
                 row_data.model.clone().into()
             };
+            let edit_for_title = value.clone();
             let title = row()
                 .min_w_0()
-                .gap(dp(7.))
-                .child(p.truncated(name.clone(), 14., FontWeight::SEMIBOLD, p.ink))
+                .gap(dp(8.))
+                .child(
+                    row()
+                        .id(SharedString::from(format!("channel-title-{id}")))
+                        .min_w_0()
+                        .cursor_pointer()
+                        .hover(move |s| s.opacity(0.78))
+                        .child(p.truncated(name.clone(), 14., FontWeight::SEMIBOLD, p.ink))
+                        .on_press(self.click(cx, move |s, _, cx| {
+                            if !s.settings.services.mutating
+                                && s.settings.services.collapsing.is_none()
+                            {
+                                s.open_channel(kind, edit_for_title.clone(), cx)
+                            }
+                        })),
+                )
                 .when(selected, |d| {
                     d.child(
-                        p.badge(self.t("settings.channels.current"))
-                            .bg(p.subtle)
-                            .text_color(p.blue),
+                        crate::ui::UiBadge::new(p, self.t("settings.channels.current"))
+                            .tone(crate::ui::StatusTone::Accent)
+                            .icon("check"),
                     )
                 })
                 .when(old, |d| {
@@ -559,9 +434,7 @@ impl Workspace {
             let prev = i.checked_sub(1).and_then(|i| rows.get(i));
             let next = rows.get(i + 1);
             for (up, neighbor) in [(true, prev), (false, next)] {
-                let target = neighbor.filter(|c| {
-                    c.value.enabled == value.enabled && !old && !retired(&c.value.provider_type)
-                });
+                let target = neighbor.filter(|c| DESKTOP.can_reorder(value, &c.value));
                 let tool = p.tool_in(
                     (if up { "up" } else { "down" }, i),
                     if up { "up" } else { "down" },
@@ -583,16 +456,15 @@ impl Workspace {
                     tool.opacity(0.28).cursor_default()
                 });
             }
-            let test_id = id.clone();
+            let test_target = value.clone();
             let edit = value.clone();
             let enable = id.clone();
-            let sortable = !old
-                && !state.mutating
+            let sortable = !state.mutating
                 && state.collapsing.is_none()
-                && [prev, next].into_iter().flatten().any(|neighbor| {
-                    neighbor.value.enabled == value.enabled
-                        && !retired(&neighbor.value.provider_type)
-                });
+                && [prev, next]
+                    .into_iter()
+                    .flatten()
+                    .any(|other| DESKTOP.can_reorder(value, &other.value));
             let mut handle = row()
                 .id(("handle", i))
                 .min_w(dp(35.))
@@ -648,7 +520,7 @@ impl Workspace {
                             can_test && !testing,
                             |d| {
                                 d.on_press(self.click(cx, move |s, _, cx| {
-                                    s.check_channel(kind, test_id.clone(), ty.clone(), cx)
+                                    s.check_channel(kind, test_target.clone(), cx)
                                 }))
                             },
                             |d| d.opacity(0.42).cursor_default(),
@@ -667,7 +539,7 @@ impl Workspace {
                 )
                 .on_press(self.click(cx, move |s, _, cx| {
                     if !s.settings.services.mutating && s.settings.services.collapsing.is_none() {
-                        s.open_channel(kind, edit.clone(), false, cx)
+                        s.open_channel(kind, edit.clone(), cx)
                     }
                 }));
             let delete = self.channel_delete_button(kind, value, false, cx);
@@ -688,7 +560,7 @@ impl Workspace {
             let entry = content
                 .id(SharedString::from(format!("channel-{id}")))
                 .hover_group(action_group)
-                .py(dp(12.))
+                .py(dp(14.))
                 .flex_shrink_0()
                 .drag_over::<Drag>(move |s, _, _, _| s.bg(p.hover))
                 .on_drop(cx.listener(move |s, drag: &Drag, _, cx| {
@@ -706,7 +578,7 @@ impl Workspace {
         card.child(crate::motion::Disclosure {
             id: ("channels-backup", kind as usize).into(),
             body: self
-                .backup_channels(kind, active, cx)
+                .backup_channels(kind, cx)
                 .map(|el| col().gap(dp(10.)).child(p.divider()).child(el)),
         })
     }
@@ -714,7 +586,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Channel, ChannelSummary, Kind, Services};
+    use super::{ChannelSummary, Kind, Services};
+    use openless_core::provider_settings::Channel;
 
     fn item(id: &str) -> Channel {
         Channel {

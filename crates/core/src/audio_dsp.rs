@@ -1,5 +1,7 @@
 //! Session-frozen speech enhancement, adapted from MicYou's 48 kHz DSP chain.
+use crate::shared_types::NumericSetting;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,17 +160,90 @@ impl Default for AudioDspConfig {
     }
 }
 
+#[derive(Deserialize)]
+struct EqualizerCatalog {
+    frequencies: [String; 10],
+    presets: Vec<(String, [i8; 10])>,
+}
+
+static EQUALIZER: LazyLock<EqualizerCatalog> =
+    LazyLock::new(|| serde_json::from_str(include_str!("equalizer.json")).expect("audio presets"));
+
+#[derive(Clone, Copy, Debug)]
+pub enum StageDirection {
+    Earlier,
+    Later,
+}
+
+/// A valid adjacent move can be applied to the latest order at click time.
+#[derive(Clone, Copy, Debug)]
+pub struct StageMove {
+    from: usize,
+    to: usize,
+}
+
+impl StageMove {
+    pub fn apply(self, config: &AudioDspConfig) -> [AudioDspStage; 7] {
+        let mut order = config.processing_order;
+        order.swap(self.from, self.to);
+        order
+    }
+}
+
 impl AudioDspConfig {
+    pub const NOISE_STRENGTH: NumericSetting<u8> = NumericSetting::new("noiseStrength", 0, 100);
+    pub const GAIN_DB: NumericSetting<i8> = NumericSetting::new("gainDb", -50, 50);
+    pub const AGC_TARGET: NumericSetting<u8> = NumericSetting::new("agcTarget", 0, 100);
+    pub const AGC_ATTACK: NumericSetting<u8> = NumericSetting::new("agcAttack", 1, 100);
+    pub const AGC_DECAY: NumericSetting<u8> = NumericSetting::new("agcDecay", 1, 100);
+    pub const VAD_THRESHOLD_DB: NumericSetting<i8> = NumericSetting::new("vadThresholdDb", -100, 0);
+    pub const DEREVERB_LEVEL: NumericSetting<u8> = NumericSetting::new("dereverbLevel", 0, 100);
+    pub const EQUALIZER_PREAMP_DB: NumericSetting<i8> =
+        NumericSetting::new("equalizerPreampDb", -20, 20);
+    pub const EQUALIZER_BANDS_DB: NumericSetting<i8> =
+        NumericSetting::new("equalizerBandsDb", -15, 15);
+
+    pub fn stage_move(&self, from: usize, direction: StageDirection) -> Option<StageMove> {
+        self.processing_order.get(from)?;
+        let to = match direction {
+            StageDirection::Earlier => from.checked_sub(1)?,
+            StageDirection::Later => from + 1,
+        };
+        self.processing_order.get(to)?;
+        Some(StageMove { from, to })
+    }
+
+    pub fn equalizer_presets(&self) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+        EQUALIZER
+            .presets
+            .iter()
+            .map(|(name, bands)| (name.as_str(), *bands == self.equalizer_bands_db))
+    }
+
+    pub fn preset_bands(index: usize) -> Option<[i8; 10]> {
+        EQUALIZER.presets.get(index).map(|(_, bands)| *bands)
+    }
+
+    pub fn equalizer_bands(&self) -> impl Iterator<Item = (&'static str, i8)> {
+        EQUALIZER
+            .frequencies
+            .iter()
+            .map(String::as_str)
+            .zip(self.equalizer_bands_db)
+    }
+
     pub fn normalized(mut self) -> Self {
-        self.noise_strength = self.noise_strength.min(100);
-        self.gain_db = self.gain_db.clamp(-50, 50);
-        self.agc_target = self.agc_target.min(100);
-        self.agc_attack = self.agc_attack.clamp(1, 100);
-        self.agc_decay = self.agc_decay.clamp(1, 100);
-        self.vad_threshold_db = self.vad_threshold_db.clamp(-100, 0);
-        self.dereverb_level = self.dereverb_level.min(100);
-        self.equalizer_preamp_db = self.equalizer_preamp_db.clamp(-20, 20);
-        self.equalizer_bands_db = self.equalizer_bands_db.map(|gain| gain.clamp(-15, 15));
+        self.noise_strength = Self::NOISE_STRENGTH.clamp(self.noise_strength);
+        self.gain_db = Self::GAIN_DB.clamp(self.gain_db);
+        self.agc_target = Self::AGC_TARGET.clamp(self.agc_target);
+        self.agc_attack = Self::AGC_ATTACK.clamp(self.agc_attack);
+        self.agc_decay = Self::AGC_DECAY.clamp(self.agc_decay);
+        self.vad_threshold_db = Self::VAD_THRESHOLD_DB.clamp(self.vad_threshold_db);
+        self.dereverb_level = Self::DEREVERB_LEVEL.clamp(self.dereverb_level);
+        self.equalizer_preamp_db = Self::EQUALIZER_PREAMP_DB.clamp(self.equalizer_preamp_db);
+        self.equalizer_bands_db = self
+            .equalizer_bands_db
+            .map(|gain| Self::EQUALIZER_BANDS_DB.clamp(gain));
         if self
             .processing_order
             .iter()
@@ -378,5 +453,107 @@ mod resampler_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn dsp_controls_match_the_saved_field_names_and_normalization_limits() {
+        use AudioDspConfig as Config;
+        let raw = serde_json::json!({
+            "noiseStrength": 255,
+            "gainDb": -51,
+            "agcTarget": 255,
+            "agcAttack": 0,
+            "agcDecay": 101,
+            "vadThresholdDb": -101,
+            "dereverbLevel": 255,
+            "equalizerPreampDb": 100,
+            "equalizerBandsDb": [-16,16,0,1,2,3,4,5,6,7]
+        });
+        let config: Config = serde_json::from_value(raw).unwrap();
+        let saved = serde_json::to_value(config.normalized()).unwrap();
+        assert_eq!(saved[Config::NOISE_STRENGTH.field], 100);
+        assert_eq!(saved[Config::GAIN_DB.field], -50);
+        assert_eq!(saved[Config::AGC_TARGET.field], 100);
+        assert_eq!(saved[Config::AGC_ATTACK.field], 1);
+        assert_eq!(saved[Config::AGC_DECAY.field], 100);
+        assert_eq!(saved[Config::VAD_THRESHOLD_DB.field], -100);
+        assert_eq!(saved[Config::DEREVERB_LEVEL.field], 100);
+        assert_eq!(saved[Config::EQUALIZER_PREAMP_DB.field], 20);
+        assert_eq!(
+            saved[Config::EQUALIZER_BANDS_DB.field],
+            serde_json::json!([-15, 15, 0, 1, 2, 3, 4, 5, 6, 7])
+        );
+        assert_eq!(Config::GAIN_DB.values(), -50..=50);
+        assert_eq!(Config::AGC_ATTACK.values(), 1..=100);
+        assert_eq!(Config::AGC_DECAY.values(), 1..=100);
+        assert_eq!(Config::VAD_THRESHOLD_DB.values(), -100..=0);
+        assert_eq!(Config::EQUALIZER_PREAMP_DB.values(), -20..=20);
+        assert_eq!(Config::EQUALIZER_BANDS_DB.values(), -15..=15);
+        for level in [
+            Config::NOISE_STRENGTH,
+            Config::AGC_TARGET,
+            Config::DEREVERB_LEVEL,
+        ] {
+            assert_eq!(level.values(), 0..=100);
+        }
+    }
+
+    #[test]
+    fn stage_moves_reject_edges_and_preserve_intervening_reorders() {
+        use AudioDspStage::*;
+        use StageDirection::*;
+        let original = AudioDspConfig::default();
+        assert!(original.stage_move(0, Earlier).is_none());
+        assert!(original.stage_move(6, Later).is_none());
+        assert!(original.stage_move(usize::MAX, Later).is_none());
+        let delayed = original.stage_move(2, Earlier).unwrap();
+        let mut current = original;
+        current.processing_order = original.stage_move(5, Later).unwrap().apply(&original);
+        current.processing_order = delayed.apply(&current);
+        assert_eq!(
+            current.processing_order,
+            [
+                AcousticEchoCancellation,
+                Dereverb,
+                NoiseReduction,
+                Equalizer,
+                Amplifier,
+                Vad,
+                Agc
+            ]
+        );
+        assert_eq!(current.normalized(), current);
+    }
+
+    #[test]
+    fn equalizer_presets_preserve_band_order_and_leave_custom_values_unselected() {
+        let mut config = AudioDspConfig::default();
+        assert_eq!(
+            config.equalizer_presets().collect::<Vec<_>>(),
+            [
+                ("normal", true),
+                ("brightVocal", false),
+                ("deepVoice", false),
+                ("podcast", false),
+                ("vocalClarity", false),
+                ("warmVocal", false)
+            ]
+        );
+        assert!(AudioDspConfig::preset_bands(6).is_none());
+        config.equalizer_bands_db = AudioDspConfig::preset_bands(3).unwrap();
+        assert_eq!(config.equalizer_bands_db, [2, 3, 2, 0, -1, -1, 1, 2, 3, 2]);
+        assert_eq!(
+            config.equalizer_presets().find(|p| p.1),
+            Some(("podcast", true))
+        );
+        assert_eq!(config.equalizer_bands().next(), Some(("31 Hz", 2)));
+        assert_eq!(config.equalizer_bands().last(), Some(("16 kHz", 2)));
+        config.equalizer_bands_db[0] = -15;
+        assert!(config.equalizer_presets().all(|p| !p.1));
     }
 }

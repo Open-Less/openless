@@ -1,86 +1,37 @@
 use crate::{actions::MenuEntry, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::{ShortcutBinding as Binding, shared_types::StylePackHotkey};
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, rc::{Rc, Weak}, sync::Arc};
+pub(super) use openless_core::ShortcutCommand as Command;
+use openless_core::{ShortcutBinding as Binding, ShortcutEditError};
+use std::{
+    rc::{Rc, Weak},
+    sync::Arc,
+};
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Command {
-    Record,
-    Translation,
-    Skip,
-    Note,
-    Selection,
-    Previous,
-    Show,
-    Style(String),
+fn command_group(command: &Command) -> usize {
+    match command {
+        Command::SwitchStyle | Command::StylePack(_) => 2,
+        Command::OpenApp => 3,
+        _ => 1,
+    }
 }
-impl Command {
-    fn key(&self) -> &'static str {
-        match self {
-            Self::Record => "/dictationHotkey",
-            Self::Translation => "/translationHotkey",
-            Self::Skip => "/skipAutoStyleHotkey",
-            Self::Note => "/quickNoteHotkey",
-            Self::Selection => "/selectionPolishHotkey",
-            Self::Previous => "/switchStyleHotkey",
-            Self::Show => "/openAppHotkey",
-            Self::Style(_) => "/stylePackHotkeys",
-        }
-    }
-    fn group(&self) -> usize {
-        match self {
-            Self::Previous | Self::Style(_) => 2,
-            Self::Show => 3,
-            _ => 1,
-        }
-    }
-    fn title(&self, s: &Workspace) -> SharedString {
-        s.t(match self {
-            Self::Record => "settings.shortcuts.startStop",
-            Self::Translation => "translation.title",
-            Self::Skip => "settings.shortcuts.skipAutoStyle",
-            Self::Note => "settings.shortcuts.quickNote",
-            Self::Selection => "settings.selectionPolish.title",
-            Self::Previous => "settings.shortcuts.switchStyle",
-            Self::Show => "settings.shortcuts.openApp",
-            Self::Style(id) => {
-                return s
-                    .styles
-                    .iter()
-                    .find(|pack| pack.id == *id)
-                    .map(|pack| s.style_label(pack))
-                    .unwrap_or_else(|| id.clone().into());
-            }
-        })
-    }
-    fn value<'a>(&self, p: &'a openless_core::UserPreferences) -> Option<&'a Binding> {
-        match self {
-            Self::Record => Some(&p.dictation_hotkey),
-            Self::Translation => Some(&p.translation_hotkey),
-            Self::Skip => Some(&p.skip_auto_style_hotkey),
-            Self::Note => p.quick_note_hotkey.as_ref(),
-            Self::Selection => p.selection_polish_hotkey.as_ref(),
-            Self::Previous => p.switch_style_hotkey.as_ref(),
-            Self::Show => p.open_app_hotkey.as_ref(),
-            Self::Style(id) => p
-                .style_pack_hotkeys
+fn command_title(command: &Command, s: &Workspace) -> SharedString {
+    s.t(match command {
+        Command::Record => "settings.shortcuts.startStop",
+        Command::Translation => "translation.title",
+        Command::SkipAutoStyle => "settings.shortcuts.skipAutoStyle",
+        Command::QuickNote => "settings.shortcuts.quickNote",
+        Command::Selection => "settings.selectionPolish.title",
+        Command::SwitchStyle => "settings.shortcuts.switchStyle",
+        Command::OpenApp => "settings.shortcuts.openApp",
+        Command::StylePack(id) => {
+            return s
+                .styles
                 .iter()
-                .find(|item| item.pack_id == *id)
-                .map(|item| &item.binding),
+                .find(|pack| pack.id == *id)
+                .map(|pack| s.style_label(pack))
+                .unwrap_or_else(|| id.clone().into());
         }
-        .filter(|value| !value.is_unassigned())
-    }
-    fn default_binding(&self, profile: &openless_core::PlatformProfile) -> Option<Binding> {
-        let defaults = openless_core::UserPreferences::default_for_profile(profile);
-        self.value(&defaults).cloned()
-    }
-}
-fn single(name: &str) -> Binding {
-    Binding {
-        primary: name.into(),
-        modifiers: vec![],
-    }
+    })
 }
 
 fn format_record_shortcut_title(
@@ -155,91 +106,7 @@ fn modifier_tags(m: Modifiers, sides: Option<[bool; 8]>) -> Vec<String> {
     }
     tags
 }
-fn modifier_binding(m: Modifiers, cmd: &Command, sides: [bool; 8]) -> Option<Binding> {
-    if cfg!(target_os = "macos") && m.function {
-        return Some(single("Fn"));
-    }
-    let tags = modifier_tags(m, Some(sides));
-    if tags.len() >= 2 && *cmd == Command::Record {
-        return Some(Binding {
-            primary: "ModifierChord".into(),
-            modifiers: tags,
-        });
-    }
-    if tags.len() != 1 {
-        return None;
-    }
-    Some(single(match tags[0].as_str() {
-        "ctrl-left" => "LeftControl",
-        "ctrl-right" => "RightControl",
-        "cmd-left" => "LeftCommand",
-        "cmd-right" => "RightCommand",
-        "alt-left" => "LeftOption",
-        "alt-right" => "RightOption",
-        "shift-left" | "shift-right" if *cmd == Command::Translation => "Shift",
-        "shift-left" => "LeftShift",
-        "shift-right" => "RightShift",
-        _ => return None,
-    }))
-}
 impl Workspace {
-    fn build_binding(&self, command: &Command, binding: Option<Binding>) -> Result<Value, String> {
-        let profile = self.desktop.core.platform_profile();
-        if let Some(binding) = &binding {
-            openless_core::validate_shortcut_binding(binding, profile)
-                .map_err(|e| e.to_string())?;
-            if *command != Command::Record {
-                openless_core::reject_side_specific_non_dictation(binding)?
-            }
-            if matches!(
-                command,
-                Command::Previous | Command::Note | Command::Show | Command::Style(_)
-            ) {
-                openless_core::reject_modifier_only_action_shortcut(binding)?;
-            }
-            if *command == Command::Record {
-                openless_core::reject_bare_shift_dictation_shortcut(binding)?
-            }
-            if *command == Command::Skip && cfg!(windows) && binding.modifiers.is_empty() {
-                return Err(self
-                    .t("settings.shortcuts.skipAutoStyleComboRequired")
-                    .to_string());
-            }
-        }
-        let value = match command {
-            Command::Record | Command::Translation | Command::Skip => {
-                json!(binding.unwrap_or_else(Binding::unassigned))
-            }
-            Command::Style(id) => {
-                let mut items = self.prefs.style_pack_hotkeys.clone();
-                let index = items
-                    .iter()
-                    .position(|it| it.pack_id == *id)
-                    .unwrap_or(items.len());
-                items.retain(|item| item.pack_id != *id);
-                if let Some(binding) = binding {
-                    items.insert(
-                        index.min(items.len()),
-                        StylePackHotkey {
-                            pack_id: id.clone(),
-                            binding,
-                        },
-                    )
-                }
-                json!(items)
-            }
-            _ => json!(binding),
-        };
-        let mut draft = openless_core::preference_patch::patch_preferences(
-            &self.prefs,
-            &BTreeMap::from([(command.key().to_string(), value.clone())]),
-            profile,
-        )
-        .map_err(|e| e.to_string())?;
-        openless_core::sync_dictation_hotkey_legacy_fields(&mut draft);
-        openless_core::reject_hotkey_collisions(&draft, profile)?;
-        Ok(value)
-    }
     fn write_binding(
         &mut self,
         command: &Command,
@@ -247,16 +114,16 @@ impl Workspace {
         offer_undo: bool,
         cx: &mut Context<Self>,
     ) {
-        let previous = command.value(&self.prefs).cloned();
-        match self.build_binding(command, binding) {
-            Ok(value) => {
+        let previous = command.binding(&self.prefs).cloned();
+        match command.edit(&self.prefs, self.desktop.core.platform_profile(), binding) {
+            Ok(patch) => {
                 self.settings.keys.error = None;
                 if self.capturing() {
                     self.settings.keys.pending_save = self.settings.keys.suspension.upgrade();
                     self.confirmed(cx);
                     self.settings.keys.capture = None;
                 }
-                self.edit(command.key(), value, cx);
+                self.edit_patch(patch, cx);
                 if offer_undo {
                     let undo_cmd = command.clone();
                     self.toast_undo(
@@ -269,6 +136,12 @@ impl Workspace {
                 }
             }
             Err(error) => {
+                let error = match error {
+                    ShortcutEditError::SkipComboRequired => self
+                        .t("settings.shortcuts.skipAutoStyleComboRequired")
+                        .to_string(),
+                    ShortcutEditError::Rejected(message) => message,
+                };
                 if self.capturing() {
                     let state = self.settings.keys.capture.as_mut().unwrap();
                     state.pending = None;
@@ -327,7 +200,9 @@ impl Workspace {
         };
         let modifiers = modifier_tags(
             modifiers,
-            (!cfg!(target_os = "linux") && !mouse && state.command == Command::Record)
+            state
+                .command
+                .capture_sides(crate::DESKTOP, &primary)
                 .then(|| self.desktop.platform.modifier_sides()),
         );
         state.pending = Some(Binding { primary, modifiers });
@@ -357,7 +232,10 @@ impl Workspace {
                 self.finish_binding(cx)
             }
         } else if !state.primary_down
-            && let Some(binding) = modifier_binding(m, &state.command, self.desktop.platform.modifier_sides())
+            && let Some(binding) = state.command.modifier_binding(
+                cfg!(target_os = "macos") && m.function,
+                modifier_tags(m, Some(self.desktop.platform.modifier_sides())),
+            )
             && state
                 .pending
                 .as_ref()
@@ -416,7 +294,7 @@ impl Workspace {
         self.settings.keys.error = None;
         let suspension = Rc::new(Suspended(self.desktop.platform.clone()));
         self.settings.keys.suspension = Rc::downgrade(&suspension);
-        let title = command.title(self);
+        let title = command_title(&command, self);
         self.dialog(
             crate::actions::DialogSpec::new(
                 title,
@@ -525,8 +403,7 @@ impl Workspace {
         }
         let p = self.p;
         let assigned = binding.is_some();
-        let default = command.default_binding(self.desktop.core.platform_profile());
-        let can_reset = default.as_ref().is_some_and(|d| binding != Some(d));
+        let default = command.reset_binding(&self.prefs, self.desktop.core.platform_profile());
         let group_name = SharedString::from(format!("shortcut-row-{index}"));
         let stacked = self.prefs.stacked_row_layout || self.size.width < 830.;
 
@@ -535,7 +412,7 @@ impl Workspace {
             "keyboard",
             self.t("desktop.rebindShortcut"),
         )];
-        if can_reset {
+        if default.is_some() {
             entries.push(MenuEntry::new(
                 Action::Reset,
                 "refresh",
@@ -543,7 +420,7 @@ impl Workspace {
             ));
         }
         if assigned {
-            let disable_key = if command.group() == 2 && matches!(command, Command::Style(_)) {
+            let disable_key = if matches!(command, Command::StylePack(_)) {
                 "settings.shortcuts.stylePackRemove"
             } else {
                 "settings.shortcuts.disable"
@@ -556,7 +433,7 @@ impl Workspace {
         }
 
         let menu_cmd = command.clone();
-        let menu_default = default.clone();
+        let menu_default = default;
         let hover_group = group_name.clone();
         let action_hint = self.t("desktop.shortcutActions");
         let more_menu = self.custom_action_menu(
@@ -783,17 +660,7 @@ impl Workspace {
                         }))
                 }))
         };
-        let mut commands = vec![Record, Translation];
-        if !cfg!(target_os = "linux") {
-            commands.push(Skip)
-        }
-        commands.extend([Note, Selection, Previous, Show]);
-        commands.extend(
-            self.prefs
-                .style_pack_hotkeys
-                .iter()
-                .map(|item| Style(item.pack_id.clone())),
-        );
+        let commands = Command::available(&self.prefs, crate::DESKTOP);
         let total = commands.len() + if cfg!(target_os = "macos") { 2 } else { 1 };
         let mut count = 0;
         let mut has_rows = false;
@@ -802,12 +669,12 @@ impl Workspace {
             .p(dp(12.))
             .w_full();
         for (index, command) in commands.into_iter().enumerate() {
-            let binding = command.value(&self.prefs);
-            let label = command.title(self);
+            let binding = command.binding(&self.prefs);
+            let label = command_title(&command, self);
             let display = binding
                 .map(|b| SharedString::from(self.lang.shortcut(b)))
                 .unwrap_or_else(|| self.t("uiRefinement.unassigned"));
-            let extra = if command == Skip {
+            let extra = if command == SkipAutoStyle {
                 self.t("settings.shortcuts.skipAutoStylePicker")
             } else {
                 SharedString::default()
@@ -816,7 +683,7 @@ impl Workspace {
                 .map(|b| format!("{} {}", b.primary, b.modifiers.join(" ")))
                 .unwrap_or_default();
             if !matches(
-                command.group(),
+                command_group(&command),
                 binding.is_some(),
                 &format!(
                     "{label} {} {display} {keys} {extra}",
@@ -844,7 +711,7 @@ impl Workspace {
                 cx,
             ));
             has_rows = true;
-            if command == Skip {
+            if command == SkipAutoStyle {
                 list = list.child(
                     div()
                         .flex()
@@ -920,17 +787,7 @@ impl Workspace {
             );
         }
         if matches!(filter.category, 0 | 2) {
-            let packs: Vec<_> = self
-                .styles
-                .iter()
-                .filter(|pack| {
-                    !self
-                        .prefs
-                        .style_pack_hotkeys
-                        .iter()
-                        .any(|entry| entry.pack_id == pack.id)
-                })
-                .collect();
+            let packs = Command::unbound_styles(&self.prefs, &self.styles);
             if !packs.is_empty() {
                 let options = packs
                     .iter()
@@ -942,7 +799,7 @@ impl Workspace {
                     format!("+ {}", self.t("settings.shortcuts.stylePackAdd")),
                     options,
                     cx,
-                    move |s, i, w, cx| s.capture_binding(Style(ids[i].clone()), w, cx),
+                    move |s, i, w, cx| s.capture_binding(StylePack(ids[i].clone()), w, cx),
                 );
                 list = list.child(
                     div()

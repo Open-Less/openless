@@ -1,14 +1,14 @@
-use openless_host_profiles as host_profiles;
-use host_profiles::HostProfileFactories as _;
 use openless_core::shared_types::{HotkeyBinding, HotkeyStatus};
 use openless_core::{
     ActivityStore, BackendConfig, PlatformProfile, PreferencesStore, UserPreferences,
 };
+use openless_host_profiles::HostProfiles;
 use std::path::PathBuf;
 
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
+        openless_host_profiles::platform_policy::install().unwrap();
         openless_adapters_storage::filesystem::install();
         let path = std::env::temp_dir().join(format!(
             "openless-platform-injection-{}",
@@ -25,13 +25,13 @@ impl Drop for Directory {
 }
 fn profiles() -> [PlatformProfile; 7] {
     [
-        PlatformProfile::macos(false),
-        PlatformProfile::macos(true),
-        PlatformProfile::windows(),
-        PlatformProfile::linux(),
-        PlatformProfile::android(true),
-        PlatformProfile::ios(),
-        PlatformProfile::harmony(),
+        HostProfiles::macos(false),
+        HostProfiles::macos(true),
+        HostProfiles::windows(),
+        HostProfiles::linux(),
+        HostProfiles::android(true),
+        HostProfiles::ios(),
+        HostProfiles::harmony(),
     ]
 }
 
@@ -104,7 +104,7 @@ fn explicit_profile_controls_configuration_and_runtime_defaults_on_any_build_mac
 #[test]
 fn activity_file_policy_is_injected_including_windows_legacy_bucket_isolation() {
     let directory = Directory::new();
-    for profile in [PlatformProfile::linux(), PlatformProfile::windows()] {
+    for profile in [HostProfiles::linux(), HostProfiles::windows()] {
         let activity = ActivityStore::at_data_dir(&directory.0, &profile).unwrap();
         activity
             .bump_app("2026-01-01", Some("fixture app"))
@@ -121,8 +121,8 @@ fn activity_file_policy_is_injected_including_windows_legacy_bucket_isolation() 
     }
     // A Windows profile never consumes the legacy generic bucket, regardless of compiler target.
     assert_ne!(
-        PlatformProfile::linux().activity_apps_file,
-        PlatformProfile::windows().activity_apps_file
+        HostProfiles::linux().activity_apps_file,
+        HostProfiles::windows().activity_apps_file
     );
 }
 

@@ -248,24 +248,13 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .get("edits")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or_default();
-            let (previous, revision) = backend.settings_snapshot();
-            let draft = openless_core::preference_patch::patch_preferences_with_profile(
-                &previous,
-                &edits,
-                backend.platform_profile(),
-            )
-            .map_err(|error| error.to_string())?;
-            backend
-                .update_settings(
-                    draft,
-                    openless_core::SettingsUpdateOptions {
-                        expected_preferences_revision: Some(revision),
-                        ..openless_core::SettingsUpdateOptions::STRICT
-                    },
+            let (updated, revision) = backend
+                .commit_preference_patch(
+                    &edits,
+                    openless_core::SettingsUpdateOptions::STRICT,
                     runtime,
                 )
                 .map_err(|error| error.to_string())?;
-            let updated = backend.get_preferences();
 
             if let Ok(manager) = openless_linux_host::AutostartManager::detect_gui() {
                 if manager.is_enabled().unwrap_or(false) {
@@ -276,7 +265,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             }
             Ok(json!({
                 "preferences": serde_json::to_value(updated).unwrap_or(Value::Null),
-                "revision": backend.snapshot().preferences_revision,
+                "revision": revision,
             }))
         }
         "get_linux_typography" => {
@@ -2111,7 +2100,7 @@ mod remote_input_command_tests {
     use std::time::Duration;
 
     fn host_with_remote_input(ttl: Duration) -> (Host, std::path::PathBuf) {
-        openless_adapters_storage::filesystem::install();
+        openless_linux_host::install_host_ports().unwrap();
         let dir = std::env::temp_dir().join(format!(
             "openless-linux-remote-cmd-{}",
             uuid::Uuid::new_v4()

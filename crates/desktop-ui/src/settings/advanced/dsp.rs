@@ -1,30 +1,21 @@
 use super::*;
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
-use openless_core::audio_dsp::{AudioDspConfig, AudioDspStage};
-use serde::Deserialize;
-use std::sync::LazyLock;
+use openless_core::audio_dsp::{
+    AecMode, AudioDspConfig, AudioDspStage, NoiseReduction, StageDirection,
+};
 
-#[derive(Deserialize)]
-struct Equalizer {
-    frequencies: Vec<String>,
-    presets: Vec<(String, [i8; 10])>,
-}
-static EQUALIZER: LazyLock<Equalizer> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../assets/equalizer.json"))
-        .expect("audio presets")
-});
-struct DspSlider<'a> {
+struct DspSlider<'a, T> {
     field: &'a str,
     title: SharedString,
-    value: i32,
-    range: std::ops::RangeInclusive<i32>,
+    value: T,
+    range: std::ops::RangeInclusive<T>,
     unit: &'a str,
 }
 
 impl Workspace {
-    fn dsp_control(
+    fn dsp_control<T: Copy + Into<i32>>(
         &mut self,
-        spec: DspSlider<'_>,
+        spec: DspSlider<'_, T>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -35,8 +26,9 @@ impl Workspace {
             range,
             unit,
         } = spec;
-        let min = *range.start();
-        let max = *range.end();
+        let value: i32 = value.into();
+        let min: i32 = (*range.start()).into();
+        let max: i32 = (*range.end()).into();
         let key = format!("/audioDsp/{field}");
         let slider = if let Some(model) = self.settings.advanced.sliders.get(&key) {
             if model.read(cx).value().start().round() as i32 != value {
@@ -152,12 +144,12 @@ impl Workspace {
             cx,
         );
         let algorithms = [
-            ("off", t("off")),
-            ("rnnoise", "RNNoise".into()),
-            ("purevox", "PureVox 6".into()),
-            ("spectral", t("spectral")),
+            (NoiseReduction::Off, t("off")),
+            (NoiseReduction::Rnnoise, "RNNoise".into()),
+            (NoiseReduction::Purevox, "PureVox 6".into()),
+            (NoiseReduction::Spectral, t("spectral")),
         ];
-        let selected = json!(v.noise_reduction);
+        let selected = v.noise_reduction;
         let options = algorithms
             .iter()
             .map(|(id, title)| (title.clone(), selected == *id))
@@ -169,16 +161,16 @@ impl Workspace {
             .0
             .clone();
         let noise = self.picker("denoise", current, options, cx, move |s, i, _, cx| {
-            s.edit("/audioDsp/noiseReduction", algorithms[i].0, cx)
+            s.edit("/audioDsp/noiseReduction", json!(algorithms[i].0), cx)
         });
         macro_rules! slider {
-            ($field:literal,$label:literal,$value:expr,$min:expr,$max:expr,$unit:literal) => {
+            ($setting:ident,$label:literal,$value:expr,$unit:literal) => {
                 self.dsp_control(
                     DspSlider {
-                        field: $field,
+                        field: AudioDspConfig::$setting.field,
                         title: t($label),
-                        value: i32::from($value),
-                        range: $min..=$max,
+                        value: $value,
+                        range: AudioDspConfig::$setting.values(),
                         unit: $unit,
                     },
                     w,
@@ -191,24 +183,17 @@ impl Workspace {
             .child(aec)
             .child(crate::motion::Disclosure {
                 id: "dsp-aec-hint".into(),
-                body: (json!(v.aec_mode) == "model")
+                body: (v.aec_mode == AecMode::Model)
                     .then(|| div().child(paragraph(t("aecModelHint"), 12., p.muted))),
             })
             .child(self.setting_label(t("noise"), "", noise))
             .child(crate::motion::Disclosure {
                 id: "dsp-noise-strength".into(),
-                body: (selected != "off").then(|| {
-                    div().child(slider!(
-                        "noiseStrength",
-                        "strength",
-                        v.noise_strength,
-                        0,
-                        100,
-                        "%"
-                    ))
+                body: (selected != NoiseReduction::Off).then(|| {
+                    div().child(slider!(NOISE_STRENGTH, "strength", v.noise_strength, "%"))
                 }),
             })
-            .child(slider!("gainDb", "gain", v.gain_db, -50, 50, " dB"))
+            .child(slider!(GAIN_DB, "gain", v.gain_db, " dB"))
             .child(self.switch_row(
                 "/audioDsp/agcEnabled",
                 "settings.recording.dsp.agc",
@@ -220,9 +205,9 @@ impl Workspace {
                 id: "dsp-agc".into(),
                 body: v.agc_enabled.then(|| {
                     col()
-                        .child(slider!("agcTarget", "target", v.agc_target, 0, 100, "%"))
-                        .child(slider!("agcAttack", "attack", v.agc_attack, 1, 100, ""))
-                        .child(slider!("agcDecay", "decay", v.agc_decay, 1, 100, ""))
+                        .child(slider!(AGC_TARGET, "target", v.agc_target, "%"))
+                        .child(slider!(AGC_ATTACK, "attack", v.agc_attack, ""))
+                        .child(slider!(AGC_DECAY, "decay", v.agc_decay, ""))
                 }),
             })
             .child(self.switch_row(
@@ -236,25 +221,17 @@ impl Workspace {
                 id: "dsp-vad".into(),
                 body: v.vad_enabled.then(|| {
                     div().child(slider!(
-                        "vadThresholdDb",
+                        VAD_THRESHOLD_DB,
                         "threshold",
                         v.vad_threshold_db,
-                        -100,
-                        0,
                         " dB"
                     ))
                 }),
             });
         let eq_body = v.equalizer_enabled.then(|| {
-            let choices = EQUALIZER
-                .presets
-                .iter()
-                .map(|(name, values)| {
-                    (
-                        t(&format!("preset_{name}")),
-                        *values == v.equalizer_bands_db,
-                    )
-                })
+            let choices = v
+                .equalizer_presets()
+                .map(|(name, selected)| (t(&format!("preset_{name}")), selected))
                 .collect::<Vec<_>>();
             let active = choices
                 .iter()
@@ -262,35 +239,26 @@ impl Workspace {
                 .map(|v| v.0.clone())
                 .unwrap_or_else(|| t("choosePreset"));
             let presets = self.picker("equalizer", active, choices, cx, |s, i, _, cx| {
-                s.edit(
-                    "/audioDsp/equalizerBandsDb",
-                    json!(EQUALIZER.presets[i].1),
-                    cx,
-                )
+                if let Some(bands) = AudioDspConfig::preset_bands(i) {
+                    s.edit("/audioDsp/equalizerBandsDb", json!(bands), cx);
+                }
             });
             let mut eq = col()
                 .child(self.setting("settings.recording.dsp.presets", "", presets))
                 .child(slider!(
-                    "equalizerPreampDb",
+                    EQUALIZER_PREAMP_DB,
                     "preamp",
                     v.equalizer_preamp_db,
-                    -20,
-                    20,
                     " dB"
                 ));
             let mut bands = Vec::new();
-            for (i, (value, name)) in v
-                .equalizer_bands_db
-                .iter()
-                .zip(&EQUALIZER.frequencies)
-                .enumerate()
-            {
+            for (i, (name, value)) in v.equalizer_bands().enumerate() {
                 bands.push(self.dsp_control(
                     DspSlider {
-                        field: &format!("equalizerBandsDb/{i}"),
-                        title: name.clone().into(),
-                        value: (*value).into(),
-                        range: -15..=15,
+                        field: &format!("{}/{i}", AudioDspConfig::EQUALIZER_BANDS_DB.field),
+                        title: name.into(),
+                        value,
+                        range: AudioDspConfig::EQUALIZER_BANDS_DB.values(),
                         unit: " dB",
                     },
                     w,
@@ -313,14 +281,7 @@ impl Workspace {
         });
         let tone = self
             .group_card("settings.recording.dsp.tone")
-            .child(slider!(
-                "dereverbLevel",
-                "dereverb",
-                v.dereverb_level,
-                0,
-                100,
-                "%"
-            ))
+            .child(slider!(DEREVERB_LEVEL, "dereverb", v.dereverb_level, "%"))
             .child(paragraph(t("combHint"), 12., p.muted))
             .child(self.switch_row(
                 "/audioDsp/equalizerEnabled",
@@ -352,37 +313,30 @@ impl Workspace {
                     .child(p.numeric_badge((i + 1).to_string(), 26.))
                     .child(label(t(name), 14., p.text).flex_1())
                     .child(
-                        row()
-                            .hover_group(dsp_group.clone())
-                            .gap(dp(6.))
-                            .children([(-1, "up"), (1, "down")].into_iter().map(
-                                |(offset, direction)| {
-                                    let dest = i as isize + offset;
-                                    p.tool_in(
-                                        (direction, i),
-                                        direction,
-                                        t(direction),
-                                        dsp_group.clone(),
-                                        Placement::Top,
-                                    )
-                                    .when_else(
-                                        (0..7).contains(&dest),
-                                        |d| {
-                                            d.on_press(self.click(cx, move |s, _, cx| {
-                                                let mut order =
-                                                    s.prefs.audio_dsp.processing_order;
-                                                order.swap(i, dest as usize);
-                                                s.edit(
-                                                    "/audioDsp/processingOrder",
-                                                    json!(order),
-                                                    cx,
-                                                )
-                                            }))
-                                        },
-                                        |d| d.opacity(0.3).cursor_default(),
-                                    )
-                                },
-                            )),
+                        row().hover_group(dsp_group.clone()).gap(dp(6.)).children(
+                            [
+                                (StageDirection::Earlier, "up"),
+                                (StageDirection::Later, "down"),
+                            ]
+                            .into_iter()
+                            .map(|(direction, icon)| {
+                                let button = p.tool_in(
+                                    (icon, i),
+                                    icon,
+                                    t(icon),
+                                    dsp_group.clone(),
+                                    Placement::Top,
+                                );
+                                if let Some(movement) = v.stage_move(i, direction) {
+                                    button.on_press(self.click(cx, move |s, _, cx| {
+                                        let order = movement.apply(&s.prefs.audio_dsp);
+                                        s.edit("/audioDsp/processingOrder", json!(order), cx)
+                                    }))
+                                } else {
+                                    button.opacity(0.3).cursor_default()
+                                }
+                            }),
+                        ),
                     ),
             )
         }

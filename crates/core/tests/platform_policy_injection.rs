@@ -2,6 +2,7 @@
 use openless_core::{
     app_catalog::{AppCatalog, CatalogClient},
     app_style_routing::InputApp,
+    errors::BackendErrorCode,
     input_scene::{ApplicationCategory, ApplicationRule, OutputPolicy},
     platform_policy::{self, PlatformPolicy},
     settings::WindowsKeyboardRuntimeTarget,
@@ -46,6 +47,10 @@ impl PlatformPolicy for SyntheticHost {
 fn native_names_do_not_override_injected_decisions() {
     assert!(platform_policy::install(Arc::new(SyntheticHost)).is_ok());
     assert!(platform_policy::install(Arc::new(SyntheticHost)).is_err());
+    let first = openless_host_profiles::platform_policy::install().unwrap_err();
+    let repeated = openless_host_profiles::platform_policy::install().unwrap_err();
+    assert_eq!(first.code, BackendErrorCode::InvalidState);
+    assert_eq!(first, repeated);
     let app = InputApp {
         id: "opaque-target".into(),
         name: "Renamed".into(),

@@ -312,9 +312,7 @@ impl openless_core::PlatformApi for NativePlatformApi {
             let app = app?;
             #[cfg(target_os = "macos")]
             {
-                let _ = app.commands.send(openless_ui::HostMessage::Action(
-                    openless_core::HostAction::FocusMain,
-                ));
+                let _ = app.queue_action(openless_core::HostAction::FocusMain);
                 let microphone = crate::permissions::request_microphone().await;
                 let accessibility =
                     runtime::spawn_blocking(crate::permissions::check_accessibility)
@@ -332,11 +330,9 @@ impl openless_core::PlatformApi for NativePlatformApi {
             {
                 let snapshot = permission_snapshot().await?;
                 if snapshot.microphone != openless_core::PermissionState::Granted {
-                    app.messages
-                        .try_send(openless_ui::HostMessage::Action(
-                            openless_core::HostAction::OpenSystemSettings("microphone".into()),
-                        ))
-                        .map_err(platform_error)?;
+                    app.try_action(openless_core::HostAction::OpenSystemSettings(
+                        "microphone".into(),
+                    ))?;
                 }
                 publish_permissions(&backend, snapshot);
             }

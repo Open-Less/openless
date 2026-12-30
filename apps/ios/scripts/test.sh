@@ -7,17 +7,9 @@ case "$SUITE" in
   *) echo 'Usage: scripts/test.sh unit|ui|all' >&2; exit 2;;
 esac
 if [ "$SUITE" = unit ] || [ "$SUITE" = all ]; then
-  python3 "$ROOT/scripts/prepare-core.py"
   export RUSTC="$(rustup which --toolchain 1.99.0 rustc)"
   export RUSTDOC="$(rustup which --toolchain 1.99.0 rustdoc)"
-  # Keep the real Darwin deadline probes out of concurrent SQLite stress tests.
-  swift test --package-path "$ROOT/Packages/OpenLessShared" --no-parallel
-  rustup run 1.99.0 cargo test --manifest-path "$ROOT/../../platforms/ios-host/Cargo.toml" -p openless-ios-host --lib --locked
-  "$ROOT/scripts/test-rime.sh"
-  bash "$ROOT/scripts/test-rime-vocabulary.sh"
-  bash "$ROOT/scripts/test-predictions.sh"
-  "$ROOT/scripts/test-audio.sh"
-  bash "$ROOT/scripts/test-voice-runtime.sh"
+  rustup run 1.99.0 node "$ROOT/../../scripts/cicd/cli.mjs" check ios
 fi
 if [ "$SUITE" = ui ] || [ "$SUITE" = all ]; then
   : "${IOS_SIMULATOR_ID:?Set IOS_SIMULATOR_ID to a dedicated iOS QA simulator}"

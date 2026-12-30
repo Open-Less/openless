@@ -1569,7 +1569,16 @@ fn wait_event(
 #[tokio::test]
 #[ignore = "requires the isolated GTK/Wayland text probe, never the user's desktop"]
 async fn real_gtk_field() {
-    assert!(std::env::var_os("OPENLESS_REAL_TEXT_PROBE").is_some());
+    use openless_core::{BackendErrorCode, InsertOutcome, SessionId, TextInserter};
+
+    assert_eq!(
+        std::env::var("OPENLESS_REAL_TEXT_PROBE").as_deref(),
+        Ok("1"),
+        "run with platforms/linux/scripts/test-real-gtk-field.sh"
+    );
+    assert_eq!(std::env::var("GDK_BACKEND").as_deref(), Ok("wayland"));
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_some());
+    assert!(std::env::var_os("DISPLAY").is_none());
     let control = Connection::new_session().unwrap();
     let proxy = control.with_proxy(
         "org.openless.RealTextProbe",
@@ -1578,6 +1587,11 @@ async fn real_gtk_field() {
     );
     let access = Arc::new(openless_linux_host::TextAccess::default());
     access.enable().unwrap();
+    let (ready,): (bool,) = proxy
+        .method_call("org.openless.RealTextProbe", "Ready", ())
+        .unwrap();
+    assert!(ready, "the fixture must start on its non-editable button");
+    assert!(access.capture_field().is_err());
     let _: () = proxy
         .method_call("org.openless.RealTextProbe", "Focus", ())
         .unwrap();
@@ -1600,7 +1614,10 @@ async fn real_gtk_field() {
     let _: () = proxy
         .method_call("org.openless.RealTextProbe", "SetText", ("用户另行修改",))
         .unwrap();
-    assert!(stale.replace(stale.original(), "禁止覆盖").is_err());
+    let stale_error = stale
+        .replace(stale.original(), "禁止覆盖")
+        .expect_err("an external edit invalidates the captured value");
+    assert_eq!(stale_error.code, BackendErrorCode::InvalidState);
     let (value,): (String,) = proxy
         .method_call("org.openless.RealTextProbe", "Text", ())
         .unwrap();
@@ -1608,25 +1625,33 @@ async fn real_gtk_field() {
     let _: () = proxy
         .method_call("org.openless.RealTextProbe", "CaretEnd", ())
         .unwrap();
-    use openless_core::TextInserter;
+    let id = SessionId::new();
     let target = openless_linux_host::LinuxTextInserter::new(access.clone())
-        .capture_target_for_session(openless_core::SessionId::new())
+        .capture_target_for_session(id)
         .unwrap();
     let session = target
         .inserter
-        .begin(
-            openless_core::SessionId::new(),
-            Arc::new(openless_core::DictationContext::default()),
-        )
+        .begin(id, Arc::new(openless_core::DictationContext::default()))
         .await
         .unwrap();
-    session.finish(" 加入 Unicode".into()).await.unwrap();
+    assert_eq!(
+        session.finish(" 加入 Unicode".into()).await.unwrap(),
+        InsertOutcome::Inserted
+    );
     let (value,): (String,) = proxy
         .method_call("org.openless.RealTextProbe", "Text", ())
         .unwrap();
     assert_eq!(value, "用户另行修改 加入 Unicode");
+    let revoked = access.capture_field().unwrap();
     access.disable();
-    assert!(field.replace(field.original(), "revoked").is_err());
+    let revoked_error = revoked
+        .replace(revoked.original(), "revoked")
+        .expect_err("disabling access revokes an unused capture");
+    assert_eq!(revoked_error.code, BackendErrorCode::InvalidState);
+    let (value,): (String,) = proxy
+        .method_call("org.openless.RealTextProbe", "Text", ())
+        .unwrap();
+    assert_eq!(value, "用户另行修改 加入 Unicode");
 }
 
 #[test]

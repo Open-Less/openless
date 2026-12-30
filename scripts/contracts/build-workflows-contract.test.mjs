@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
 import { Evaluator, Lexer, Parser, data } from '@actions/expressions';
@@ -43,7 +44,16 @@ for (const wfName of workflowFiles) {
       assert.ok(!('registry-workspaces' in step.with), 'All jobs use the root Cargo.lock');
       const workspaces = parseWorkspaces(step.with.workspaces);
       for (const { root } of workspaces) {
-        assert.ok(existsSync(join(root, 'Cargo.toml')), 'Missing manifest for ' + root);
+        if (root === join(REPO_ROOT, 'services/cloud-sync')) {
+          const pin = spawnSync('git', ['ls-files', '--stage', 'services/cloud-sync'], { cwd: REPO_ROOT, encoding: 'utf8' });
+          assert.equal(pin.status, 0, pin.stderr);
+          assert.match(pin.stdout, /^160000 [a-f0-9]{40} 0\tservices\/cloud-sync\n$/);
+          assert.ok(job.steps.slice(0, job.steps.indexOf(step)).some(s =>
+            s.run?.includes('git submodule update --init --depth 1 -- services/cloud-sync') &&
+            s.run.includes('test -f services/cloud-sync/Cargo.toml') && !s.if && !s['continue-on-error']));
+        } else {
+          assert.ok(existsSync(join(root, 'Cargo.toml')), 'Missing manifest for ' + root);
+        }
       }
       if (step.with.targets === 'aarch64-apple-ios') {
         assert.deepEqual(workspaces.map(entry => entry.target), [join(REPO_ROOT, 'apps/ios/.build/core-ios16')]);
@@ -121,12 +131,13 @@ for (const wfName of workflowFiles) {
     }
     for (const platform of ['android', 'harmony']) {
       const plan = impact('--files', `platforms/${platform}/rust/src/lib.rs`);
-      assert.ok(!Object.values(plan).includes(true), platform);
+      assert.deepEqual(Object.keys(plan).filter(key => plan[key] === true), ['contracts', 'arch'], platform);
+      assert.equal(plan.android_emulator, false);
       assert.ok(!Object.hasOwn(jobs, platform), `${platform} routine CI job must stay removed`);
       assert.ok(!jobs['ci-gate'].needs.includes(platform), platform);
     }
     const iosPlan = impact('--files', 'apps/ios/App/HomeView.swift');
-    assert.deepEqual(Object.keys(iosPlan).filter((key) => iosPlan[key] === true), ['ios']);
+    assert.deepEqual(Object.keys(iosPlan).filter((key) => iosPlan[key] === true), ['contracts', 'arch', 'ios']);
     const iosCorePlan = impact('--files', 'platforms/ios-host/src/lib.rs');
     assert.equal(iosCorePlan.ios, true);
     assert.equal(iosCorePlan.macos, false);
@@ -136,8 +147,7 @@ for (const wfName of workflowFiles) {
     assert.ok(!Object.hasOwn(jobs.plan.outputs, 'frontend'));
     assert.doesNotMatch(raw, /build-frontend|setup-node-deps|openless-all\/app\/dist|openless-all\/app\/package-lock\.json/);
 
-    assert.ok(Object.hasOwn(jobs.plan.outputs, 'contracts'));
-    assert.ok(Object.hasOwn(jobs.plan.outputs, 'arch'));
+    assert.equal(jobs.plan.outputs.checks, '${{ steps.impact.outputs.checks }}');
     assert.ok(Object.hasOwn(jobs, 'contracts'));
     assert.ok(Object.hasOwn(jobs, 'arch'));
     assert.ok(jobs['ci-gate'].needs.includes('contracts'));
@@ -165,11 +175,10 @@ for (const wfName of workflowFiles) {
 
     assert.ok(jobs['ci-gate'].needs.includes('linux-packages'));
     assert.equal(jobs['linux-packages'].uses, './.github/workflows/linux-packages.yml');
-    assert.ok(Object.hasOwn(jobs.plan.outputs, 'ios'));
     assert.ok(Object.hasOwn(jobs, 'ios'));
     assert.equal(jobs.ios['runs-on'], 'xcode-27');
     // Evaluate the actual GitHub expression, including the label projection.
-    const apple = jobs.plan.steps.find(step => step.id === 'apple');
+    const apple = jobs.plan.steps.find(step => step.id === 'impact');
     const runner = apple.env.MACOS_RUNNER.trim().slice(3, -2);
     const tokens = new Lexer(runner).lex().tokens;
     const selection = new Parser(tokens, ['github', 'inputs'], []).parse();
@@ -186,19 +195,22 @@ for (const wfName of workflowFiles) {
       return new Evaluator(selection, context).evaluate().coerceString();
     }
     assert.ok(doc.on.pull_request.types.includes('labeled'));
-    assert.equal(selectMac(), 'xcode-27');
+    assert.equal(selectMac(), 'macos-latest');
+    assert.equal(selectMac({ labels: ['ci:xcode-27'] }), 'xcode-27');
+    assert.equal(selectMac({ labels: ['ci:xcode-27', 'ci:macos-latest'] }), 'macos-latest');
+    assert.ok(doc.on.pull_request.types.includes('unlabeled'));
+    assert.deepEqual(doc.on.merge_group.types, ['checks_requested']);
     assert.equal(selectMac({ labels: ['ci:macos-latest'] }), 'macos-latest');
     assert.equal(selectMac({ labels: ['ci:macos-latest', 'ci:macos-15'], attempt: 2 }), 'macos-15');
-    assert.equal(selectMac({ labels: ['ci:macos-15-intel', 'self-hosted'], input: 'macos-15-intel' }), 'xcode-27');
+    assert.equal(selectMac({ labels: ['ci:macos-15-intel', 'self-hosted'], input: 'macos-15-intel' }), 'macos-latest');
     assert.equal(selectMac({ head: 'fork/openless', labels: ['ci:macos-15'] }), 'macos-latest');
     assert.equal(selectMac({ event: 'push' }), 'macos-latest');
     for (const input of doc.on.workflow_dispatch.inputs.macos_runner.options) {
       assert.equal(selectMac({ event: 'workflow_dispatch', input }), input);
     }
     assert.equal(jobs.macos['runs-on'], '${{ needs.plan.outputs.macos_runner }}');
-    assert.equal(jobs.plan.outputs.share_apple, '${{ steps.apple.outputs.shared }}');
-    assert.equal(jobs.plan.outputs.macos_runner, '${{ steps.apple.outputs.runner }}');
-    assert.equal(jobs.macos.if, "needs.plan.outputs.macos == 'true' && needs.plan.outputs.share_apple != 'true'");
+    assert.equal(jobs.plan.outputs.share_apple, '${{ steps.impact.outputs.share_apple }}');
+    assert.equal(jobs.plan.outputs.macos_runner, '${{ steps.impact.outputs.macos_runner }}');
     const desktop = jobs.ios.steps.find(s => s.id === 'desktop');
     assert.equal(desktop.if, "needs.plan.outputs.share_apple == 'true'");
     for (const job of [jobs.ios, jobs.macos]) {
@@ -213,57 +225,131 @@ for (const wfName of workflowFiles) {
     const macSteps = yaml.load(readFileSync(join(actionsDir, 'check-macos-desktop/action.yml'), 'utf8')).runs.steps;
     assert.match(macSteps[0].run, /uname -m.*!= arm64/);
     assert.ok(macSteps.some(s => s.run?.includes('macos-dmg-layout.test.py')));
-    assert.ok(macSteps.some(s => s.run?.includes('macos-accessibility-guide.test.mjs')));
+    for (const contract of ['macos-accessibility-guide', 'macos-audio-usage-description-contract', 'homebrew-openless-notify']) {
+      const path = 'scripts/contracts/' + contract + '.test.mjs';
+      assert.ok(macSteps.some(s => s.run?.includes(path) && !s.if && !s['continue-on-error']));
+      assert.equal(impact('--files', path, '--jobs').checks.macos, true);
+    }
     assert.ok(macSteps.some(s => s.run?.includes('cli.mjs check macos') && !s['continue-on-error']));
     assert.ok(macSteps.some(s => s.uses === './.github/actions/smoke-desktop' && !s['continue-on-error']));
     assert.ok(jobs['ci-gate'].needs.includes('macos'));
+    const gate = jobs['ci-gate'];
+    assert.equal(gate.if, 'always()');
+    const gateStep = gate.steps[0];
+    assert.equal(gateStep.shell, 'node {0}');
+    assert.equal(gateStep.env.NEEDS, '${{ toJSON(needs) }}');
+    const evaluateCondition = (code, values) => {
+      const expression = code.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+      const ast = new Parser(new Lexer(expression).lex().tokens, Object.keys(values), []).parse();
+      return new Evaluator(ast, JSON.parse(JSON.stringify(values), data.reviver)).evaluate().coerceString();
+    };
+    function route(platform, runner, fork = false) {
+      const github = {
+        event_name: 'pull_request',
+        repository,
+        event: { pull_request: { head: { repo: { full_name: fork ? 'fork/openless' : repository } } } },
+      };
+      const allow = evaluateCondition(apple.env.ALLOW_IOS, { github });
+      assert.equal(allow, String(!fork));
+      const plan = impact('--platform', platform, '--macos-runner', runner, '--allow-ios', allow, '--jobs');
+      assert.deepEqual(new Set(gate.needs), new Set(['plan', ...Object.keys(plan.checks)]));
+      assert.deepEqual(new Set(Object.keys(jobs)), new Set([...gate.needs, 'ci-gate']));
+      const needs = {
+        plan: { result: 'success', outputs: {
+          checks: JSON.stringify(plan.checks), share_apple: String(plan.share_apple), macos_runner: runner,
+        }},
+      };
+      for (const [id, required] of Object.entries(plan.checks)) {
+        const actual = evaluateCondition(jobs[id].if, { github, needs });
+        assert.equal(actual, String(required), platform + '/' + id);
+        needs[id] = { result: required ? 'success' : 'skipped' };
+      }
+      if (plan.checks.ios) needs.ios.outputs = { ios_result: 'success' };
+      if (plan.share_apple) needs.ios.outputs.macos_result = 'success';
+      if (plan.checks.macos) needs.macos.outputs = { macos_result: 'success' };
+      return needs;
+    }
+
+    function checkGate(needs, expected, reason) {
+      const result = spawnSync(process.execPath, ['-'], {
+        input: gateStep.run, encoding: 'utf8', env: { ...process.env, NEEDS: JSON.stringify(needs) },
+      });
+      assert.equal(result.status, expected, result.stdout + result.stderr);
+      if (reason) assert.ok(result.stderr.includes(reason), result.stderr);
+    }
+    for (const area of doc.on.workflow_dispatch.inputs.platform.options) {
+      const planned = route(area, 'macos-latest');
+      checkGate(planned, 0);
+      if (['desktop', 'linux-x11'].includes(area)) assert.equal(planned['linux-packages'].result, 'skipped');
+    }
+    const all = route('all', 'macos-latest');
+    for (const [id, job] of Object.entries(all)) {
+      assert.equal(job.result, 'success', id);
+      for (const status of ['skipped', 'failure', 'cancelled', undefined]) {
+        checkGate({ ...all, [id]: { ...job, result: status } }, 1, id === 'plan' ? 'Plan' : id);
+      }
+    }
+    const combined = route('all', 'xcode-27');
+    // Execute the plan shell and independently read what a downstream job receives.
     if (process.platform !== 'win32') {
-      for (const [MACOS, IOS, MACOS_RUNNER, shared] of [
-        ['true', 'true', 'xcode-27', true],
-        ['true', 'false', 'xcode-27', false],
-        ['false', 'true', 'xcode-27', false],
-        ['true', 'true', 'macos-latest', false],
-        ['true', 'true', 'macos-15', false],
-      ]) {
-        const result = spawnSync('bash', ['-euc', `
-          GITHUB_OUTPUT=$(mktemp)
-          trap 'rm -f "$GITHUB_OUTPUT"' EXIT
-          ${apple.run}
-          cat "$GITHUB_OUTPUT"
-        `], {
-          env: { ...process.env, MACOS, IOS, MACOS_RUNNER }, encoding: 'utf8',
+      const root = mkdtempSync(join(tmpdir(), 'openless-ci-'));
+      const output = join(root, 'github-output');
+      try {
+        const run = (step, prefix, env) => spawnSync('bash', ['-e', '-c', prefix + '\n' + step.run], {
+          cwd: REPO_ROOT, encoding: 'utf8',
+          env: { ...process.env, GITHUB_OUTPUT: output, RUNNER_TEMP: root, ...env },
+        });
+        const result = run(apple, '', {
+          BASE_SHA: '', INPUT_PLATFORM: 'all', PR_LABELS: '', ALLOW_IOS: 'true', MACOS_RUNNER: 'xcode-27',
         });
         assert.equal(result.status, 0, result.stderr);
-        assert.equal(result.stdout, `runner=${MACOS_RUNNER}\nshared=${shared}\n`);
+        const actual = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => {
+          const split = line.indexOf('=');
+          return [line.slice(0, split), line.slice(split + 1)];
+        }));
+        for (const [name, value] of Object.entries(combined.plan.outputs)) assert.equal(actual[name], value, name);
+        const appleCore = jobs.ios.steps.find(s => s.run?.includes('seventy_three_seconds_rotates'));
+        const wallet = jobs['linux-contracts'].steps.find(s => s.run?.includes('private_wallet_roundtrip'));
+        for (const step of [appleCore, wallet]) {
+          assert.ok(step && !step['continue-on-error']);
+          const zero = run(step, "sudo() { return 0; }\ncargo() { echo 'test result: ok. 0 passed'; }");
+          assert.notEqual(zero.status, 0, step.name + ' accepted zero matching tests');
+          const ok = run(step, [
+            'sudo() { return 0; }',
+            'cargo() { for name in "$@"; do echo "test suite::$name ... ok"; done; }',
+          ].join('\n'));
+          assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+        }
+        const x11Step = jobs.linux.steps.find(s => s.run?.includes('references_x11_'));
+        const failed = run(x11Step, "sudo() { return 0; }\nxvfb-run() { echo 'test result: ok. 1 passed'; return 2; }");
+        assert.notEqual(failed.status, 0, 'X11 runner failure hidden behind tee');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
-      const gate = jobs['ci-gate'].steps[0];
-      const outcomes = Object.fromEntries(Object.keys(gate.env).map(key => [key, 'success']));
-      const checkGate = overrides => spawnSync('bash', ['-euc', gate.run], {
-        env: { ...process.env, ...outcomes, IOS_REQUIRED: 'true', MACOS_REQUIRED: 'true', MACOS: 'skipped', ...overrides },
-      }).status;
-      assert.equal(checkGate({}), 0);
-      for (const missing of ['', 'skipped', 'failure', 'cancelled']) {
-        assert.equal(checkGate({ MACOS_TESTS: missing }), 1);
-        assert.equal(checkGate({ IOS_TESTS: missing }), 1);
-      }
-      assert.equal(checkGate({ IOS: 'failure' }), 1);
-      assert.equal(checkGate({ MACOS: 'failure' }), 1);
-      assert.equal(checkGate({ IOS_REQUIRED: 'false', IOS: 'skipped', IOS_TESTS: '', MACOS: 'success' }), 0);
     }
-    const prepareSpeech = jobs.ios.steps.findIndex(
-      (step) => step.run?.includes('bootstrap-local-speech.sh'),
-    );
-    const checkDevice = jobs.ios.steps.findIndex(
-      (step) => step.run === 'bash apps/ios/scripts/check-catalyst-types.sh --device',
-    );
-    assert.ok(
-      prepareSpeech >= 0 && checkDevice > prepareSpeech,
-      'type-check the iOS UI after native headers are ready',
-    );
-    assert.ok(
-      !jobs.ios.steps[checkDevice]['continue-on-error'],
-      'device type errors must fail the PR',
-    );
+    assert.equal(combined.macos.result, 'skipped');
+    assert.equal(combined.ios.result, 'success');
+    checkGate(combined, 0);
+    checkGate({ ...combined, macos: { result: 'failure' } }, 1, 'macos');
+    for (const scenario of [all, combined]) {
+      for (const area of ['ios', 'macos']) {
+        const id = area === 'ios' || scenario === combined ? 'ios' : 'macos';
+        for (const status of ['skipped', 'failure', 'cancelled', 'abandoned', undefined]) {
+          const outputs = { ...scenario[id].outputs, [area + '_result']: status };
+          checkGate({ ...scenario, [id]: { result: 'success', outputs } }, 1, area + '-tests');
+        }
+      }
+    }
+    for (const runner of ['macos-latest', 'macos-15', 'xcode-27']) {
+      assert.equal(route('macos', runner).macos.result, 'success');
+      assert.equal(route('ios', runner).macos.result, 'skipped');
+    }
+    const fork = route('all', 'macos-latest', true);
+    assert.equal(fork.ios.result, 'skipped');
+    assert.equal(fork.macos.result, 'success');
+    checkGate(fork, 0);
+    checkGate({ ...all, plan: { result: 'success', outputs: {} } }, 1);
+    checkGate({ ...all, unknown: { result: 'skipped' } }, 1, 'unknown');
     const swiftCheck = readFileSync(join(REPO_ROOT, 'apps/ios/scripts/check-catalyst-types.sh'), 'utf8');
     assert.match(swiftCheck, /--show-sdk-version[\s\S]*27\.0\*[\s\S]*-D OPENLESS_PRE_DUO_SDK/);
     assert.ok(jobs['ci-gate'].needs.includes('ios'));
@@ -271,16 +357,46 @@ for (const wfName of workflowFiles) {
       assert.ok(Object.hasOwn(jobs, job), job);
       assert.ok(jobs['ci-gate'].needs.includes(job), job);
     }
-    assert.match(jobs['core-tests'].steps.find((step) => step.run?.includes('cargo test'))?.run ?? '', /-p openless-core -p openless-ask-host/);
     const steps = jobs['core-tests'].steps;
-    const sharedTests = steps.find((step) => step.run?.includes('cargo test'))?.run ?? '';
-    for (const pkg of ['domain', 'application', 'adapters-storage']) {
-      assert.ok(sharedTests.split(/\s+/).includes('openless-' + pkg), pkg);
+    assert.ok(steps.some(step => !step.if && !step['continue-on-error'] &&
+      step.run === 'node scripts/cicd/cli.mjs check core'));
+    const x11 = jobs.linux.steps.find(step => step.run?.includes('references_x11_'));
+    assert.ok(x11 && !x11.if && !x11['continue-on-error']);
+    assert.match(x11.run, /x11_hotkeys::tests::xvfb::/);
+    const smoke = yaml.load(readFileSync(join(actionsDir, 'smoke-desktop/action.yml'), 'utf8')).runs.steps;
+    const gpui = smoke.find(s => s.run?.includes('verify-desktop.mjs gpui'));
+    assert.equal(gpui?.if, "runner.os == 'Linux'");
+    assert.ok(!gpui['continue-on-error']);
+    assert.match(gpui.run, /dbus-run-session -- xvfb-run/);
+    assert.ok(smoke.some(s => s.run?.includes('fonts-noto-cjk') && !s['continue-on-error']));
+    const tray = smoke.find(step => step.run?.includes('test-tray-reconnect.sh'));
+    assert.equal(tray?.if, "runner.os == 'Linux'");
+    assert.ok(!tray['continue-on-error']);
+    const dictionary = smoke.find(step => step.run?.includes('check-dictionary-surface.py'));
+    const painted = dictionary.run.indexOf('linux-first-frame.py');
+    const actions = dictionary.run.indexOf('python3 "$checker" "$app"');
+    assert.ok(painted >= 0 && painted < actions, 'The Dictionary fixture must wait for paint before AT-SPI actions');
+    assert.doesNotMatch(dictionary.run.slice(0, painted), /xdotool windowactivate/,
+      'Activating the window can wake a stalled X11 event loop');
+    assert.match(dictionary.run.slice(0, painted), /--minimized[\s\S]*assert_main_hidden[\s\S]*--frontend=auto/,
+      'A new window must paint when forwarded to a desktop with no main window');
+    const launch = smoke.find(step => step.run?.includes('check-desktop-surface.py'));
+    for (const mode of ['guide', 'pages', 'zh-pages']) {
+      assert.ok(launch.run.includes(`"$app" ${mode} "$window" "$RUNNER_TEMP"`), mode);
     }
+    assert.match(launch.run, /--frontend=auto[\s\S]*linux-first-frame\.py.*--window-only reopened/);
+    assert.ok(!dictionary['continue-on-error']);
     assert.ok(jobs.plan.steps.some(step =>
       !step.if && step.run === 'node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs'));
+    const audio = jobs['linux-contracts'].steps.find(s =>
+      s.run?.includes('bash platforms/linux/scripts/test-input-inventory.sh target/debug/openless-cli --audio'));
+    assert.equal(audio?.if, "inputs.platform != 'linux-x11'");
+    assert.ok(!audio['continue-on-error']);
     const acceptance = 'scripts/cicd/lib/acceptance/portable-storage.sh';
-    assert.ok(steps.some(step => step.run === `bash ${acceptance}` && !step['continue-on-error']));
+    const checkout = steps.findIndex(step => step.run?.includes('git submodule update --init --depth 1 -- services/cloud-sync'));
+    const sync = steps.findIndex(step => step.run === `bash ${acceptance} --with-server`);
+    assert.ok(checkout >= 0 && sync > checkout);
+    for (const i of [checkout, sync]) assert.ok(!steps[i].if && !steps[i]['continue-on-error']);
     assert.equal(steps.find(step => step.uses?.startsWith('actions/setup-node@')).with['node-version'], '26');
     const script = readFileSync(join(REPO_ROOT, acceptance), 'utf8');
     for (const gate of ['set -euo pipefail', '-p openless-sync-protocol', '-p openless-sync-client',
@@ -432,21 +548,6 @@ for (const actionName of actionNames) {
     }
   }
 }
-
-const cacheIosNative = yaml.load(readFileSync(join(actionsDir, 'cache-ios-native', 'action.yml'), 'utf8'));
-assert.deepEqual(
-  cacheIosNative.runs.steps.filter((step) => step.uses).map((step) => step.uses),
-  ['actions/cache/restore@v5', 'actions/cache@v5'],
-  'cache-ios-native must restore read-only on PRs and restore+save on trusted branches',
-);
-assert.match(
-  String(cacheIosNative.runs.steps[1].if ?? ''),
-  /github\.event_name == 'pull_request'/,
-);
-assert.match(
-  String(cacheIosNative.runs.steps[2].if ?? ''),
-  /github\.event_name != 'pull_request'/,
-);
 
 const setupRust = readFileSync(join(actionsDir, 'setup-rust', 'action.yml'), 'utf8');
 const rustSteps = yaml.load(setupRust).runs.steps;

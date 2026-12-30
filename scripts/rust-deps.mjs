@@ -129,7 +129,7 @@ export function parseCargoTreeOutput(stdout, expectedRootPackage) {
   return [...seen.values()];
 }
 
-function readCargoToml(lockPath, manifestPaths, { cwd, env }) {
+export function readCargoToml(lockPath, manifestPaths, { cwd, env, workspacePath }) {
   const preferred = resolvePythonCommand(env);
   // On Windows a 'python' shim can resolve an older version than the launcher.
   const candidates = [
@@ -138,7 +138,7 @@ function readCargoToml(lockPath, manifestPaths, { cwd, env }) {
     { command: 'python3', prefixArgs: [] },
     { command: 'python', prefixArgs: [] },
   ];
-  const input = JSON.stringify({ lockPath, manifestPaths });
+  const input = JSON.stringify({ lockPath, manifestPaths, workspacePath });
   const tried = new Set();
   for (const { command, prefixArgs } of candidates) {
     const key = JSON.stringify([command, ...prefixArgs]);

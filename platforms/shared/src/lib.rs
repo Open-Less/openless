@@ -17,31 +17,8 @@ mod windows;
 
 pub mod platform_policy;
 
+/// Builds platform profiles without registering process-wide ports.
 pub struct HostProfiles;
-
-/// Source-compatibility facade for callers migrating the old Core factories.
-/// Import this trait at the Host boundary; Core has no platform constructors.
-pub trait HostProfileFactories {
-    fn macos(dev_build: bool) -> PlatformProfile {
-        HostProfiles::macos(dev_build)
-    }
-    fn windows() -> PlatformProfile {
-        HostProfiles::windows()
-    }
-    fn linux() -> PlatformProfile {
-        HostProfiles::linux()
-    }
-    fn android(local_asr: bool) -> PlatformProfile {
-        HostProfiles::android(local_asr)
-    }
-    fn ios() -> PlatformProfile {
-        HostProfiles::ios()
-    }
-    fn harmony() -> PlatformProfile {
-        HostProfiles::harmony()
-    }
-}
-impl HostProfileFactories for PlatformProfile {}
 
 #[derive(Clone, Copy, Debug)]
 pub enum HostShortcutRules {
@@ -103,7 +80,6 @@ impl HostProfiles {
         hotkeys: HotkeyPlatformProfile,
         rules: HostShortcutRules,
     ) -> PlatformProfile {
-        platform_policy::install();
         PlatformProfile {
             capabilities,
             hotkeys,

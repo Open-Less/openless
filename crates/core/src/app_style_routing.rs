@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::store::{DocHandle, Scope};
 
+pub mod query;
+
 pub type AppCategory = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,8 +527,8 @@ impl RoutingState {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfiles;
 
     #[test]
     fn platform_ids_preserve_wire_prefixes_and_macos_compatibility() {
@@ -665,7 +667,7 @@ mod tests {
 
     #[test]
     fn offline_linux_categories_select_styles_and_preserve_manual_overrides() {
-        let store = AppStyleStore::in_memory_with_profile(&crate::PlatformProfile::linux());
+        let store = AppStyleStore::in_memory_with_profile(&HostProfiles::linux());
         let app = InputApp {
             id: "linux:code".into(),
             name: "code".into(),

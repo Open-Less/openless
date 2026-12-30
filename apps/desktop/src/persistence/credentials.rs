@@ -120,7 +120,7 @@ fn read_deadline() -> Instant {
     {
         // Allow longer time when macOS startup is displaying the Keychain prompt screen.
         let timeout =
-            if openless_ui::startup::times()[openless_ui::startup::Step::Host as usize].is_none() {
+            if openless_core::startup::times()[openless_core::startup::Step::Host as usize].is_none() {
                 INTERACTIVE_READ_TIMEOUT
             } else {
                 STEADY_READ_TIMEOUT
@@ -269,7 +269,7 @@ fn remove_sync_secret_native(
 
 #[cfg(target_os = "macos")]
 fn get_keyring_password_native(account: &str) -> Result<Option<String>> {
-    let _startup_read = openless_ui::startup::reading_keychain();
+    let _startup_read = openless_core::startup::reading_keychain();
     log::info!(
         "[vault-access] macOS native read kind={}",
         vault_account_kind(account)
@@ -902,7 +902,7 @@ impl CredentialsVault {
         })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn last_read_error() -> Option<String> {
         last_vault_read_error_slot().lock().clone()
     }

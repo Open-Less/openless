@@ -25,6 +25,10 @@ use crate::hang_diagnostics::{
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
+use openless_desktop_audio::backlog::{
+    Backlog as AudioProcessingBacklog, Reservation as AudioProcessingReservation,
+    MAX_CALLBACKS as AUDIO_PROCESSING_QUEUE_CAPACITY,
+};
 pub use openless_desktop_audio::input::InputError as RecorderError;
 use openless_desktop_audio::input::{
     capture_time, classify_input_error, device_name, select_input_device, start_native_input,
@@ -35,9 +39,6 @@ use serde::Serialize;
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const LEVEL_RMS_GAIN: f32 = 4.0;
-const AUDIO_PROCESSING_MAX_QUEUED_US: u64 = 3_000_000;
-const AUDIO_PROCESSING_MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
-const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 4096;
 const AUDIO_PROCESSING_SHED_ENHANCEMENT_US: u64 = 500_000;
 static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) const STAGED_CAPTURE_MAX_BYTES: usize = TARGET_SAMPLE_RATE as usize;
@@ -2882,25 +2883,6 @@ enum AudioProcessingMessage {
     Shutdown,
 }
 
-#[derive(Default)]
-struct AudioProcessingBacklog {
-    micros: AtomicU64,
-    bytes: AtomicUsize,
-}
-
-struct AudioProcessingReservation {
-    backlog: Arc<AudioProcessingBacklog>,
-    micros: u64,
-    bytes: usize,
-}
-
-impl Drop for AudioProcessingReservation {
-    fn drop(&mut self) {
-        self.backlog.micros.fetch_sub(self.micros, Ordering::AcqRel);
-        self.backlog.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
-    }
-}
-
 struct QueuedAudioProcessingMessage {
     message: AudioProcessingMessage,
     _reservation: Option<AudioProcessingReservation>,
@@ -2918,40 +2900,13 @@ impl AudioProcessingSender {
         message: AudioProcessingMessage,
     ) -> Result<QueuedAudioProcessingMessage, AudioProcessingMessage> {
         let reservation = if let AudioProcessingMessage::Frame(frame) = &message {
-            let rate = u64::from(frame.input_sample_rate) * frame.channels as u64;
-            if rate == 0 {
+            let Some(permit) =
+                self.backlog
+                    .reserve(&frame.samples, frame.channels, frame.input_sample_rate)
+            else {
                 return Err(message);
-            }
-            let micros = (frame.samples.len() as u64 * 1_000_000).div_ceil(rate);
-            let bytes = frame.samples.len() * std::mem::size_of::<f32>();
-            if self
-                .backlog
-                .bytes
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                    used.checked_add(bytes)
-                        .filter(|next| *next <= AUDIO_PROCESSING_MAX_QUEUED_BYTES)
-                })
-                .is_err()
-            {
-                return Err(message);
-            }
-            if self
-                .backlog
-                .micros
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                    used.checked_add(micros)
-                        .filter(|next| *next <= AUDIO_PROCESSING_MAX_QUEUED_US)
-                })
-                .is_err()
-            {
-                self.backlog.bytes.fetch_sub(bytes, Ordering::AcqRel);
-                return Err(message);
-            }
-            Some(AudioProcessingReservation {
-                backlog: Arc::clone(&self.backlog),
-                micros,
-                bytes,
-            })
+            };
+            Some(permit)
         } else {
             None
         };
@@ -3278,8 +3233,8 @@ fn enqueue_audio_frame(
             if state.accepting_audio.swap(false, Ordering::AcqRel) {
                 let message = format!(
                     "audio processing backlog exceeded limit: queued_us={} queued_bytes={} callback_samples={} sample_rate={} channels={}",
-                    frame_tx.backlog.micros.load(Ordering::Acquire),
-                    frame_tx.backlog.bytes.load(Ordering::Acquire),
+                    frame_tx.backlog.micros(),
+                    frame_tx.backlog.bytes(),
                     callback_samples,
                     input_sr,
                     channels,
@@ -3441,7 +3396,7 @@ impl AudioProcessingWorker {
                                 }
                                 continue;
                             }
-                            let queued_us = backlog.micros.load(Ordering::Acquire);
+                            let queued_us = backlog.micros();
                             if enhancement_enabled && queued_us >= AUDIO_PROCESSING_SHED_ENHANCEMENT_US {
                                 log::warn!("[recorder] disabling enhancement for this capture: processing backlog {} ms", queued_us / 1_000);
                                 if let Some(tail) = processor.disable_enhancement() {

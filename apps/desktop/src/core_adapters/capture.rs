@@ -648,9 +648,9 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                         && !fault_progress.startup_cancelled()
                     {
                         if let Some(host) = app.lock().as_ref() {
-                            let _ = host.commands.send(openless_ui::HostMessage::Action(
+                            let _ = host.queue_action(
                                 openless_core::HostAction::OpenSystemSettings("microphone".into()),
-                            ));
+                            );
                         }
                     }
                     return Err(error);

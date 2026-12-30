@@ -7,7 +7,7 @@ use openless_core::{
     RemoteInputServerBinding, RemoteInputServerConfig, SecretValue, SessionId,
 };
 
-use crate::qa::LinuxBackendSlot;
+use crate::backend::LinuxBackendSlot;
 use openless_desktop_host::remote_server::transport::RemoteServerHandle;
 
 #[cfg(target_os = "linux")]
@@ -542,6 +542,7 @@ mod tests {
         let mut dependencies = BackendDependencies::unsupported();
         dependencies.services.remote_input =
             Arc::new(RemoteInputService::new(runtime, 8443, "en").unwrap());
+        crate::install_host_ports().unwrap();
         let backend = openless_core::OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),

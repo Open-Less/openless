@@ -15,28 +15,6 @@ impl Removal {
     }
 }
 
-fn delete_words(
-    core: &OpenLessBackend,
-    group: Option<VocabPreset>,
-    ids: &HashSet<String>,
-    indexes: &HashSet<usize>,
-) -> anyhow::Result<()> {
-    if let Some(group) = group {
-        let mut draft = group.clone();
-        draft.phrases = group
-            .phrases
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !indexes.contains(i))
-            .map(|(_, phrase)| phrase.clone())
-            .collect();
-        core.write_vocabulary_group(Some(group), draft)?;
-    } else {
-        core.remove_vocabulary_entries(ids)?;
-    }
-    Ok(())
-}
-
 // UniformList fixes row origins to its stride. During the exit only, put the
 // visible rows in a flowing column and keep the same handle and scroll range.
 pub(super) fn collapsing_rows(
@@ -96,7 +74,7 @@ impl Workspace {
             v.removal = None;
             v.staged = None;
             v.exit_selection();
-            v.filter = 0;
+            v.filter = WordFilter::All;
             v.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.ui.clear_search();
         }
@@ -175,23 +153,16 @@ impl Workspace {
                 if s.vocabulary.removal.is_some() {
                     return;
                 }
-                let Some(index) = s
-                    .vocabulary
-                    .data
-                    .words
-                    .iter()
-                    .position(|entry| entry.id == id)
-                else {
+                if !s.vocabulary.data.words.iter().any(|word| word.id == id) {
                     return;
-                };
+                }
                 let target = Removal::Word(id.clone());
                 s.vocabulary.removal = Some(target.clone());
-                let group = s.vocabulary.data.current().cloned();
+                let removal = s.vocabulary.data.removal(HashSet::from([id.clone()]));
                 let core = s.desktop.core.clone();
-                let keys = HashSet::from([id.clone()]);
                 s.work(
                     cx,
-                    async move { delete_words(&core, group, &keys, &[index].into()) },
+                    async move { Ok(core.remove_words(removal)?) },
                     move |s, result, cx| match result {
                         Ok(()) => {
                             s.vocabulary.exit_selection();
@@ -223,29 +194,20 @@ impl Workspace {
         if ids.is_empty() {
             return;
         }
-        let group = self.vocabulary.data.current().cloned();
-        let indexes: HashSet<_> = self
-            .vocabulary
-            .data
-            .words
-            .iter()
-            .enumerate()
-            .filter_map(|(i, word)| ids.contains(&word.id).then_some(i))
-            .collect();
+        let count = ids.len();
+        let removal = self.vocabulary.data.removal(ids);
         self.destructive(
-            self.lang.count("vocab.deleteSelected", ids.len()),
+            self.lang.count("vocab.deleteSelected", count),
             self.t("vocab.deleteScope"),
             self.t("common.delete"),
             w,
             cx,
             move |s, _, cx| {
                 let core = s.desktop.core.clone();
-                let expected = group.clone();
-                let ids = ids.clone();
-                let indexes = indexes.clone();
+                let removal = removal.clone();
                 s.save_dialog(
                     cx,
-                    async move { delete_words(&core, expected, &ids, &indexes) },
+                    async move { Ok(core.remove_words(removal)?) },
                     |s, _, cx| {
                         s.vocabulary.exit_selection();
                         s.toast(s.t("vocab.deleted"), false, cx);

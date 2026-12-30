@@ -307,6 +307,7 @@ async fn fixture_for(
         fault,
         data_dir: directory.path().to_path_buf(),
     };
+    openless_host_profiles::platform_policy::install().unwrap();
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.selection_runtime = Some(Arc::new(runtime.clone()));
     dependencies.selection_polisher = Some(Arc::new(

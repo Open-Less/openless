@@ -1,7 +1,9 @@
 //! Newest-first dictation history with retention and count caps.
 
 mod input;
+pub mod record;
 mod recording_cleanup;
+pub mod report;
 pub(crate) mod recovery;
 pub const HISTORY_WRITE_WARNING: &str = "无法确认本次输入已保存到历史记录。";
 pub const UNSAVED_DICTATION: &str = "unsaved_dictation";
@@ -553,6 +555,15 @@ impl HistoryStore {
         id: &str,
         sequence: u32,
     ) -> Result<Option<DictationSession>, BackendError> {
+        self.delete_reference_image_checked(id, sequence, None)
+    }
+
+    pub(crate) fn delete_reference_image_checked(
+        &self,
+        id: &str,
+        sequence: u32,
+        expected: Option<&HistoryReference>,
+    ) -> Result<Option<DictationSession>, BackendError> {
         crate::local_store::gate::with_registered_mutation(
             self.path(),
             crate::local_store::gate::ChangeOrigin::User,
@@ -569,6 +580,13 @@ impl HistoryStore {
                     else {
                         return Ok((Some(slot), None));
                     };
+                    // A confirmation may outlive replacement of the same sequence.
+                    if expected.is_some_and(|old| old != reference) {
+                        return Err(BackendError::new(
+                            BackendErrorCode::Busy,
+                            "history attachment changed since it was opened",
+                        ));
+                    }
                     let removed_file = reference.stored_file.take();
                     if removed_file.is_some() {
                         crate::store::history_rows::update(tx, &slot)?;

@@ -158,7 +158,11 @@ impl LinuxCredentialStore {
     ) -> Result<ChannelMutationResult, BackendError> {
         use openless_core::credentials::ChangeOrigin;
         match &mutation {
-            ChannelMutation::Delete { kind, id } => {
+            ChannelMutation::Delete { kind, id }
+            | ChannelMutation::DeleteMatching {
+                kind,
+                target: ChannelSummary { id, .. },
+            } => {
                 let transaction = self.wallet_transaction()?;
                 let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
                 let state = match self.snapshot() {
@@ -278,6 +282,18 @@ impl LinuxCredentialStore {
                 }
             }
             _ => {
+                // A confirmed deletion holds wallet_writer from validation through
+                // secret removal and publication. Do not rebind its target in between.
+                let _identity = match &mutation {
+                    ChannelMutation::Rename { .. } | ChannelMutation::SetProviderType { .. } => {
+                        Some(
+                            self.wallet_writer
+                                .try_lock_for(ACCESS_WAIT)
+                                .ok_or_else(busy)?,
+                        )
+                    }
+                    _ => None,
+                };
                 let kind = mutation.kind();
                 let slot = sync::slot_for_kind(kind);
                 let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;

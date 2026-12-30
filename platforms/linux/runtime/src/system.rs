@@ -369,6 +369,7 @@ mod tests {
     use super::*;
     #[test]
     fn new_commands_use_real_core_state_and_validate_system_inputs() {
+        openless_linux_host::install_host_ports().unwrap();
         use std::sync::{Arc, Mutex};
         let directory =
             std::env::temp_dir().join(format!("openless-system-api-{}", uuid::Uuid::new_v4()));

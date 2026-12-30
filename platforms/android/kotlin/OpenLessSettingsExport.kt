@@ -3,7 +3,6 @@ package com.openless.app
 import android.content.Context
 import org.json.JSONObject
 
-/** Coordinates unencrypted JSON export and import for the native local migration page. */
 internal object OpenLessSettingsExport {
     const val VERSION = 2
     private const val PREFS_STORE = "openless_ime_ui"
@@ -14,50 +13,6 @@ internal object OpenLessSettingsExport {
         STROKE_FREQUENCY("strokeFrequency", "笔画调频", "Stroke ranking"),
         PROVIDER_SELECTION("providerSelection", "ASR / LLM / 风格包 选择", "ASR / LLM / style pack selection"),
         CREDENTIALS("credentials", "ASR / LLM API Key（明文，敏感）", "ASR / LLM API keys (plaintext, sensitive)"),
-    }
-
-    fun export(context: Context, selected: Set<Category>): String {
-        val app = context.applicationContext
-        val root = JSONObject()
-        root.put("openlessSettingsExportVersion", VERSION)
-        root.put("learningPrivacyVersion", ImeLearningPolicy.PRIVACY_VERSION)
-        check(ImeLearningPolicy.migrate(app)) { "Learning data cleanup failed" }
-        root.put(
-            "exportedAt",
-            java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.US).format(java.util.Date()),
-        )
-        val prefs = app.getSharedPreferences(PREFS_STORE, Context.MODE_PRIVATE)
-
-        if (Category.CLOUD_NOTES in selected) {
-            root.put(
-                Category.CLOUD_NOTES.key,
-                JSONObject().apply {
-                    put("webhookUrl", prefs.getString("key_cloud_note_webhook_url", "") ?: "")
-                    put("webhookToken", prefs.getString("key_cloud_note_webhook_token", "") ?: "")
-                },
-            )
-        }
-        if (Category.HAPTIC in selected) {
-            root.put(
-                Category.HAPTIC.key,
-                JSONObject().apply {
-                    put("enabled", prefs.getBoolean("key_haptic_enabled", true))
-                    put("amplitude", prefs.getInt("key_haptic_amplitude", 55))
-                    put("durationMs", prefs.getLong("key_haptic_duration_ms", 12L))
-                },
-            )
-        }
-        if (Category.STROKE_FREQUENCY in selected) {
-            root.put(Category.STROKE_FREQUENCY.key, JSONObject(StrokeUserFrequency.exportCombined(app)))
-        }
-        if (Category.PROVIDER_SELECTION in selected || Category.CREDENTIALS in selected) {
-            val response = JSONObject(OpenLessNative.nativeExportProviderSettings(Category.CREDENTIALS in selected))
-            check(response.optBoolean("ok")) { response.optString("error", "Provider export failed") }
-            val payload = response.getJSONObject("payload")
-            if (Category.PROVIDER_SELECTION in selected) root.put(Category.PROVIDER_SELECTION.key, payload.getJSONObject("providerSelection"))
-            if (Category.CREDENTIALS in selected) root.put(Category.CREDENTIALS.key, payload.getJSONObject("credentials"))
-        }
-        return root.toString(2)
     }
 
     fun exportPortable(context: Context): String {

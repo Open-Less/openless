@@ -11,13 +11,15 @@ use crate::errors::{BackendError, BackendErrorCode};
 pub(crate) fn read_or_default<T: DeserializeOwned + Default>(
     path: &Path,
 ) -> Result<T, BackendError> {
-    if path.as_os_str().is_empty() || !fs::exists(path).unwrap_or(false) {
+    if path.as_os_str().is_empty() {
         return Ok(T::default());
     }
-    let bytes = fs::read(path).map_err(|_| persistence_error("read JSON store"))?;
-    if bytes.is_empty() {
-        return Ok(T::default());
-    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) if bytes.is_empty() => return Ok(T::default()),
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(_) => return Err(persistence_error("read JSON store")),
+    };
     serde_json::from_slice(&bytes).map_err(|_| persistence_error("decode JSON store"))
 }
 
@@ -101,33 +103,20 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
         .unwrap_or_default();
     let temporary =
         path.with_file_name(format!("{file_name}.tmp-{}", uuid::Uuid::new_v4().simple()));
-    let write = (|| {
-        let mut file = crate::fs_ops::create_private_file(&temporary)
-            .map_err(|_| persistence_error("create JSON store temporary file"))?;
+    // Only the creator owns cleanup. A collision must leave the other file intact.
+    let mut file = fs::create_private_file(&temporary)
+        .map_err(|_| persistence_error("create JSON store temporary file"))?;
+    let published = (|| {
         file.write_all(contents)
             .map_err(|_| persistence_error("write JSON store temporary file"))?;
         file.sync_all()
-            .map_err(|_| persistence_error("flush JSON store temporary file"))
+            .map_err(|_| persistence_error("flush JSON store temporary file"))?;
+        drop(file);
+        fs::rename(&temporary, path).map_err(|_| persistence_error("replace JSON store file"))
     })();
-    if let Err(error) = write {
+    if let Err(error) = published {
         let _ = fs::remove_file(&temporary);
         return Err(error);
-    }
-    #[cfg(test)]
-    if take_test_fault(path, false) {
-        let _ = fs::remove_file(&temporary);
-        return Err(persistence_error("fixture pre-rename failure"));
-    }
-    if fs::rename(&temporary, path).is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err(persistence_error("replace JSON store file"));
-    }
-    #[cfg(test)]
-    if take_test_fault(path, true) {
-        return Err(BackendError::new(
-            BackendErrorCode::OutcomeUnknown,
-            "fixture directory flush failure",
-        ));
     }
     if let Some(parent) = path.parent() {
         crate::fs_ops::sync_directory(parent).map_err(|_| {
@@ -234,25 +223,42 @@ pub(crate) fn ensure_lossless_value(
 }
 
 #[cfg(test)]
-static TEST_FAULTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, bool>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
-/// Kept for the file-backed stores that remain (icons, models, journals).
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn fail_next_atomic_write(path: &Path, after_rename: bool) {
-    TEST_FAULTS
-        .lock()
-        .unwrap()
-        .insert(path.to_path_buf(), after_rename);
-}
-#[cfg(test)]
-fn take_test_fault(path: &Path, after_rename: bool) -> bool {
-    let mut faults = TEST_FAULTS.lock().unwrap();
-    if faults.get(path) == Some(&after_rename) {
-        faults.remove(path);
-        true
-    } else {
-        false
+mod tests {
+    use super::*;
+    use crate::testing::TestDataDir;
+
+    #[test]
+    fn missing_and_empty_documents_default_but_invalid_data_survives() {
+        let root = TestDataDir::new("json-read");
+        let path = root.path().join("model.json");
+        let read = || read_or_default::<Vec<u8>>(&path);
+        assert!(read().unwrap().is_empty());
+        atomic_write(&path, b"").unwrap();
+        assert!(read().unwrap().is_empty());
+        atomic_write(&path, b"{").unwrap();
+        assert_eq!(read().unwrap_err().code, BackendErrorCode::Persistence);
+        assert_eq!(fs::read(path).unwrap(), b"{");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_parent_is_not_a_missing_document() {
+        let root = TestDataDir::new("json-read-parent");
+        let file = root.path().join("file");
+        atomic_write(&file, b"[1]").unwrap();
+        let error = read_or_default::<Vec<u8>>(&file.join("child")).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Persistence);
+        assert_eq!(fs::read(file).unwrap(), b"[1]");
+    }
+
+    #[test]
+    fn failed_publication_leaves_only_the_original_destination() {
+        let root = TestDataDir::new("json-replace");
+        let destination = root.path().join("occupied");
+        fs::create_dir_all(&destination).unwrap();
+        let error = atomic_write(&destination, b"private").unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Persistence);
+        assert!(fs::is_dir(&destination));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }

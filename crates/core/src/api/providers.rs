@@ -1,7 +1,14 @@
 //! Provider settings, runtime ownership and session routing.
 use super::*;
-use crate::credentials::Selection;
+use crate::credentials::{channel_changed, ChannelTestSummary, ProviderBinding, Selection};
 use crate::provider_resolution::{channel_invocation, require_binding};
+
+fn test_timestamp() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 impl OpenLessBackend {
     pub fn siwc_service(&self) -> Result<Arc<crate::siwc::SiwcService>, BackendError> {
@@ -383,27 +390,58 @@ impl OpenLessBackend {
     }
 
     pub async fn delete_channel(&self, kind: ChannelKind, id: String) -> Result<(), BackendError> {
-        let is_siwc = kind == ChannelKind::Llm
-            && self
+        if kind == ChannelKind::Asr {
+            return self
+                .apply_channel_mutation(ChannelMutation::Delete { kind, id })
+                .await
+                .map(|_| ());
+        }
+        let target = self
+            .list_channels(kind)
+            .await?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or_else(|| {
+                BackendError::new(BackendErrorCode::InvalidArgument, "unknown channel")
+            })?;
+        self.delete_matching_channel(kind, target).await
+    }
+
+    pub async fn delete_matching_channel(
+        &self,
+        kind: ChannelKind,
+        target: ChannelSummary,
+    ) -> Result<(), BackendError> {
+        let service = self.deps.credential_store.siwc().filter(|_| {
+            kind == ChannelKind::Llm && target.provider_type == crate::siwc::PROVIDER_ID
+        });
+        let cleanup = if let Some(service) = service {
+            let pending = service
+                .review_detach(&target.id)
+                .await
+                .map_err(crate::siwc::SiwcError::into_backend)?;
+            // Recheck after reading the account vault, before cancelling any attempt.
+            if !self
                 .list_channels(kind)
                 .await?
                 .iter()
-                .any(|c| c.id == id && c.provider_type == crate::siwc::PROVIDER_ID);
-        let service = self.deps.credential_store.siwc().filter(|_| is_siwc);
-        if let Some(service) = &service {
-            service
-                .cancel_sign_in(&id)
+                .any(|row| openless_domain::channel::channel_matches(row, &target))
+            {
+                return Err(channel_changed());
+            }
+            pending
+                .cancel()
                 .await
                 .map_err(crate::siwc::SiwcError::into_backend)?;
-        }
-        self.apply_channel_mutation(ChannelMutation::Delete {
-            kind,
-            id: id.clone(),
-        })
-        .await?;
-        if let Some(service) = service {
-            service
-                .detach(id)
+            Some(pending)
+        } else {
+            None
+        };
+        self.apply_channel_mutation(ChannelMutation::DeleteMatching { kind, target })
+            .await?;
+        if let Some(pending) = cleanup {
+            pending
+                .detach()
                 .await
                 .map_err(crate::siwc::SiwcError::into_backend)?;
         }
@@ -439,10 +477,7 @@ impl OpenLessBackend {
         latency_ms: Option<u32>,
         error: Option<String>,
     ) -> Result<(), BackendError> {
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs() as i64)
-            .unwrap_or(0);
+        let at = test_timestamp();
         self.apply_channel_mutation(ChannelMutation::RecordTest {
             kind,
             id,
@@ -453,6 +488,34 @@ impl OpenLessBackend {
         })
         .await
         .map(|_| ())
+    }
+
+    pub(crate) async fn record_matching_channel_test(
+        &self,
+        kind: ChannelKind,
+        binding: ProviderBinding,
+        ok: bool,
+        latency_ms: Option<u32>,
+        error: Option<String>,
+    ) -> Result<bool, BackendError> {
+        let test = ChannelTestSummary {
+            ok,
+            latency_ms,
+            at: test_timestamp(),
+            error,
+        };
+        match self
+            .apply_channel_mutation(ChannelMutation::RecordMatchingTest {
+                kind,
+                binding,
+                test,
+            })
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(error) if crate::credentials::is_channel_changed(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn invalidate_channel_test(

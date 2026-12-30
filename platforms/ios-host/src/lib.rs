@@ -1,4 +1,4 @@
-//! Clean-slate OpenLess iOS Rust CoreHost FFI entry point.
+//! OpenLess iOS Rust CoreHost FFI entry point.
 //!
 //! Owns ONLY the C ABI surface (`OpenLessCore.h`), a bounded Tokio
 //! runtime, iOS Keychain `CredentialStore`, native capture/ASR callback bridges,
@@ -201,7 +201,7 @@ impl CoreHost {
         credentials: Arc<IosCredentialStore>,
     ) -> Result<CoreHostHandle, BackendError> {
         host_filesystem::install();
-        host_profiles::platform_policy::install();
+        host_profiles::platform_policy::install()?;
         let data_dir = PathBuf::from(config.data_dir.trim());
         let cache_dir = PathBuf::from(config.cache_dir.trim());
         std::fs::create_dir_all(&data_dir).map_err(|err| {
@@ -240,7 +240,7 @@ impl CoreHost {
                 locale: config.locale.clone(),
                 ..BackendConfig::for_profile(profile)
             };
-            let repositories = BackendRepositories::open_with_profile(
+            let repositories = BackendRepositories::open(
                 &backend_config.data_dir,
                 &backend_config.platform_profile,
             )?;
@@ -616,75 +616,35 @@ impl CoreHost {
     }
 
     fn update_preferences(&self, args: Value) -> Result<Value, BackendError> {
-        if let Some(patch) = args.get("patch").and_then(Value::as_object) {
-            let mut edits = BTreeMap::new();
-            for (k, v) in patch {
-                let pointer = if k.starts_with('/') {
-                    k.clone()
-                } else {
-                    format!("/{k}")
-                };
-                edits.insert(pointer, v.clone());
-            }
-            let outcome = openless_core::preference_patch::update_fields_with_profile(
-                &edits,
-                || {
-                    let (prefs, rev) = self.backend.settings_snapshot();
-                    (rev, prefs)
-                },
-                |draft, rev| {
-                    self.backend.update_settings(
-                        draft,
-                        SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(rev),
-                        &NoopSettingsRuntime,
-                    )
-                },
-                self.backend.platform_profile(),
-            )?;
-            return serde_json::to_value(outcome.preferences).map_err(|_| {
-                BackendError::new(BackendErrorCode::Internal, "encode preferences failed")
-            });
-        }
-
-        // Also accept direct top-level preference fields (camelCase) as a convenience patch.
-        if let Some(obj) = args.as_object() {
-            let mut edits = BTreeMap::new();
-            for (k, v) in obj {
-                if matches!(k.as_str(), "id" | "action" | "payload") {
+        let patch = args.get("patch").and_then(Value::as_object);
+        let mut edits = BTreeMap::new();
+        if let Some(fields) = patch.or_else(|| args.as_object()) {
+            for (key, value) in fields {
+                if patch.is_none() && matches!(key.as_str(), "id" | "action" | "payload") {
                     continue;
                 }
-                let pointer = if k.starts_with('/') {
-                    k.clone()
+                let pointer = if key.starts_with('/') {
+                    key.clone()
                 } else {
-                    format!("/{k}")
+                    format!("/{key}")
                 };
-                edits.insert(pointer, v.clone());
-            }
-            if !edits.is_empty() {
-                let outcome = openless_core::preference_patch::update_fields_with_profile(
-                    &edits,
-                    || {
-                        let (prefs, rev) = self.backend.settings_snapshot();
-                        (rev, prefs)
-                    },
-                    |draft, rev| {
-                        self.backend.update_settings(
-                            draft,
-                            SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(rev),
-                            &NoopSettingsRuntime,
-                        )
-                    },
-                    self.backend.platform_profile(),
-                )?;
-                return serde_json::to_value(outcome.preferences).map_err(|_| {
-                    BackendError::new(BackendErrorCode::Internal, "encode preferences failed")
-                });
+                edits.insert(pointer, value.clone());
             }
         }
 
-        serde_json::to_value(self.backend.get_preferences()).map_err(|_| {
-            BackendError::new(BackendErrorCode::Internal, "encode preferences failed")
-        })
+        let prefs = if patch.is_some() || !edits.is_empty() {
+            self.backend
+                .commit_preference_patch(
+                    &edits,
+                    SettingsUpdateOptions::SETTINGS_DOCUMENT,
+                    &NoopSettingsRuntime,
+                )?
+                .0
+        } else {
+            self.backend.get_preferences()
+        };
+        serde_json::to_value(prefs)
+            .map_err(|_| BackendError::new(BackendErrorCode::Internal, "encode preferences failed"))
     }
 
 }
@@ -914,7 +874,7 @@ mod a_bootstrap {
     #[test]
     fn installs_ios_host_ports() {
         crate::host_filesystem::install();
-        crate::host_profiles::platform_policy::install();
+        crate::host_profiles::platform_policy::install().unwrap();
         let profile = crate::host_profiles::HostProfiles::ios();
         assert_eq!(profile.capabilities.platform, "ios");
         assert!(profile.capabilities.supports_local_asr);

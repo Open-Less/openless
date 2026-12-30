@@ -123,64 +123,29 @@ impl Panel {
         let core = &self.desktop.core;
         let mut epoch = None;
         let rows: Vec<_> = match kind {
-            Picker::Language => {
-                let target = core
-                    .dictation_translation_target()
-                    .filter(|t| t.session_id == session && t.mutable)?;
-                let (configured_targets, _) = core.list_translation_targets();
-                let catalog_names: Vec<String> = openless_core::language_catalog::catalog_entries()
-                    .into_iter()
-                    .map(|(_, native_name)| native_name)
-                    .collect();
-                picker::translation_options(
-                    &target.target_language,
-                    &configured_targets,
-                    &target.working_languages,
-                    &catalog_names,
-                )
+            Picker::Language => picker::recording_languages(core, session)?
                 .into_iter()
                 .map(|option| OptionRow {
                     selected: option.selected,
                     title: format_language_option(self.lang, &option.id),
                     id: option.id,
                 })
-                .collect()
-            }
+                .collect(),
             Picker::Style => {
-                let (target, revision, enabled) = core.dictation_style_target_with_epoch()?;
-                if !enabled
-                    || !self.frame.state.skip_auto_style
-                    || target.session_id != session
-                    || !target.mutable
-                    || !target.skip_auto_style
-                {
-                    return None;
-                }
-                if request.is_some_and(|r| {
-                    r.session_id != session || target.selection != DictationStyleSelection::SkipAuto
-                }) {
-                    return None;
-                }
-                epoch = Some(revision);
-                let preferred = if request.is_some() {
-                    target.polish_style_pack_id.as_ref().filter(|id| {
-                        target
-                            .available_styles
-                            .iter()
-                            .any(|s| s.enabled && s.id == **id)
-                    })
-                } else {
-                    None
-                };
-                let selected = preferred.or(target.style_pack_id.as_ref());
-                target
-                    .available_styles
+                let options = picker::recording_styles(
+                    core,
+                    session,
+                    self.frame.state.skip_auto_style,
+                    request.map(|r| r.session_id),
+                )?;
+                epoch = Some(options.epoch);
+                options
+                    .choices
                     .into_iter()
-                    .filter(|s| s.enabled)
-                    .map(|s| OptionRow {
-                        selected: selected == Some(&s.id),
-                        title: self.lang.style_label(&s),
-                        id: s.id,
+                    .map(|option| OptionRow {
+                        selected: option.selected,
+                        title: self.lang.style_label(&option.pack),
+                        id: option.pack.id,
                     })
                     .collect()
             }

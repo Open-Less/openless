@@ -39,12 +39,10 @@ impl Workspace {
         let enabled = v.smart_microphone_enabled;
         let permitted = mic
             .permission
-            .is_some_and(crate::settings::microphone::permission_allows_device_list);
-        let preferred = (!v.microphone_device_name.trim().is_empty())
-            .then_some(v.microphone_device_name.as_str());
+            .is_some_and(|permission| crate::DESKTOP.allows_device_list(permission));
         let participating = select_participating_devices(
             &mic.devices,
-            preferred,
+            Some(&v.microphone_device_name),
             &v.smart_microphone_excluded_devices,
         );
         let latest = self.desktop.core.latest_smart_mic_status();

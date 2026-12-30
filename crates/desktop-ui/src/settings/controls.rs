@@ -1,6 +1,7 @@
 use crate::access::Toggle;
 use crate::{actions::Field, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
+use openless_core::settings::edits::NumberSetting;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -260,13 +261,14 @@ impl Workspace {
 impl Workspace {
     pub fn number_row(
         &self,
-        key: &'static str,
+        field: NumberSetting,
         name: &str,
         description: &str,
-        value: u32,
-        bounds: std::ops::RangeInclusive<u32>,
         cx: &Context<Self>,
     ) -> Div {
+        let key = field.key();
+        let value = field.current(&self.prefs);
+        let bounds = field.bounds();
         let min = *bounds.start();
         let max = *bounds.end();
         let title = self.t(name);
@@ -292,12 +294,9 @@ impl Workspace {
                                 "desktop.numberRangeError",
                                 &[("min", min.to_string()), ("max", max.to_string())],
                             );
-                            let Ok(n) = v[0].trim().parse::<u32>() else {
+                            let Some(n) = field.parse(&v[0]) else {
                                 return s.problem(err, cx);
                             };
-                            if !(min..=max).contains(&n) {
-                                return s.problem(err, cx);
-                            }
                             s.confirmed(cx);
                             s.edit(key, n, cx);
                         },

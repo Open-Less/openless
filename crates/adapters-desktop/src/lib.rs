@@ -7,6 +7,7 @@ pub mod external_url;
 pub mod hotkey_events;
 pub mod insertion;
 pub mod live_settings;
+pub mod qa;
 pub mod remote_server;
 pub mod selection;
 pub mod style_zip_transfer;

@@ -1,4 +1,5 @@
 mod incremental;
+mod report;
 
 use super::*;
 use crate::types::{HistoryInsertStatus, HistorySource, PolishMode};

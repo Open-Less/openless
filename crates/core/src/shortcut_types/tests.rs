@@ -1,5 +1,5 @@
 use super::*;
-use crate::host_profiles::HostProfileFactories as _;
+use crate::host_profiles::HostProfiles;
 use crate::shared_types::StylePackHotkey;
 
 fn combo(primary: &str, modifiers: &[&str]) -> ShortcutBinding {
@@ -27,9 +27,9 @@ fn with_legacy_panels(mut profile: PlatformProfile) -> PlatformProfile {
 #[test]
 fn unavailable_actions_never_capture_keys_or_erase_user_settings() {
     for profile in [
-        PlatformProfile::linux(),
-        PlatformProfile::windows(),
-        PlatformProfile::macos(false),
+        HostProfiles::linux(),
+        HostProfiles::windows(),
+        HostProfiles::macos(false),
     ] {
         let mut prefs = UserPreferences::default_for_profile(&profile);
         prefs.dictation_hotkey = combo("F9", &[]);
@@ -82,9 +82,9 @@ fn minimal_preferences(profile: &PlatformProfile) -> UserPreferences {
 fn legacy_bindings_conflicts_and_labels_use_the_selected_platform() {
     use crate::shared_types::{HotkeyBinding, QaHotkeyBinding};
     for (profile, windows, macos, label) in [
-        (PlatformProfile::macos(false), false, true, "Cmd+Option+S"),
-        (PlatformProfile::windows(), true, false, "Ctrl+Alt+S"),
-        (PlatformProfile::linux(), false, false, "Super+Alt+S"),
+        (HostProfiles::macos(false), false, true, "Cmd+Option+S"),
+        (HostProfiles::windows(), true, false, "Ctrl+Alt+S"),
+        (HostProfiles::linux(), false, false, "Super+Alt+S"),
     ] {
         let profile = with_legacy_panels(profile);
         let rules = profile.shortcut_rules.as_ref();
@@ -142,8 +142,8 @@ fn legacy_bindings_conflicts_and_labels_use_the_selected_platform() {
 
 #[test]
 fn retired_less_computer_does_not_reserve_keys_or_discard_saved_bindings() {
-    let profile = with_legacy_panels(PlatformProfile::linux());
-    let retired = PlatformProfile::macos(false);
+    let profile = with_legacy_panels(HostProfiles::linux());
+    let retired = HostProfiles::macos(false);
     let left_control = binding_from_legacy_trigger(HotkeyTrigger::LeftControl);
     let fresh = UserPreferences {
         dictation_hotkey: left_control.clone(),
@@ -383,13 +383,13 @@ fn settings_reconciliation_treats_style_pack_shortcuts_as_lowest_priority() {
 
 #[test]
 fn fn_aliases_right_control_only_on_windows_and_linux_while_preserving_wire_identity() {
-    let windows = PlatformProfile::windows();
-    let linux = PlatformProfile::linux();
-    let macos = PlatformProfile::macos(false);
+    let windows = HostProfiles::windows();
+    let linux = HostProfiles::linux();
+    let macos = HostProfiles::macos(false);
     let portable = PlatformProfile::portable();
-    let android = PlatformProfile::android(false);
-    let ios = PlatformProfile::ios();
-    let harmony = PlatformProfile::harmony();
+    let android = HostProfiles::android(false);
+    let ios = HostProfiles::ios();
+    let harmony = HostProfiles::harmony();
 
     for fn_name in ["Fn", "Function", "fn"] {
         let fn_binding = combo(fn_name, &[]);
@@ -494,9 +494,9 @@ fn fn_aliases_right_control_only_on_windows_and_linux_while_preserving_wire_iden
 
 #[test]
 fn modifier_aliases_unify_without_merging_sides_or_unrelated_keys() {
-    let windows = PlatformProfile::windows();
-    let linux = PlatformProfile::linux();
-    let macos = PlatformProfile::macos(false);
+    let windows = HostProfiles::windows();
+    let linux = HostProfiles::linux();
+    let macos = HostProfiles::macos(false);
 
     for (expected, aliases) in [
         (
@@ -772,9 +772,9 @@ fn modifier_aliases_unify_without_merging_sides_or_unrelated_keys() {
 
 #[test]
 fn slot_collisions_and_reconciliation_apply_platform_equivalence_with_legacy_messages() {
-    let windows = with_legacy_panels(PlatformProfile::windows());
-    let linux = with_legacy_panels(PlatformProfile::linux());
-    let macos = PlatformProfile::macos(false);
+    let windows = with_legacy_panels(HostProfiles::windows());
+    let linux = with_legacy_panels(HostProfiles::linux());
+    let macos = HostProfiles::macos(false);
 
     type AssignShortcut = fn(&mut UserPreferences, ShortcutBinding);
     let cases: [(AssignShortcut, &str); 9] = [
@@ -876,9 +876,9 @@ fn slot_collisions_and_reconciliation_apply_platform_equivalence_with_legacy_mes
 
 #[test]
 fn coding_agent_panel_and_quick_hotkeys_enforce_collisions_admissions_and_retirement() {
-    let windows = with_legacy_panels(PlatformProfile::windows());
-    let linux = with_legacy_panels(PlatformProfile::linux());
-    let macos = PlatformProfile::macos(false);
+    let windows = with_legacy_panels(HostProfiles::windows());
+    let linux = with_legacy_panels(HostProfiles::linux());
+    let macos = HostProfiles::macos(false);
 
     // Verify the stored Cmd+Shift+Enter alias on two simulated hosts with a panel.
     let mut win_panel_dictation = UserPreferences::default_for_profile(&windows);
@@ -1006,9 +1006,9 @@ fn coding_agent_panel_and_quick_hotkeys_enforce_collisions_admissions_and_retire
 
 #[test]
 fn quick_note_and_style_pack_collisions_follow_priority_and_host_policy() {
-    let linux = with_legacy_panels(PlatformProfile::linux());
-    let windows = with_legacy_panels(PlatformProfile::windows());
-    let macos = PlatformProfile::macos(false);
+    let linux = with_legacy_panels(HostProfiles::linux());
+    let windows = with_legacy_panels(HostProfiles::windows());
+    let macos = HostProfiles::macos(false);
 
     // Shifted punctuation implies Shift on Linux, not on Windows/macOS.
     let mut shifted_note = minimal_preferences(&linux);
@@ -1097,7 +1097,7 @@ fn quick_note_and_style_pack_collisions_follow_priority_and_host_policy() {
 
 #[test]
 fn reconciliation_translation_unassigns_when_default_shift_collides_and_is_idempotent() {
-    let linux = PlatformProfile::linux();
+    let linux = HostProfiles::linux();
 
     // Dictation uses LeftShift; default translation (Shift) overlaps it too, so reconciliation
     // must settle on unassigned instead of looping on Shift.
@@ -1160,7 +1160,7 @@ fn reconciliation_translation_unassigns_when_default_shift_collides_and_is_idemp
 
 #[test]
 fn non_transitive_shift_and_side_modifier_collisions_are_caught_against_all_active_slots() {
-    let linux = with_legacy_panels(PlatformProfile::linux());
+    let linux = with_legacy_panels(HostProfiles::linux());
 
     // LeftShift and RightShift do not overlap each other, but bare Shift overlaps both.
     let mut prefs = minimal_preferences(&linux);
@@ -1200,10 +1200,10 @@ fn non_transitive_shift_and_side_modifier_collisions_are_caught_against_all_acti
 #[test]
 fn reconciliation_is_sound_and_idempotent_across_multi_slot_and_corrupt_previous_configs() {
     for profile in [
-        with_legacy_panels(PlatformProfile::windows()),
-        with_legacy_panels(PlatformProfile::linux()),
+        with_legacy_panels(HostProfiles::windows()),
+        with_legacy_panels(HostProfiles::linux()),
         {
-            let mut mac = PlatformProfile::macos(false);
+            let mut mac = HostProfiles::macos(false);
             mac.hotkeys.supports_qa_hotkey = true;
             mac
         },
@@ -1314,4 +1314,135 @@ fn reconciliation_is_sound_and_idempotent_across_multi_slot_and_corrupt_previous
         );
         assert_prefs_eq(&next, &settled);
     }
+}
+
+#[test]
+fn shortcut_edits_preserve_unassigned_null_and_host_reset_semantics() {
+    use ShortcutCommand::*;
+    for profile in [
+        HostProfiles::windows(),
+        HostProfiles::macos(false),
+        HostProfiles::linux(),
+    ] {
+        let prefs = UserPreferences::default_for_profile(&profile);
+        assert_eq!(Record.reset_binding(&prefs, &profile), None);
+        let previous = prefs.dictation_hotkey.clone();
+        for (command, pointer, explicit_empty) in [
+            (Record, "/dictationHotkey", true),
+            (Translation, "/translationHotkey", true),
+            (SkipAutoStyle, "/skipAutoStyleHotkey", true),
+            (QuickNote, "/quickNoteHotkey", false),
+            (Selection, "/selectionPolishHotkey", false),
+            (SwitchStyle, "/switchStyleHotkey", false),
+            (OpenApp, "/openAppHotkey", false),
+        ] {
+            let patch = command.edit(&prefs, &profile, None).unwrap();
+            assert_eq!(patch.len(), 1);
+            if explicit_empty {
+                assert_eq!(
+                    patch[pointer],
+                    serde_json::json!({"primary":"","modifiers":[]})
+                );
+            } else {
+                assert!(patch[pointer].is_null());
+            }
+            let disabled =
+                crate::settings::patch::patch_preferences(&prefs, &patch, &profile).unwrap();
+            assert!(command.binding(&disabled).is_none());
+            if command == Record {
+                assert_eq!(
+                    Record.reset_binding(&disabled, &profile),
+                    Some(previous.clone())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shortcut_capture_maps_side_keys_only_for_supported_gestures() {
+    use crate::DesktopPlatform::*;
+    use ShortcutCommand::*;
+    let shift = vec!["shift-right".to_owned()];
+    assert_eq!(
+        Record.modifier_binding(false, shift.clone()),
+        Some(combo("RightShift", &[]))
+    );
+    assert_eq!(
+        Translation.modifier_binding(false, shift),
+        Some(combo("Shift", &[]))
+    );
+    let sides = vec!["ctrl-right".to_owned(), "alt-left".to_owned()];
+    assert_eq!(
+        Record.modifier_binding(false, sides.clone()),
+        Some(combo("ModifierChord", &["ctrl-right", "alt-left"]))
+    );
+    assert_eq!(QuickNote.modifier_binding(false, sides.clone()), None);
+    assert_eq!(Record.modifier_binding(true, sides), Some(combo("Fn", &[])));
+    assert!(Record.capture_sides(MacOs, "A"));
+    assert!(!Record.capture_sides(Linux, "A"));
+    assert!(!Record.capture_sides(Windows, "Mouse4"));
+    assert!(!QuickNote.capture_sides(Windows, "A"));
+}
+
+#[test]
+fn shortcut_edits_reject_unavailable_combinations_and_conflicts_without_mutating_preferences() {
+    use ShortcutCommand::*;
+    let windows = HostProfiles::windows();
+    let mut prefs = minimal_preferences(&windows);
+    prefs.dictation_hotkey = combo("F9", &[]);
+    let original = prefs.clone();
+    assert_eq!(
+        SkipAutoStyle.edit(&prefs, &windows, Some(combo("LeftOption", &[]))),
+        Err(ShortcutEditError::SkipComboRequired)
+    );
+    for (command, candidate) in [
+        (Record, combo("Shift", &[])),
+        (QuickNote, combo("F9", &[])),
+        (OpenApp, combo("RightCommand", &[])),
+        (Translation, combo("D", &["ctrl-left"])),
+        (StylePack("work".into()), combo("Mouse4", &[])),
+    ] {
+        assert!(matches!(
+            command.edit(&prefs, &windows, Some(candidate)),
+            Err(ShortcutEditError::Rejected(_))
+        ));
+    }
+    assert!(SkipAutoStyle
+        .edit(&prefs, &windows, Some(combo("D", &["ctrl"])))
+        .is_ok());
+    let mac = HostProfiles::macos(false);
+    assert!(SkipAutoStyle
+        .edit(&prefs, &mac, Some(combo("LeftOption", &[])))
+        .is_ok());
+    assert_prefs_eq(&prefs, &original);
+}
+
+#[test]
+fn shortcut_edits_preserve_style_order_when_replacing_and_removing_a_pack() {
+    use crate::DesktopPlatform::*;
+    use ShortcutCommand::*;
+    let profile = HostProfiles::macos(false);
+    let mut prefs = minimal_preferences(&profile);
+    let entry = |id: &str, key: &str| StylePackHotkey {
+        pack_id: id.to_owned(),
+        binding: combo(key, &[]),
+    };
+    prefs.style_pack_hotkeys = vec![entry("a", "F1"), entry("b", "F2"), entry("a", "F3")];
+    let a = StylePack("a".into());
+    let patch = a.edit(&prefs, &profile, Some(combo("F4", &[]))).unwrap();
+    let updated = crate::settings::patch::patch_preferences(&prefs, &patch, &profile).unwrap();
+    assert_eq!(
+        updated.style_pack_hotkeys,
+        [entry("a", "F4"), entry("b", "F2")]
+    );
+    let patch = a.edit(&updated, &profile, None).unwrap();
+    let remaining = crate::settings::patch::patch_preferences(&updated, &patch, &profile).unwrap();
+    assert_eq!(remaining.style_pack_hotkeys, [entry("b", "F2")]);
+    assert!(!ShortcutCommand::available(&remaining, Linux).contains(&SkipAutoStyle));
+    assert!(ShortcutCommand::available(&remaining, MacOs).contains(&SkipAutoStyle));
+    assert_eq!(
+        ShortcutCommand::available(&remaining, Windows).last(),
+        Some(&StylePack("b".into()))
+    );
 }

@@ -4,6 +4,11 @@
 use serde::{Deserialize, Serialize};
 
 pub const HISTORY_CAP: usize = 200;
+pub const MIN_HISTORY_ENTRIES: u32 = 5;
+
+pub fn history_entry_limit(entries: u32) -> u32 {
+    entries.clamp(MIN_HISTORY_ENTRIES, HISTORY_CAP as u32)
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -26,7 +31,7 @@ impl Retention {
     pub fn for_write(source: HistorySource, max_entries: Option<u32>) -> Self {
         Self {
             ask: source == HistorySource::Qa,
-            remaining: max_entries.map_or(HISTORY_CAP, |n| (n as usize).clamp(5, HISTORY_CAP)),
+            remaining: max_entries.map_or(HISTORY_CAP, |n| history_entry_limit(n) as usize),
         }
     }
 

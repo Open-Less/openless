@@ -1,6 +1,7 @@
 use super::*;
 use crate::actions::MenuEntry;
 use gpui_component::text::TextView;
+use openless_core::history::record::{HistoryResult, RepolishAvailability, is_raw_only_entry};
 
 fn empty_transcript_error(lang: Language, code: Option<&str>) -> Option<SharedString> {
     code.and_then(|code| match code {
@@ -37,11 +38,6 @@ fn pipeline_identity(
     }
 }
 
-fn is_raw_only_entry(r: &DictationSession) -> bool {
-    let orig = original_transcript(r);
-    orig.trim().is_empty() || r.final_text.trim().is_empty() || r.final_text == orig
-}
-
 fn build_record_tabs(
     s: &Workspace,
     r: &DictationSession,
@@ -49,22 +45,11 @@ fn build_record_tabs(
     recognition: &Option<Result<SharedString, SharedString>>,
     pending: Option<Pending>,
 ) -> Vec<(Tab, SharedString)> {
-    let orig = original_transcript(r).trim();
-    let final_text = r.final_text.trim();
     let raw_only = is_raw_only_entry(r);
-    let selection_or_edit = matches!(
-        r.source,
-        HistorySource::SelectionPolish
-            | HistorySource::SelectionVoiceEdit
-            | HistorySource::VoiceEdit
-    );
-    let is_raw_pack = r.style_pack_id.as_deref() == Some("builtin.raw");
-    let summary = if raw_only && (!orig.is_empty() || is_raw_pack || final_text.is_empty()) {
-        s.t("history.rawLabel")
-    } else if selection_or_edit || is_raw_pack {
-        style
-    } else {
-        format!("{} · {style}", s.t("history.stepPolish")).into()
+    let summary = match r.result_kind() {
+        HistoryResult::Original => s.t("history.rawLabel"),
+        HistoryResult::Edited => style,
+        HistoryResult::Polished => format!("{} · {style}", s.t("history.stepPolish")).into(),
     };
     let mut tabs = Vec::with_capacity(4);
     let latest = s.history.polish.as_ref().and_then(|v| v.results.first());
@@ -386,20 +371,19 @@ impl Workspace {
                 .disabled(busy),
             );
         }
-        if r.error_code.as_deref() != Some("qaSession") {
+        let scope = if notes {
+            HistoryScope::QuickNotes
+        } else {
+            HistoryScope::All
+        };
+        let polish = r.repolish_availability(scope);
+        if polish != RepolishAvailability::Unavailable {
             menu.push(
                 MenuEntry::new(Action::Polish, "sparkle", self.t("history.repolish.title"))
-                    .disabled(busy || (original_transcript(r).is_empty() && !notes)),
+                    .disabled(busy || polish == RepolishAvailability::MissingTranscript),
             );
         }
-        if !notes
-            && r.source == HistorySource::Voice
-            && r.error_code.is_none()
-            && !r.translation_active
-            && r.polish_source.as_deref() != Some("translation")
-            && !r.final_text.trim().is_empty()
-            && (self.prefs.expression_learning_enabled || self.prefs.vocabulary_learning_enabled)
-        {
+        if !notes && r.offers_learning(&self.prefs) {
             menu.push(MenuEntry::new(
                 Action::Learn,
                 "pencil",
@@ -447,29 +431,7 @@ impl Workspace {
                     Action::Learn => s.learn(&id, w, cx),
                     Action::Directory => s.select_recording_directory(cx),
                     Action::Reset => s.edit("/quickNoteExportDirectory", "", cx),
-                    Action::Polish => {
-                        let original = s
-                            .records
-                            .iter()
-                            .find(|v| v.id == id)
-                            .and_then(|v| v.style_pack_id.as_ref());
-                        let enabled = || s.styles.iter().filter(|pack| pack.enabled);
-                        let pack = enabled()
-                            .find(|pack| Some(&pack.id) == original)
-                            .or_else(|| {
-                                enabled().find(|pack| pack.id == s.prefs.active_style_pack_id)
-                            })
-                            .or_else(|| enabled().next())
-                            .map(|p| p.id.clone())
-                            .unwrap_or_default();
-                        s.history.polish.get_or_insert_with(|| Polishing {
-                            pack,
-                            ..Default::default()
-                        });
-                        s.history.tab = Tab::Polish;
-                        s.history.content.set_offset(Point::default());
-                        cx.notify()
-                    }
+                    Action::Polish => s.show_repolish(&id, cx),
                 }
             },
         )
@@ -607,12 +569,9 @@ impl Workspace {
         let id = &r.id;
         let style = self.history_style(&r);
         let mut status_badges = history_status_badges(&r, self.lang, p);
-        if status_badges.is_empty()
-            && r.source == HistorySource::Voice
-            && !r.final_text.trim().is_empty()
-        {
+        if let Some(delivery) = r.confirmed_delivery() {
             use openless_core::HistoryInsertStatus;
-            let label = match r.insert_status {
+            let label = match delivery {
                 HistoryInsertStatus::Inserted => Some("history.inserted"),
                 HistoryInsertStatus::CopiedFallback => Some("common.copied"),
                 _ => None,
@@ -676,30 +635,7 @@ impl Workspace {
                             .child(
                                 p.button("history-retry-polish", self.t("history.repolish.title"))
                                     .on_press(self.click(cx, move |s, _, cx| {
-                                        let original = s
-                                            .records
-                                            .iter()
-                                            .find(|v| v.id == repolish_id)
-                                            .and_then(|v| v.style_pack_id.as_ref());
-                                        let enabled =
-                                            || s.styles.iter().filter(|pack| pack.enabled);
-                                        let pack = enabled()
-                                            .find(|pack| Some(&pack.id) == original)
-                                            .or_else(|| {
-                                                enabled().find(|pack| {
-                                                    pack.id == s.prefs.active_style_pack_id
-                                                })
-                                            })
-                                            .or_else(|| enabled().next())
-                                            .map(|p| p.id.clone())
-                                            .unwrap_or_default();
-                                        s.history.polish.get_or_insert_with(|| Polishing {
-                                            pack,
-                                            ..Default::default()
-                                        });
-                                        s.history.tab = Tab::Polish;
-                                        s.history.content.set_offset(Point::default());
-                                        cx.notify();
+                                        s.show_repolish(&repolish_id, cx);
                                     })),
                             ),
                     )
@@ -1065,7 +1001,7 @@ impl Workspace {
         let retry_id = r.id.clone();
         let start_id = r.id.clone();
         let error_card = state.error.clone().map(|raw| {
-            let offline = crate::error_map::looks_offline(raw.as_ref());
+            let offline = openless_core::errors::looks_offline(raw.as_ref());
             div().pt(dp(10.)).child(
                 self.empty_state(
                     "repolish-failed",

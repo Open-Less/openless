@@ -1,28 +1,9 @@
 use super::*;
 use forms::Form;
 
-/// Only kept while reconnecting. Never persist a phrase in settings or UI snapshots.
-pub(super) struct PendingRecovery {
-    pub mode: SyncMode,
-    pub phrase: SecretValue,
-    pub receipt: Option<String>,
-    pub pass: Option<SecretValue>,
-}
-
 impl Cloud {
     pub(super) fn resume_recovery(&mut self, status: &SyncStatus) -> Option<Command> {
-        if self.screen(status) != Screen::Vault
-            || status.device_id.is_some()
-            || self.pending_recovery.as_ref()?.mode != status.mode
-        {
-            return None;
-        }
-        let request = self.pending_recovery.take()?;
-        Some(Command::Recover(
-            request.phrase.into_exposed(),
-            request.receipt,
-            request.pass.map(SecretValue::into_exposed),
-        ))
+        PendingRecovery::resume(&mut self.pending_recovery, status, self.created.is_some())
     }
 }
 
@@ -235,11 +216,16 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn verified_key_only_resumes_on_the_chosen_service_and_is_discarded_on_exit() {
-        let plan = || PendingRecovery {
-            mode: SyncMode::CustomWebDav,
-            phrase: SecretValue::new("fixture"),
-            receipt: None,
-            pass: Some(SecretValue::new("new-password")),
+        let plan = || {
+            let binding = SyncStatus {
+                mode: SyncMode::CustomWebDav,
+                ..Default::default()
+            };
+            let command = Command::Recover("fixture".into(), None, Some("new-password".into()));
+            let Command::Restart(_, Some(plan)) = command.for_binding(Some(&binding)) else {
+                panic!()
+            };
+            plan
         };
         let mut cloud = Cloud::default();
         cloud.apply(Outcome::Restart(Some(plan())));

@@ -228,29 +228,6 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn proxy_bypass_decision_is_pure() {
-        use super::should_bypass_proxy;
-        for url in [
-            "http://localhost:9000/v1",
-            "http://127.0.0.1:8080",
-            "http://[::1]:8080",
-        ] {
-            assert!(
-                should_bypass_proxy(url, true),
-                "{url} should bypass when system proxy is on"
-            );
-            assert!(
-                should_bypass_proxy(url, false),
-                "{url} should bypass when system proxy is off"
-            );
-        }
-        assert!(!should_bypass_proxy("https://api.example.com/v1", true));
-        assert!(should_bypass_proxy("https://api.example.com/v1", false));
-        assert!(!should_bypass_proxy("not a url", true));
-        assert!(should_bypass_proxy("not a url", false));
-    }
-
-    #[test]
     fn system_proxy_toggle_updates_flag_and_rebuilds_shared_client() {
         use super::{http, model_http, set_use_system_proxy, use_system_proxy, CACHE};
         set_use_system_proxy(true);

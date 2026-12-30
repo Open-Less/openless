@@ -526,6 +526,10 @@ impl ExperimentalAsrService {
         self.runtime.release(model)
     }
 
+    pub fn acknowledge_models(&self, models: Vec<ExperimentalAsrModel>) -> Result<(), BackendError> {
+        models.into_iter().try_for_each(|model| self.acknowledge(model))
+    }
+
     pub fn acknowledge(&self, model: ExperimentalAsrModel) -> Result<(), BackendError> {
         let mut slots = self.slots.lock().unwrap();
         let previous = slots[model.index()].saved.needs_guidance;

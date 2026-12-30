@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import process from 'node:process';
+import { mock } from 'node:test';
 import {
   discoverContractTests,
   runContractTestFiles,
-  runContractTestFilesParallel,
   selectPlatformSensitive,
 } from '../cicd/lib/contracts.mjs';
 
 const discovered = discoverContractTests();
+if (process.platform !== 'win32') {
+  for (const suite of ['textstream/test_worker.py', 'scripts/test-harmony-packaging.py']) {
+    assert(discovered.some(file => file.endsWith('/' + suite)), `missing contract suite: ${suite}`);
+  }
+}
 for (const expected of [
   'android-abi-matrix.test.mjs',
   'android-compact-apk-contract.test.mjs',
@@ -33,47 +39,48 @@ assert.equal(
   'aggregate discovery must not duplicate tests',
 );
 
-const invocations = [];
-const statuses = [0, 7, 3, 0];
-const exitCode = runContractTestFiles(
-  ['passes.test.mjs', 'fails.test.mjs', 'also-fails.test.mjs', 'still-runs.test.mjs'],
-  {
-    contractsRoot: '/contracts',
-    cwd: '/repo',
-    log: () => {},
-    spawn(command, args, options) {
-      invocations.push({ command, args, options });
-      return { status: statuses[invocations.length - 1] };
-    },
-  },
-);
-
-assert.equal(exitCode, 7, 'the aggregate runner must preserve the first failing child status');
-assert.equal(invocations.length, 4, 'the aggregate runner must execute every test despite failures');
-assert.deepEqual(invocations[0].args, [resolve('/contracts', 'passes.test.mjs')]);
-assert.deepEqual(invocations[1].args, [resolve('/contracts', 'fails.test.mjs')]);
-assert.equal(invocations[0].command, process.execPath);
-assert.equal(invocations[0].options.stdio, 'inherit');
-assert.equal(invocations[0].options.timeout, 120_000);
-
-for (const failure of [{ error: { code: 'ETIMEDOUT' } }, { error: new Error('spawn failed') }, { status: null }]) {
-  let calls = 0;
-  const result = runContractTestFiles(['fails.test.mjs', 'still-runs.test.mjs'], {
-    contractsRoot: '/contracts',
-    cwd: '/repo',
-    log: () => {},
-    spawn: () => (++calls === 1 ? failure : { status: 0 }),
-  });
-  assert.equal(result, failure.error?.code === 'ETIMEDOUT' ? 124 : 1);
-  assert.equal(calls, 2, 'startup failures and timeouts must not hide later tests');
-}
-
 const scratch = mkdtempSync(resolve(tmpdir(), 'openless-contracts-timeout-'));
 try {
-  writeFileSync(
-    resolve(scratch, 'hang.test.mjs'),
-    "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
-  );
+  const trace = resolve(scratch, 'visited');
+  const files = ['passes.test.mjs', 'fails.test.mjs', 'also-fails.test.mjs', 'still-runs.test.mjs'];
+  for (const [i, file] of files.entries()) {
+    writeFileSync(resolve(scratch, file), `
+      import { appendFileSync } from 'node:fs';
+      appendFileSync('visited', JSON.stringify([process.execPath, process.argv[1]]) + '\\n');
+      console.error('diagnostic ' + ${i});
+      process.exitCode = ${[0, 7, 3, 0][i]};
+    `);
+  }
+  const output = [];
+  const options = {
+    contractsRoot: scratch, cwd: scratch, concurrency: 1,
+    log: () => {}, writeOutput: message => output.push(message),
+  };
+  assert.equal(await runContractTestFiles(files, options), 7);
+  const calls = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(calls, files.map(file => [process.execPath, resolve(scratch, file)]));
+  assert.deepEqual(output.map(line => line.trim()), ['diagnostic 1', 'diagnostic 2']);
+  if (process.platform !== 'win32') {
+    writeFileSync(resolve(scratch, 'probe.py'), 'import sys\nprint("python contract error", file=sys.stderr)\nsys.exit(5)\n');
+    assert.equal(await runContractTestFiles(['probe.py'], options), 5);
+    assert.equal(output.at(-1).trim(), 'python contract error');
+  }
+
+  for (const reason of ['invalid-argument', 'start-error', 'signal']) {
+    let launches = 0;
+    const status = await runContractTestFiles(files.slice(0, 2), {
+      ...options,
+      spawn(command, args, opts) {
+        launches++;
+        if (launches > 1) return spawn(command, ['-e', 'process.exit(0)'], opts);
+        if (reason === 'invalid-argument') throw new Error('spawn failed');
+        if (reason === 'start-error') return spawn(resolve(scratch, 'does-not-exist'), [], opts);
+        return spawn(command, ['-e', 'process.kill(process.pid, "SIGTERM")'], opts);
+      },
+    });
+    assert.equal(status, 1);
+    assert.equal(launches, 2, 'a failed start or signal must not hide later tests');
+  }
   writeFileSync(resolve(scratch, 'windows-only.test.mjs'), 'console.log("ok");\n');
   writeFileSync(resolve(scratch, 'platform-aware.test.mjs'), 'console.log(process.platform);\n');
   writeFileSync(resolve(scratch, 'portable.test.mjs'), 'console.log("portable");\n');
@@ -81,25 +88,12 @@ try {
   assert.deepEqual(
     selectPlatformSensitive(
       scratch,
-      ['hang.test.mjs', 'windows-only.test.mjs', 'platform-aware.test.mjs', 'portable.test.mjs'],
+      [files[0], 'windows-only.test.mjs', 'platform-aware.test.mjs', 'portable.test.mjs'],
       'windows',
     ),
     ['windows-only.test.mjs', 'platform-aware.test.mjs'],
   );
 
-  const messages = [];
-  const started = performance.now();
-  assert.equal(
-    runContractTestFiles(['hang.test.mjs'], {
-      contractsRoot: scratch,
-      cwd: scratch,
-      timeout: 250,
-      log: (message) => messages.push(message),
-    }),
-    124,
-  );
-  assert.ok(performance.now() - started < 5000, 'a hung test must not hold the suite');
-  assert.ok(messages.some((message) => /timed out after 250ms: hang\.test\.mjs/.test(message)));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
@@ -124,12 +118,14 @@ if (!existsSync(join(root, ${JSON.stringify(other)}))) process.exit(2);`;
   writeFileSync(resolve(parallelScratch, 'fail-b.test.mjs'), 'process.exit(7);');
   writeFileSync(
     resolve(parallelScratch, 'hang.test.mjs'),
-    "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
+    "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('ready');",
   );
 
   const parallelLogs = [];
+  writeFileSync(resolve(parallelScratch, 'later.test.mjs'),
+    "import {writeFileSync} from 'node:fs'; writeFileSync('later', 'ran');");
   assert.equal(
-    await runContractTestFilesParallel(['first.test.mjs', 'second.test.mjs'], {
+    await runContractTestFiles(['first.test.mjs', 'second.test.mjs'], {
       contractsRoot: parallelScratch,
       cwd: parallelScratch,
       concurrency: 2,
@@ -140,7 +136,7 @@ if (!existsSync(join(root, ${JSON.stringify(other)}))) process.exit(2);`;
     'two files that wait for each other must complete concurrently',
   );
   assert.equal(
-    await runContractTestFilesParallel(['fail-a.test.mjs', 'fail-b.test.mjs'], {
+    await runContractTestFiles(['fail-a.test.mjs', 'fail-b.test.mjs'], {
       contractsRoot: parallelScratch,
       cwd: parallelScratch,
       concurrency: 2,
@@ -150,18 +146,55 @@ if (!existsSync(join(root, ${JSON.stringify(other)}))) process.exit(2);`;
     3,
     'the first failing file in discovery order must set the exit status',
   );
-  assert.equal(
-    await runContractTestFilesParallel(['hang.test.mjs'], {
-      contractsRoot: parallelScratch,
-      cwd: parallelScratch,
-      concurrency: 1,
-      timeout: 250,
-      log: (message) => parallelLogs.push(message),
-      writeOutput: () => {},
-    }),
-    124,
-  );
+  // A grandchild inheriting the output pipe keeps the Node close event pending.
+  writeFileSync(resolve(parallelScratch, 'tree.test.mjs'), `
+    import { spawn } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    const child = spawn(process.execPath, ['-e',
+      'setTimeout(() => require("node:fs").writeFileSync("late", "leaked"), 1800)',
+    ], { stdio: 'inherit' });
+    writeFileSync('launched', String(child.pid));
+  `);
+  assert.equal(await runContractTestFiles(['tree.test.mjs'], {
+    contractsRoot: parallelScratch, cwd: parallelScratch, timeout: 1000, log: () => {},
+  }), 124);
+  assert.match(readFileSync(resolve(parallelScratch, 'launched'), 'utf8'), /^[1-9][0-9]*$/);
+  assert.ok(!existsSync(resolve(parallelScratch, 'late')), 'timeout left a child process running');
+  const timeoutOptions = {
+    contractsRoot: parallelScratch,
+    cwd: parallelScratch,
+    concurrency: 1,
+    timeout: 250,
+    log: (message) => parallelLogs.push(message),
+    writeOutput: () => {},
+  };
+  const started = performance.now();
+  assert.equal(await runContractTestFiles(['hang.test.mjs'], timeoutOptions), 124);
+  assert.ok(performance.now() - started < 5000, 'a hung test must not hold the suite');
   assert.ok(parallelLogs.some((message) => /timed out after 250ms: hang\.test\.mjs/.test(message)));
+
+  // Advance only the hung task's clock. Starting the next Node process can itself
+  // take more than 250 ms on a busy host. Both children still run real scripts.
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const queueStarted = performance.now();
+    const status = await runContractTestFiles(['hang.test.mjs', 'later.test.mjs'], {
+      ...timeoutOptions,
+      spawn(command, args, options) {
+        const child = spawn(command, args, options);
+        if (args[0] === resolve(parallelScratch, 'hang.test.mjs')) {
+          child.stdout.once('data', () => mock.timers.tick(timeoutOptions.timeout));
+        }
+        return child;
+      },
+    });
+    assert.equal(status, 124);
+    assert.ok(performance.now() - queueStarted < 5000, 'the next task must finish promptly');
+    assert.equal(readFileSync(resolve(parallelScratch, 'later'), 'utf8'), 'ran');
+    assert.ok(parallelLogs.some(message => message.includes('PASS later.test.mjs')));
+  } finally {
+    mock.timers.reset();
+  }
 } finally {
   rmSync(parallelScratch, { recursive: true, force: true });
 }

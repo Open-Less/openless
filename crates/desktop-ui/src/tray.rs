@@ -16,9 +16,10 @@ impl Workspace {
 pub(crate) use desktop::Tray;
 
 #[cfg(any(windows, target_os = "macos", test))]
-use crate::settings::microphone::{MicEmptyState, classify_mic_empty_state};
-#[cfg(any(windows, target_os = "macos", test))]
-use openless_core::PermissionState;
+use openless_core::{
+    PermissionState,
+    permissions::microphone::{MicEmptyState, classify_mic_empty_state},
+};
 
 #[cfg(any(windows, target_os = "macos", test))]
 #[derive(Default)]
@@ -236,17 +237,7 @@ mod desktop {
             let core = self.desktop.core.clone();
             self.work(
                 cx,
-                async move {
-                    let api = &core.services().platform;
-                    let permission = api.permission_snapshot().await?.microphone;
-                    if !matches!(
-                        permission,
-                        PermissionState::Granted | PermissionState::Unsupported
-                    ) {
-                        return Ok((permission, vec![]));
-                    }
-                    Ok((permission, api.microphone_devices().await?))
-                },
+                async move { Ok(core.scan_microphones(crate::DESKTOP).await?) },
                 |s, result, cx| {
                     let prev_failed = s.tray.refresh.load_failed;
                     let prev_scanned = s.tray.refresh.scanned;

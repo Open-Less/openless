@@ -767,21 +767,6 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
     }
 }
 
-pub(crate) fn capture_explicit_qa_selection() -> Option<openless_core::SelectionCapture> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    if pid == 0 || pid == std::process::id() {
-        return None;
-    }
-    let text = crate::host_document::read_qa_selection();
-    text.filter(|text| !text.trim().is_empty())
-        .map(|text| openless_core::SelectionCapture {
-            text,
-            source_app: current_front_app(),
-        })
-}
-
 fn selection_text_matches(expected: &str, actual: Option<&str>) -> bool {
     actual.is_some_and(|actual| actual == expected)
 }

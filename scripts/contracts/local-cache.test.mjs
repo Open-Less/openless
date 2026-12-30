@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -161,6 +161,52 @@ try {
   assert.match(overMessages.join(''), /exceeds/);
   assert.ok(existsSync(settings));
   assert.ok(existsSync(externalFile));
+
+  // A cache rebuilt between collection and deletion is a different generation.
+  const concurrentRepo = join(sandbox, 'concurrent');
+  const debugCache = join(concurrentRepo, 'target/debug');
+  const originalCache = join(sandbox, 'previous-debug');
+  const newArtifact = join(debugCache, 'deps/new.rlib');
+  const concurrentMessages = [];
+  writeSizedFile(join(debugCache, 'deps/old.rlib'), 2 * MiB, 1000);
+  const concurrent = enforceLocalCacheBudget({
+    repoRoot: concurrentRepo,
+    env: {},
+    limitGb: 1 / 1024,
+    write: (text) => {
+      concurrentMessages.push(text);
+      if (text.includes('exceeds')) {
+        renameSync(debugCache, originalCache);
+        writeSizedFile(newArtifact, 2 * MiB, 3000);
+      }
+    },
+  });
+  assert.ok(existsSync(newArtifact));
+  assert.ok(existsSync(join(originalCache, 'deps/old.rlib')));
+  assert.equal(concurrent.deletedCount, 0);
+  assert.equal(concurrent.failedCount, 1);
+  assert.match(concurrentMessages.join(''), /cache directory changed since measurement/i);
+
+  for (const product of [
+    'target/debug/deps/openless',
+    'apps/ios/.build/DerivedData/Build/Products/Debug-iphonesimulator/OpenLess.app/OpenLess',
+  ]) {
+    const repoRoot = mkdtempSync(join(sandbox, 'active-'));
+    const file = join(repoRoot, product);
+    writeSizedFile(file, 2 * MiB, 1000);
+    const result = enforceLocalCacheBudget({
+      repoRoot, env: {}, limitGb: 1 / 1024,
+      write(message) {
+        if (message.includes('exceeds')) {
+          writeFileSync(file, Buffer.alloc(2 * MiB, 2));
+          utimesSync(file, 1000, 1000);
+        }
+      },
+    });
+    assert.ok(existsSync(file), 'do not remove a newly written ' + product);
+    assert.equal(result.deletedCount, 0);
+    assert.equal(result.failedCount, 1);
+  }
 
   // Limit resolution.
   assert.equal(resolveLocalCacheLimitGb(undefined, {}), 30);

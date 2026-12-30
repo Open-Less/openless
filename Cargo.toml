@@ -28,6 +28,7 @@ members = [
     "platforms/linux/host",
     "platforms/linux/runtime",
     "platforms/ios-host",
+    "platforms/mobile-sync",
     "platforms/android/rust",
     "platforms/harmony/rust",
 ]
@@ -55,6 +56,9 @@ exclude = [
     "crates/xattr-compat",
 ]
 
+[workspace.package]
+rust-version = "1.99"
+
 [workspace.dependencies]
 jiff = "1.1.1"
 cpal = { version = "=0.18.2", path = "vendor/cpal", default-features = false }
@@ -68,6 +72,10 @@ unsafe_op_in_unsafe_fn = "warn"
 
 [profile.dev]
 debug = 0
+
+# GPUI's Linux shaper processes every line before the history view can repaint.
+[profile.dev.package."rustybuzz@0.14.1"]
+opt-level = 2
 
 # Run the real sync password parameters in the test suite. Avoid making the
 # whole workspace pay for an optimized build just to exercise these primitives.

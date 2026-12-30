@@ -8,15 +8,10 @@ use std::{
     },
 };
 #[cfg(any(all(target_os = "android", target_arch = "aarch64"), test))]
-#[path = "asr/blocking_decode.rs"]
 mod blocking_decode;
-#[path = "asr/models.rs"]
 mod models;
-#[path = "asr/sherpa.rs"]
 pub mod sherpa;
-#[path = "asr/sherpa_provider.rs"]
 pub mod sherpa_provider;
-#[path = "asr/sherpa_runtime.rs"]
 pub mod sherpa_runtime;
 
 pub struct AsrPorts {

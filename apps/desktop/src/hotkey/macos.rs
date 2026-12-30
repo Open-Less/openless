@@ -13,7 +13,7 @@ pub type SkipAutoStyleSource =
 pub type EnterFinishSource = Arc<dyn Fn() -> Option<openless_core::SessionId> + Send + Sync>;
 
 use crate::types::HotkeyTrigger;
-use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError};
+use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError};
 
 pub(crate) use openless_desktop_host::hotkey_events::{next_press_id, HotkeyEvent};
 
@@ -272,10 +272,6 @@ pub trait HotkeyAdapter: Send + Sync {
         translation_trigger: Option<HotkeyTrigger>,
     );
     fn reset_held_state(&self);
-    #[allow(dead_code)]
-    fn is_trigger_held(&self) -> bool {
-        false
-    }
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
     fn set_enter_finish_source(&self, _source: EnterFinishSource) {}
@@ -375,18 +371,8 @@ impl HotkeyMonitor {
         self.adapter.reset_held_state();
     }
 
-    #[allow(dead_code)]
-    pub fn is_trigger_held(&self) -> bool {
-        self.adapter.is_trigger_held()
-    }
-
     pub fn set_recording_active(&self, active: bool) {
         self.adapter.set_recording_active(active);
-    }
-
-    #[allow(dead_code)]
-    pub fn capability() -> HotkeyCapability {
-        HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
     }
 }
 
@@ -1039,10 +1025,6 @@ pub(crate) mod platform {
 
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
-        }
-
-        fn is_trigger_held(&self) -> bool {
-            self.shared.trigger_held.load(Ordering::SeqCst)
         }
 
         fn set_recording_active(&self, active: bool) {

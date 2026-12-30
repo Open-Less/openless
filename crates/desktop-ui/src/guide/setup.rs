@@ -84,9 +84,12 @@ impl Workspace {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
-                    .px(dp(20.))
-                    .pt(dp(20.))
+                    .px(dp(24.))
+                    .pt(dp(24.))
+                    .pb(dp(12.))
                     .gap(dp(12.))
+                    .border_b_1()
+                    .border_color(p.hairline())
                     .flex_shrink_0()
                     .child(
                         col()
@@ -129,8 +132,11 @@ impl Workspace {
                     row()
                         .justify_between()
                         .flex_wrap()
-                        .px(dp(20.))
-                        .pb(dp(20.))
+                        .px(dp(24.))
+                        .pt(dp(12.))
+                        .pb(dp(24.))
+                        .border_t_1()
+                        .border_color(p.hairline())
                         .gap(dp(8.))
                         .flex_shrink_0()
                         .child(

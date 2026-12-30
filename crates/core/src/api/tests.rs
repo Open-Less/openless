@@ -20,7 +20,7 @@ mod translation;
 mod vocabulary;
 mod voice;
 
-use crate::host_profiles::HostProfileFactories as _;
+use crate::host_profiles::HostProfiles;
 pub(super) use crate::testing::TestDataDir;
 use std::sync::{Arc, Mutex};
 

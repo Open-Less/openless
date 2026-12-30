@@ -1,40 +1,40 @@
 use crate::{
     access::{Choice, Menu, MenuTrigger},
     locale::Language,
-    overview::{format_compact_count, local_time},
+    overview::format_compact_count,
     shell::{SIDEBAR_WIDTH_DP, Workspace},
     ui::{OdometerNumber, OverlayScroll, SemanticText, space, type_size},
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use jiff::{Span, Timestamp, ZonedDateTime, civil::Date};
 use openless_core::{
-    HistorySource,
+    BackendErrorCode,
+    history::report::ReportPeriod,
     usage_ledger::{
-        CacheCoverageStatus, ServiceKind, ServicePurpose, UsageFilter, UsageMetrics, UsageRecord,
-        UsageSummary, aggregate_usage, usage_model_key,
+        CacheCoverageStatus, ServicePurpose, UsageMetrics, UsageSummary,
+        report::{UsageReport, UsageSlice, UsageStage},
     },
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::rc::Rc;
 
 pub struct Usage {
     tab: usize,
-    days: usize,
+    period: ReportPeriod,
     purpose_filter: Option<ServicePurpose>,
     loading: bool,
     again: bool,
-    data: Report,
+    data: UsageReport,
     error: Option<String>,
 }
 impl Default for Usage {
     fn default() -> Self {
         Self {
             tab: 0,
-            days: 30,
+            period: ReportPeriod::Last30Days,
             purpose_filter: None,
             loading: false,
             again: false,
-            data: Report::default(),
+            data: UsageReport::default(),
             error: None,
         }
     }
@@ -257,6 +257,38 @@ fn usage_metric_card_shell(p: Palette) -> Div {
         .justify_between()
 }
 
+#[derive(IntoElement)]
+struct AnimatedBar {
+    id: ElementId,
+    ratio: f32,
+    radius_dp: f32,
+    color: Hsla,
+}
+
+impl RenderOnce for AnimatedBar {
+    fn render(self, w: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let target = self.ratio.clamp(0., 1.);
+        let height = w.with_global_id(self.id, |id, w| {
+            w.with_element_state(id, |prior: Option<crate::motion::Scalar>, w| {
+                let mut s = prior.unwrap_or_else(|| crate::motion::Scalar::at(target));
+                let v = s.value(
+                    target,
+                    crate::motion::DURATION_SM_MS,
+                    crate::motion::EASE_OUT_STRONG,
+                    w,
+                );
+                (v.clamp(0., 1.), s)
+            })
+        });
+        div()
+            .w_full()
+            .h(relative(height))
+            .min_h(dp(3.))
+            .rounded_t(dp(self.radius_dp))
+            .bg(self.color)
+    }
+}
+
 fn cache_status_tags(status: CacheCoverageStatus) -> Vec<(&'static str, CacheTagTone)> {
     match status {
         CacheCoverageStatus::NoEligibleCalls => {
@@ -308,22 +340,6 @@ fn cache_tag_colors(p: Palette, tone: CacheTagTone) -> (Hsla, Hsla) {
     }
 }
 
-#[derive(Default)]
-struct Report {
-    missed: u64,
-    all: UsageSlice,
-    by_purpose: BTreeMap<ServicePurpose, UsageSlice>,
-}
-
-#[derive(Default)]
-struct UsageSlice {
-    summary: UsageSummary,
-    stages: [usize; 3],
-    duration: Option<u64>,
-    days: Vec<(Date, usize)>,
-    calls: BTreeMap<(&'static str, String), usize>,
-}
-
 fn purpose(value: ServicePurpose) -> &'static str {
     match value {
         ServicePurpose::Dictation => "ledger.dictation",
@@ -337,154 +353,6 @@ fn purpose(value: ServicePurpose) -> &'static str {
         ServicePurpose::Other => "ledger.other",
     }
 }
-fn build_usage_days(today: Date, period: usize) -> Vec<(Date, usize)> {
-    (0..period)
-        .rev()
-        .filter_map(|i| {
-            today
-                .checked_sub(Span::new().days(i64::try_from(i).ok()?))
-                .ok()
-        })
-        .map(|day| (day, 0))
-        .collect()
-}
-
-fn usage_day_index(today: Date, entry_day: Date, period: usize) -> Option<usize> {
-    let days_ago = usize::try_from(today.since(entry_day).ok()?.get_days()).ok()?;
-    period.checked_sub(1)?.checked_sub(days_ago)
-}
-
-fn first_day_ms(now: &ZonedDateTime, period: usize) -> anyhow::Result<i64> {
-    let offset = i64::try_from(period.saturating_sub(1))?;
-    Ok(now
-        .date()
-        .checked_sub(Span::new().days(offset))?
-        .to_zoned_datetime(now.time_zone().clone())?
-        .timestamp()
-        .as_millisecond())
-}
-
-impl UsageSlice {
-    fn stage(&mut self, index: usize, name: &'static str, service: String) {
-        self.stages[index] += 1;
-        *self.calls.entry((name, service)).or_default() += 1;
-    }
-
-    fn add_day(&mut self, today: Date, date: Date) {
-        if let Some(slot) = usage_day_index(today, date, self.days.len()) {
-            self.days[slot].1 += 1;
-        }
-    }
-}
-
-impl Report {
-    fn load(core: &openless_core::OpenLessBackend, period: usize) -> anyhow::Result<Self> {
-        let now = ZonedDateTime::now();
-        let to = now.timestamp().as_millisecond();
-        let from = first_day_ms(&now, period)?;
-        let mut data = Report::default();
-        data.all.duration = Some(0);
-        data.all.days = build_usage_days(now.date(), period);
-        for entry in core
-            .list_history()?
-            .into_iter()
-            .filter(|item| item.source == HistorySource::Voice)
-        {
-            let Some(date) = local_time(&entry)
-                .filter(|t| (from..=to).contains(&t.timestamp().as_millisecond()))
-            else {
-                continue;
-            };
-            data.all.add_day(now.date(), date.date());
-            data.all.duration = data
-                .all
-                .duration
-                .zip(entry.duration_ms)
-                .map(|(a, b)| a.saturating_add(b));
-            let mut stage = |index: usize,
-                             name: &'static str,
-                             provider: Option<String>,
-                             model: Option<String>| {
-                if let Some(service) = provider.filter(|s| !s.is_empty()) {
-                    let key = if let Some(model) = model {
-                        format!("{service} · {model}")
-                    } else {
-                        service
-                    };
-                    data.all.stage(index, name, key);
-                }
-            };
-            if entry.pipeline_mode.as_deref() == Some("multimodal") {
-                stage(2, "overview.omniKind", entry.llm_provider, entry.llm_model);
-            } else {
-                stage(0, "overview.asrKind", entry.asr_provider, entry.asr_model);
-                stage(
-                    1,
-                    if entry.translation_active {
-                        "nav.translation"
-                    } else {
-                        "ledger.processing"
-                    },
-                    entry.llm_provider,
-                    entry.llm_model,
-                );
-            }
-        }
-        if let Some(recorder) = core.services().usage_recorder.as_ref() {
-            let (records, dropped) = recorder.snapshot()?;
-            data.missed = dropped;
-            let records = records
-                .into_iter()
-                .filter(|r| (from..=to).contains(&r.occurred_at_ms))
-                .collect::<Vec<_>>();
-            data.add_ledger(&now, records);
-        }
-        Ok(data)
-    }
-
-    // Keep the unfiltered local voice history intact, including after clearing
-    // the ledger. Only ledger records carry an explicit service purpose.
-    // Prepare each slice on the worker, never during an animation frame.
-    fn add_ledger(&mut self, now: &ZonedDateTime, records: Vec<UsageRecord>) {
-        self.all.summary = aggregate_usage(&records, &UsageFilter::default());
-        let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for record in records {
-            groups.entry(record.purpose).or_default().push(record);
-        }
-        for (purpose, records) in groups {
-            let mut slice = UsageSlice {
-                summary: aggregate_usage(&records, &UsageFilter::default()),
-                days: build_usage_days(now.date(), self.all.days.len()),
-                ..Default::default()
-            };
-            let mut audio = records
-                .iter()
-                .filter(|r| matches!(r.kind, ServiceKind::Asr | ServiceKind::Multimodal))
-                .peekable();
-            if audio.peek().is_some() {
-                slice.duration =
-                    audio.try_fold(0u64, |sum, r| Some(sum.saturating_add(r.audio_ms?)));
-            }
-            for record in &records {
-                if let Ok(timestamp) = Timestamp::from_millisecond(record.occurred_at_ms) {
-                    slice.add_day(
-                        now.date(),
-                        timestamp.to_zoned_datetime(now.time_zone().clone()).date(),
-                    );
-                }
-                let key = usage_model_key(record);
-                match record.kind {
-                    ServiceKind::Asr => slice.stage(0, "overview.asrKind", key),
-                    ServiceKind::Llm => slice.stage(1, "overview.llmKind", key),
-                    ServiceKind::Multimodal => slice.stage(2, "overview.omniKind", key),
-                    ServiceKind::Tts => *slice.calls.entry(("ledger.tts", key)).or_default() += 1,
-                }
-            }
-            self.by_purpose.insert(purpose, slice);
-        }
-    }
-}
-
 impl Workspace {
     pub fn read_usage(&mut self, cx: &mut Context<Self>) {
         if self.usage.loading {
@@ -493,13 +361,13 @@ impl Workspace {
         }
         self.usage.loading = true;
         let core = self.desktop.core.clone();
-        let period = self.usage.days;
+        let period = self.usage.period;
         self.work(
             cx,
-            async move { tokio::task::spawn_blocking(move || Report::load(&core, period)).await? },
+            async move { Ok(tokio::task::spawn_blocking(move || core.usage_report(period)).await??) },
             move |s, result, cx| {
                 s.usage.loading = false;
-                if s.usage.days == period {
+                if s.usage.period == period {
                     match result {
                         Ok(data) => {
                             s.usage.data = data;
@@ -529,12 +397,12 @@ impl Workspace {
                 s.save_dialog(
                     cx,
                     async move {
-                        let recorder = core
-                            .services()
-                            .usage_recorder
-                            .clone()
-                            .ok_or_else(|| anyhow::anyhow!("{unavailable}"))?;
-                        Ok(tokio::task::spawn_blocking(move || recorder.clear()).await??)
+                        match tokio::task::spawn_blocking(move || core.clear_usage()).await? {
+                            Err(e) if e.code == BackendErrorCode::Unsupported => {
+                                anyhow::bail!(unavailable)
+                            }
+                            result => Ok(result?),
+                        }
                     },
                     |s, _, cx| {
                         s.usage.purpose_filter = None;
@@ -610,19 +478,22 @@ impl RenderOnce for UsageBar {
                         }))
                 }));
         let range = p.segments();
-        let range = range
-            .track()
-            .children([7usize, 30].into_iter().zip(periods).map(|(days, text)| {
-                p.tabular(range.item(("usage-days", days), text, u.days == days))
-                    .px(dp(pad))
-                    .on_press(Workspace::ws_click(ws, move |s, _, cx| {
-                        if s.usage.days != days {
-                            s.usage.days = days;
-                            s.read_usage(cx);
-                            cx.notify();
-                        }
-                    }))
-            }));
+        let range = range.track().children(
+            [ReportPeriod::Last7Days, ReportPeriod::Last30Days]
+                .into_iter()
+                .zip(periods)
+                .map(|(period, text)| {
+                    p.tabular(range.item(("usage-days", period.days()), text, u.period == period))
+                        .px(dp(pad))
+                        .on_press(Workspace::ws_click(ws, move |s, _, cx| {
+                            if s.usage.period != period {
+                                s.usage.period = period;
+                                s.read_usage(cx);
+                                cx.notify();
+                            }
+                        }))
+                }),
+        );
         let mut options = vec![None];
         options.extend(
             u.data
@@ -750,21 +621,7 @@ impl Workspace {
             crate::window_manager::parse_ui_scale(&self.scale),
             self.prefs.stacked_row_layout,
         );
-        let empty;
-        let data = match u.purpose_filter {
-            None => &u.data.all,
-            Some(target) => match u.data.by_purpose.get(&target) {
-                Some(slice) => slice,
-                None => {
-                    // Keep the active filter available even when the shorter range is empty.
-                    empty = UsageSlice {
-                        days: u.data.all.days.iter().map(|(day, _)| (*day, 0)).collect(),
-                        ..Default::default()
-                    };
-                    &empty
-                }
-            },
-        };
+        let data = u.data.slice(u.purpose_filter);
         let title = p
             .header(self.t("shell.footer.usage"))
             .when(u.tab == 1, |r| {
@@ -849,14 +706,14 @@ impl Workspace {
     fn usage_dashboard(&self, layout: UsageLayout, data: &UsageSlice, waiting: bool) -> Div {
         let p = self.p;
         let t = &data.summary.totals;
-        let duration = data.duration.map_or_else(
+        let duration = data.duration_ms.map_or_else(
             || Stat::new("—", "—"),
             |ms| Stat::new(recording_duration(ms, self.lang), format!("{ms} ms")),
         );
         let mut metrics = vec![
-            ("ledger.asr", "mic", Stat::count(data.stages[0])),
-            ("ledger.llm", "sparkle", Stat::count(data.stages[1])),
-            ("ledger.omni", "layout", Stat::count(data.stages[2])),
+            ("ledger.asr", "mic", Stat::count(data.recognition_calls)),
+            ("ledger.llm", "sparkle", Stat::count(data.text_calls)),
+            ("ledger.omni", "layout", Stat::count(data.multimodal_calls)),
         ];
         if self.usage.data.all.summary.totals.tts_reported_calls != 0 {
             let mut tts = Stat::reported(t.synthesized_characters, t.tts_reported_calls);
@@ -930,7 +787,7 @@ impl Workspace {
                     .child(crate::skeleton::chart_bars(
                         "usage-chart-skel",
                         p,
-                        self.usage.days,
+                        self.usage.period.days(),
                     ))
                     .child(skeleton_line(p, 1., 10.)),
                 p.card()
@@ -945,10 +802,7 @@ impl Workspace {
                     .child(skeleton_line(p, 1., 12.)),
             )
         } else {
-            (
-                self.usage_chart(layout, &data.days),
-                self.cache_panel(layout, t),
-            )
+            (self.usage_chart(layout, data), self.cache_panel(layout, t))
         };
         col()
             .w_full()
@@ -957,11 +811,10 @@ impl Workspace {
             .child(layout.split(chart, cache))
     }
 
-    fn usage_chart(&self, layout: UsageLayout, days: &[(Date, usize)]) -> Div {
+    fn usage_chart(&self, layout: UsageLayout, data: &UsageSlice) -> Div {
         let p = self.p;
-        let total = days.iter().map(|(_, n)| n).sum::<usize>();
-        let peak = days.iter().map(|(_, n)| *n).max().unwrap_or_default();
-        let avg = total as f64 / days.len().max(1) as f64;
+        let days = &data.days;
+        let (total, peak, avg) = data.daily_counts();
         let average = self.lang.fmt(
             "overview.period.dailyAverage",
             &[("value", self.lang.decimal(avg))],
@@ -1013,16 +866,14 @@ impl Workspace {
                                 .flex_none(),
                         )
                     })
-                    .child(
-                        div().flex().flex_1().min_h_0().w_full().items_end().child(
-                            div()
-                                .w_full()
-                                .h(relative(*count as f32 / peak.max(1) as f32 * 0.94))
-                                .min_h(dp(3.))
-                                .rounded(dp(if week { 4. } else { 2. }))
-                                .bg(color),
-                        ),
-                    )
+                    .child(div().flex().flex_1().min_h_0().w_full().items_end().child(
+                        AnimatedBar {
+                            id: ("usage-bar-fill", i).into(),
+                            ratio: *count as f32 / peak.max(1) as f32 * 0.94,
+                            radius_dp: if week { 4. } else { 2. },
+                            color,
+                        },
+                    ))
                     .when(show_dates, |d| {
                         d.child(
                             p.numeric(day.strftime("%m/%d").to_string(), 10., p.muted)
@@ -1181,18 +1032,17 @@ impl Workspace {
             .when_some(t.hit_rate_percent(), |d, rate| {
                 d.child(
                     div()
-                        .h(dp(6.))
                         .flex_none()
                         .my(dp(if dense { 3. } else { 6. }))
                         .w_full()
-                        .rounded_full()
-                        .bg(p.hairline())
                         .child(
-                            div()
-                                .h_full()
-                                .w(relative(rate as f32 / 100.))
-                                .rounded_full()
-                                .bg(p.green),
+                            crate::ui::UiProgress::new(
+                                "usage-cache-rate-bar",
+                                p,
+                                rate as f32 / 100.,
+                            )
+                            .height(6.)
+                            .tone(crate::ui::StatusTone::Success),
                         ),
                 )
             })
@@ -1359,13 +1209,9 @@ impl Workspace {
 
     fn service_report(&self, data: &UsageSlice, layout: UsageLayout) -> Div {
         let p = self.p;
-        let mut models: Vec<_> = data.summary.by_model.iter().collect();
-        models.sort_by_key(|(_, t)| {
-            std::cmp::Reverse((t.comparable_calls, t.eligible_calls, t.calls))
-        });
-        let mut calls: Vec<_> = data.calls.iter().collect();
-        calls.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-        let total = data.calls.values().sum::<usize>();
+        let models = data.models_by_coverage();
+        let calls = data.calls_by_frequency();
+        let total = data.total_calls();
         let panel = |key, id: &'static str, content: Div| {
             let card = p
                 .card()
@@ -1446,6 +1292,14 @@ impl Workspace {
                 )
             })
             .children(calls.into_iter().map(|((stage, model), n)| {
+                let stage = match stage {
+                    UsageStage::Asr => "overview.asrKind",
+                    UsageStage::Llm => "overview.llmKind",
+                    UsageStage::Multimodal => "overview.omniKind",
+                    UsageStage::Translation => "nav.translation",
+                    UsageStage::Postprocess => "ledger.processing",
+                    UsageStage::Tts => "ledger.tts",
+                };
                 col()
                     .flex_none()
                     .gap(dp(6.))
@@ -1530,11 +1384,11 @@ fn cache_transfers(t: &UsageMetrics) -> [(&'static str, Stat, Option<String>); 2
 #[cfg(test)]
 mod tests {
     use super::{
-        CACHE_EMPTY_NOTE_KEY, CONTROL_H, CacheTagTone, Date, KPI_GAP, KPI_H, PANEL_GAP, Report,
-        Stat, UsageLayout, build_usage_days, cache_status_tags, cache_transfers, first_day_ms,
+        CACHE_EMPTY_NOTE_KEY, CONTROL_H, CacheTagTone, KPI_GAP, KPI_H, PANEL_GAP, ReportPeriod,
+        Stat, UsageLayout, UsageReport, cache_status_tags, cache_transfers,
         format_cache_rate_detail, format_compact_count, format_covered_tokens, format_hit_rate,
-        format_reported_metric, format_sample_ratio, track_width, usage_day_index,
-        usage_metric_card_shell, usage_stretched_row, use_segments,
+        format_reported_metric, format_sample_ratio, track_width, usage_metric_card_shell,
+        usage_stretched_row, use_segments,
     };
     use crate::{
         locale::{LANGUAGES, Language},
@@ -1580,42 +1434,6 @@ mod tests {
             assert_eq!(recording_duration(3_600_000, lang), "1:00:00");
             assert_eq!(recording_duration(150_031_001, lang), "41:40:31");
         }
-    }
-
-    #[test]
-    fn usage_days_cross_leap_day_and_index_safely_across_boundaries() {
-        let today = Date::new(2024, 3, 3).unwrap();
-        let days = build_usage_days(today, 7);
-        assert_eq!(days.len(), 7);
-        assert_eq!(days.first().unwrap().0, Date::new(2024, 2, 26).unwrap());
-        assert_eq!(days.last().unwrap().0, today);
-        assert!(
-            days.iter()
-                .any(|(d, _)| *d == Date::new(2024, 2, 29).unwrap())
-        );
-
-        assert_eq!(usage_day_index(today, today, 0), None);
-        assert_eq!(usage_day_index(today, today, 7), Some(6));
-        assert_eq!(
-            usage_day_index(today, Date::new(2024, 2, 29).unwrap(), 7),
-            Some(3)
-        );
-        assert_eq!(
-            usage_day_index(today, Date::new(2024, 2, 26).unwrap(), 7),
-            Some(0)
-        );
-        assert_eq!(
-            usage_day_index(today, Date::new(2024, 2, 25).unwrap(), 7),
-            None
-        );
-        assert_eq!(
-            usage_day_index(today, Date::new(2024, 3, 4).unwrap(), 7),
-            None
-        );
-
-        let dst_next = Date::new(2024, 3, 11).unwrap();
-        let dst_day = Date::new(2024, 3, 10).unwrap();
-        assert_eq!(usage_day_index(dst_next, dst_day, 7), Some(5));
     }
 
     #[test]
@@ -1916,29 +1734,6 @@ mod tests {
     }
 
     #[test]
-    fn ledger_and_history_use_the_same_local_dates_across_dst() {
-        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
-        let now = "2024-03-12T19:00:00Z"
-            .parse::<jiff::Timestamp>()
-            .unwrap()
-            .to_zoned_datetime(zone);
-        assert_eq!(
-            first_day_ms(&now, 7).unwrap(),
-            "2024-03-06T05:00:00Z"
-                .parse::<jiff::Timestamp>()
-                .unwrap()
-                .as_millisecond()
-        );
-        assert_eq!(
-            first_day_ms(&now, 1).unwrap(),
-            "2024-03-12T04:00:00Z"
-                .parse::<jiff::Timestamp>()
-                .unwrap()
-                .as_millisecond()
-        );
-    }
-
-    #[test]
     fn model_purpose_and_overview_share_the_ledger_rate_and_keep_full_counts() {
         let now = jiff::ZonedDateTime::now();
         let mut hit = sample_record(ServicePurpose::Question, ServiceKind::Llm);
@@ -1953,13 +1748,25 @@ mod tests {
         let mut other = hit.clone();
         other.purpose = ServicePurpose::Translation;
         other.cached_input_tokens = Some(0);
-        let mut report = Report::default();
-        report.all.days = build_usage_days(now.date(), 7);
-        report.add_ledger(&now, vec![hit, legacy, other]);
-        let selected = &report.by_purpose[&ServicePurpose::Question];
+        let report = UsageReport::from_records(
+            &now,
+            ReportPeriod::Last7Days,
+            vec![],
+            vec![hit, legacy, other],
+            0,
+        )
+        .unwrap();
+        let selected = report.slice(Some(ServicePurpose::Question));
         assert_eq!(selected.days.last().unwrap().1, 2);
-        assert_eq!(selected.stages, [0, 2, 0]);
-        assert_eq!(selected.duration, None);
+        assert_eq!(
+            (
+                selected.recognition_calls,
+                selected.text_calls,
+                selected.multimodal_calls
+            ),
+            (0, 2, 0)
+        );
+        assert_eq!(selected.duration_ms, None);
         let totals = &selected.summary.totals;
         assert_eq!(totals.comparable_calls, 1);
         assert_eq!(totals.eligible_calls, 2);
@@ -1975,7 +1782,8 @@ mod tests {
         assert_eq!(write_sample.as_deref(), Some("1/2"));
         assert_eq!(
             Stat::rate(
-                &report.by_purpose[&ServicePurpose::Translation]
+                &report
+                    .slice(Some(ServicePurpose::Translation))
                     .summary
                     .totals
             )

@@ -94,6 +94,7 @@ fn private_wallet_roundtrip() {
         assert!(read_account("openless.fixture", "legacy")
             .unwrap()
             .is_none());
+        secret_service_round_trip_preserves_secret_boundary();
         export_replace_roundtrip_keeps_channels_and_secrets();
         replace_keeps_marketplace_token_visible();
         protected_sync_accounts_roundtrip();
@@ -125,7 +126,9 @@ fn private_wallet_roundtrip() {
                 sleep .05
             done
             printf legacy-value | secret-tool store --label=OpenLess-fixture service openless.fixture username legacy
-            "$1" --ignored --exact "$OPENLESS_PRIVATE_WALLET_TEST" --nocapture
+            set -o pipefail
+            "$1" --ignored --exact "$OPENLESS_PRIVATE_WALLET_TEST" --show-output --format pretty | tee "$HOME/contract.log"
+            grep -Fqx "test $OPENLESS_PRIVATE_WALLET_TEST ... ok" "$HOME/contract.log"
         "#, "private-wallet"])
         .arg(std::env::current_exe().unwrap())
         .status().unwrap();
@@ -133,6 +136,47 @@ fn private_wallet_roundtrip() {
         status.success(),
         "private Secret Service fixture failed: {status}"
     );
+}
+
+// This check shares the private session above. It never opens a user's wallet.
+#[tokio::main(flavor = "current_thread")]
+async fn secret_service_round_trip_preserves_secret_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let store = LinuxCredentialStore::open(root).expect("open Linux credential store");
+    let key = CredentialKey::new(
+        CredentialNamespace::Application,
+        Some("secret-service-contract".to_string()),
+        "round-trip",
+    )
+    .unwrap();
+    let secret = "openless-secret-service-contract";
+
+    store
+        .write(key.clone(), SecretValue::new(secret))
+        .await
+        .expect("write credential through Secret Service");
+    let read = store
+        .read(key.clone())
+        .await
+        .expect("read credential through Secret Service")
+        .expect("credential should exist after write");
+    assert_eq!(read.expose_secret(), secret);
+
+    let metadata = std::fs::read_to_string(root.join("credential-metadata.json"))
+        .expect("read non-secret credential metadata");
+    assert!(!metadata.contains(secret));
+    assert!(!metadata.contains("SecretValue"));
+
+    store
+        .remove(key.clone())
+        .await
+        .expect("remove credential through Secret Service");
+    assert!(store
+        .read(key)
+        .await
+        .expect("read removed credential")
+        .is_none());
 }
 
 fn export_replace_roundtrip_keeps_channels_and_secrets() {

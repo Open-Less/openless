@@ -1,4 +1,7 @@
 //! Shared device-flow login. Only the account owner may clear its credential.
+mod avatar;
+pub mod login;
+
 pub use crate::credential_accounts::MARKETPLACE_GITHUB_TOKEN_ACCOUNT;
 use crate::credentials::{CredentialKey, CredentialNamespace, CredentialStore, SecretValue};
 use crate::domains::{MarketplaceAuthStatus, OAuthDeviceFlow, OAuthPollResult};
@@ -69,6 +72,7 @@ struct DeviceFlowRegistry {
     active: Option<ActiveDeviceFlow>,
 }
 
+const OAUTH_FLOW_DENIED: &str = "GitHub authorization was denied";
 const OAUTH_FLOW_CANCELLED: &str = "OAuth 登录已取消，请重新发起登录";
 const OAUTH_FLOW_EXPIRED: &str = "OAuth 设备码已过期，请重新发起登录";
 
@@ -621,7 +625,7 @@ impl GithubIdentity {
             "access_denied" => {
                 self.device_flows.lock().await.cancel(Some(&flow_id));
                 Ok(OAuthPollResult::Error {
-                    message: "GitHub authorization was denied".into(),
+                    message: OAUTH_FLOW_DENIED.into(),
                 })
             }
             _ => {

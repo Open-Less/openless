@@ -1,17 +1,15 @@
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicUsize;
-
-#[path = "terminal_capture.rs"]
-mod terminal_capture;
-#[path = "ctl_transport.rs"]
-pub(super) mod transport;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+mod terminal_capture;
+pub(super) mod transport;
 
 pub fn ctl_socket_path() -> PathBuf {
     if let Ok(explicit) = std::env::var("OPENLESS_CTL_SOCKET") {

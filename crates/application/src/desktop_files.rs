@@ -67,7 +67,12 @@ pub fn onboarding(root: &Path) -> io::Result<Value> {
     match read_bounded(&root.join(GUIDE), GUIDE_LIMIT) {
         Ok(bytes) => {
             let value: Value = serde_json::from_slice(&bytes)?;
-            if !value.is_object() {
+            if !value.is_object()
+                || !matches!(
+                    value.get("tutorials"),
+                    None | Some(Value::Null | Value::Object(_))
+                )
+            {
                 return Err(invalid("Invalid guide record"));
             }
             Ok(value)
@@ -95,19 +100,30 @@ pub fn update_onboarding(root: &Path, update: impl FnOnce(&mut Value)) -> io::Re
 
 pub const MAX_AVATAR_BYTES: usize = 512 * 1024;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AvatarLogin(String);
+
+impl AvatarLogin {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let login = raw.trim().trim_start_matches('@');
+        (!login.is_empty()
+            && login.len() <= 39
+            && login
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        .then(|| Self(login.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 pub struct AvatarCache(PathBuf);
 
 impl AvatarCache {
-    pub fn new(root: &Path, login: &str) -> Option<Self> {
-        if login.is_empty()
-            || login.len() > 39
-            || !login
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        {
-            return None;
-        }
-        Some(Self(root.join("avatars").join(format!("{login}.img"))))
+    pub fn new(root: &Path, login: &AvatarLogin) -> Self {
+        Self(root.join("avatars").join(format!("{}.img", login.as_str())))
     }
 
     pub fn load(&self) -> Option<Vec<u8>> {
@@ -250,6 +266,15 @@ impl Typography {
 pub struct InterfaceBoot {
     pub locale: String,
     pub scale: String,
+}
+
+impl Default for InterfaceBoot {
+    fn default() -> Self {
+        Self {
+            locale: "system".into(),
+            scale: "large".into(),
+        }
+    }
 }
 
 impl InterfaceBoot {

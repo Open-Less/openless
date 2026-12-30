@@ -6,6 +6,8 @@
 //! silently clearing the cloud sync fence. Local runtime (dictation) and local editing
 //! immediately resume while cloud sync stays fenced until explicit reconciliation.
 
+pub mod actions;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 

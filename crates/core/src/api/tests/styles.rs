@@ -282,3 +282,110 @@ async fn translation_picker_rejects_stale_sessions_finalization_and_redundant_ta
     );
     backend.shutdown().await.unwrap();
 }
+
+#[test]
+fn removing_a_style_warns_about_hotkey_failure_after_the_deletion_commits() {
+    struct UnavailableHotkeys;
+
+    impl crate::SettingsRuntime for UnavailableHotkeys {
+        fn commit(
+            &self,
+            _: &crate::SettingsEffectPlan,
+            _: &mut crate::SettingsEffectReceipt,
+        ) -> Result<(), crate::SettingsEffectFailure> {
+            Err(crate::SettingsEffectFailure::before_side_effect(
+                BackendError::new(BackendErrorCode::Platform, "hotkey adapter unavailable"),
+            ))
+        }
+    }
+
+    let (backend, _) = backend();
+    let create = |name: &str| {
+        backend
+            .create_style_pack(StylePack::from_local_template(
+                name.to_owned(),
+                String::new(),
+            ))
+            .unwrap()
+    };
+    let plain = create("No shortcut");
+    assert_eq!(
+        backend
+            .remove_style_pack_with_runtime(&plain.id, &UnavailableHotkeys)
+            .unwrap(),
+        None,
+    );
+
+    let bound = create("With shortcut");
+    let mut prefs = backend.get_preferences();
+    prefs
+        .style_pack_hotkeys
+        .push(crate::shared_types::StylePackHotkey {
+            pack_id: bound.id.clone(),
+            binding: crate::ShortcutBinding {
+                primary: "K".into(),
+                modifiers: vec!["ctrl".into()],
+            },
+        });
+    backend.set_preferences(prefs).unwrap();
+    let warning = backend
+        .remove_style_pack_with_runtime(&bound.id, &UnavailableHotkeys)
+        .unwrap()
+        .expect("a runtime failure should be reported separately");
+    assert_eq!(warning.code, BackendErrorCode::Platform);
+    assert!(backend.get_style_pack(&bound.id).is_err());
+    assert!(backend.get_preferences().style_pack_hotkeys.is_empty());
+}
+
+#[test]
+fn stale_style_editor_cannot_replace_a_newer_pack() {
+    let (backend, _) = backend();
+    let mut draft = backend
+        .create_style_pack(StylePack::from_local_template(
+            "Saved".into(),
+            "First".into(),
+        ))
+        .unwrap();
+    let id = draft.id.clone();
+    draft.name = "Stale".into();
+    draft.updated_at = Some("2000-01-01T00:00:00Z".into());
+    let error = backend.update_style_pack_if_current(draft).unwrap_err();
+    assert!(error.is_style_pack_conflict());
+    assert_eq!(backend.get_style_pack(&id).unwrap().name, "Saved");
+}
+
+#[test]
+fn hotkey_picker_uses_the_current_recording_and_its_output_only() {
+    use DictationOutputTarget::*;
+    let (core, _) = backend();
+    assert!(core.hotkey_picker_state().is_none());
+    let id = SessionId::new();
+    {
+        let mut state = core.state.write().unwrap();
+        state.running = true;
+        state.dictation.phase = DictationPhase::Starting;
+        state.dictation.session_id = Some(id);
+        state.dictation_style_picker_enabled = true;
+        state.dictation_style_epoch = 9;
+    }
+    for output in [Qa, VoiceEdit, AskComposer] {
+        core.state.write().unwrap().dictation_start_output_target = Some(output);
+        assert!(core.hotkey_picker_state().is_none());
+        assert!(core.dictation_picker_state().is_some());
+    }
+    for output in [ForegroundApp, QuickNote, Undecided, CloudNote] {
+        core.state.write().unwrap().dictation_start_output_target = Some(output);
+        let picker = core.hotkey_picker_state().unwrap();
+        assert_eq!(picker.session_id, id);
+        assert_eq!(picker.epoch, 9);
+        assert!(!picker.mutable);
+    }
+    core.state.write().unwrap().dictation_style_picker_enabled = false;
+    assert!(core.hotkey_picker_state().is_none());
+    {
+        let mut state = core.state.write().unwrap();
+        state.dictation_style_picker_enabled = true;
+        state.dictation.phase = DictationPhase::Completed;
+    }
+    assert!(core.hotkey_picker_state().is_none());
+}

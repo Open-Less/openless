@@ -1,7 +1,9 @@
 use super::*;
-use openless_core::app_catalog::ClientIdentifiers;
-use openless_core::app_style_routing::AppStyleAssignment as Assignment;
-use std::collections::{BTreeMap, HashMap};
+pub(super) use openless_core::app_style_routing::query::RouteTarget;
+use openless_core::app_style_routing::{
+    AppStyleAssignment as Assignment,
+    query::{RouteMatches, RoutingIndex, enabled_packs, resolve_default_pack},
+};
 
 const NARROW_WIDTH_DP: f32 = 860.;
 const PICKER_WIDTH_DP: f32 = 220.;
@@ -9,43 +11,10 @@ const CANDIDATE_PREVIEW_LIMIT: usize = 50;
 const ROW_HEIGHT_DP: f32 = 56.;
 const MEMBER_ROW_STRIDE_DP: f32 = 44.;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RouteTarget {
-    App(String),
-    Category(String),
-}
-
-impl RouteTarget {
-    fn assignment(&self, style_pack_id: Option<String>) -> Assignment {
-        match self {
-            Self::App(app_id) => Assignment::App {
-                app_id: app_id.clone(),
-                style_pack_id,
-            },
-            Self::Category(category) => Assignment::Category {
-                category: category.clone(),
-                style_pack_id,
-            },
-        }
-    }
-
-    fn current<'a>(&self, routes: &'a AppStyleRouting) -> Option<&'a String> {
-        match self {
-            Self::App(id) => routes
-                .apps
-                .iter()
-                .find(|e| e.app.id == *id)?
-                .style_pack_id
-                .as_ref(),
-            Self::Category(id) => routes.categories.get(id),
-        }
-    }
-
-    fn key(&self) -> SharedString {
-        match self {
-            Self::App(id) => format!("route-app-{id}").into(),
-            Self::Category(id) => format!("route-category-{id}").into(),
-        }
+fn route_key(target: &RouteTarget) -> SharedString {
+    match target {
+        RouteTarget::App(id) => format!("route-app-{id}").into(),
+        RouteTarget::Category(id) => format!("route-category-{id}").into(),
     }
 }
 
@@ -70,13 +39,6 @@ fn mode_icon(mode: PolishMode) -> &'static str {
     }
 }
 
-fn resolve_default_pack<'a>(styles: &'a [StylePack], active_id: &str) -> Option<&'a StylePack> {
-    styles
-        .iter()
-        .find(|pack| pack.id == active_id && pack.enabled)
-        .or_else(|| styles.iter().find(|pack| pack.active && pack.enabled))
-}
-
 fn visible_mapped_counts(scope: RouteScope, apps: usize, categories: usize) -> (usize, usize) {
     match scope {
         RouteScope::All => (apps, categories),
@@ -93,40 +55,12 @@ fn candidate_slice(total: usize, query_empty: bool, show_all: bool) -> (usize, u
     }
 }
 
-fn is_matchable_client(ids: &ClientIdentifiers, canonical_client_id: Option<&str>) -> bool {
-    let matchable = if cfg!(target_os = "macos") {
-        !ids.macos_bundle_ids.is_empty()
-            || (!ids.macos_bundle_prefixes.is_empty() && !ids.installed_web_app_names.is_empty())
-    } else if cfg!(windows) {
-        !ids.windows_executable_stems.is_empty()
-    } else {
-        !ids.linux_program_names.is_empty() || !ids.linux_desktop_ids.is_empty()
-    };
-    matchable && canonical_client_id.is_none()
-}
-
-struct CachedMember {
-    id: String,
-    name: String,
-    name_lower: String,
-    category: Option<String>,
-}
-
 #[derive(Default)]
 pub(super) struct RouteCache {
     data_key: (u64, &'static str, usize, usize, usize, usize),
-    members: Vec<CachedMember>,
-    category_counts: HashMap<String, usize>,
-    category_labels: HashMap<String, SharedString>,
-    category_search_lower: Vec<String>,
-    app_search_lower: Vec<String>,
-    mapped_apps: Vec<usize>,
-    mapped_categories: Vec<usize>,
-    unmapped_apps: Vec<usize>,
-    unmapped_categories: Vec<usize>,
+    index: RoutingIndex,
     apps_query: String,
-    search_apps: Vec<usize>,
-    search_categories: Vec<usize>,
+    search: RouteMatches,
     member_key: (Option<String>, String),
     filtered_members: Vec<usize>,
 }
@@ -136,152 +70,39 @@ impl RouteCache {
         &mut self,
         revision: u64,
         lang: &'static str,
-        r: &AppStyleRouting,
-        apps_needle: &str,
-        member_cat: Option<&str>,
+        routes: &AppStyleRouting,
+        query: &str,
+        category: Option<&str>,
         member_query: &str,
     ) {
-        let data_key = (
+        let key = (
             revision,
             lang,
-            r.catalog.clients.len(),
-            r.catalog.categories.len(),
-            r.apps.len(),
-            r.memberships.len(),
+            routes.catalog.clients.len(),
+            routes.catalog.categories.len(),
+            routes.apps.len(),
+            routes.memberships.len(),
         );
-        let rebuilt = self.data_key != data_key;
+        let rebuilt = self.data_key != key;
         if rebuilt {
-            self.data_key = data_key;
-            let mut map: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
-            for app in &r.catalog.clients {
-                if !is_matchable_client(&app.identifiers, app.canonical_client_id.as_deref()) {
-                    continue;
-                }
-                let id = format!("catalog:{}", app.id);
-                let category = r
-                    .memberships
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| Some(app.category.clone()));
-                map.insert(id, (app.name.clone(), category));
-            }
-            for app in &r.apps {
-                map.insert(
-                    app.member_id.clone(),
-                    (app.app.name.clone(), app.category.clone()),
-                );
-            }
-            self.category_counts.clear();
-            self.members.clear();
-            self.members.reserve(map.len());
-            for (id, (name, category)) in map {
-                if let Some(cat) = &category {
-                    *self.category_counts.entry(cat.clone()).or_insert(0) += 1;
-                }
-                let name_lower = name.to_lowercase();
-                self.members.push(CachedMember {
-                    id,
-                    name,
-                    name_lower,
-                    category,
-                });
-            }
-
-            self.category_labels.clear();
-            self.category_search_lower.clear();
-            self.category_search_lower
-                .reserve(r.catalog.categories.len());
-            self.mapped_categories.clear();
-            self.unmapped_categories.clear();
-            for (i, category) in r.catalog.categories.iter().enumerate() {
-                let localized = category
-                    .details
-                    .get("labels")
-                    .and_then(|labels| labels[lang].as_str())
-                    .unwrap_or(&category.name);
-                self.category_labels
-                    .insert(category.id.clone(), localized.to_owned().into());
-                self.category_search_lower.push(format!(
-                    "{}\n{}\n{}",
-                    localized.to_lowercase(),
-                    category.name.to_lowercase(),
-                    category.id.to_lowercase()
-                ));
-                if r.categories.contains_key(&category.id) {
-                    self.mapped_categories.push(i);
-                } else {
-                    self.unmapped_categories.push(i);
-                }
-            }
-
-            self.app_search_lower.clear();
-            self.app_search_lower.reserve(r.apps.len());
-            self.mapped_apps.clear();
-            self.unmapped_apps.clear();
-            for (i, entry) in r.apps.iter().enumerate() {
-                let cat_term = entry
-                    .category
-                    .as_deref()
-                    .and_then(|id| self.category_labels.get(id))
-                    .map(|s| s.to_lowercase())
-                    .unwrap_or_default();
-                self.app_search_lower.push(format!(
-                    "{}\n{}",
-                    entry.app.name.to_lowercase(),
-                    cat_term
-                ));
-                if entry.style_pack_id.is_some() {
-                    self.mapped_apps.push(i);
-                } else {
-                    self.unmapped_apps.push(i);
-                }
-            }
+            self.index = RoutingIndex::new(routes, lang, crate::DESKTOP);
+            self.data_key = key;
         }
-
-        if rebuilt || self.apps_query != apps_needle {
-            self.apps_query.clear();
-            self.apps_query.push_str(apps_needle);
-            self.search_apps.clear();
-            self.search_categories.clear();
-            if !apps_needle.is_empty() {
-                for (i, hay) in self.app_search_lower.iter().enumerate() {
-                    if hay.contains(apps_needle) {
-                        self.search_apps.push(i);
-                    }
-                }
-                for (i, hay) in self.category_search_lower.iter().enumerate() {
-                    if hay.contains(apps_needle) {
-                        self.search_categories.push(i);
-                    }
-                }
-            }
+        if rebuilt || self.apps_query != query {
+            query.clone_into(&mut self.apps_query);
+            self.search = self.index.search(query);
         }
-
-        let want_member_key = (member_cat.map(str::to_owned), member_query.to_owned());
-        if rebuilt || self.member_key != want_member_key {
-            self.member_key = want_member_key;
-            self.filtered_members.clear();
-            if let Some(cat) = member_cat {
-                for (i, m) in self.members.iter().enumerate() {
-                    if member_query.is_empty() || m.name_lower.contains(member_query) {
-                        self.filtered_members.push(i);
-                    }
-                }
-                self.filtered_members.sort_by(|&a, &b| {
-                    let ma = &self.members[a];
-                    let mb = &self.members[b];
-                    (ma.category.as_deref() != Some(cat), ma.name_lower.as_str())
-                        .cmp(&(mb.category.as_deref() != Some(cat), mb.name_lower.as_str()))
-                });
-            }
+        if rebuilt || self.member_key.0.as_deref() != category || self.member_key.1 != member_query
+        {
+            self.member_key = (category.map(str::to_owned), member_query.to_owned());
+            self.filtered_members = category
+                .map(|cat| self.index.members_for(cat, member_query))
+                .unwrap_or_default();
         }
     }
 
     fn category_label(&self, id: &str) -> SharedString {
-        self.category_labels
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| SharedString::from(id.to_owned()))
+        self.index.category_label(id).to_owned().into()
     }
 }
 
@@ -380,9 +201,7 @@ impl Workspace {
     }
 
     fn show_routes(&mut self, mut routing: AppStyleRouting, cx: &mut Context<Self>) {
-        routing
-            .apps
-            .sort_by_cached_key(|entry| entry.app.name.to_lowercase());
+        routing.order_by_name();
         let apps = routing
             .apps
             .iter()
@@ -476,21 +295,20 @@ impl Workspace {
     }
 
     fn remove_route(&mut self, target: RouteTarget, expected: &str, cx: &mut Context<Self>) {
-        if self.packs.route_busy
-            || self
-                .packs
-                .routing
-                .as_ref()
-                .and_then(|routes| target.current(routes))
-                .map(String::as_str)
-                != Some(expected)
-        {
+        if self.packs.route_busy {
             return;
         }
+        let Some(clear) = self
+            .packs
+            .routing
+            .as_ref()
+            .and_then(|routes| target.clear_if_current(routes, expected))
+        else {
+            return;
+        };
         self.packs.route_busy = true;
         self.packs.route_revision = self.packs.route_revision.wrapping_add(1);
         let core = self.desktop.core.clone();
-        let clear = target.assignment(None);
         self.work(
             cx,
             async move { Ok(core.set_app_style_assignment(clear)?) },
@@ -530,7 +348,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|(pending, _)| pending == &target);
         let weak = cx.weak_entity();
-        ListDeleteCollapse::new(target.key(), deleting, body, move |_, cx| {
+        ListDeleteCollapse::new(route_key(&target), deleting, body, move |_, cx| {
             let _ = weak.update(cx, |s, cx| s.finish_route_removal(&target, cx));
         })
     }
@@ -550,11 +368,9 @@ impl Workspace {
             choices.push((inherit.clone(), true));
             ids.push(None);
         }
-        for pack in &self.styles {
-            if pack.enabled {
-                choices.push((self.style_label(pack), current == Some(&pack.id)));
-                ids.push(Some(pack.id.clone()));
-            }
+        for pack in enabled_packs(&self.styles) {
+            choices.push((self.style_label(pack), current == Some(&pack.id)));
+            ids.push(Some(pack.id.clone()));
         }
         let label = choices
             .iter()
@@ -588,7 +404,7 @@ impl Workspace {
             trigger.opacity(0.42).cursor_default().into_any_element()
         } else {
             Popconfirm::new(
-                ElementId::NamedChild(Box::new(id), target.key()),
+                ElementId::NamedChild(Box::new(id), route_key(&target)),
                 self.p,
                 trigger,
                 format!("{verb} · {accessible_name}\n{label} → {inherit}"),
@@ -615,12 +431,10 @@ impl Workspace {
         let icon_glyph = active_pack.map_or("style", |pack| mode_icon(pack.base_mode));
         let mut choices = Vec::with_capacity(self.styles.len());
         let mut ids = Vec::with_capacity(self.styles.len());
-        for pack in &self.styles {
-            if pack.enabled {
-                let selected = active_pack.is_some_and(|cur| cur.id == pack.id);
-                choices.push((self.style_label(pack), selected));
-                ids.push(pack.id.clone());
-            }
+        for pack in enabled_packs(&self.styles) {
+            let selected = active_pack.is_some_and(|cur| cur.id == pack.id);
+            choices.push((self.style_label(pack), selected));
+            ids.push(pack.id.clone());
         }
         let trigger_label = active_pack
             .map(|pack| self.style_label(pack))
@@ -728,11 +542,8 @@ impl Workspace {
         let p = self.p;
         let entry = r.apps.get(entry_idx)?;
         let app = &entry.app;
-        let inherited = entry
-            .category
-            .as_ref()
-            .and_then(|key| r.categories.get(key))
-            .and_then(|id| self.styles.iter().find(|st| st.id == *id && st.enabled))
+        let inherited = r
+            .inherited_pack(entry, &self.styles)
             .map_or_else(
                 || use_current.clone(),
                 |pack| {
@@ -825,6 +636,7 @@ impl Workspace {
         let count = self
             .packs
             .route_cache
+            .index
             .category_counts
             .get(&id)
             .copied()
@@ -924,6 +736,7 @@ impl Workspace {
         let count = self
             .packs
             .route_cache
+            .index
             .category_counts
             .get(&category)
             .copied()
@@ -1015,14 +828,9 @@ impl Workspace {
                     range
                         .filter_map(|i| {
                             let m_idx = *s.packs.route_cache.filtered_members.get(i)?;
-                            let member = s.packs.route_cache.members.get(m_idx)?;
+                            let member = s.packs.route_cache.index.members.get(m_idx)?;
                             let checked = member.category.as_deref() == Some(category.as_str());
-                            let assignment = Assignment::Membership {
-                                member_id: member.id.clone(),
-                                category: (!checked).then(|| category.clone()),
-                            };
-                            let prev_category = member.category.clone();
-                            let member_id = member.id.clone();
+                            let (assignment, revert) = member.toggle(&category);
                             let app_name = member.name.clone();
                             let target_name = target_label.to_string();
                             let other_category = (!checked)
@@ -1030,18 +838,13 @@ impl Workspace {
                                 .flatten()
                                 .map(|v| s.packs.route_cache.category_label(v));
                             let apply = move |s: &mut Workspace, cx: &mut Context<Workspace>| {
-                                let revert_category = prev_category.clone();
-                                let member_id = member_id.clone();
+                                let revert = revert.clone();
                                 let app_name = app_name.clone();
                                 let target_name = target_name.clone();
                                 s.assign_with(
                                     Some(assignment.clone()),
                                     move |s, cx| {
-                                        if !checked && revert_category.is_some() {
-                                            let revert = Assignment::Membership {
-                                                member_id,
-                                                category: revert_category,
-                                            };
+                                        if let Some(revert) = revert {
                                             let msg = s.lang.fmt(
                                                 "desktop.appMoved",
                                                 &[("app", app_name), ("target", target_name)],
@@ -1155,7 +958,7 @@ impl Workspace {
         let member_search = self.input_search("members", self.t("appStyles.searchApps"), w, cx);
         let search = self.input_search("search", self.t("appStyles.searchPlaceholder"), w, cx);
         let raw_query = self.input_value("search", cx);
-        let needle = raw_query.trim().to_lowercase();
+        let needle = raw_query.trim();
         let member_query = if self.packs.member.is_some() {
             self.input_value("members", cx).trim().to_lowercase()
         } else {
@@ -1306,7 +1109,7 @@ impl Workspace {
                 self.packs.route_revision,
                 self.lang.code,
                 r,
-                &needle,
+                needle,
                 self.packs.member.as_deref(),
                 &member_query,
             );
@@ -1347,8 +1150,8 @@ impl Workspace {
         });
 
         // Tier 2: 已有映射 (apps first, then categories — matches actual precedence)
-        let mapped_apps = &self.packs.route_cache.mapped_apps;
-        let mapped_cats = &self.packs.route_cache.mapped_categories;
+        let mapped_apps = &self.packs.route_cache.index.mapped_apps;
+        let mapped_cats = &self.packs.route_cache.index.mapped_categories;
         let (vis_apps, vis_cats) =
             visible_mapped_counts(scope, mapped_apps.len(), mapped_cats.len());
         let total_mapped = mapped_apps.len() + mapped_cats.len();
@@ -1463,14 +1266,14 @@ impl Workspace {
         // Tier 3: 搜索添加 (search box stays pinned above results — zero layout shift)
         let query_empty = needle.is_empty();
         let cand_apps = if query_empty {
-            &self.packs.route_cache.unmapped_apps
+            &self.packs.route_cache.index.unmapped_apps
         } else {
-            &self.packs.route_cache.search_apps
+            &self.packs.route_cache.search.apps
         };
         let cand_cats = if query_empty {
-            &self.packs.route_cache.unmapped_categories
+            &self.packs.route_cache.index.unmapped_categories
         } else {
-            &self.packs.route_cache.search_categories
+            &self.packs.route_cache.search.categories
         };
         let total_candidates = cand_apps.len() + cand_cats.len();
         let (shown_apps_count, hidden_apps_count) =
@@ -1616,181 +1419,15 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppStyleRouting, BTreeMap, CANDIDATE_PREVIEW_LIMIT, ClientIdentifiers, RouteCache,
-        RouteScope, StylePack, candidate_slice, is_narrow_layout, resolve_default_pack,
-        visible_mapped_counts,
+        CANDIDATE_PREVIEW_LIMIT, RouteScope, RouteTarget, candidate_slice, is_narrow_layout,
+        route_key, visible_mapped_counts,
     };
-    use openless_core::app_catalog::{AppCatalog, CatalogCategory, CatalogClient};
-    use openless_core::app_style_routing::{AppStyleEntry, InputApp};
-
-    fn sample_routing() -> AppStyleRouting {
-        let mut coding_details = BTreeMap::new();
-        coding_details.insert(
-            "labels".into(),
-            serde_json::json!({ "zh-CN": "编程开发", "en": "Coding" }),
-        );
-        let mut writing_details = BTreeMap::new();
-        writing_details.insert(
-            "labels".into(),
-            serde_json::json!({ "zh-CN": "写作记录", "en": "Writing" }),
-        );
-        let catalog = AppCatalog {
-            schema_version: 1,
-            reviewed_at: "2026-01-01".into(),
-            categories: vec![
-                CatalogCategory {
-                    id: "coding".into(),
-                    name: "Coding".into(),
-                    prompt_guidance: String::new(),
-                    details: coding_details,
-                },
-                CatalogCategory {
-                    id: "writing".into(),
-                    name: "Writing".into(),
-                    prompt_guidance: String::new(),
-                    details: writing_details,
-                },
-            ],
-            clients: vec![
-                CatalogClient {
-                    id: "vscode".into(),
-                    name: "Visual Studio Code".into(),
-                    role: "editor".into(),
-                    category: "coding".into(),
-                    platforms: vec!["macos".into(), "windows".into(), "linux".into()],
-                    identifiers: ClientIdentifiers {
-                        macos_bundle_ids: vec!["com.microsoft.VSCode".into()],
-                        windows_executable_stems: vec!["code".into()],
-                        linux_program_names: vec!["code".into()],
-                        ..Default::default()
-                    },
-                    canonical_client_id: None,
-                    prompt_guidance: String::new(),
-                    details: BTreeMap::new(),
-                },
-                CatalogClient {
-                    id: "notes".into(),
-                    name: "Notes".into(),
-                    role: "editor".into(),
-                    category: "writing".into(),
-                    platforms: vec!["macos".into(), "windows".into(), "linux".into()],
-                    identifiers: ClientIdentifiers {
-                        macos_bundle_ids: vec!["com.apple.Notes".into()],
-                        windows_executable_stems: vec!["notes".into()],
-                        linux_program_names: vec!["notes".into()],
-                        ..Default::default()
-                    },
-                    canonical_client_id: None,
-                    prompt_guidance: String::new(),
-                    details: BTreeMap::new(),
-                },
-            ],
-            details: BTreeMap::new(),
-        };
-        let mut categories = BTreeMap::new();
-        categories.insert("coding".into(), "builtin.intent".into());
-        AppStyleRouting {
-            catalog,
-            memberships: BTreeMap::new(),
-            categories,
-            apps: vec![
-                AppStyleEntry {
-                    member_id: "catalog:vscode".into(),
-                    app: InputApp {
-                        id: "macos:com.microsoft.VSCode".into(),
-                        name: "Visual Studio Code".into(),
-                    },
-                    category: Some("coding".into()),
-                    seen: true,
-                    style_pack_id: Some("builtin.formal".into()),
-                },
-                AppStyleEntry {
-                    member_id: "catalog:notes".into(),
-                    app: InputApp {
-                        id: "macos:com.apple.Notes".into(),
-                        name: "Apple Notes Very Long Application Name".into(),
-                    },
-                    category: Some("writing".into()),
-                    seen: true,
-                    style_pack_id: None,
-                },
-            ],
-        }
-    }
 
     #[test]
-    fn route_delete_is_scoped_to_one_application_or_one_category() {
-        use super::{Assignment, RouteTarget};
-        let mut routing = sample_routing();
-        let app = RouteTarget::App(routing.apps[0].app.id.clone());
-        let category = RouteTarget::Category("coding".into());
-        assert_eq!(app.current(&routing).unwrap(), "builtin.formal");
-        assert_eq!(category.current(&routing).unwrap(), "builtin.intent");
-        assert_ne!(RouteTarget::App("coding".into()).key(), category.key());
-        let Assignment::App {
-            app_id,
-            style_pack_id,
-        } = app.assignment(None)
-        else {
-            panic!("clearing an application must preserve the category");
-        };
-        assert_eq!(app_id, routing.apps[0].app.id);
-        assert!(style_pack_id.is_none());
-        routing.apps[0].style_pack_id = style_pack_id;
-        assert!(app.current(&routing).is_none());
-        assert_eq!(category.current(&routing).unwrap(), "builtin.intent");
-        assert!(
-            matches!(category.assignment(None), Assignment::Category { category, style_pack_id: None } if category == "coding")
-        );
-    }
-
-    #[test]
-    fn splits_mapped_and_unmapped_without_redundancy_when_query_is_empty() {
-        let routing = sample_routing();
-        let mut cache = RouteCache::default();
-        cache.sync(1, "zh-CN", &routing, "", None, "");
-        assert_eq!(cache.mapped_apps, vec![0]);
-        assert_eq!(cache.unmapped_apps, vec![1]);
-        assert_eq!(cache.mapped_categories, vec![0]);
-        assert_eq!(cache.unmapped_categories, vec![1]);
-        assert!(cache.search_apps.is_empty());
-        assert!(cache.search_categories.is_empty());
-        assert_eq!(cache.category_label("coding").as_ref(), "编程开发");
-        assert_eq!(cache.category_label("unknown").as_ref(), "unknown");
-    }
-
-    #[test]
-    fn search_matches_mapped_unmapped_and_localized_categories() {
-        let routing = sample_routing();
-        let mut cache = RouteCache::default();
-        cache.sync(1, "zh-CN", &routing, "编程", None, "");
-        assert_eq!(cache.search_apps, vec![0]);
-        assert_eq!(cache.search_categories, vec![0]);
-
-        cache.sync(1, "en", &routing, "notes", None, "");
-        assert_eq!(cache.search_apps, vec![1]);
-        assert!(cache.search_categories.is_empty());
-        assert_eq!(cache.category_label("writing").as_ref(), "Writing");
-
-        cache.sync(1, "en", &routing, "nonexistent", None, "");
-        assert!(cache.search_apps.is_empty());
-        assert!(cache.search_categories.is_empty());
-    }
-
-    #[test]
-    fn member_filter_orders_checked_apps_first_and_respects_query() {
-        let routing = sample_routing();
-        let mut cache = RouteCache::default();
-        cache.sync(1, "en", &routing, "", Some("writing"), "");
-        assert_eq!(cache.filtered_members.len(), 2);
-        let first = &cache.members[cache.filtered_members[0]];
-        assert_eq!(first.category.as_deref(), Some("writing"));
-
-        cache.sync(1, "en", &routing, "", Some("writing"), "studio");
-        assert_eq!(cache.filtered_members.len(), 1);
-        assert_eq!(
-            cache.members[cache.filtered_members[0]].name,
-            "Visual Studio Code"
+    fn app_and_category_with_the_same_id_have_different_keys() {
+        assert_ne!(
+            route_key(&RouteTarget::App("coding".into())),
+            route_key(&RouteTarget::Category("coding".into())),
         );
     }
 
@@ -1808,43 +1445,6 @@ mod tests {
         );
         assert_eq!(candidate_slice(80, true, true), (80, 0));
         assert_eq!(candidate_slice(80, false, false), (80, 0));
-    }
-
-    #[test]
-    fn resolve_default_pack_prefers_matching_enabled_id_and_handles_missing() {
-        let base = openless_core::builtin_intent_pack();
-        let a = StylePack {
-            id: "a".into(),
-            enabled: true,
-            active: false,
-            ..base.clone()
-        };
-        let b = StylePack {
-            id: "b".into(),
-            enabled: true,
-            active: true,
-            ..base.clone()
-        };
-        let disabled = StylePack {
-            id: "c".into(),
-            enabled: false,
-            active: false,
-            ..base
-        };
-        let styles = vec![a, b, disabled];
-        assert_eq!(
-            resolve_default_pack(&styles, "a").map(|p| p.id.as_str()),
-            Some("a")
-        );
-        assert_eq!(
-            resolve_default_pack(&styles, "c").map(|p| p.id.as_str()),
-            Some("b")
-        );
-        assert_eq!(
-            resolve_default_pack(&styles, "missing").map(|p| p.id.as_str()),
-            Some("b")
-        );
-        assert!(resolve_default_pack(&[], "missing").is_none());
     }
 
     #[test]

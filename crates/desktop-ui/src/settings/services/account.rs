@@ -1,73 +1,7 @@
 use super::*;
-use openless_core::{
-    deepseek_suite::{CONFIG_ACCOUNT, DeepSeekSuiteConfig},
-    siwc::{SiwcError, SiwcStatus},
-};
+use openless_core::{provider_settings::AccountChange, siwc::SiwcStatus};
 use std::time::Duration;
 
-fn official(value: &str) -> bool {
-    value.trim().is_empty()
-        || url::Url::parse(value.trim()).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url.host_str() == Some("api.deepseek.com")
-                && url.port().is_none()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && matches!(url.path().trim_end_matches('/'), "" | "/v1")
-        })
-}
-
-pub(super) async fn ensure_suite(core: &OpenLessBackend) -> anyhow::Result<()> {
-    if let Some(raw) = read(core, None, CONFIG_ACCOUNT).await? {
-        DeepSeekSuiteConfig::parse(raw.expose_secret())?;
-        return Ok(());
-    }
-    let mut channels = core.list_channels(Kind::Llm).await?;
-    channels.sort_by_key(|channel| channel.order);
-    for channel in channels
-        .into_iter()
-        .filter(|c| c.enabled && c.provider_type == "deepseek")
-    {
-        let id = Some(channel.id.as_str());
-        let endpoint = read(core, id, "ark.endpoint")
-            .await?
-            .map(SecretValue::into_exposed)
-            .unwrap_or_default();
-        if !official(&endpoint) {
-            continue;
-        }
-        let Some(key) = read(core, id, "ark.api_key")
-            .await?
-            .filter(|s| !s.expose_secret().trim().is_empty())
-        else {
-            continue;
-        };
-        if !core
-            .list_channels(Kind::Llm)
-            .await?
-            .iter()
-            .any(|c| c.enabled && c.id == channel.id && c.provider_type == "deepseek")
-            || read(core, id, "ark.endpoint")
-                .await?
-                .as_ref()
-                .map_or("", SecretValue::expose_secret)
-                != endpoint
-        {
-            continue;
-        }
-        if read(core, None, CONFIG_ACCOUNT).await?.is_none() {
-            let value = DeepSeekSuiteConfig {
-                api_key: key.expose_secret().trim().into(),
-                ..Default::default()
-            };
-            write(core, None, CONFIG_ACCOUNT, serde_json::to_string(&value)?).await?;
-        }
-        break;
-    }
-    Ok(())
-}
 #[derive(Default)]
 pub(super) struct SiwcAuthState {
     watch_epoch: u64,
@@ -87,17 +21,16 @@ impl SiwcAuthState {
     fn is_current_watch(&self, epoch: u64) -> bool {
         self.watch_epoch == epoch
     }
-
-    fn sync_status(&mut self, state: Option<&str>) -> bool {
-        let authorizing = state == Some("authorizing");
-        self.cancel_confirm.sync_active(authorizing)
-    }
 }
 
 impl Workspace {
     fn request_siwc_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.settings.services.editor.as_mut()
-            && editor.siwc.as_ref().is_some_and(|s| s.state == "authorizing")
+            && editor
+                .draft
+                .siwc
+                .as_ref()
+                .is_some_and(SiwcStatus::is_authorizing)
         {
             editor.siwc_auth.cancel_confirm.request(false);
             cx.notify();
@@ -113,30 +46,32 @@ impl Workspace {
 
     fn confirm_siwc_cancel(&mut self, cx: &mut Context<Self>) {
         let active = self.settings.services.editor.as_ref().is_some_and(|e| {
-            e.siwc.as_ref().is_some_and(|s| s.state == "authorizing")
+            e.draft
+                .siwc
+                .as_ref()
+                .is_some_and(SiwcStatus::is_authorizing)
         });
         if let Some(editor) = self.settings.services.editor.as_mut() {
             editor.siwc_auth.cancel_confirm.dismiss();
         }
         if active {
-            self.before_channel_change(Next::Account("cancel", None), cx);
+            self.before_channel_change(Next::Account(AccountAction::Cancel), cx);
         } else {
             cx.notify();
         }
     }
 
-    pub(crate) fn siwc_cancel_key(
-        &mut self,
-        key: &str,
-        cmd: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn siwc_cancel_key(&mut self, key: &str, cmd: bool, cx: &mut Context<Self>) -> bool {
         let prompting = {
             let Some(editor) = self.settings.services.editor.as_mut() else {
                 return false;
             };
-            let state = editor.siwc.as_ref().map(|s| s.state.as_str());
-            if editor.siwc_auth.sync_status(state) {
+            let authorizing = editor
+                .draft
+                .siwc
+                .as_ref()
+                .is_some_and(SiwcStatus::is_authorizing);
+            if editor.siwc_auth.cancel_confirm.sync_active(authorizing) {
                 cx.notify();
                 return false;
             }
@@ -166,7 +101,7 @@ impl Workspace {
             match outcome {
                 Some((crate::actions::CancelChoice::Keep, _)) => cx.notify(),
                 Some((crate::actions::CancelChoice::Stop, _)) => {
-                    self.before_channel_change(Next::Account("cancel", None), cx);
+                    self.before_channel_change(Next::Account(AccountAction::Cancel), cx);
                 }
                 None => {}
             }
@@ -180,7 +115,7 @@ impl Workspace {
         let Some(editor) = state.editor.as_mut() else {
             return;
         };
-        let Some(id) = editor.scope.id().map(str::to_owned) else {
+        let Some(id) = editor.draft.scope().id().map(str::to_owned) else {
             return;
         };
         let watch_epoch = editor.siwc_auth.begin_watch();
@@ -204,32 +139,20 @@ impl Workspace {
                 }
                 let core = core.clone();
                 let channel = id.clone();
-                let task = tokio::spawn(async move {
-                    let service = core.siwc_for_channel(&channel).await?;
-                    let value = service
-                        .status(&channel)
-                        .await
-                        .map_err(SiwcError::into_backend)?;
-                    if value.state != "authorizing" {
-                        core.refresh_and_publish_credentials().await?;
-                    }
-                    Ok::<_, openless_core::BackendError>(value)
-                });
+                let task = tokio::spawn(async move { core.poll_siwc_status(&channel).await });
                 let status = match task.await {
                     Ok(Ok(status)) => Some(status),
                     _ => None,
                 };
-                let pending = status.as_ref().is_some_and(|s| s.state == "authorizing");
+                let pending = status.as_ref().is_some_and(SiwcStatus::is_authorizing);
                 let applied = weak
                     .update(cx, |s, cx| {
                         if epoch == s.settings.services.generation
                             && let Some(editor) = s.settings.services.editor.as_mut()
                             && editor.siwc_auth.is_current_watch(watch_epoch)
                         {
-                            editor.siwc = status;
-                            editor
-                                .siwc_auth
-                                .sync_status(editor.siwc.as_ref().map(|v| v.state.as_str()));
+                            editor.draft.siwc = status;
+                            editor.siwc_auth.cancel_confirm.sync_active(pending);
                             cx.notify();
                             return true;
                         }
@@ -243,17 +166,12 @@ impl Workspace {
         })
         .detach();
     }
-    pub(super) fn siwc_action(
-        &mut self,
-        action: &'static str,
-        account: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn siwc_action(&mut self, action: AccountAction, cx: &mut Context<Self>) {
         let state = &mut self.settings.services;
         let Some(editor) = state.editor.as_mut() else {
             return;
         };
-        let Some(id) = editor.scope.id().map(str::to_owned) else {
+        let Some(id) = editor.draft.scope().id().map(str::to_owned) else {
             return;
         };
         if editor.pending {
@@ -265,56 +183,7 @@ impl Workspace {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let api = core.siwc_for_channel(&id).await?;
-                if matches!(action, "login" | "add" | "enable" | "select" | "disconnect") {
-                    core.invalidate_channel_test(Kind::Llm, id.clone()).await?;
-                }
-                let mut launch = None;
-                let mut unconfirmed = false;
-                match action {
-                    "login" | "add" | "enable" => {
-                        launch = Some(
-                            core.begin_siwc_sign_in(
-                                id.clone(),
-                                action == "add",
-                                action == "enable",
-                            )
-                            .await?,
-                        )
-                    }
-                    "cancel" => api
-                        .cancel_sign_in(&id)
-                        .await
-                        .map_err(SiwcError::into_backend)?,
-                    "select" => api
-                        .select_account(
-                            id.clone(),
-                            account.ok_or_else(|| anyhow::anyhow!("Missing account"))?,
-                        )
-                        .await
-                        .map_err(SiwcError::into_backend)?,
-                    "disconnect" => {
-                        unconfirmed = !api
-                            .disconnect(&id)
-                            .await
-                            .map_err(SiwcError::into_backend)?
-                            .remote_revoked
-                    }
-                    "acknowledge" => api
-                        .acknowledge_welcome(id.clone())
-                        .await
-                        .map_err(SiwcError::into_backend)?,
-                    "retry" => api
-                        .retry_usage(id.clone())
-                        .await
-                        .map_err(SiwcError::into_backend)?,
-                    _ => anyhow::bail!("Unknown account action"),
-                }
-                let status = api.status(&id).await.map_err(SiwcError::into_backend)?;
-                core.refresh_and_publish_credentials().await?;
-                Ok((status, launch, unconfirmed))
-            },
+            async move { Ok(core.change_siwc_account(id, action).await?) },
             move |s, result, cx| {
                 if epoch != s.settings.services.generation {
                     return;
@@ -324,17 +193,21 @@ impl Workspace {
                 };
                 editor.pending = false;
                 match result {
-                    Ok((status, launch, unconfirmed)) => {
-                        let pending = status.state == "authorizing";
-                        editor.siwc_auth.sync_status(Some(status.state.as_str()));
-                        editor.siwc = Some(status);
+                    Ok(AccountChange {
+                        status,
+                        launch,
+                        revocation_unconfirmed,
+                    }) => {
+                        let pending = status.is_authorizing();
+                        editor.siwc_auth.cancel_confirm.sync_active(pending);
+                        editor.draft.siwc = Some(status);
                         if let Some(launch) = launch {
                             cx.open_url(launch.authorization_url());
                         }
                         if pending {
                             s.watch_sign_in(cx)
                         }
-                        if unconfirmed {
+                        if revocation_unconfirmed {
                             let spec = crate::notifications::NotificationSpec::new(
                                 s.t("desktop.securityNoticeTitle"),
                                 s.t("siwc.remoteUnconfirmed"),
@@ -358,10 +231,10 @@ impl Workspace {
             .lang
             .find(&format!("siwc.states.{key}"))
             .unwrap_or_else(|| self.t("siwc.failed"));
-        let action = |id: &'static str, label: &str| {
+        let action = |id: &'static str, label: &str, request: AccountAction| {
             p.button(id, self.t(label))
                 .on_press(self.click(cx, move |s, _, cx| {
-                    s.before_channel_change(Next::Account(id, None), cx);
+                    s.before_channel_change(Next::Account(request.clone()), cx);
                 }))
         };
         let dynamic_status = status.and_then(|status| {
@@ -380,7 +253,7 @@ impl Workspace {
                     .unwrap_or_else(|| self.t("siwc.account"));
                 let picker = self.picker("account", name, options, cx, move |s, index, _, cx| {
                     s.before_channel_change(
-                        Next::Account("select", Some(accounts[index].id.clone())),
+                        Next::Account(AccountAction::Select(accounts[index].id.clone())),
                         cx,
                     );
                 });
@@ -391,7 +264,7 @@ impl Workspace {
                 inner = inner.child(self.setting(
                     "siwc.welcome",
                     "",
-                    action("acknowledge", "siwc.gotIt"),
+                    action("acknowledge", "siwc.gotIt", AccountAction::Acknowledge),
                 ));
             }
             if let Some(error) = &status.error {
@@ -446,20 +319,24 @@ impl Workspace {
                 p.button("cancel", self.t("siwc.cancel"))
                     .on_press(self.click(cx, |s, _, cx| s.request_siwc_cancel(cx))),
             ),
-            "signed_out" => row().child(action("login", "desktop.signIn")),
+            "signed_out" => row().child(action("login", "desktop.signIn", AccountAction::Login)),
             _ => row()
                 .gap(dp(7.))
                 .flex_wrap()
                 .when(key == "usage_disabled", |d| {
-                    d.child(action("enable", "siwc.enableUsage"))
+                    d.child(action(
+                        "enable",
+                        "siwc.enableUsage",
+                        AccountAction::EnableUsage,
+                    ))
                 })
                 .when(key == "usage_limited", |d| {
-                    d.child(action("retry", "siwc.retry"))
+                    d.child(action("retry", "siwc.retry", AccountAction::RetryUsage))
                 })
                 .when(key == "reauthorization_required", |d| {
-                    d.child(action("login", "siwc.reauthorize"))
+                    d.child(action("login", "siwc.reauthorize", AccountAction::Login))
                 })
-                .child(action("add", "siwc.addAccount"))
+                .child(action("add", "siwc.addAccount", AccountAction::Add))
                 .child(
                     p.button("disconnect", self.t("siwc.disconnect"))
                         .text_color(p.red)
@@ -472,7 +349,10 @@ impl Workspace {
                                 cx,
                                 |s, _, cx| {
                                     s.confirmed(cx);
-                                    s.before_channel_change(Next::Account("disconnect", None), cx);
+                                    s.before_channel_change(
+                                        Next::Account(AccountAction::Disconnect),
+                                        cx,
+                                    );
                                 },
                             );
                         })),
@@ -504,9 +384,9 @@ mod tests {
         // Cancel warning stays open while authorizing and clears on state transition.
         assert!(auth.cancel_confirm.request(false));
         assert_eq!(auth.cancel_confirm.choice, CancelChoice::Keep);
-        assert!(!auth.sync_status(Some("authorizing")));
+        assert!(!auth.cancel_confirm.sync_active(true));
         assert!(auth.cancel_confirm.prompting);
-        assert!(auth.sync_status(Some("connected")));
+        assert!(auth.cancel_confirm.sync_active(false));
         assert!(!auth.cancel_confirm.prompting);
     }
 

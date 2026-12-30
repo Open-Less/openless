@@ -1202,3 +1202,149 @@ fn shared_intent_upgrades_all_proven_duplicates_without_remapping_bindings_or_ed
         before
     );
 }
+
+#[test]
+fn style_icon_reset_returns_the_controlled_png_to_restore() {
+    let root = TestDir::new("icon-undo");
+    let backend = crate::OpenLessBackend::new(
+        crate::BackendConfig {
+            data_dir: root.path().to_owned(),
+            ..Default::default()
+        },
+        crate::BackendDependencies::unsupported(),
+    )
+    .unwrap();
+    let id = crate::BUILTIN_STYLE_PACK_LIGHT_ID;
+    assert!(backend
+        .change_style_pack_icon(id, Some(VALID_PNG_1X1))
+        .unwrap()
+        .is_none());
+    let original = backend
+        .read_style_pack_icon(id)
+        .unwrap()
+        .expect("saved icon");
+    let undo = backend
+        .change_style_pack_icon(id, None)
+        .unwrap()
+        .expect("undo token");
+    assert_eq!(undo.previous.bytes, VALID_PNG_1X1);
+    assert_eq!(backend.read_style_pack_icon(id).unwrap(), None);
+    backend.undo_style_pack_icon(&undo).unwrap();
+    assert_eq!(backend.read_style_pack_icon(id).unwrap(), Some(original));
+}
+
+fn imported_icon_reset_and_undo(extension: &str, mime: &str, bytes: &[u8]) {
+    use base64::Engine;
+    let root = TestDir::new("icon-import-undo");
+    let source = root.path().join("pack.zip");
+    let entry = format!("assets/icon.{extension}");
+    let metadata = manifest("prompt.md", "examples.json", Some(&entry));
+    write_zip(
+        &source,
+        &[
+            ("manifest.json", &metadata),
+            ("prompt.md", b"Write clearly."),
+            ("examples.json", b"[]"),
+            (&entry, bytes),
+        ],
+    );
+    let backend = crate::OpenLessBackend::new(
+        crate::BackendConfig {
+            data_dir: root.path().join("storage"),
+            ..Default::default()
+        },
+        crate::BackendDependencies::unsupported(),
+    )
+    .unwrap();
+    let id = backend.import_style_pack_path(&source).unwrap().id;
+    let url = format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
+    assert_eq!(
+        backend.read_style_pack_icon(&id).unwrap().as_deref(),
+        Some(url.as_str())
+    );
+    let undo = backend
+        .change_style_pack_icon(&id, None)
+        .unwrap()
+        .expect("saved original");
+    assert_eq!(backend.read_style_pack_icon(&id).unwrap(), None);
+    backend
+        .undo_style_pack_icon(&undo)
+        .expect("undo should preserve the imported image format");
+    let restored_icon = backend.read_style_pack_icon_bytes(&id).unwrap().unwrap();
+    assert_eq!(restored_icon.mime_type(), mime);
+    assert_eq!(restored_icon.into_bytes(), bytes);
+    assert_eq!(backend.read_style_pack_icon(&id).unwrap(), Some(url));
+    let restored = backend.export_style_pack_bytes(&id).unwrap();
+    let mut exported = zip::ZipArchive::new(std::io::Cursor::new(restored)).unwrap();
+    let name = exported
+        .file_names()
+        .map(Result::unwrap)
+        .find(|name| name.starts_with("assets/"))
+        .unwrap()
+        .into_owned();
+    let mut saved = exported.by_name(&name).unwrap();
+    assert_eq!(Path::new(&name).extension().unwrap(), extension);
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut saved, &mut data).unwrap();
+    assert_eq!(data, bytes);
+
+    // A raw upload can never choose its own format, nor can a stale undo overwrite it.
+    if extension != "png" {
+        assert!(backend.set_style_pack_icon(&id, Some(bytes)).is_err());
+    }
+    backend
+        .set_style_pack_icon(&id, Some(VALID_PNG_1X1))
+        .unwrap();
+    let error = backend.undo_style_pack_icon(&undo).unwrap_err();
+    assert!(error.is_style_pack_conflict());
+    assert_eq!(
+        backend
+            .read_style_pack_icon_bytes(&id)
+            .unwrap()
+            .unwrap()
+            .into_bytes(),
+        VALID_PNG_1X1
+    );
+}
+
+#[test]
+fn imported_style_icon_png_survives_reset_and_undo() {
+    imported_icon_reset_and_undo("png", "image/png", VALID_PNG_1X1);
+}
+
+#[test]
+fn imported_style_icon_jpeg_survives_reset_and_undo() {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(concat!(
+            "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6AB",
+            "AAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklN",
+            "BAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8A",
+            "AAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFB",
+            "BhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldY",
+            "WVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfI",
+            "ycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYH",
+            "CAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy",
+            "0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWG",
+            "h4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz",
+            "9PX29/j5+v/bAEMADw8PDw8PGg8PGiQaGhokMSQkJCQxPjExMTExPks+Pj4+Pj5LS0tLS0tLS1paWlpa",
+            "WmlpaWlpdnZ2dnZ2dnZ2dv/bAEMBEhMTHhweNBwcNHtURVR7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7",
+            "e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e//dAAQAAf/aAAwDAQACEQMRAD8AzKKKKAP/2Q==",
+        ))
+        .unwrap();
+    for extension in ["jpg", "jpeg"] {
+        imported_icon_reset_and_undo(extension, "image/jpeg", &bytes);
+    }
+}
+
+#[test]
+fn imported_style_icon_webp_survives_reset_and_undo() {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+        .unwrap();
+    imported_icon_reset_and_undo("webp", "image/webp", &bytes);
+}

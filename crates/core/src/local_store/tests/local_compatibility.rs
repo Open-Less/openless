@@ -10,10 +10,8 @@ fn doc_value<'a>(set: &'a DocumentSet, kind: DocumentKind, id: &str) -> &'a Valu
 
 #[tokio::test]
 async fn windows_to_macos_keeps_local_runtime_and_preserves_the_windows_profile() {
-    use crate::host_profiles::HostProfileFactories as _;
-
-    let source = Fixture::with_profile(crate::PlatformProfile::windows(), "pc", "windows");
-    let target = Fixture::with_profile(crate::PlatformProfile::macos(false), "mac", "macos");
+    let source = Fixture::with_profile(HostProfiles::windows(), "pc", "windows");
+    let target = Fixture::with_profile(HostProfiles::macos(false), "mac", "macos");
     source
         .repo
         .preferences

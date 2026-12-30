@@ -10,6 +10,8 @@ pub mod space {
     pub const CONTROL: f32 = 12.;
     pub const GROUP: f32 = 16.;
     pub const SECTION: f32 = 24.;
+    pub const PAGE: f32 = 32.;
+    pub const HERO: f32 = 48.;
 }
 
 pub mod type_size {
@@ -19,7 +21,33 @@ pub mod type_size {
     pub const BODY: f32 = 14.;
     pub const NAVIGATION: f32 = 15.;
     pub const HEADING: f32 = 18.;
+    pub const SECTION: f32 = 21.;
     pub const TITLE: f32 = 26.;
+    pub const DISPLAY: f32 = 28.;
+}
+
+pub mod control_height {
+    pub const COMPACT: f32 = 28.;
+    pub const DEFAULT: f32 = 34.;
+    pub const LARGE: f32 = 40.;
+    pub const ROW: f32 = 44.;
+}
+
+pub mod icon_size {
+    pub const XS: f32 = 12.;
+    pub const SM: f32 = 14.;
+    pub const MD: f32 = 16.;
+    pub const LG: f32 = 20.;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    Muted,
 }
 
 impl Palette {
@@ -29,6 +57,28 @@ impl Palette {
 
     pub fn amber_bg(self) -> Hsla {
         rgb(if self.dark { 0x483e27 } else { 0xf4e9dc }).into()
+    }
+
+    pub fn focus_ring(self) -> Hsla {
+        self.accent().opacity(if self.dark { 0.55 } else { 0.45 })
+    }
+
+    /// Returns `(foreground, background)` with WCAG AA contrast on both themes.
+    pub fn tone_colors(self, tone: StatusTone) -> (Hsla, Hsla) {
+        match tone {
+            StatusTone::Neutral => (self.text, self.surface),
+            StatusTone::Accent => (self.blue, self.card.blend(self.subtle)),
+            StatusTone::Success => (
+                self.green,
+                self.card.blend(self.green.opacity(if self.dark { 0.16 } else { 0.12 })),
+            ),
+            StatusTone::Warning => (self.amber_fg(), self.amber_bg()),
+            StatusTone::Danger => (
+                rgb(if self.dark { 0xfda4af } else { 0xb91c1c }).into(),
+                self.card.blend(self.red.opacity(if self.dark { 0.18 } else { 0.10 })),
+            ),
+            StatusTone::Muted => (self.muted, self.bg),
+        }
     }
 
     pub(crate) fn secondary_fill(self) -> Hsla {
@@ -143,6 +193,21 @@ mod tests {
                 println!("dark={dark} {name} {ratio:.3}");
                 assert!(ratio >= min, "{name} dark={dark} contrast={ratio}");
             }
+            for tone in [
+                StatusTone::Neutral,
+                StatusTone::Accent,
+                StatusTone::Success,
+                StatusTone::Warning,
+                StatusTone::Danger,
+                StatusTone::Muted,
+            ] {
+                let (fg, bg) = p.tone_colors(tone);
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "tone={tone:?} dark={dark} contrast={ratio:.3} < 4.5"
+                );
+            }
             assert_ne!(p.secondary_fill(), p.card);
             assert_ne!(p.secondary_border(), p.secondary_fill());
         }
@@ -161,6 +226,8 @@ mod tests {
             space::CONTROL,
             space::GROUP,
             space::SECTION,
+            space::PAGE,
+            space::HERO,
         ] {
             assert_eq!(distance % 4., 0.);
         }

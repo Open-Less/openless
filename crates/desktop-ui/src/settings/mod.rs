@@ -58,6 +58,8 @@ fn target(section: &str, id: &str) -> Option<&'static Target> {
 
 #[derive(Default)]
 pub struct Settings {
+    nav_scroll: ScrollHandle,
+    nav_layout: Option<(&'static str, f32)>,
     cloud: cloud::Cloud,
     models: models::Models,
     advanced: advanced::Advanced,
@@ -219,10 +221,7 @@ impl Workspace {
             PermissionChanged(permissions) => {
                 self.settings.privacy.permission_event();
                 #[cfg(not(target_os = "macos"))]
-                let retry = permissions.accessibility == openless_core::PermissionState::Granted
-                    && self.settings.privacy.accessibility
-                        != Some(openless_core::PermissionState::Granted)
-                    && self.settings.privacy.hotkey_failed();
+                let retry = self.settings.privacy.retry_after_grant(permissions);
                 self.settings.privacy.microphone = Some(permissions.microphone);
                 self.settings.privacy.accessibility = Some(permissions.accessibility);
                 self.reconcile_guide_permission_recovery(cx);
@@ -413,16 +412,34 @@ impl Workspace {
             self.focus_input("search", w, cx)
         }
         let searching = !self.input_value("search", cx).trim().is_empty();
+        let nav_layout = (self.settings.section, self.size.height);
+        if self.settings.nav_layout.replace(nav_layout) != Some(nav_layout)
+            && let Some(index) = TARGETS
+                .iter()
+                .filter(|item| item.id.is_empty())
+                .position(|item| item.section == self.settings.section)
+        {
+            // ScrollHandle still has the old viewport until the resize frame is painted.
+            let scroll = self.settings.nav_scroll.clone();
+            w.on_next_frame(move |w, _| {
+                scroll.scroll_to_item(index);
+                w.refresh();
+            });
+        }
+        let nav_height = if self.size.height < 630. { 38. } else { 44. };
         let nav = TARGETS
             .iter()
             .filter(|item| item.id.is_empty())
             .map(|item| {
                 let active = !searching && self.settings.section == item.section;
                 let color = if active { p.ink } else { p.secondary };
+                let ico_key = SharedString::from(format!("set-nav-ico-{}", item.section));
+                let sensor_key = SharedString::from(format!("set-nav-sensor-{}", item.section));
                 row()
                     .id(item.section)
+                    .relative()
                     .tab(self.t(item.title_key), active)
-                    .min_h(dp(44.))
+                    .min_h(dp(nav_height))
                     .flex_shrink_0()
                     .py(dp(8.))
                     .px(dp(SIDEBAR_NAV_PAD_X_DP))
@@ -432,7 +449,11 @@ impl Workspace {
                     .when(active, |d| d.bg(p.active))
                     .when(!active, |d| d.hover(move |s| s.bg(p.hover)))
                     .active(move |s| s.bg(p.pressed_bg()))
-                    .child(icon(item.icon, SIDEBAR_NAV_ICON_DP, color))
+                    .child(crate::ui::hover_sensor(ico_key.clone(), sensor_key))
+                    .child(
+                        crate::ui::AnimatedIcon::new(item.icon, SIDEBAR_NAV_ICON_DP, color)
+                            .key(ico_key),
+                    )
                     .child(
                         paragraph(self.t(item.title_key), 13.5, color)
                             .w_auto()
@@ -530,6 +551,7 @@ impl Workspace {
             .child(search)
             .child(
                 crate::ui::OverlayScroll::new("settings-links", p, col().gap(dp(4.)).children(nav))
+                    .track_scroll(&self.settings.nav_scroll)
                     .surface(p.side)
                     .flex_1(),
             )
@@ -558,16 +580,21 @@ impl Workspace {
             .flex_shrink_0()
             .children(pages.into_iter().enumerate().map(|(i, item)| {
                 let desc = item.description_key.map(|key| self.t(key));
+                let ico_key = SharedString::from(format!("cat-ico-{}-{}", item.section, item.id));
+                let chev_key = SharedString::from(format!("cat-chev-{}-{}", item.section, item.id));
+                let sensor_key =
+                    SharedString::from(format!("cat-sensor-{}-{}", item.section, item.id));
                 let entry = row()
                     .id(SharedString::from(format!(
                         "category-{}-{}",
                         item.section, item.id
                     )))
+                    .relative()
                     .rounded(radius::inner(radius::CARD, 12.))
                     .gap(dp(12.))
                     .py(dp(12.))
-                    .px(dp(8.))
-                    .min_h(dp(77.))
+                    .px(dp(10.))
+                    .min_h(dp(68.))
                     .when(searching && i == self.settings.result_index, |d| {
                         d.bg(p.surface)
                     })
@@ -575,19 +602,26 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |d| d.bg(p.surface))
                     .active(move |d| d.bg(p.pressed_bg()))
+                    .child(crate::ui::hover_sensor_pair(
+                        ico_key.clone(),
+                        chev_key.clone(),
+                        sensor_key,
+                    ))
                     .child(
                         row()
-                            .size(dp(35.))
+                            .size(dp(34.))
                             .flex_shrink_0()
                             .rounded(radius::inner(radius::LG, 8.))
                             .justify_center()
                             .bg(p.bg)
-                            .child(icon(item.icon, 18., p.text)),
+                            .child(
+                                crate::ui::AnimatedIcon::new(item.icon, 17., p.text).key(ico_key),
+                            ),
                     )
                     .child(
                         col()
                             .flex_1()
-                            .gap(dp(4.))
+                            .gap(dp(3.))
                             .child(
                                 row()
                                     .gap(dp(8.))
@@ -606,7 +640,7 @@ impl Workspace {
                             )
                             .when_some(desc, |d, desc| d.child(p.body(desc, 13., p.muted))),
                     )
-                    .child(icon("chevRight", 17., p.muted))
+                    .child(crate::ui::AnimatedIcon::new("chevRight", 16., p.muted).key(chev_key))
                     .on_press(self.click(cx, move |s, w, cx| {
                         w.focus(&s.focus);
                         s.route_settings(item.section, item.id, cx)

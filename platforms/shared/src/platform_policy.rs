@@ -6,7 +6,9 @@ use openless_core::{
     platform_policy::PlatformPolicy,
     settings::WindowsKeyboardRuntimeTarget,
     shared_types::{MacosNewlineMode, UserPreferences},
+    BackendError, BackendErrorCode,
 };
+use std::sync::{Arc, OnceLock};
 
 mod keyboard_policy;
 pub mod newline_policy;
@@ -243,6 +245,18 @@ pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
     })
 }
 
-pub fn install() {
-    let _ = openless_core::platform_policy::install(std::sync::Arc::new(HostPlatformPolicy));
+/// Register the host policy before opening the graph's repositories.
+/// Repeated calls share the result of the first registration.
+pub fn install() -> Result<(), BackendError> {
+    static INSTALLATION: OnceLock<Result<(), BackendError>> = OnceLock::new();
+    INSTALLATION
+        .get_or_init(|| {
+            openless_core::platform_policy::install(Arc::new(HostPlatformPolicy)).map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "Another platform policy is already installed",
+                )
+            })
+        })
+        .clone()
 }

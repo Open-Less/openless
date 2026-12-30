@@ -1,7 +1,5 @@
 use crate::capsule_style_menu::{self as menu, Context, Focus};
-use openless_core::{
-    BackendError, DictationOutputTarget, DictationStyleSelection, OpenLessBackend, SessionId,
-};
+use openless_core::{BackendError, DictationStyleSelection, OpenLessBackend, SessionId};
 use openless_ui::HostMessage;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -22,19 +20,7 @@ pub fn configure(
     menu::configure_focus_fenced(
         Arc::new(move || {
             let core = source.upgrade()?;
-            let target = core.dictation_picker_state()?;
-            if !target.enabled
-                || matches!(
-                    core.dictation_output_target(),
-                    Some(
-                        DictationOutputTarget::AskComposer
-                            | DictationOutputTarget::Qa
-                            | DictationOutputTarget::VoiceEdit
-                    )
-                )
-            {
-                return None;
-            }
+            let target = core.hotkey_picker_state()?;
             let (available, blocked_keys) = keyboard()?;
             let owner = OWNER.lock().clone()?;
             let (serial, pid, verified) = owner.current(focus::Scope {

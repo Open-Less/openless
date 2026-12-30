@@ -759,12 +759,8 @@ impl UserPreferences {
         serde_json::from_value::<UserPreferencesWire>(value)?.resolve(profile)
     }
 
-    pub fn salvage_from_json_bytes(bytes: &[u8], profile: &PlatformProfile) -> Self {
-        Self::salvage_from_json_bytes_with_profile(bytes, profile)
-    }
-
     /// Rescue valid fields independently, then run the normal cross-field migrations.
-    pub fn salvage_from_json_bytes_with_profile(bytes: &[u8], profile: &PlatformProfile) -> Self {
+    pub fn salvage_from_json_bytes(bytes: &[u8], profile: &PlatformProfile) -> Self {
         let Ok(serde_json::Value::Object(mut map)) =
             serde_json::from_slice::<serde_json::Value>(bytes)
         else {
@@ -935,16 +931,16 @@ fn is_right_control_modifier_shortcut(binding: &ShortcutBinding) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfiles;
     use serde_json::json;
 
     #[test]
     fn current_cursor_defaults_only_on_supported_hosts_and_preserves_saved_choices() {
         for (profile, default) in [
-            (PlatformProfile::macos(false), true),
-            (PlatformProfile::windows(), true),
-            (PlatformProfile::linux(), false),
+            (HostProfiles::macos(false), true),
+            (HostProfiles::windows(), true),
+            (HostProfiles::linux(), false),
             (PlatformProfile::portable(), false),
         ] {
             let prefs = UserPreferences::default_for_profile(&profile);
@@ -959,7 +955,7 @@ mod tests {
                 damaged["defaultMode"] = json!(false);
                 for decoded in [
                     UserPreferences::decode_value_with_profile(doc, &profile).unwrap(),
-                    UserPreferences::salvage_from_json_bytes_with_profile(
+                    UserPreferences::salvage_from_json_bytes(
                         &serde_json::to_vec(&damaged).unwrap(),
                         &profile,
                     ),
@@ -982,9 +978,9 @@ mod tests {
     fn partial_hotkeys_and_salvaged_fields_use_the_supplied_profile() {
         let input = json!({"hotkey": {"mode": "hold"}, "future": [1], "visible": null});
         for profile in [
-            PlatformProfile::windows(),
-            PlatformProfile::macos(false),
-            PlatformProfile::linux(),
+            HostProfiles::windows(),
+            HostProfiles::macos(false),
+            HostProfiles::linux(),
         ] {
             let profile =
                 profile.with_preference_extensions(vec![crate::PreferenceExtensionSpec {
@@ -997,7 +993,7 @@ mod tests {
                 UserPreferences::decode_value_with_profile(input.clone(), &profile).unwrap();
             let mut damaged = input.clone();
             damaged["defaultMode"] = json!(false);
-            let salvaged = UserPreferences::salvage_from_json_bytes_with_profile(
+            let salvaged = UserPreferences::salvage_from_json_bytes(
                 &serde_json::to_vec(&damaged).unwrap(),
                 &profile,
             );

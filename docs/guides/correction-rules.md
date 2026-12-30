@@ -27,7 +27,7 @@ Literal rules cannot include `{num}` in the replacement text.
 
 On desktop, turn on **Regex** when editing a correction rule. On iPhone, open the vocabulary menu, choose **Correction Rules** and enable **Regular Expression** in the rule editor. Existing rules use literal or numeric matching until you opt in. Leave the replacement empty to remove matched text.
 
-Rules use the linear-time Rust `regex` engine and support inline flags such as `(?i)` (case-insensitive) and `(?m)` (multiline). Backreferences (e.g. `\1`) and look-around assertions (e.g. `(?=...)`, `(?!...)`) are **not** supported.
+The [rule engine](../../crates/domain/src/correction/engine.rs) uses Rust `regex` and supports inline flags such as `(?i)` (case-insensitive) and `(?m)` (multiline). Backreferences (e.g. `\1`) and look-around assertions (e.g. `(?=...)`, `(?!...)`) are **not** supported.
 
 A replacement can insert the matched text or a capture group.
 
@@ -63,6 +63,6 @@ OpenLess caches up to 128 compiled expressions and evicts the least recently use
 
 ## Compatibility and Cross-Platform Notes
 
-- Existing SQLite payloads without `isRegex` decode as `false`; `is_regex == false` is omitted during serialization, preserving legacy literal, `{num}`, and learned rules.
+- Existing SQLite payloads without `isRegex` decode as `false`. The value `is_regex == false` is omitted during serialization, preserving legacy literal, `{num}`, and learned rules.
 - `edit_plan` calls `apply_rule`, which handles literal and `{num}` patterns only and never executes regexes.
-- Dictation and selection use the shared Core for all three rule types. V2 validates synced regexes and replacement references. The iOS app sends eligible literal rules to the keyboard. During cold starts the keyboard skips regex and `{num}` patterns so it cannot mistake them for literal text.
+- Dictation and selection use the shared Core for all three rule types. The [sync validator](../../crates/core/src/local_documents/validate.rs) checks regex patterns and replacement references. The iOS app sends eligible literal rules to the keyboard. During cold starts the keyboard skips regex and `{num}` patterns so it cannot mistake them for literal text.

@@ -476,7 +476,10 @@ export function checkWindows({
     cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
   });
 
-  runCommand('cargo', ['test', '--locked', '--package', 'openless-desktop', '--package', 'openless-windows', '--lib'], {
+  runCommand('cargo', [
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-windows', '--lib',
+    '--package', 'openless-ui', '--test', 'desktop_documents',
+  ], {
     cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify Windows platform primitives and the TSF wire protocol',
   });
   runCommand('cargo', [

@@ -2,6 +2,7 @@
 
 mod history;
 pub mod intent;
+pub mod preview;
 mod text;
 mod voice;
 

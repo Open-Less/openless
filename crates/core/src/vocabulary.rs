@@ -1,5 +1,8 @@
 //! Vocabulary entries, hit accounting, and preset persistence.
 
+pub mod editor;
+pub mod import;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -19,7 +22,7 @@ pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Ve
     let mut fresh_manual = Vec::with_capacity(FRESH_VOCAB_SEATS.min(entries.len()));
     let mut ranked = Vec::with_capacity(entries.len());
     for entry in entries {
-        let learned = entry.note.as_deref() == Some(LEARNED_VOCAB_NOTE);
+        let learned = entry.is_learned();
         if !learned && fresh_manual.len() < FRESH_VOCAB_SEATS {
             fresh_manual.push(entry);
         } else {

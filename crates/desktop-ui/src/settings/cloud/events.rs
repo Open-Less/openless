@@ -18,25 +18,7 @@ impl Workspace {
     }
 }
 
-pub(super) fn can_sync(status: &SyncStatus) -> bool {
-    status.mode != SyncMode::Disabled
-        && status.device_id.is_some()
-        && status.remote_pin.is_some()
-        && matches!(
-            status.state,
-            SyncState::Ready | SyncState::Conflict | SyncState::Error
-        )
-}
-
-pub(super) fn attention_cleared(status: &SyncStatus) -> bool {
-    matches!(status.state, SyncState::Ready | SyncState::Unconfigured)
-        && status.conflict_count == 0
-        && status.error_code.is_none()
-        && !matches!(
-            status.warning_code.as_deref(),
-            Some("cleanup_pending" | "session_revocation_unconfirmed")
-        )
-}
+use workflow::{attention_cleared, can_sync};
 
 impl Workspace {
     pub(in crate::settings) fn cloud_on_focus(&mut self, cx: &mut Context<Self>) {
@@ -78,11 +60,11 @@ impl Workspace {
     }
 
     pub(crate) fn schedule_sync(&mut self, cx: &mut Context<Self>) {
-        self.defer_sync(Duration::from_millis(900), cx);
+        self.defer_sync(workflow::SYNC_DELAY, cx);
     }
 
     pub(super) fn retry_sync_later(&mut self, cx: &mut Context<Self>) {
-        self.defer_sync(Duration::from_secs(30), cx);
+        self.defer_sync(workflow::RETRY_DELAY, cx);
     }
 
     fn defer_sync(&mut self, delay: Duration, cx: &mut Context<Self>) {

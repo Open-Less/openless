@@ -73,13 +73,24 @@ impl LlmRequestFormat {
         )
     }
 
-    pub fn parse(value: &str) -> Result<Self, BackendError> {
-        match value.trim() {
-            "chat_completions" => Ok(Self::ChatCompletions),
-            "responses" => Ok(Self::Responses),
-            "messages" => Ok(Self::Messages),
-            _ => Err(config_error("llmRequestFormatInvalid")),
+    pub fn supports_fast_tier(self, provider: &str) -> bool {
+        provider == "ark" || (provider == "openai" && self != Self::Messages)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chat_completions",
+            Self::Responses => "responses",
+            Self::Messages => "messages",
         }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, BackendError> {
+        let value = value.trim();
+        Self::ALL
+            .into_iter()
+            .find(|format| format.as_str() == value)
+            .ok_or_else(|| config_error("llmRequestFormatInvalid"))
     }
 
     pub fn url(self, endpoint: &str) -> Result<String, LLMError> {
@@ -257,14 +268,7 @@ impl LlmProtocolConfig {
         if self.service_tier != LlmServiceTier::Fast {
             return;
         }
-        let provider_id = provider_id.trim();
-        let allowed = provider_id == "ark"
-            || (provider_id == "openai"
-                && matches!(
-                    self.format,
-                    LlmRequestFormat::ChatCompletions | LlmRequestFormat::Responses
-                ));
-        if allowed {
+        if self.format.supports_fast_tier(provider_id.trim()) {
             body["service_tier"] = json!("fast");
         }
     }

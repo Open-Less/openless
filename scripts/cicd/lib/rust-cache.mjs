@@ -63,11 +63,21 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     'version.json',
   ]);
 
+  // The root Architecture Gate and the Linux desktop both compile this graph.
+  if (roots.has('') || roots.has('apps/desktop/linux')) {
+    for (const path of [
+      'apps/desktop/linux',
+      'platforms/linux/host',
+      'platforms/linux/native',
+      'platforms/linux/runtime',
+    ]) paths.add(path);
+  }
+
   if (roots.has('')) {
     for (const path of [
-      'platforms/linux/host',
-      'platforms/linux/runtime',
+      'platforms/android/rust',
       'platforms/harmony/rust',
+      'platforms/mobile-sync',
       'platforms/linux/scripts/package-linux.sh',
       'platforms/linux/scripts/check-system-libs.sh',
     ]) paths.add(path);
@@ -92,15 +102,7 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     ]) paths.add(path);
   }
 
-  if (roots.has('apps/desktop/linux')) {
-    for (const path of [
-      'apps/desktop/linux',
-      'platforms/linux/host',
-      'platforms/linux/runtime',
-      'crates/desktop-audio',
-    ]) paths.add(path);
-  }
-
+  if (roots.has('services/cloud-sync')) paths.add('services/cloud-sync');
   if (roots.has('platforms/ios-host')) {
     paths.add('platforms/ios-host');
   }

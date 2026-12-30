@@ -8,9 +8,17 @@ runs:
       shell: bash
       run: |
         sudo apt-get install --no-install-recommends -y mesa-vulkan-drivers \
-          xvfb xauth openbox dbus-x11 pulseaudio fonts-noto-cjk fonts-noto-core xdotool imagemagick xcompmgr x11-utils sway grim \
+          xvfb xauth openbox dbus-x11 pulseaudio fontconfig fonts-noto-cjk fonts-noto-core xdotool imagemagick xcompmgr x11-utils sway grim \
           at-spi2-core python3-pyatspi libglib2.0-bin python3-gi gir1.2-gtk-3.0 \
           python3-dbus fcitx5 gnome-keyring xclip pulseaudio-utils
+    - name: Verify GPUI interactions in a private X11 session
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        OPENLESS_VERIFY_TARGET_DIR: apps/desktop/linux/target
+      run: |
+        dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
+          node scripts/cicd/lib/acceptance/verify-desktop.mjs gpui "$RUNNER_TEMP"
     - name: Verify native launcher errors and shutdown
       shell: bash
       run: |
@@ -51,7 +59,7 @@ runs:
         bash platforms/linux/scripts/package-linux.sh --formats deb
         bash platforms/linux/scripts/verify-linux-host-packages.sh --formats deb
         dpkg-deb -x "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$RUNNER_TEMP/installed"
-    - name: Verify Linux input ownership and continuous dictation in private sessions
+    - name: Verify Linux tray, input ownership and continuous dictation in private sessions
       if: runner.os == 'Linux'
       shell: bash
       run: |
@@ -60,6 +68,7 @@ runs:
         addon="$PWD/platforms/linux/fcitx5-plugin/build"
         # Ubuntu installs the D-Bus and GTK bindings for its system interpreter.
         export PATH="/usr/bin:$PATH"
+        bash platforms/linux/scripts/test-tray-reconnect.sh "$app"
         bash platforms/linux/scripts/test-fcitx5-hotkeys.sh "$addon"
         bash platforms/linux/scripts/test-hotkey-ownership.sh "$app" "$addon"
         timeout 90 bash platforms/linux/scripts/test-launch-focus.sh "$app"
@@ -80,19 +89,12 @@ runs:
         openbox >/dev/null 2>&1 &
         xcompmgr -n >/dev/null 2>&1 &
         pulseaudio --start --exit-idle-time=-1
+        wait_for_fixture_desktop
         OPENLESS_PREVIEW_CAPSULE=classic "$APP" > /tmp/openless-native.log 2>&1 &
         app=$!
         trap 'cat /tmp/openless-native.log' EXIT
-        for i in {1..90}; do
-          kill -0 "$app"
-          if "$APP" ctl status --json >status.json 2>/dev/null; then break; fi
-          sleep 0.4
-        done
-        python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
+        wait_for_desktop_control "$APP" "$app" 36
         window=$(mapped_client 'OpenLess' 30)
-        capture() {
-          import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
-        }
         python3 - "$window" <<'PY'
         import subprocess, sys, time
         def query(*args):
@@ -121,29 +123,15 @@ runs:
             raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
         /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/linux-first-frame.py" "$window"
-        /usr/bin/python3 "$GITHUB_WORKSPACE/platforms/linux/scripts/check-history-surface.py" \
-          "$app" guide "$window" "$RUNNER_TEMP/native-guide.png"
-        sleep 1
-        capture overview
+        surface="$GITHUB_WORKSPACE/platforms/linux/scripts/check-desktop-surface.py"
+        /usr/bin/python3 "$surface" "$app" guide "$window" "$RUNNER_TEMP"
         control() { printf '%s\n' "$2" | "$APP" ctl config call "$1"; }
         if control chat_panel_focus_keyboard '{}'; then echo 'Disabled Ask window still accepted focus'; exit 1; fi
         if control set_capsule_style_menu '{"open":true,"sessionId":"00000000-0000-0000-0000-000000000000"}'; then exit 1; fi
         control get_capsule_snapshot '{}'
         control sherpa_engine_status '{}'
         xdotool windowactivate --sync "$window"
-        for step in history:ctrl+2 dictionary:ctrl+3 dialog:ctrl+n styles:Escape,ctrl+4 marketplace:ctrl+5 automatic-styles:ctrl+6 corrections:ctrl+7 translation:ctrl+8 quick-notes:ctrl+9 usage:ctrl+u settings:ctrl+comma; do
-          IFS=, read -ra keys <<<"${step#*:}"
-          xdotool key --delay 90 "${keys[@]}"
-          sleep 0.5
-          capture "${step%%:*}"
-        done
-        for page in "shortcuts:shortcuts" "models:models" "cloud:cloud services"; do
-          xdotool key --delay 80 ctrl+k
-          xdotool type --delay 25 "${page#*:}"
-          xdotool key Return
-          sleep 1
-          capture "${page%%:*}"
-        done
+        /usr/bin/python3 "$surface" "$app" pages "$window" "$RUNNER_TEMP"
         xdotool key alt+F4
         sleep 1
         kill -0 "$app"
@@ -151,8 +139,7 @@ runs:
         "$APP" ctl status --json
         timeout 10 "$APP" --frontend=auto
         window=$(mapped_client 'OpenLess' 15)
-        sleep 0.5
-        capture reopened
+        /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/linux-first-frame.py" "$window" --window-only reopened
         kill -0 "$app"
         "$APP" ctl quit
         wait "$app"
@@ -167,20 +154,7 @@ runs:
         window=$(mapped_client 'OpenLess' 30)
         xdotool windowactivate --sync "$window"
         xdotool windowsize "$window" 990 760
-        sleep 1
-        for step in overview:ctrl+1 automatic-styles:ctrl+6 usage:ctrl+u history:ctrl+2 dictionary:ctrl+3 styles:ctrl+4 marketplace:ctrl+5 corrections:ctrl+7 translation:ctrl+8 quick-notes:ctrl+9 settings:ctrl+comma; do
-          xdotool key --delay 80 "${step#*:}"
-          sleep 0.65
-          if [[ "$step" == usage:* ]]; then
-            /usr/bin/python3 "$GITHUB_WORKSPACE/platforms/linux/scripts/check-history-surface.py" "$app" usage
-          fi
-          capture "zh-${step%%:*}"
-          if [[ "$step" == usage:* ]]; then
-            xdotool mousemove --window "$window" 740 510 click --repeat 5 --delay 55 5
-            sleep 0.4
-            capture zh-usage-cache
-          fi
-        done
+        /usr/bin/python3 "$surface" "$app" zh-pages "$window" "$RUNNER_TEMP"
         "$APP" ctl quit
         wait "$app"
         if grep -Eq 'panicked at' /tmp/openless-native-zh.log; then exit 1; fi
@@ -197,6 +171,7 @@ runs:
         trap 'rm -rf -- "$sandbox"' EXIT
         env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" OPENLESS_DATA_DIR="$sandbox/profile" \
           PATH="/usr/bin:$PATH" LANG=C.UTF-8 RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+          GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" \
           timeout 90 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x990x24" \
           bash -euo pipefail -s -- "$PWD/platforms/linux/scripts" "$RUNNER_TEMP" <<'SESSION'
         cd "$HOME"
@@ -208,13 +183,19 @@ runs:
         openbox >/dev/null 2>&1 &
         xcompmgr -n >/dev/null 2>&1 &
         pulseaudio --start --exit-idle-time=60
-        "$2/installed/usr/bin/openless" >app.log 2>&1 &
+        wait_for_fixture_desktop
+        binary="$2/installed/usr/bin/openless"
+        "$binary" --minimized >app.log 2>&1 &
         app=$!
         trap 'kill "$app" 2>/dev/null || true; tail -60 app.log' EXIT
+        wait_for_desktop_control "$binary" "$app" 15
+        assert_main_hidden
+        timeout 10 "$binary" --frontend=auto
         window=$(mapped_client OpenLess 30)
-        xdotool windowactivate --sync "$window"
+        # A focus request before paint can wake a stalled X11 client.
+        python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/linux-first-frame.py" "$window" --window-only dictionary
         python3 "$checker" "$app" "$window" "$2"
-        "$2/installed/usr/bin/openless" ctl quit
+        "$binary" ctl quit
         wait "$app"
         trap - EXIT
         pulseaudio --kill

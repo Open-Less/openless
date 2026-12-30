@@ -1,26 +1,15 @@
-# OpenLess Android 平台代码
+# OpenLess Android
 
-[English](README.md) | [简体中文](README.zh.md)
+[English](README.md)
 
-[构建与升级](../../docs/development/future-platforms.md#android)
+Android 应用和键盘使用独立的原生 Gradle 项目。[Rust 宿主](rust/Cargo.toml)运行 OpenLess Core。macOS、Windows、Linux 和 iOS 的默认构建不包含 Android。
+
+## 已知限制
+
+[原生桥接](rust/src/lib.rs)尚未接通键盘的识别来源统计、剪贴板词条管理、部分学词建议和旧版服务配置导入。录音会话使用独立的原生入口。
 
 ## 构建与验证
 
-- **宿主 Rust 单元测试**（无需 Android SDK）：
-  ```bash
-  cargo test --locked --manifest-path platforms/android/rust/Cargo.toml
-  ```
-- **移动端 Rime 构建与暂存**（`--stage` 需绝对路径与 `rime_deployer`）：
-  ```bash
-  python3 scripts/mobile/build-mobile-rime.py android --ndk "$ANDROID_NDK_HOME" --abi arm64-v8a --stage /abs/path/to/stage
-  ```
-- **原生 Gradle JVM 单元测试**（需 JDK 21 与 Android SDK，不依赖 Tauri/npm）：
-  ```bash
-  platforms/android/gradlew --project-dir platforms/android :app:testDebugUnitTest --no-daemon
-  ```
-- **本地辅助脚本**（运行 Rust + Gradle 单元测试，或使用 `--stage <绝对路径>` 执行原生组装）：
-  ```bash
-  bash platforms/android/scripts/build-android-local.sh --check
-  ```
+宿主声明 `readyForDistribution=false`。当前源码可运行 Rust 和 JVM 测试，Gradle 会拒绝使用此宿主组装 APK。测试命令、原生载荷暂存要求、签名和原地升级见 [Android 构建与升级指南](../../docs/development/future-platforms.md#android)。
 
-`platforms/android/rust/src/lib.rs` 当前声明 `readyForDistribution: false`，尚不能直接打包为可分发/可安装的成品 APK。执行 `:app:assembleDebug` / `:app:assembleRelease` 时，Gradle 会强制执行 `verifyNativePayload` 门禁（要求 `-PopenlessNativeStage=<绝对路径>`、ELF/ABI 校验通过、Rime 离线资源完整、禁止打包 WebView HTML/JS 载荷，且 `libopenless_lib.so` 声明 `readyForDistribution == true`）。Release 打包（`--assemble-release` / `:app:assembleRelease`）还强制要求完整提供四个签名环境变量（`ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`），缺一即失败。`rust/` 暂引用 `crates/core` 与 `platforms/shared/`，待后续统一重定位。详见 [未来平台保全与接入指南](../../docs/development/future-platforms.md)。
+词典行为和隐私设置见[移动端 Rime](../mobile-ime/README.zh.md)。

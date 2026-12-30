@@ -595,8 +595,9 @@ impl Accessible for Stateful<Div> {
                     )
                 });
                 state.items.push(Item {
+                    // Keep queued disclosure actions valid when the unread count or label changes.
+                    stable_id: id.is_some() && node.is_expanded().is_some(),
                     id,
-                    stable_id: false,
                     bounds,
                     node,
                     callback: Some(callback),

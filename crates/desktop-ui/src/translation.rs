@@ -104,10 +104,7 @@ static LANGUAGES: LazyLock<HashMap<String, Vec<Language>>> = LazyLock::new(|| {
         .expect("compiled language catalog")
 });
 
-fn native(value: &str) -> String {
-    openless_core::language_catalog::native_language_name(value)
-        .unwrap_or_else(|| value.trim().to_owned())
-}
+use openless_core::settings::canonical_translation_target as native;
 fn fold(s: &str) -> String {
     s.nfkd()
         .filter(|c| !is_combining_mark(*c))
@@ -127,16 +124,9 @@ fn instruction_grid_columns(stacked_pref: bool, viewport_width_dp: f32, step_cou
 
 impl Workspace {
     fn set_working_language(&mut self, name: &str, enabled: bool, cx: &mut Context<Self>) {
-        let mut values = self.prefs.working_languages.clone();
-        if enabled {
-            if values.iter().any(|v| native(v) == name) {
-                return;
-            }
-            values.push(name.to_owned());
-        } else {
-            values.retain(|v| native(v) != name);
+        if let Some(patch) = self.prefs.working_language_edit(name, enabled) {
+            self.edit_patch(patch, cx);
         }
-        self.edit("/workingLanguages", serde_json::json!(values), cx);
     }
 
     fn language_button(
@@ -162,8 +152,8 @@ impl Workspace {
             ))
             .w_full()
             .h_full()
-            .min_h(dp(58.))
-            .px(dp(8.))
+            .min_h(dp(54.))
+            .px(dp(10.))
             .gap(dp(8.))
             .rounded(radius::inner(radius::CARD, 16.))
             .when(checked, |d| d.bg(p.subtle))
@@ -244,15 +234,14 @@ impl Workspace {
                 }
             },
         );
-        let style = self
-            .styles
-            .iter()
-            .find(|pack| pack.enabled && pack.id == self.prefs.active_style_pack_id)
-            .or_else(|| self.styles.iter().find(|pack| pack.enabled && pack.active))
-            .map_or_else(
-                || self.t("translation.style.unavailable"),
-                |pack| self.style_label(pack),
-            );
+        let style = openless_core::app_style_routing::query::resolve_default_pack(
+            &self.styles,
+            &self.prefs.active_style_pack_id,
+        )
+        .map_or_else(
+            || self.t("translation.style.unavailable"),
+            |pack| self.style_label(pack),
+        );
         let warning = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xb45309 }));
         p.card()
             .gap(dp(12.))
@@ -420,9 +409,9 @@ impl Workspace {
                                 .grid()
                                 .w_full()
                                 .grid_cols(columns)
-                                .gap(dp(16.))
-                                .h(dp(74.))
-                                .pb(dp(16.))
+                                .gap(dp(12.))
+                                .h(dp(66.))
+                                .pb(dp(12.))
                                 .children((start..end).filter_map(|pos| {
                                     let idx = cache.filtered[pos];
                                     let item = cache.item(idx)?;
@@ -436,7 +425,7 @@ impl Workspace {
                         .collect::<Vec<_>>()
                 }),
             )
-            .with_item_height(dp(74.).to_pixels(window.rem_size()));
+            .with_item_height(dp(66.).to_pixels(window.rem_size()));
             OverlayScroll::uniform(
                 "language-grid",
                 p,
@@ -464,7 +453,7 @@ impl Workspace {
                     .w_full()
                     .min_h_0()
                     .p(dp(1.))
-                    .h(dp(316.))
+                    .h(dp(272.))
                     .child(grid_body),
             )
             .child(

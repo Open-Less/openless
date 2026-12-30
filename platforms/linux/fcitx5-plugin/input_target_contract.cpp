@@ -191,7 +191,7 @@ int main() {
         assert(plugin.captureFocusedDictationTarget("sensitive-later"));
         first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
         assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
-        first.setCapabilityFlags({});
+        first.setCapabilityFlags(fcitx::CapabilityFlags{});
         plugin.cancelDictationTarget("stale-focus"); plugin.cancelDictationTarget("sensitive-later");
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before
@@ -301,7 +301,7 @@ int main() {
                 if (password) {
                     first.setCapabilityFlags(fcitx::CapabilityFlag::Password);
                     rejectDelivery(ticket);
-                    first.setCapabilityFlags({});
+                    first.setCapabilityFlags(fcitx::CapabilityFlags{});
                 } else {
                     first.focusOut();
                     first.focusIn();

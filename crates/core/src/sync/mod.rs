@@ -3,6 +3,7 @@ mod bridge;
 mod ledger;
 mod service;
 mod types;
+pub mod workflow;
 use crate::{BackendError, BackendErrorCode};
 pub(crate) use service::{Action, SyncService};
 pub use types::*;

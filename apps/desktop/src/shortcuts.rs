@@ -520,7 +520,7 @@ impl Platform {
         prefs.start_minimized
             && std::env::var("OPENLESS_SHOW_MAIN_ON_START").as_deref() != Ok("1")
             && crate::persistence::data_dir()
-                .is_ok_and(|root| openless_ui::onboarding_complete(&root))
+                .is_ok_and(|root| openless_core::onboarding::onboarding_complete(&root))
     }
 
     pub fn new(host: AppHandle, status: Arc<Mutex<HotkeyStatus>>, main: thread::ThreadId) -> Self {
@@ -1351,7 +1351,7 @@ impl openless_ui::Platform for Platform {
         channel: openless_core::shared_types::UpdateChannel,
     ) -> futures_util::future::BoxFuture<
         'static,
-        anyhow::Result<Option<openless_ui::updates::Release>>,
+        anyhow::Result<Option<openless_core::updates::Release>>,
     > {
         Box::pin(crate::updates::check(channel))
     }

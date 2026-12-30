@@ -1285,3 +1285,81 @@ async fn siwc_http_failure_keeps_status_and_only_structured_usage() {
         assert!(!failure.to_string().contains("private"));
     }
 }
+
+#[tokio::test]
+async fn reviewed_detach_preserves_a_successor_attempt_and_its_binding() {
+    let service = connected(Arc::new(MemoryVault::default())).await;
+    service
+        .change(|data| {
+            data.channels.get_mut("channel").unwrap().attempt = Some("original".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let deletion = service.review_detach("channel").await.unwrap();
+    service
+        .change(|data| {
+            data.channels.get_mut("channel").unwrap().attempt = Some("successor".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    deletion.cancel().await.unwrap();
+    assert_eq!(deletion.detach().await.unwrap_err().code, "session_changed");
+    let current = service.load().await.unwrap().data;
+    assert_eq!(
+        current.channels["channel"].attempt.as_deref(),
+        Some("successor")
+    );
+    assert_eq!(
+        current.channels["channel"].registration.as_deref(),
+        Some("account")
+    );
+
+    let deletion = service.review_detach("channel").await.unwrap();
+    deletion.cancel().await.unwrap();
+    assert_eq!(
+        service.load().await.unwrap().data.channels["channel"].attempt,
+        None
+    );
+    deletion.detach().await.unwrap();
+    let current = service.load().await.unwrap().data;
+    assert!(!current.channels.contains_key("channel"));
+    assert!(current.registrations.contains_key("account"));
+}
+
+#[tokio::test]
+async fn reviewed_detach_skips_cancellation_when_confirmation_is_stale() {
+    let service = connected(Arc::new(MemoryVault::default())).await;
+    service
+        .change(|data| {
+            data.channels.get_mut("channel").unwrap().attempt = Some("pending".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let dir = crate::testing::TestDataDir::new("stale-channel-confirmation");
+    let mut deps = crate::BackendDependencies::unsupported();
+    deps.credential_store = Arc::new(ChannelCredentials(service.clone()));
+    let backend = crate::OpenLessBackend::new(
+        crate::BackendConfig {
+            data_dir: dir.path().to_owned(),
+            ..Default::default()
+        },
+        deps,
+    )
+    .unwrap();
+    let kind = crate::ChannelKind::Llm;
+    let mut target = backend.list_channels(kind).await.unwrap().remove(0);
+    target.name = "obsolete".into();
+    let error = backend
+        .delete_matching_channel(kind, target)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, BackendErrorCode::Busy);
+    let current = service.load().await.unwrap().data;
+    assert_eq!(
+        current.channels["channel"].attempt.as_deref(),
+        Some("pending")
+    );
+}

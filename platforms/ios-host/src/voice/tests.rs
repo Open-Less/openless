@@ -328,7 +328,7 @@ async fn make_voice_controller(
     configure_llm: bool,
 ) -> (Arc<VoiceController>, BrokerFixture) {
     crate::host_filesystem::install();
-    crate::host_profiles::platform_policy::install();
+    crate::host_profiles::platform_policy::install().unwrap();
 
     let data_dir = root.join("data");
     let cache_dir = root.join("cache");
@@ -386,7 +386,7 @@ async fn make_voice_controller(
         ..BackendConfig::for_profile(profile)
     };
     let repositories =
-        BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile).unwrap();
+        BackendRepositories::open(&config.data_dir, &config.platform_profile).unwrap();
     let mut deps = BackendDependencies::unsupported();
     deps.credential_store = credentials.clone();
     let traditional = Arc::new(PipelineDictationEngine::new(

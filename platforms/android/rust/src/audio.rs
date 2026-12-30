@@ -1,9 +1,7 @@
 //! Native Android microphone, PCM, DSP, and archive adapter.
 #[cfg(any(target_os = "android", test))]
-#[path = "audio/archive.rs"]
 mod archive;
 #[cfg(target_os = "android")]
-#[path = "audio/capture.rs"]
 mod capture;
 
 #[cfg(any(target_os = "android", test))]

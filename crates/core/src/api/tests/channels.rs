@@ -1130,12 +1130,11 @@ async fn draft_switch_applies_privacy_before_discard_and_respects_external_edits
 #[tokio::test]
 async fn standalone_android_switches_a_disabled_cloud_channel_to_installed_sherpa() {
     let dir = TestDataDir::new("android-sherpa-fallback");
-    let profile =
-        crate::PlatformProfile::android(true).with_capabilities(crate::PlatformCapabilities {
-            platform: "android".into(),
-            supports_in_app_dictation: true,
-            ..Default::default()
-        });
+    let profile = HostProfiles::android(true).with_capabilities(crate::PlatformCapabilities {
+        platform: "android".into(),
+        supports_in_app_dictation: true,
+        ..Default::default()
+    });
     let config = crate::ModelStoreConfig::new(dir.path().join("models")).unwrap();
     let store = Arc::new(crate::ModelStore::new(config).unwrap());
     let model =
@@ -1177,4 +1176,115 @@ async fn standalone_android_switches_a_disabled_cloud_channel_to_installed_sherp
         .await
         .unwrap();
     assert_eq!(asr.provider_type, "sherpa-onnx-local");
+}
+
+#[tokio::test]
+async fn queued_channel_delete_preserves_renamed_channel_and_credentials() {
+    let (backend, _) = backend();
+    let kind = ChannelKind::Asr;
+    let id = backend
+        .create_channel(kind, "custom".into(), "first".into())
+        .await
+        .unwrap();
+    let target = backend.list_channels(kind).await.unwrap().remove(0);
+    let key =
+        CredentialKey::new(crate::CredentialNamespace::Asr, Some(id.clone()), "api_key").unwrap();
+    let store = &backend.deps.credential_store;
+    store
+        .write(key.clone(), crate::SecretValue::new("fixture"))
+        .await
+        .unwrap();
+
+    // Pause after confirmation but before the store commits, then simulate a sync edit.
+    let gate = backend.local_asr_channel_gate.lock().await;
+    let mut delete = std::pin::pin!(backend.delete_matching_channel(kind, target));
+    assert!(futures_util::poll!(&mut delete).is_pending());
+    store
+        .mutate_channel(ChannelMutation::Rename {
+            kind,
+            id,
+            name: "second".into(),
+        })
+        .await
+        .unwrap();
+    drop(gate);
+
+    assert_eq!(delete.await.unwrap_err().code, BackendErrorCode::Busy);
+    let current = backend.list_channels(kind).await.unwrap().remove(0);
+    assert_eq!(current.name, "second");
+    assert!(store.read(key.clone()).await.unwrap().is_some());
+
+    backend
+        .delete_matching_channel(kind, current)
+        .await
+        .unwrap();
+    assert!(store.read(key).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn queued_channel_check_cannot_write_to_a_rebound_provider() {
+    let (backend, _) = backend();
+    let kind = ChannelKind::Asr;
+    let id = backend
+        .create_channel(kind, "custom".into(), "one".into())
+        .await
+        .unwrap();
+    let target = backend.list_channels(kind).await.unwrap().remove(0);
+    let gate = backend.local_asr_channel_gate.lock().await;
+    let mut check = std::pin::pin!(backend.check_channel(kind, target, false));
+    assert!(futures_util::poll!(&mut check).is_pending());
+    backend
+        .deps
+        .credential_store
+        .mutate_channel(ChannelMutation::SetProviderType {
+            kind,
+            id,
+            provider_type: "openai-compatible".into(),
+        })
+        .await
+        .unwrap();
+    drop(gate);
+
+    assert!(matches!(
+        check.await.unwrap(),
+        crate::provider_settings::ChannelCheck::Changed
+    ));
+    assert!(backend.list_channels(kind).await.unwrap()[0]
+        .last_test
+        .is_none());
+}
+
+#[tokio::test]
+async fn queued_channel_checks_ignore_other_results_and_display_names() {
+    let (backend, _) = backend();
+    let kind = ChannelKind::Asr;
+    for name in ["first", "second"] {
+        backend
+            .create_channel(kind, "custom".into(), name.into())
+            .await
+            .unwrap();
+    }
+    let mut rows = backend.list_channels(kind).await.unwrap();
+    let first = rows.remove(0);
+    let id = first.id.clone();
+    let gate = backend.local_asr_channel_gate.lock().await;
+    let mut one = std::pin::pin!(backend.check_channel(kind, first, false));
+    let mut two = std::pin::pin!(backend.check_channel(kind, rows.remove(0), false));
+    assert!(futures_util::poll!(&mut one).is_pending());
+    assert!(futures_util::poll!(&mut two).is_pending());
+    backend
+        .deps
+        .credential_store
+        .mutate_channel(ChannelMutation::Rename {
+            kind,
+            id,
+            name: "renamed".into(),
+        })
+        .await
+        .unwrap();
+    drop(gate);
+    tokio::try_join!(one, two).unwrap();
+    let rows = backend.list_channels(kind).await.unwrap();
+    assert_eq!(rows[0].name, "renamed");
+    assert!(rows.iter().all(|row| row.last_test.is_some()));
 }

@@ -1,6 +1,5 @@
 package com.openless.app
 
-/** JNI bridge from Kotlin overlay / lifecycle code into Rust Coordinator. */
 object OpenLessNative {
     private const val BACKEND_CONTRACT_VERSION = "2.0.0"
 
@@ -30,21 +29,13 @@ object OpenLessNative {
 
     @JvmStatic external fun nativeCancelDictation()
     @JvmStatic external fun nativeObserveVocabularyText(generation: Long, text: String): Boolean
-    @JvmStatic external fun nativeVocabularyObservationActive(generation: Long): Boolean
     @JvmStatic external fun nativeVocabularyObservationRemainingMs(generation: Long): Long
     @JvmStatic external fun nativeCurrentVocabularyObservation(): Long
     @JvmStatic external fun nativeStopVocabularyObservation(generation: Long)
     @JvmStatic external fun nativePendingVocabularySuggestions(): String
     @JvmStatic external fun nativeResolveVocabularySuggestion(id: String, accept: Boolean): Boolean
-    @JvmStatic external fun nativeAddLearnedVocabulary(phrase: String): Boolean
 
     @JvmStatic external fun nativeAddVocabularyWord(phrase: String)
-
-    @JvmStatic external fun nativeAddCorrectionRule(pattern: String, replacement: String)
-
-    @JvmStatic external fun nativeCorrectionRulePatterns(): String
-
-    @JvmStatic external fun nativeRemoveCorrectionRule(pattern: String)
 
     @JvmStatic external fun nativeVocabularyPhrases(): String
 
@@ -60,9 +51,10 @@ object OpenLessNative {
 
     @JvmStatic external fun nativeBackendSnapshot(): String
 
-    /** "local", "cloud" or "unavailable" — which recognizer the next dictation uses. Blocks on a credential read: call off the main thread. */
+    // Both queries require a worker thread. The standalone host currently throws for both.
+    /** Expected route is local, localRaw, cloud or unavailable. */
     @JvmStatic external fun nativeAsrRoute(): String?
-    /** "<local>,<cloud>,<latest>" dictation counts from history; latest is "local", "cloud" or empty. Reads history: call off the main thread. */
+    /** CSV of local count, cloud count and latest route (local, cloud or empty). */
     @JvmStatic external fun nativeAsrUsage(): String?
     @JvmStatic external fun nativeImeCommand(json: String): String
     @JvmStatic external fun nativeCloudPinyin(pinyin: String): String
@@ -86,10 +78,6 @@ object OpenLessNative {
 
     @JvmStatic external fun nativeNotifyOverlayDestroyed()
 
-    /** Idempotently recreates the "main" WebviewWindow on the latest Tao Activity if missing. */
-    @JvmStatic external fun nativeEnsureMainWebviewWindow(): Boolean
-
-    @JvmStatic external fun nativeExportProviderSettings(includeCredentials: Boolean): String
     @JvmStatic external fun nativeImportProviderSettings(json: String, selection: Boolean, credentials: Boolean): String
 
     /** Versioned, bounded local migration bundle facade. Payloads are base64 only at the JNI boundary. */

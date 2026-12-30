@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   lstatSync,
   readdirSync,
@@ -40,17 +41,19 @@ function isWithin(child, parent) {
 }
 
 // Never follow a linked ancestor into an external checkout or a shared cache.
-function isLocalDirectory(root, directory) {
-  if (directory === root || !isWithin(directory, root)) return false;
+function localDirectoryStat(root, directory) {
+  if (directory === root || !isWithin(directory, root)) return null;
   let cursor = root;
+  let stat;
   try {
     for (const component of relative(root, directory).split(sep)) {
       cursor = join(cursor, component);
-      if (!lstatSync(cursor).isDirectory()) return false;
+      stat = lstatSync(cursor);
+      if (!stat.isDirectory()) return null;
     }
-    return true;
+    return stat;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -58,46 +61,39 @@ function measurePath(targetPath) {
   let sizeBytes = 0;
   let mtimeMs = 0;
   let fileCount = 0;
+  // Writes to a nested product need not change the cache root's timestamp.
+  const identity = createHash('sha256');
   const stack = [targetPath];
-
   while (stack.length > 0) {
     const current = stack.pop();
-    let info;
-    try {
-      info = lstatSync(current);
-    } catch {
-      continue;
-    }
-    if (info.mtimeMs > mtimeMs) mtimeMs = info.mtimeMs;
-    if (info.isSymbolicLink()) continue;
+    const info = lstatSync(current);
+    identity.update(JSON.stringify([current, info.dev, info.ino, info.birthtimeMs,
+      info.ctimeMs, info.mtimeMs, info.size]));
+    mtimeMs = Math.max(mtimeMs, info.mtimeMs);
     if (info.isDirectory()) {
-      let children;
-      try {
-        children = readdirSync(current, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const child of children) stack.push(join(current, child.name));
+      for (const child of readdirSync(current).sort()) stack.push(join(current, child));
     } else if (info.isFile()) {
       sizeBytes += info.size;
       fileCount += 1;
     }
   }
 
-  return { sizeBytes, mtimeMs, fileCount };
+  return { sizeBytes, mtimeMs, fileCount, identity: identity.digest('hex') };
 }
 
 function toCacheEntry(repoRoot, absolutePath) {
   const resolved = resolve(absolutePath);
-  if (!isLocalDirectory(repoRoot, resolved)) return null;
-  const measured = measurePath(resolved);
-  return {
-    path: resolved,
-    relativePath: relative(repoRoot, resolved).split('\\').join('/'),
-    sizeBytes: measured.sizeBytes,
-    mtimeMs: measured.mtimeMs,
-    fileCount: measured.fileCount,
-  };
+  if (!localDirectoryStat(repoRoot, resolved)) return null;
+  try {
+    return {
+      path: resolved,
+      relativePath: relative(repoRoot, resolved).split(sep).join('/'),
+      ...measurePath(resolved),
+    };
+  } catch {
+    // A partial or disappearing tree is never eligible for deletion.
+    return null;
+  }
 }
 
 export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
@@ -114,7 +110,7 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
 
   for (const rel of CHILD_CACHE_ROOTS) {
     const cacheRoot = join(root, rel);
-    if (!isLocalDirectory(root, cacheRoot)) continue;
+    if (!localDirectoryStat(root, cacheRoot)) continue;
     let children;
     try {
       children = readdirSync(cacheRoot, { withFileTypes: true });
@@ -131,7 +127,7 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
   }
 
   const iosRoot = join(root, 'apps', 'ios');
-  if (isLocalDirectory(root, iosRoot)) {
+  if (localDirectoryStat(root, iosRoot)) {
     for (const child of readdirSync(iosRoot, { withFileTypes: true })) {
       if (child.isDirectory() && child.name.startsWith('DerivedData')) {
         add(join(iosRoot, child.name));
@@ -140,7 +136,7 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
   }
 
   const packagesRoot = join(iosRoot, 'Packages');
-  if (isLocalDirectory(root, packagesRoot)) {
+  if (localDirectoryStat(root, packagesRoot)) {
     for (const packageEntry of readdirSync(packagesRoot, { withFileTypes: true })) {
       if (!packageEntry.isDirectory()) continue;
       add(join(packagesRoot, packageEntry.name, '.build'));
@@ -276,8 +272,12 @@ export function pruneLocalCaches({
         continue;
       }
       try {
-        if (!isLocalDirectory(resolve(repoRoot), entry.path)) {
+        const stat = localDirectoryStat(resolve(repoRoot), entry.path);
+        if (!stat) {
           throw new Error('Cache directory moved or is no longer local');
+        }
+        if (entry.identity !== measurePath(entry.path).identity) {
+          throw new Error('Cache directory changed since measurement');
         }
         rmSync(entry.path, { recursive: true, force: true });
         write(

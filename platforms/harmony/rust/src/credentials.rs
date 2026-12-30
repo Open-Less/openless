@@ -425,12 +425,7 @@ impl CredentialStore for HarmonyCredentials {
         let d = self.directory.clone();
         let values = self.values.clone();
         let dirty = self.dirty.clone();
-        let removed = match &m {
-            ChannelMutation::Delete { kind, id } | ChannelMutation::DeleteIfBlank { kind, id } => {
-                Some((*kind, id.clone()))
-            }
-            _ => None,
-        };
+        let removed = m.deletion_target().map(|(kind, id)| (kind, id.to_owned()));
         self.edit(async move {
             let result = d.mutate_channel(m).await?;
             if let Some((kind, id)) =

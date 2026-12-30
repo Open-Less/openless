@@ -1,4 +1,3 @@
-use openless_lib::host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, DictationContext,
@@ -6,6 +5,7 @@ use openless_core::{
     HostAction, HostActions, OpenLessBackend, SessionId,
 };
 use openless_lib::capture_lease::*;
+use openless_lib::host_profiles::HostProfiles;
 use std::{
     path::PathBuf,
     sync::{
@@ -114,11 +114,12 @@ impl Fixture {
             },
             starts: starts.clone(),
         });
+        openless_lib::host_profiles::platform_policy::install().unwrap();
         let backend = OpenLessBackend::new(
             BackendConfig {
                 data_dir: root.clone(),
                 cache_dir: root.join("cache"),
-                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+                platform_profile: HostProfiles::android(cfg!(target_arch = "aarch64"))
                     .with_capabilities(Default::default()),
                 ..Default::default()
             },

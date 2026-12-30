@@ -6,7 +6,12 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
 };
-use openless_core::{SelectionPhase as Phase, SelectionSnapshot, SessionId};
+use openless_core::{
+    SelectionSnapshot, SessionId,
+    selection_preview::{
+        ConfirmationFailure, MissingInput, PreviewChange, PreviewText, RevisionInput,
+    },
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -178,36 +183,19 @@ impl Workspace {
         selection: &SelectionSnapshot,
         cx: &mut Context<Self>,
     ) {
-        if let Some(view) = &self.overlay.selection {
-            if selection.session_id == Some(view.id)
-                && matches!(selection.phase, Phase::Preview | Phase::Applying)
-            {
-                return;
-            }
-            if matches!(
-                selection.phase,
-                Phase::Completed | Phase::Failed | Phase::Cancelled
-            ) && selection.session_id != Some(view.id)
-            {
-                return;
-            }
-            if let Some(previous) = self.overlay.selection.take() {
-                if selection.session_id == Some(previous.id)
-                    && matches!(
-                        selection.phase,
-                        Phase::Idle | Phase::Completed | Phase::Failed | Phase::Cancelled
-                    )
-                {
-                    previous.dismiss_without_cancel(cx);
-                } else {
-                    previous.dismiss(cx);
-                }
-            }
-        }
-        if selection.phase != Phase::Preview {
+        let current = self.overlay.selection.as_ref().map(|view| view.id);
+        let change = selection.preview_change(current);
+        if change == PreviewChange::Keep {
             return;
         }
-        let Some(id) = selection.session_id else {
+        if let Some(previous) = self.overlay.selection.take() {
+            if change == PreviewChange::Release {
+                previous.dismiss_without_cancel(cx);
+            } else {
+                previous.dismiss(cx);
+            }
+        }
+        let PreviewChange::Open(id) = change else {
             return;
         };
         let (result, can_undo, can_redo) =
@@ -257,13 +245,7 @@ impl Drop for Draft {
             let id = self.id;
             let core = self.desktop.core.clone();
             runtime.spawn(async move {
-                let api = &core.services().selection;
-                if let Ok(state) = api.snapshot().await
-                    && state.session_id == Some(id)
-                    && state.phase == Phase::Preview
-                {
-                    let _ = api.cancel(Some(id)).await;
-                }
+                core.cancel_current_preview(id).await;
             });
         }
     }
@@ -383,22 +365,15 @@ impl Draft {
 
     fn apply_revision(
         &mut self,
-        text: String,
-        can_undo: bool,
-        can_redo: bool,
+        revision: openless_core::SelectionRevision,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if text.trim().is_empty() {
-            log::warn!("Selection polish revision returned empty text (category=empty_output)");
-            self.error = Some(self.lang.t("qa.failures.empty_output"));
-            return false;
-        }
-        self.can_undo = can_undo;
-        self.can_redo = can_redo;
-        self.input.update(cx, |v, cx| v.set_value(text, w, cx));
+    ) {
+        self.can_undo = revision.can_undo;
+        self.can_redo = revision.can_redo;
+        self.input
+            .update(cx, |v, cx| v.set_value(revision.text, w, cx));
         self.error = None;
-        true
     }
 
     fn can_step(&self, step: VersionStep) -> bool {
@@ -416,12 +391,10 @@ impl Draft {
         match self
             .desktop
             .core
-            .services()
-            .selection
-            .move_preview(self.id, matches!(step, VersionStep::Redo))
+            .step_selection_preview(self.id, matches!(step, VersionStep::Redo))
         {
             Ok(revision) => {
-                self.apply_revision(revision.text, revision.can_undo, revision.can_redo, w, cx);
+                self.apply_revision(revision, w, cx);
             }
             Err(error) => {
                 let (_, notice) = crate::selection_voice::map_selection_error(self.lang, &error);
@@ -441,20 +414,24 @@ impl Draft {
         if self.is_busy() {
             return;
         }
-        let instruction = self.instruction.read(cx).value().trim().to_string();
-        if instruction.is_empty() {
-            self.error = Some(self.lang.t("qa.failures.empty_instruction"));
-            self.instruction.update(cx, |v, cx| v.focus(w, cx));
-            cx.notify();
-            return;
-        }
-        let current_text = self.input.read(cx).value().to_string();
-        if current_text.trim().is_empty() {
-            self.error = Some(self.lang.t("desktop.emptyTextError"));
-            self.input.update(cx, |v, cx| v.focus(w, cx));
-            cx.notify();
-            return;
-        }
+        let revision = match RevisionInput::parse(
+            &self.input.read(cx).value(),
+            &self.instruction.read(cx).value(),
+        ) {
+            Ok(input) => input,
+            Err(missing) => {
+                let (field, message) = match missing {
+                    MissingInput::Instruction => {
+                        (&self.instruction, "qa.failures.empty_instruction")
+                    }
+                    MissingInput::Text => (&self.input, "desktop.emptyTextError"),
+                };
+                self.error = Some(self.lang.t(message));
+                field.update(cx, |v, cx| v.focus(w, cx));
+                cx.notify();
+                return;
+            }
+        };
         self.action = DraftAction::Revising;
         self.error = None;
         self.revision_seq = self.revision_seq.wrapping_add(1);
@@ -465,10 +442,7 @@ impl Draft {
             abort.abort();
         }
         let handle = tokio::spawn(async move {
-            core.services()
-                .selection
-                .revise_preview(id, current_text, instruction)
-                .await
+            core.revise_selection_preview(id, revision).await
         });
         self.revision_abort = Some(handle.abort_handle());
         cx.notify();
@@ -482,20 +456,11 @@ impl Draft {
                 s.action = DraftAction::Idle;
                 match outcome {
                     Ok(Ok(revision)) => {
-                        if s.apply_revision(
-                            revision.text,
-                            revision.can_undo,
-                            revision.can_redo,
-                            w,
-                            cx,
-                        ) {
-                            s.instruction.update(cx, |v, cx| {
-                                v.set_value("", w, cx);
-                                v.focus(w, cx);
-                            });
-                        } else {
-                            s.instruction.update(cx, |v, cx| v.focus(w, cx));
-                        }
+                        s.apply_revision(revision, w, cx);
+                        s.instruction.update(cx, |v, cx| {
+                            v.set_value("", w, cx);
+                            v.focus(w, cx);
+                        });
                     }
                     Ok(Err(error)) => {
                         let (_, notice) =
@@ -529,13 +494,12 @@ impl Draft {
         if self.is_busy() {
             return;
         }
-        let text = self.input.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        let Some(text) = PreviewText::parse(&self.input.read(cx).value()) else {
             self.error = Some(self.lang.t("desktop.emptyTextError"));
             self.input.update(cx, |v, cx| v.focus(w, cx));
             cx.notify();
             return;
-        }
+        };
         self.action = DraftAction::Confirming;
         self.revision_seq = self.revision_seq.wrapping_add(1);
         if let Some(abort) = self.revision_abort.take() {
@@ -553,7 +517,9 @@ impl Draft {
         let _ = messages.try_send(crate::HostMessage::SelectionConfirmClosed(id));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            if let Err(error) = core.services().selection.confirm(id, Some(text.clone())).await {
+            if let Err(ConfirmationFailure { error, retry_text }) =
+                core.confirm_selection_preview(id, text).await
+            {
                 let (phase, notice) = crate::selection_voice::map_selection_error(lang, &error);
                 log::warn!(
                     "Selection polish preview confirm failed (category={}, code={:?}, retryable={})",
@@ -561,13 +527,7 @@ impl Draft {
                     error.code,
                     error.retryable
                 );
-                let recoverable = core
-                    .services()
-                    .selection
-                    .snapshot()
-                    .await
-                    .is_ok_and(|snap| snap.session_id == Some(id) && snap.phase == Phase::Preview);
-                if recoverable {
+                if let Some(text) = retry_text {
                     let _ = messages.try_send(crate::HostMessage::SelectionRestorePreview {
                         id,
                         source,
@@ -627,7 +587,7 @@ impl Render for Draft {
         let revising = self.action == DraftAction::Revising;
         let confirming = self.action == DraftAction::Confirming;
         let can_close = self.can_close();
-        let has_instruction = !self.instruction.read(cx).value().trim().is_empty();
+        let has_instruction = RevisionInput::has_instruction(&self.instruction.read(cx).value());
         let send_active = !busy && has_instruction;
         let send_name = l.t(if revising {
             "common.loading"

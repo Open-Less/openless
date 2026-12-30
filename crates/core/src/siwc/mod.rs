@@ -169,7 +169,7 @@ struct Registration {
     #[serde(default)]
     revocation_confirmed: Option<bool>,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Binding {
     registration: Option<String>,
     attempt: Option<String>,
@@ -282,6 +282,55 @@ impl Default for Endpoints {
         }
     }
 }
+/// Carries only the account references observed before a confirmed channel deletion.
+pub(crate) struct ReviewedDetach {
+    service: Arc<SiwcService>,
+    channel: String,
+    binding: Option<Binding>,
+    pending_client: Option<String>,
+}
+
+impl ReviewedDetach {
+    pub(crate) async fn cancel(&self) -> Result<(), SiwcError> {
+        if let Some(attempt) = self
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.attempt.as_deref())
+        {
+            self.service.cancel_attempt(&self.channel, attempt).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn detach(self) -> Result<(), SiwcError> {
+        let Self {
+            service,
+            channel,
+            mut binding,
+            pending_client,
+        } = self;
+        if binding.is_none() && pending_client.is_none() {
+            return Ok(());
+        }
+        if let Some(binding) = &mut binding {
+            binding.attempt = None;
+        }
+        service
+            .change(move |data| {
+                // Re-evaluate on every vault CAS retry. A later sign-in owns its own binding.
+                if data.channels.get(&channel) != binding.as_ref()
+                    || data.pending_clients.get(&channel) != pending_client.as_ref()
+                {
+                    return Err(error("session_changed"));
+                }
+                data.channels.remove(&channel);
+                data.pending_clients.remove(&channel);
+                Ok(())
+            })
+            .await
+    }
+}
+
 pub struct SiwcService {
     store: Arc<store::Store>,
     task_spawner: Arc<dyn crate::TaskSpawner>,
@@ -484,6 +533,19 @@ impl SiwcService {
         })
         .await
     }
+    pub(crate) async fn review_detach(
+        self: &Arc<Self>,
+        channel: &str,
+    ) -> Result<ReviewedDetach, SiwcError> {
+        let mut data = self.load().await?.data;
+        Ok(ReviewedDetach {
+            service: self.clone(),
+            channel: channel.to_owned(),
+            binding: data.channels.remove(channel),
+            pending_client: data.pending_clients.remove(channel),
+        })
+    }
+
     pub async fn detach(&self, channel: String) -> Result<(), SiwcError> {
         self.cancel_sign_in(&channel).await?;
         let snapshot = self.load().await?;

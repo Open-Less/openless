@@ -132,10 +132,10 @@ impl Workspace {
             async move {
                 let mut icons = HashMap::new();
                 for key in keys {
-                    if let Ok(Some(url)) = core.read_style_pack_icon(&key)
-                        && let Some(image) = png_data(&url)
+                    if let Ok(Some(icon)) = core.read_style_pack_icon_bytes(&key)
+                        && let Some(format) = ImageFormat::from_mime_type(icon.mime_type())
                     {
-                        icons.insert(key, image);
+                        icons.insert(key, Arc::new(Image::from_bytes(format, icon.into_bytes())));
                     }
                 }
                 Ok(icons)

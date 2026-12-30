@@ -263,7 +263,7 @@ mod tests {
     fn default_permissions_are_repaired_without_touching_child_files() {
         let root =
             std::env::temp_dir().join(format!("openless-default-repair-{}", uuid::Uuid::new_v4()));
-        let directory = root.join("OpenLess");
+        let directory = root.join(openless_linux_host::INSTALL_DIRECTORY);
         assert!(!repair_default_data_permissions(&directory).unwrap());
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o775)).unwrap();
@@ -283,7 +283,7 @@ mod tests {
         let target = root.join("shared-project");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o775)).unwrap();
-        let link = root.join("OpenLess");
+        let link = root.join(openless_linux_host::INSTALL_DIRECTORY);
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(repair_default_data_permissions(&link).is_err());
         assert!(repair_default_data_permissions(&target).is_err());

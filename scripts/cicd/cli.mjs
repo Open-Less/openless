@@ -12,7 +12,8 @@ import {
   runCommand,
   writeGithubOutput,
 } from './lib/context.mjs';
-import { computeImpact } from './lib/impact.mjs';
+import { requireCargoTests } from './lib/toolchain.mjs';
+import { computeImpact, planChecks } from './lib/impact.mjs';
 import { runContractChecks } from './lib/contracts.mjs';
 import { buildIos, checkIos } from './lib/platforms/ios.mjs';
 import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
@@ -106,7 +107,7 @@ Usage:
   ./build cloud <platform> [options]        Trigger a cloud build on GitHub Actions (default ref: current/beta)
   ./build check [area] [options]            Run quality, unit, contract, and integration checks
   ./build version <check|sync|set <ver>|show|npm-hash>
-  ./build impact [options]                  Compute affected CI areas from Cargo & platform dependency graph
+  ./build impact [--base WORKTREE] [--jobs] Show affected areas and planned CI jobs
   ./build release <all|prepare|publish|...> Complete release, staging, signing, OSS mirror & Homebrew sync
   ./build cache <report|prune> [options]    Inspect or enforce the GitHub Actions cache budget
   ./build cache local [report|prune]        Inspect or prune local build cache (30 GiB automatic cap)
@@ -135,7 +136,7 @@ Platforms:
   macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
 
 Checks:
-  check contracts | check arch [--structural-only] | check version | check macos | check windows | check linux --no-package | check ios | check capsule
+  check core | check contracts | check arch [--structural-only] | check version | check macos | check windows | check linux --no-package | check ios | check capsule
 
 Common Options:
   --mode <debug|fast|release>   Build optimization profile (local default: debug; package default: release; cloud: fast)
@@ -303,6 +304,29 @@ async function handleTest(platformArg, flags) {
   }
 }
 
+// Test the feature set shipped by the desktop without linking the renderer.
+// Mobile host tests use local Rust fixtures, not platform packaging or signing.
+function checkCore(dryRun) {
+  const packages = [
+    'openless-core', 'openless-ask-host', 'openless-domain', 'openless-application',
+    'openless-adapters-storage', 'openless-build-support', 'openless-host-profiles',
+    'openless-asr-supervisor', 'openless-sherpa-engine', 'micyou-dsp', 'micyou-infer',
+    'openless-mobile-sync', 'openless-android-host', 'openless-harmony-host',
+  ];
+  const args = [
+    ...packages.flatMap(name => ['--package', name]),
+    '--features', 'openless-core/vocabulary-files,openless-ask-host/attachments',
+  ];
+  runCommand('cargo', ['test', '--locked', ...args, '--no-fail-fast'], { dryRun, title: 'Run Core and portable host tests' });
+  // A renamed test filter makes Cargo exit successfully without the measurement.
+  for (const [target, name] of [
+    [['--test', 'prompt_contract'], 'report_dictation_request_sizes'],
+    [['--lib'], 'dictation_engine::tests::stable_capture_spills_only_when_archive_matches_processed_pcm'],
+  ]) {
+    requireCargoTests([...args, ...target, name, '--', '--exact'], [name], { dryRun });
+  }
+}
+
 async function handleCheck(areaArg, flags) {
   const dryRun = asBool(flags['dry-run']);
   const area = areaArg || detectHostPlatform();
@@ -319,6 +343,8 @@ async function handleCheck(areaArg, flags) {
       process.stdout.write(`[version] OK: all synced version files match ${res.version}\n`);
       return;
     }
+    case 'core':
+      return checkCore(dryRun);
     case 'contracts':
       return runContractChecks({
         platformOnly: typeof flags['platform-only'] === 'string' ? flags['platform-only'] : '',
@@ -442,8 +468,13 @@ function handleImpact(flags) {
     pausedPlatforms,
   });
 
+  const plan = planChecks(impact, {
+    platform: platformFilter,
+    runner: flags['macos-runner'] || 'macos-latest',
+    allowIos: asBool(flags['allow-ios'], true),
+  });
   if (asBool(flags['github-output'])) {
-    const out = {};
+    const out = { ...plan, checks: JSON.stringify(plan.checks) };
     for (const [k, v] of Object.entries(impact)) {
       if (typeof v === 'boolean' || typeof v === 'string') {
         out[k] = String(v);
@@ -451,7 +482,8 @@ function handleImpact(flags) {
     }
     writeGithubOutput(out);
   }
-  process.stdout.write(`${JSON.stringify(impact, null, 2)}\n`);
+  const summary = asBool(flags.jobs) ? { ...impact, ...plan } : impact;
+  process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
 }
 
 function handleRelease(positionals, flags) {
@@ -610,7 +642,7 @@ function localCachePreservePaths({ command, platformArg, flags, result }) {
   if (platform === 'contracts' || platform === 'version') {
     return paths;
   }
-  if (platform === 'arch') {
+  if (platform === 'arch' || platform === 'core') {
     add(`target/${profileDir}`);
     return paths;
   }
@@ -692,7 +724,7 @@ async function main() {
           );
         }
         const rawLimit = flags['limit-gb'];
-        pruneLocalCaches({
+        const result = pruneLocalCaches({
           prune: localAction === 'prune',
           limitGb:
             rawLimit === undefined
@@ -703,6 +735,7 @@ async function main() {
           dryRun: asBool(flags['dry-run']),
           verbose: asBool(flags.verbose),
         });
+        if (result.failedCount) throw new Error('Some local caches changed or could not be removed.');
       } else {
         manageCaches({
           prune: sub === 'prune',

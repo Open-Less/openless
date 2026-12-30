@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod public_sources;
+pub mod settings;
 
 pub const CONFIG_ACCOUNT: &str = "web_search.config";
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchProvider {
     Auto,
@@ -20,7 +21,7 @@ pub enum SearchProvider {
     Searxng,
     Off,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WebSearchConfig {
     pub provider: SearchProvider,

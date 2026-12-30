@@ -118,6 +118,56 @@ async fn local_ui_preferences_use_revision_cas_without_marketplace_or_sync() {
 }
 
 #[tokio::test]
+async fn workspace_rejects_stale_interface_writes() {
+    use crate::api::workspace::Refresh;
+    use openless_application::desktop_files::InterfaceBoot;
+
+    let device = Device::new().await;
+    let core = std::sync::Arc::new(device.backend);
+    let initial = core
+        .clone()
+        .workspace_snapshot(Refresh::All)
+        .await
+        .unwrap()
+        .interface
+        .unwrap();
+    assert_eq!(initial.boot, InterfaceBoot::default());
+    let requested = InterfaceBoot {
+        locale: "en".into(),
+        scale: "medium".into(),
+    };
+    let revision = core
+        .commit_interface(requested.clone(), initial.revision.clone())
+        .await
+        .unwrap();
+    assert!(revision.is_some());
+    let saved = core
+        .clone()
+        .workspace_snapshot(Refresh::All)
+        .await
+        .unwrap()
+        .interface
+        .unwrap();
+    assert_eq!(saved.boot, requested);
+    assert_eq!(saved.revision, revision);
+    assert!(core
+        .commit_interface(InterfaceBoot::default(), initial.revision)
+        .await
+        .is_err());
+    let latest = core
+        .clone()
+        .workspace_snapshot(Refresh::All)
+        .await
+        .unwrap()
+        .interface
+        .unwrap();
+    assert_eq!(latest.revision, revision);
+    assert_eq!(latest.boot, saved.boot);
+    assert_eq!(InterfaceBoot::load(core.data_dir()), Some(saved.boot));
+    core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn stale_instance_and_interrupted_cleanup_cannot_rebind_the_old_device() {
     let dav = Dav::start().await;
     let device = Device::new().await;
@@ -146,6 +196,9 @@ async fn stale_instance_and_interrupted_cleanup_cannot_rebind_the_old_device() {
     assert_eq!(status.mode, SyncMode::Disabled);
     assert!(status.device_id.is_none());
     assert_eq!(status.warning_code.as_deref(), Some("cleanup_pending"));
+    use crate::sync::workflow::Command;
+    let blocked = Command::Devices.run(&retry).await;
+    assert!(matches!(blocked, Err(e) if e.message == "cleanup_pending"));
     assert!(retry
         .sync_configure_custom_webdav(
             dav.url.clone(),
@@ -155,7 +208,7 @@ async fn stale_instance_and_interrupted_cleanup_cannot_rebind_the_old_device() {
         )
         .await
         .is_err());
-    retry.sync_disconnect(true).await.unwrap();
+    Command::Disconnect.run(&retry).await.unwrap();
     assert!(!device
         .credentials
         .secrets
@@ -364,4 +417,73 @@ async fn missing_session_reauthorizes_before_binding_and_requires_recovery_after
             device.backend.shutdown().await.unwrap();
         })
         .await;
+}
+
+#[tokio::test]
+async fn importing_settings_invalidates_both_whole_drafts_and_field_edits() {
+    use crate::local_documents::{ConflictChoice, ConflictSide};
+    use crate::local_migration_bundle::RestoreMode;
+    use crate::{BackendErrorCode, NoopSettingsRuntime, SettingsUpdateOptions};
+    let source = Device::new().await;
+    let target = Device::new().await;
+    let dst = &target.backend;
+    let strict = SettingsUpdateOptions::STRICT;
+    let (mut draft, revision) = dst.settings_snapshot();
+    let original = draft.theme_mode;
+    let mut change = source.backend.get_preferences();
+    change.theme_mode = crate::shared_types::ThemeMode::Dark;
+    assert_ne!(original, change.theme_mode);
+    source
+        .backend
+        .update_settings(change, strict, &NoopSettingsRuntime)
+        .unwrap();
+    let bundle = source
+        .backend
+        .export_local_migration_bundle(Default::default())
+        .await
+        .unwrap();
+    let preview = dst
+        .preview_local_migration_bundle(&bundle.bytes, None, RestoreMode::Replace)
+        .await
+        .unwrap();
+    let choices: Vec<_> = preview
+        .conflicts
+        .iter()
+        .map(|c| ConflictChoice {
+            conflict_id: c.conflict_id.clone(),
+            side: ConflictSide::Remote,
+        })
+        .collect();
+    dst.import_local_migration_bundle(
+        &bundle.bytes,
+        None,
+        RestoreMode::Replace,
+        &choices,
+        Some(preview.observed_generation),
+        preview.observed_android_revision,
+    )
+    .await
+    .unwrap();
+    let (restored, after) = dst.settings_snapshot();
+    assert_eq!(restored.theme_mode, crate::shared_types::ThemeMode::Dark);
+    draft.microphone_device_name = "new input".into();
+    assert!(after > revision);
+    let edits = crate::settings::patch::PreferencePatch::from([(
+        "/themeMode".into(),
+        serde_json::json!(original),
+    )]);
+    let stale = strict.at_revision(revision);
+    assert_eq!(
+        dst.commit_preference_patch(&edits, stale, &NoopSettingsRuntime)
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Busy
+    );
+    assert_eq!(
+        dst.update_settings(draft, stale, &NoopSettingsRuntime)
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Busy
+    );
+    assert_eq!(dst.settings_snapshot(), (restored, after));
 }

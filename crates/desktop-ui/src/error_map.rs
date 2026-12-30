@@ -1,6 +1,10 @@
 use crate::locale::Language;
 use gpui::SharedString;
-use openless_core::{BackendError, BackendErrorCode};
+use openless_core::{
+    BackendError, BackendErrorCode,
+    errors::FailureDetail,
+    provider_settings::{channel_test_error_code, split_channel_error_code},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -30,71 +34,18 @@ pub struct UserFacingError {
     pub is_offline: bool,
 }
 
-pub fn looks_offline(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    [
-        "network",
-        "offline",
-        "econnrefused",
-        "econnreset",
-        "enotfound",
-        "etimedout",
-        "timed out",
-        "timeout",
-        "failed to fetch",
-        "load failed",
-        "dns",
-        "socket",
-        "connection dropped",
-        "connection reset",
-        "connection refused",
-        "connection closed",
-        "err_internet",
-        "unreachable",
-        "broken pipe",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-fn looks_port_in_use(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.contains("address already in use")
-        || lower.contains("eaddrinuse")
-        || (lower.contains("port") && lower.contains("in use"))
-        || raw.contains("端口") && raw.contains("占用")
-}
-
-fn looks_permission(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    [
-        "permission",
-        "denied",
-        "unauthorized",
-        "401",
-        "403",
-        "forbidden",
-        "not permitted",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
 /// Convert a raw backend / network error into calm, localized UI copy while
 /// logging a redacted detail string and preserving only that redacted form for
 /// the collapsible Details disclosure.
 pub fn map_error(lang: &Language, scope: ErrorScope, raw: &str) -> UserFacingError {
-    let trimmed = raw.trim();
-    let details =
-        (!trimmed.is_empty()).then(|| SharedString::from(BackendError::sanitize_detail(trimmed)));
+    let failure = FailureDetail::classify(raw);
+    let details = failure.detail.map(SharedString::from);
     if let Some(detail) = &details {
         log::warn!("[openless:{scope:?}] {detail}");
     }
-    let is_offline = details.as_ref().is_some_and(|d| looks_offline(d.as_ref()));
+    let is_offline = failure.offline;
 
-    if scope == ErrorScope::RemoteInput
-        && details.as_ref().is_some_and(|d| looks_port_in_use(d.as_ref()))
-    {
+    if scope == ErrorScope::RemoteInput && failure.port_in_use {
         return UserFacingError {
             title: lang.t("emptyStates.failed.remoteInputPortTitle"),
             description: lang.t("emptyStates.failed.remoteInputPortDesc"),
@@ -209,7 +160,7 @@ pub fn map_error(lang: &Language, scope: ErrorScope, raw: &str) -> UserFacingErr
             is_offline: false,
         },
         ErrorScope::Generic => {
-            if details.as_ref().is_some_and(|d| looks_permission(d.as_ref())) {
+            if failure.permission {
                 return UserFacingError {
                     title: lang.t("emptyStates.failed.permissionTitle"),
                     description: lang.t("emptyStates.failed.permissionDesc"),
@@ -238,74 +189,6 @@ pub fn map_error(lang: &Language, scope: ErrorScope, raw: &str) -> UserFacingErr
 /// Safe localized single-line toast copy that logs raw details without leaking them.
 pub fn map_toast(lang: &Language, scope: ErrorScope, raw: &str) -> SharedString {
     map_error(lang, scope, raw).title
-}
-
-/// Persistable, privacy-safe code describing a provider check or runtime error.
-pub fn channel_test_error_code(error: &BackendError) -> String {
-    let status = error.http_status();
-    if let Some(reason) = error.provider_reason() {
-        if let Some(status) = status.filter(|_| http_status_relevant(reason)) {
-            return format!("{reason}:{status}");
-        }
-        return reason.to_owned();
-    }
-    let message = error.message.as_str();
-    let lower = message.to_ascii_lowercase();
-    if message.ends_with("API key is not configured") || lower.contains("missing credentials") {
-        "api_key_missing".to_owned()
-    } else if message.ends_with("model is not configured") {
-        "model_missing".to_owned()
-    } else if message.ends_with("endpoint is not configured") {
-        "endpoint_missing".to_owned()
-    } else if lower.contains("endpoint is invalid") || lower.contains("invalid url") {
-        "endpoint_invalid".to_owned()
-    } else if message.ends_with("channel is not configured") {
-        "channel_not_configured".to_owned()
-    } else if error.code == BackendErrorCode::Unsupported {
-        "unsupported".to_owned()
-    } else if lower.contains("timeout") || lower.contains("timed out") {
-        "timeout".to_owned()
-    } else if lower.contains("network") || lower.contains("connect") || lower.contains("dns") {
-        "network".to_owned()
-    } else if lower.contains("too large") {
-        "response_too_large".to_owned()
-    } else if lower.contains("invalid json")
-        || lower.contains("missing data")
-        || lower.contains("missing models")
-    {
-        "invalid_response".to_owned()
-    } else {
-        "validation_failed".to_owned()
-    }
-}
-
-fn http_status_relevant(reason: &str) -> bool {
-    matches!(
-        reason,
-        "auth_failed"
-            | "quota_exhausted"
-            | "model_invalid"
-            | "rate_limited"
-            | "context_too_large"
-            | "endpoint_not_found"
-            | "bad_request"
-            | "server_error"
-            | "timeout"
-            | "validation_failed"
-    )
-}
-
-fn split_channel_error_code(code: &str) -> (&str, Option<u16>) {
-    match code.split_once(':') {
-        Some((reason, status)) => (
-            reason,
-            status
-                .parse::<u16>()
-                .ok()
-                .filter(|value| (100..600).contains(value)),
-        ),
-        None => (code, None),
-    }
 }
 
 /// Short localized label for a channel's persisted `last_test.error` code.
@@ -443,8 +326,15 @@ mod tests {
     #[test]
     fn maps_remote_input_port_in_use_and_permissions() {
         let lang = Language::new("en");
-        let port = map_error(&lang, ErrorScope::RemoteInput, "Address already in use (os error 48)");
-        assert_eq!(port.title, lang.t("emptyStates.failed.remoteInputPortTitle"));
+        let port = map_error(
+            &lang,
+            ErrorScope::RemoteInput,
+            "Address already in use (os error 48)",
+        );
+        assert_eq!(
+            port.title,
+            lang.t("emptyStates.failed.remoteInputPortTitle")
+        );
         assert!(!port.is_offline);
 
         let perm = map_error(&lang, ErrorScope::Generic, "HTTP 403 Forbidden");

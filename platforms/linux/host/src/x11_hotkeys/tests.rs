@@ -1047,7 +1047,7 @@ mod xvfb {
             }
         }
 
-        fn send(&self, press: bool, keycode: u8) {
+        fn packet(&self, press: bool, keycode: u8) -> [u8; 36] {
             let mut req = [0u8; 36];
             req[0] = self.opcode;
             req[1] = 2; // XTestFakeInput
@@ -1058,6 +1058,11 @@ mod xvfb {
                 KEY_RELEASE_EVENT
             };
             req[5] = keycode;
+            req
+        }
+
+        fn send(&self, press: bool, keycode: u8) {
+            let req = self.packet(press, keycode);
             self.conn
                 .send_request_without_reply(&[IoSlice::new(&req)], Vec::new())
                 .unwrap()
@@ -1082,12 +1087,7 @@ mod xvfb {
     impl Drop for XTest<'_> {
         fn drop(&mut self) {
             while let Some(kc) = self.pressed.pop() {
-                let mut req = [0u8; 36];
-                req[0] = self.opcode;
-                req[1] = 2;
-                req[2..4].copy_from_slice(&9u16.to_ne_bytes());
-                req[4] = KEY_RELEASE_EVENT;
-                req[5] = kc;
+                let req = self.packet(false, kc);
                 if let Ok(cookie) = self
                     .conn
                     .send_request_without_reply(&[IoSlice::new(&req)], Vec::new())
@@ -1105,7 +1105,7 @@ mod xvfb {
     }
 
     impl PrivateXvfb {
-        fn spawn() -> Self {
+        fn spawn() -> (Self, RustConnection) {
             for num in 120u16..220 {
                 let socket = format!("/tmp/.X11-unix/X{num}");
                 let lock = format!("/tmp/.X{num}-lock");
@@ -1124,8 +1124,9 @@ mod xvfb {
                     if let Ok(Some(_)) = child.try_wait() {
                         break;
                     }
-                    if RustConnection::connect(Some(&display)).is_ok() {
-                        return Self { display, child };
+                    // Xvfb resets when its last client disconnects. Keep the first connection.
+                    if let Ok((helper, _)) = RustConnection::connect(Some(&display)) {
+                        return (Self { display, child }, helper);
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -1133,11 +1134,6 @@ mod xvfb {
                 let _ = child.wait();
             }
             panic!("could not start a private Xvfb display");
-        }
-
-        fn kill_now(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
         }
     }
 
@@ -1447,8 +1443,7 @@ mod xvfb {
     #[test]
     #[ignore = "spawns and kills its own private Xvfb display"]
     fn xvfb_disconnect_synthesizes_release_and_reports_error() {
-        let mut xvfb = PrivateXvfb::spawn();
-        let (helper, _) = RustConnection::connect(Some(&xvfb.display)).unwrap();
+        let (xvfb, helper) = PrivateXvfb::spawn();
         let keymap = KeyMap::load(&helper).unwrap();
         let alt_r = keymap.keycodes_for_keysym(XK_ALT_R)[0];
 
@@ -1470,10 +1465,10 @@ mod xvfb {
         else {
             panic!("expected DictationPressed before disconnect");
         };
-        std::mem::forget(xtest);
+        // Disconnect with the key still held. XTest normally releases keys on drop.
+        drop(xvfb);
+        drop(xtest);
         drop(helper);
-
-        xvfb.kill_now();
 
         wait_until(
             "disconnect marks listener inactive with x11_disconnected",
@@ -1663,8 +1658,7 @@ mod xvfb {
     #[test]
     #[ignore = "spawns its own private Xvfb display to test AltGr/Mod5 keymap"]
     fn xvfb_altgr_mod5_bare_dictation_survives_xkb_state_and_multikey_shift() {
-        let xvfb = PrivateXvfb::spawn();
-        let (helper, _) = RustConnection::connect(Some(&xvfb.display)).unwrap();
+        let (xvfb, helper) = PrivateXvfb::spawn();
         let initial_map = KeyMap::load(&helper).unwrap();
         let alt_r = initial_map.keycodes_for_keysym(XK_ALT_R)[0];
         let alt_l = initial_map.keycodes_for_keysym(XK_ALT_L)[0];

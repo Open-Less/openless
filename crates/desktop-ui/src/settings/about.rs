@@ -1,19 +1,13 @@
 use crate::{shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::shared_types::UpdateChannel;
-use serde_json::json;
+use openless_core::{settings::edits::update_channel_edit, shared_types::UpdateChannel};
 
 const REPOSITORY: &str = "https://github.com/Open-Less/openless";
 
 impl Workspace {
     pub(crate) fn update_channel(&self) -> UpdateChannel {
-        if self.prefs.update_channel_explicit {
-            self.prefs.update_channel
-        } else if env!("CARGO_PKG_VERSION_PRE").is_empty() {
-            UpdateChannel::Stable
-        } else {
-            UpdateChannel::Beta
-        }
+        self.prefs
+            .effective_update_channel(!env!("CARGO_PKG_VERSION_PRE").is_empty())
     }
     pub(super) fn about_page(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -144,13 +138,7 @@ impl Workspace {
                 } else {
                     UpdateChannel::Stable
                 };
-                s.edit_many(
-                    [
-                        ("/updateChannel", json!(channel)),
-                        ("/updateChannelExplicit", json!(true)),
-                    ],
-                    cx,
-                );
+                s.edit_patch(update_channel_edit(channel), cx);
                 #[cfg(not(target_os = "linux"))]
                 if s.update_channel() == channel {
                     s.check_update(channel, false, cx)

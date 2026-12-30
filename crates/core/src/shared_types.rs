@@ -344,6 +344,28 @@ pub enum VocabularySuggestionPosition {
     BottomRight,
 }
 
+/// Inclusive preference limits shared by input choices and stored-value normalization.
+#[derive(Clone, Copy, Debug)]
+pub struct NumericSetting<T> {
+    pub field: &'static str,
+    min: T,
+    max: T,
+}
+
+impl<T: Ord + Copy> NumericSetting<T> {
+    pub(crate) const fn new(field: &'static str, min: T, max: T) -> Self {
+        Self { field, min, max }
+    }
+
+    pub fn values(self) -> std::ops::RangeInclusive<T> {
+        self.min..=self.max
+    }
+
+    pub(crate) fn clamp(self, value: T) -> T {
+        value.clamp(self.min, self.max)
+    }
+}
+
 /// Local-only tuning. Consent and sensitive-field protections remain separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -366,11 +388,17 @@ impl Default for VocabularyLearningSettings {
 }
 
 impl VocabularyLearningSettings {
+    pub const OBSERVATION_SECONDS: NumericSetting<u32> =
+        NumericSetting::new("observationSeconds", 10, 60);
+    pub const SUGGESTION_SECONDS: NumericSetting<u32> =
+        NumericSetting::new("suggestionSeconds", 5, 60);
+    pub const MAX_PHRASE_CHARS: NumericSetting<u32> = NumericSetting::new("maxPhraseChars", 2, 32);
+
     pub fn normalized(self) -> Self {
         Self {
-            observation_seconds: self.observation_seconds.clamp(10, 60),
-            suggestion_seconds: self.suggestion_seconds.clamp(5, 60),
-            max_phrase_chars: self.max_phrase_chars.clamp(2, 32),
+            observation_seconds: Self::OBSERVATION_SECONDS.clamp(self.observation_seconds),
+            suggestion_seconds: Self::SUGGESTION_SECONDS.clamp(self.suggestion_seconds),
+            max_phrase_chars: Self::MAX_PHRASE_CHARS.clamp(self.max_phrase_chars),
             suggestion_position: self.suggestion_position,
         }
     }
@@ -408,7 +436,7 @@ pub struct BackupChannel {
     pub provider_type: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UserPreferences {
     pub hotkey: HotkeyBinding,
@@ -2200,8 +2228,27 @@ mod translation_effective_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfiles;
+
+    #[test]
+    fn vocabulary_learning_choice_bounds_match_the_stored_fields() {
+        use VocabularyLearningSettings as Learning;
+        let old = Learning {
+            observation_seconds: 0,
+            suggestion_seconds: u32::MAX,
+            max_phrase_chars: 1,
+            suggestion_position: VocabularySuggestionPosition::BottomRight,
+        };
+        let saved = serde_json::to_value(old.normalized()).unwrap();
+        assert_eq!(saved[Learning::OBSERVATION_SECONDS.field], 10);
+        assert_eq!(saved[Learning::SUGGESTION_SECONDS.field], 60);
+        assert_eq!(saved[Learning::MAX_PHRASE_CHARS.field], 2);
+        assert_eq!(saved["suggestionPosition"], "bottomRight");
+        assert_eq!(Learning::OBSERVATION_SECONDS.values(), 10..=60);
+        assert_eq!(Learning::SUGGESTION_SECONDS.values(), 5..=60);
+        assert_eq!(Learning::MAX_PHRASE_CHARS.values(), 2..=32);
+    }
 
     #[test]
     fn ask_companion_migrates_legacy_shortcuts_and_round_trips_custom_or_disabled_keys() {
@@ -2212,9 +2259,9 @@ mod tests {
         assert_eq!(migrated.qa_companion_key, "Space");
         assert_eq!(migrated.qa_hotkey.as_ref().unwrap().primary, ";");
         for profile in [
-            PlatformProfile::linux(),
-            PlatformProfile::windows(),
-            PlatformProfile::macos(false),
+            HostProfiles::linux(),
+            HostProfiles::windows(),
+            HostProfiles::macos(false),
         ] {
             let resolved = UserPreferences::decode_value_with_profile(
                 serde_json::json!({"qaHotkey": {"primary":";", "modifiers":["cmd","shift"]}}),
@@ -2414,7 +2461,7 @@ mod tests {
     fn missing_selection_polish_hotkey_preserves_legacy_right_control_dictation() {
         let prefs = UserPreferences::decode_with_profile(
             br#"{"dictationHotkey":{"primary":"RightControl","modifiers":[]}}"#,
-            &PlatformProfile::windows(),
+            &HostProfiles::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
@@ -2432,7 +2479,7 @@ mod tests {
                 "hotkey": { "trigger": "rightAlt", "mode": "hold", "keys": null },
                 "dictationHotkey": { "primary": "RightAlt", "modifiers": [] }
             }"#,
-            &PlatformProfile::windows(),
+            &HostProfiles::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
@@ -2450,7 +2497,7 @@ mod tests {
             br#"{
                 "hotkey": { "trigger": "rightAlt", "mode": "hold", "keys": null }
             }"#,
-            &PlatformProfile::windows(),
+            &HostProfiles::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
@@ -2460,7 +2507,7 @@ mod tests {
     #[test]
     fn new_preferences_keep_the_existing_dictation_default_and_use_right_alt_for_selection_polish()
     {
-        let prefs = UserPreferences::default_for_profile(&PlatformProfile::windows());
+        let prefs = UserPreferences::default_for_profile(&HostProfiles::windows());
         assert_eq!(prefs.dictation_hotkey.primary, "RightControl");
         assert_eq!(
             prefs.selection_polish_hotkey,
@@ -2475,7 +2522,7 @@ mod tests {
     fn explicit_selection_polish_setting_does_not_rewrite_dictation_binding() {
         let prefs = UserPreferences::decode_with_profile(
             br#"{"dictationHotkey":{"primary":"RightControl","modifiers":[]},"selectionPolishHotkey":null}"#,
-            &PlatformProfile::windows(),
+            &HostProfiles::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
@@ -3089,7 +3136,7 @@ mod tests {
             serde_json::from_str(r#"{"trigger":"fn","mode":"toggle"}"#).unwrap();
 
         assert_eq!(
-            binding.effective_codes(&PlatformProfile::windows()),
+            binding.effective_codes(&HostProfiles::windows()),
             vec!["ControlRight".to_string()]
         );
     }
@@ -3208,8 +3255,8 @@ pub(crate) fn default_capsule_transcript_font_size() -> u8 {
 
 #[cfg(test)]
 mod capsule_transcript_preferences_tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfiles;
     #[test]
     fn capsule_transcript_defaults_and_roundtrip() {
         let mut value = serde_json::to_value(UserPreferences::default()).unwrap();
@@ -3272,7 +3319,7 @@ mod capsule_transcript_preferences_tests {
         assert_eq!(fresh.polish_context_window_minutes, 5);
         assert_eq!(fresh.capsule_transcript_font_size, 14);
         assert_eq!(fresh.translation_shift_tap_count(), 1);
-        let mac = UserPreferences::default_for_profile(&PlatformProfile::macos(false));
+        let mac = UserPreferences::default_for_profile(&HostProfiles::macos(false));
         assert_eq!(mac.dictation_hotkey.primary, "Fn");
         assert_eq!(mac.skip_auto_style_hotkey.primary, "LeftOption");
 

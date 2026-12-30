@@ -1,7 +1,4 @@
-use crate::{
-    core_adapters::{AppHandleSlot, BackendSlot, VocabPlacementState},
-    qa_adapter::QaHostContext,
-};
+use crate::core_adapters::{AppHandleSlot, BackendSlot};
 use openless_core::{BackendError, BackendErrorCode, HostAction, HostActions, OpenLessBackend};
 use openless_ui::HostMessage;
 use parking_lot::Mutex;
@@ -48,7 +45,8 @@ pub(crate) struct AppHandle {
     pub messages: async_channel::Sender<HostMessage>,
     pub commands: tokio::sync::mpsc::UnboundedSender<HostMessage>,
     mic: Arc<Monitor>,
-    placement: Arc<VocabPlacementState>,
+    #[cfg(windows)]
+    pub(crate) placement: Arc<crate::core_adapters::VocabPlacementState>,
 }
 impl AppHandle {
     pub fn new(backend: BackendSlot, messages: async_channel::Sender<HostMessage>) -> Self {
@@ -57,9 +55,23 @@ impl AppHandle {
             commands: openless_ui::command_sender(messages.clone()),
             messages,
             mic: Arc::default(),
+            #[cfg(windows)]
             placement: Arc::default(),
         }
     }
+    pub(crate) fn queue_action(&self, action: HostAction) -> Result<(), BackendError> {
+        self.commands
+            .send(HostMessage::Action(action))
+            .map_err(|_| BackendError::new(BackendErrorCode::Platform, "Window host unavailable"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn try_action(&self, action: HostAction) -> Result<(), BackendError> {
+        self.messages
+            .try_send(HostMessage::Action(action))
+            .map_err(|error| BackendError::new(BackendErrorCode::Platform, error.to_string()))
+    }
+
     #[cfg(target_os = "macos")]
     pub fn run_on_main_thread(&self, work: impl FnOnce() + Send + 'static) -> anyhow::Result<()> {
         if unsafe { libc::pthread_main_np() } != 0 {
@@ -85,20 +97,16 @@ pub(crate) fn config_dir(_: &AppHandle) -> anyhow::Result<PathBuf> {
 pub(crate) fn microphone(host: &AppHandle) -> &Monitor {
     &host.mic
 }
-pub(crate) fn placement(host: &AppHandle) -> Option<Arc<VocabPlacementState>> {
-    Some(host.placement.clone())
-}
 pub(crate) fn backend(host: &AppHandle) -> Option<Arc<OpenLessBackend>> {
     host.backend.lock().as_ref()?.upgrade()
 }
 
 pub(crate) struct WindowActions {
     app: AppHandleSlot,
-    qa: Arc<QaHostContext>,
 }
 impl WindowActions {
-    pub(crate) fn new(app: AppHandleSlot, qa: Arc<QaHostContext>) -> Self {
-        Self { app, qa }
+    pub(crate) fn new(app: AppHandleSlot) -> Self {
+        Self { app }
     }
 }
 impl HostActions for WindowActions {
@@ -107,20 +115,10 @@ impl HostActions for WindowActions {
     }
 
     fn request(&self, action: HostAction) -> Result<(), BackendError> {
-        if matches!(action, HostAction::HideQa) {
-            self.qa.clear();
-        }
-        let queue = self
-            .app
-            .lock()
-            .as_ref()
-            .map(|host| host.commands.clone())
-            .ok_or_else(|| {
-                BackendError::new(BackendErrorCode::InvalidState, "Window host closed")
-            })?;
-        queue
-            .send(HostMessage::Action(action))
-            .map_err(|_| BackendError::new(BackendErrorCode::Platform, "Window host unavailable"))
+        let host = self.app.lock().clone().ok_or_else(|| {
+            BackendError::new(BackendErrorCode::InvalidState, "Window host closed")
+        })?;
+        host.queue_action(action)
     }
 }
 
@@ -185,4 +183,32 @@ pub fn monitor(host: &AppHandle, preview: openless_ui::MicrophonePreview) -> any
         let _ = runtime::handle().block_on(core.configure_voice_activation());
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn permission_actions_keep_their_order_when_the_window_inbox_is_full() {
+        let (sender, inbox) = async_channel::bounded(1);
+        let host = AppHandle::new(crate::core_adapters::backend_slot(), sender);
+        host.messages.try_send(HostMessage::Settings).unwrap();
+        host.queue_action(HostAction::FocusMain).unwrap();
+        host.queue_action(HostAction::OpenSystemSettings("microphone".into()))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            assert!(matches!(inbox.recv().await, Ok(HostMessage::Settings)));
+            assert!(matches!(
+                inbox.recv().await,
+                Ok(HostMessage::Action(HostAction::FocusMain))
+            ));
+            assert!(matches!(
+                inbox.recv().await,
+                Ok(HostMessage::Action(HostAction::OpenSystemSettings(key))) if key == "microphone"
+            ));
+        })
+        .await
+        .unwrap();
+    }
 }

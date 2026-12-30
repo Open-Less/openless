@@ -4,6 +4,9 @@ outputs:
   cache-hit:
     description: Whether the exact device library and licenses were restored
     value: ${{ steps.restore.outputs.cache-hit }}
+  paths:
+    description: Paths restored and eligible for saving after device validation
+    value: ${{ steps.inputs.outputs.paths }}
   key:
     description: Key for publishing the completed compilation
     value: ${{ steps.restore.outputs.cache-primary-key }}
@@ -15,6 +18,12 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        cat <<'PATHS' >> "$GITHUB_OUTPUT"
+        paths<<END_PATHS
+        apps/ios/Frameworks/device/libOpenLessCore.a
+        apps/ios/Resources/Licenses/Rust
+        END_PATHS
+        PATHS
         {
           git ls-tree -z HEAD -- .cargo .gitattributes Cargo.toml \
             Cargo.lock crates platforms shared/contract shared/assets \
@@ -36,6 +45,4 @@ runs:
       id: restore
       with:
         key: ${{ format('ios-device-core-v1-{0}', steps.inputs.outputs.digest) }}
-        path: |
-          apps/ios/Frameworks/device/libOpenLessCore.a
-          apps/ios/Resources/Licenses/Rust
+        path: ${{ steps.inputs.outputs.paths }}

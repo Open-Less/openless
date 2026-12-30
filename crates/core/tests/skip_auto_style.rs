@@ -1,18 +1,17 @@
-use openless_host_profiles as host_profiles;
-use host_profiles::HostProfileFactories as _;
 use openless_core::shared_types::ShortcutBinding;
 use openless_core::{
     bindings_overlap, reconcile_hotkey_collisions, reject_hotkey_collisions, HotkeyRuntimeTarget,
     PlatformProfile, UserPreferences,
 };
+use openless_host_profiles::HostProfiles;
 
 fn profiles() -> [PlatformProfile; 5] {
     [
-        PlatformProfile::macos(false),
-        PlatformProfile::windows(),
-        PlatformProfile::linux(),
-        PlatformProfile::android(false),
-        PlatformProfile::harmony(),
+        HostProfiles::macos(false),
+        HostProfiles::windows(),
+        HostProfiles::linux(),
+        HostProfiles::android(false),
+        HostProfiles::harmony(),
     ]
 }
 
@@ -61,7 +60,7 @@ fn skip_auto_style_preferences_upgrade_clear_patch_and_roundtrip() {
             ),
         ]);
         let patched =
-            openless_core::preference_patch::patch_preferences(&configured, &edits, &profile)
+            openless_core::settings::patch::patch_preferences(&configured, &edits, &profile)
                 .unwrap();
         let restored = UserPreferences::decode_value_with_profile(
             serde_json::to_value(&patched).unwrap(),
@@ -168,7 +167,7 @@ fn skip_auto_style_defaults_and_conflicts_cover_every_owner() {
 
 #[test]
 fn skip_auto_style_windows_migrates_and_rejects_unverified_modifier_taps() {
-    let profile = PlatformProfile::windows();
+    let profile = HostProfiles::windows();
     for primary in [
         "LeftAlt",
         "RightAlt",

@@ -27,7 +27,7 @@ on:
         options: [all, macos, macos-aarch64, macos-x86_64, windows, linux]
         default: all
       reuse_run_id:
-        description: Optional completed Build workflow run ID on the exact tag SHA to promote without rebuilding
+        description: Optional accepted signed candidate run ID on the exact tag SHA
         type: string
         required: false
         default: ''
@@ -63,6 +63,8 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       tag_sha: ${{ steps.meta.outputs.tag_sha }}
+      version: ${{ steps.meta.outputs.version }}
+      revision: ${{ steps.meta.outputs.revision }}
       channel: ${{ steps.prep.outputs.channel }}
       full_beta: ${{ steps.meta.outputs.full_beta }}
       candidate_run: ${{ steps.candidate.outputs.run_id }}
@@ -96,6 +98,7 @@ jobs:
           REUSE_RUN: ${{ inputs.reuse_run_id }}
         run: |
           set -euo pipefail
+          node scripts/cicd/cli.mjs version check --tag "$TARGET_TAG" --github-output
           tag_sha="$(git rev-parse HEAD)"
           git fetch --no-tags --depth=200 origin main beta
           remote_tag_sha="$(git ls-remote --exit-code origin "refs/tags/$TARGET_TAG^{}" "refs/tags/$TARGET_TAG" | tail -n1 | awk '{print $1}')"
@@ -123,17 +126,31 @@ jobs:
       - name: Find signed release candidate for this commit
         id: candidate
         if: >-
-          (inputs.platforms || 'all') == 'all' &&
+          ((inputs.platforms || 'all') == 'all' || inputs.reuse_run_id != '') &&
           inputs.skip_candidate != true &&
-          hashFiles('scripts/cicd/lib/release/candidate.mjs') != ''
+          hashFiles('scripts/cicd/lib/release/acceptance.mjs') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_SHA: ${{ steps.meta.outputs.tag_sha }}
           TARGET_TAG: ${{ steps.meta.outputs.tag }}
           REQUESTED_RUN: ${{ inputs.reuse_run_id }}
         run: |
-          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" --tag "$TARGET_TAG" "--run=$REQUESTED_RUN" ||
-            echo '::notice::Candidate lookup unavailable. Using the requested Build or building from source.'
+          if ! node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" --tag "$TARGET_TAG" "--run=$REQUESTED_RUN"; then
+            [ -z "$REQUESTED_RUN" ] || exit 1
+            echo '::notice::Candidate lookup unavailable. Building from source.'
+          fi
+
+      - name: Require exact acceptance for explicit reuse
+        if: inputs.reuse_run_id != ''
+        env:
+          REQUESTED: ${{ inputs.reuse_run_id }}
+          ACCEPTED: ${{ steps.candidate.outputs.run_id }}
+          ARTIFACT_IDS: ${{ steps.candidate.outputs.artifact_ids }}
+        run: |
+          [[ "$REQUESTED" == "$ACCEPTED" && -n "$ARTIFACT_IDS" ]] || {
+            echo '::error::Explicit reuse requires an accepted candidate for this commit.'
+            exit 1
+          }
 
       - name: Check credentials for builds requiring signing
         if: steps.candidate.outputs.run_id == ''
@@ -163,6 +180,7 @@ jobs:
     if: ${{ (inputs.reuse_run_id || '') == '' && needs.preflight.outputs.candidate_run == '' }}
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/build.yml
     with:
       platform: ${{ inputs.platforms || 'all' }}
@@ -174,61 +192,19 @@ jobs:
       release_signing: true
     secrets: inherit
 
-  sign-promoted:
-    name: Validate Promoted Desktop Artifacts
-    needs: [preflight]
-    if: ${{ (inputs.reuse_run_id || '') != '' && needs.preflight.outputs.candidate_run == '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Verify Build workflow provenance and collect desktop packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
-          EXPECTED_SHA: ${{ needs.preflight.outputs.tag_sha }}
-        run: |
-          set -euo pipefail
-          run_meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID" --jq '{sha: .head_sha, conclusion: .conclusion, path: .path}')"
-          run_sha="$(jq -r .sha <<< "$run_meta")"
-          run_conclusion="$(jq -r .conclusion <<< "$run_meta")"
-          run_path="$(jq -r .path <<< "$run_meta")"
-          [ "$run_path" = ".github/workflows/build.yml" ] || {
-            echo "::error::Promoted run $REUSE_RUN_ID is not from .github/workflows/build.yml (got $run_path)"
-            exit 1
-          }
-          [ "$run_sha" = "$EXPECTED_SHA" ] || {
-            echo "::error::Promoted run $REUSE_RUN_ID head_sha ($run_sha) does not match tag SHA ($EXPECTED_SHA)"
-            exit 1
-          }
-          [ "$run_conclusion" = "success" ] || {
-            echo "::error::Promoted run $REUSE_RUN_ID did not succeed (conclusion=$run_conclusion)"
-            exit 1
-          }
-          mkdir -p "$RUNNER_TEMP/promoted-raw"
-          gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --pattern 'openless-macos-*' --pattern 'openless-windows-*' \
-            --pattern 'openless-linux-*' --dir "$RUNNER_TEMP/promoted-raw"
-
-      - name: Upload verified promoted artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: openless-promoted-artifacts
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-          path: ${{ runner.temp }}/promoted-raw/**
-
   publish:
     name: Consolidate Signatures & Attach Draft Assets
-    needs: [preflight, packages, sign-promoted]
+    needs: [preflight, packages]
     if: >-
       !cancelled() &&
       needs.preflight.result == 'success' &&
-      (needs.packages.result == 'success' || needs.sign-promoted.result == 'success' ||
-       (needs.preflight.outputs.candidate_run != '' && needs.packages.result == 'skipped' && needs.sign-promoted.result == 'skipped'))
+      needs.preflight.outputs.tag_sha != '' &&
+      ((needs.preflight.outputs.candidate_run == '' && needs.preflight.outputs.candidate_artifacts == '' &&
+        inputs.reuse_run_id == '' &&
+        needs.packages.result == 'success' && needs.packages.outputs.artifact_ids != '' &&
+        needs.packages.outputs.accepted_sha == needs.preflight.outputs.tag_sha) ||
+       (needs.preflight.outputs.candidate_run != '' && needs.preflight.outputs.candidate_artifacts != '' &&
+        needs.packages.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -248,25 +224,16 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Download built or promoted artifacts
-        if: needs.preflight.outputs.candidate_run == ''
-        uses: actions/download-artifact@v7
-        with:
-          pattern: openless-*
-          path: ${{ runner.temp }}/release-raw-artifacts
-
-      - name: Download exact signed candidate packages
-        if: needs.preflight.outputs.candidate_run != ''
+      - name: Download only accepted packages
         uses: actions/download-artifact@v8
         with:
           digest-mismatch: error
           github-token: ${{ github.token }}
-          run-id: ${{ needs.preflight.outputs.candidate_run }}
-          artifact-ids: ${{ needs.preflight.outputs.candidate_artifacts }}
+          run-id: ${{ needs.preflight.outputs.candidate_run || github.run_id }}
+          artifact-ids: ${{ needs.preflight.outputs.candidate_artifacts || needs.packages.outputs.artifact_ids }}
           path: ${{ runner.temp }}/release-raw-artifacts
 
       - name: Install release verification tools
-        if: needs.preflight.outputs.candidate_run != '' || needs.preflight.outputs.full_beta == 'true'
         env:
           FULL_BETA: ${{ needs.preflight.outputs.full_beta }}
         run: |
@@ -280,6 +247,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.preflight.outputs.candidate_run == '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.preflight.outputs.candidate_run == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          RELEASE_SOURCE_SHA: ${{ needs.preflight.outputs.tag_sha }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          RELEASE_REVISION: ${{ needs.preflight.outputs.revision }}
+          REQUIRE_ACCEPTED_PACKAGES: 'true'
           REQUIRE_SIGNED_CANDIDATE: ${{ needs.preflight.outputs.candidate_run != '' }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}

@@ -4,22 +4,16 @@ use crate::ui::{ListDeleteCollapse, Popconfirm};
 impl Services {
     pub(super) fn finish_collapse(&mut self) {
         if let Some((kind, id)) = self.collapsing.take() {
-            self.directory
-                .rows_mut(kind)
-                .retain(|row| row.value.id != id);
+            self.directory.remove(kind, &id);
         }
     }
 
     fn matches_target(&self, kind: Kind, target: &ChannelSummary, editing: bool) -> bool {
-        let matches = |row: &ChannelSummary| {
-            row.id == target.id
-                && row.provider_type == target.provider_type
-                && row.name == target.name
-        };
+        let matches = |row: &ChannelSummary| provider_settings::channel_matches(row, target);
         if editing {
             self.editor.as_ref().is_some_and(|ed| {
-                !ed.blocked() && !ed.saving
-                    && matches!(&ed.scope, editor::Scope::Channel(k, row) if *k == kind && matches(row))
+                !ed.blocked() && !ed.draft.saving()
+                    && matches!(ed.draft.scope(), Scope::Channel(k, row) if *k == kind && matches(row))
             })
         } else {
             self.editor.is_none()
@@ -102,17 +96,7 @@ impl Workspace {
         let id = target.id.clone();
         self.work(
             cx,
-            async move {
-                // A background sync may have replaced the row while the prompt was open.
-                let rows = core.list_channels(kind).await?;
-                anyhow::ensure!(
-                    rows.iter().any(|v| v.id == target.id
-                        && v.provider_type == target.provider_type
-                        && v.name == target.name),
-                    "Channel changed"
-                );
-                Ok(core.delete_channel(kind, target.id).await?)
-            },
+            async move { Ok(core.delete_matching_channel(kind, target).await?) },
             move |s, result, cx| {
                 let state = &mut s.settings.services;
                 state.mutating = false;
@@ -149,10 +133,7 @@ impl Workspace {
                 {
                     state.collapsing = Some((kind, id));
                 } else {
-                    state
-                        .directory
-                        .rows_mut(kind)
-                        .retain(|item| item.value.id != id);
+                    state.directory.remove(kind, &id);
                     s.refresh_channels(cx);
                 }
                 s.toast(s.t("common.deleted"), false, cx);

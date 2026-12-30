@@ -1,59 +1,6 @@
 use super::*;
-
-#[derive(Clone, Copy)]
-pub(super) enum Form {
-    Custom,
-    Create,
-    Pair,
-    Enroll,
-    Approve,
-    Recover,
-    Unlock,
-    Change,
-}
-
-fn optional(value: String) -> Option<String> {
-    (!value.is_empty()).then_some(value)
-}
-
-fn passphrase(value: String) -> Result<Option<String>, &'static str> {
-    if !value.is_empty() && !(12..=512).contains(&value.len()) {
-        return Err("vaultSync.invalidPassphrase");
-    }
-    Ok(optional(value))
-}
-
-impl Form {
-    pub fn command(self, values: Vec<String>) -> Result<Command, &'static str> {
-        let mut values = values.into_iter();
-        let mut next = || values.next().ok_or("vaultSync.failed");
-        Ok(match self {
-            Self::Custom => {
-                Command::Probe(WebDav::new(next()?, next()?, next()?).ok_or("vaultSync.davError")?)
-            }
-            Self::Create => Command::Create(passphrase(next()?)?),
-            Self::Pair => Command::Pair(next()?, next()?),
-            Self::Enroll => Command::Enroll(next()?, passphrase(next()?)?),
-            Self::Approve => {
-                let request = next()?;
-                let fingerprint = next()?;
-                if !full_fingerprint(&fingerprint) || request.is_empty() {
-                    return Err("vaultSync.verify");
-                }
-                Command::Approve(request, fingerprint)
-            }
-            Self::Recover => {
-                let phrase = next()?;
-                if phrase.trim().is_empty() {
-                    return Err("vaultSync.invalidPhrase");
-                }
-                Command::Recover(phrase, optional(next()?), passphrase(next()?)?)
-            }
-            Self::Unlock => Command::Unlock(next()?),
-            Self::Change => Command::Change(optional(next()?), passphrase(next()?)?),
-        })
-    }
-}
+pub(super) use workflow::Form;
+use workflow::InputError;
 
 impl Workspace {
     pub(super) fn sync_form(&mut self, form: Form, w: &mut Window, cx: &mut Context<Self>) {
@@ -145,22 +92,17 @@ impl Workspace {
             w,
             cx,
             move |s, values, _, cx| match form.command(values) {
-                Ok(Command::Recover(phrase, receipt, pass)) if reconnect => {
-                    if let Some(expected) = binding.as_ref() {
-                        let request = PendingRecovery {
-                            mode: expected.mode,
-                            phrase: SecretValue::new(phrase),
-                            receipt,
-                            pass: pass.map(SecretValue::new),
-                        };
-                        s.run_sync_command(
-                            Command::Restart(Box::new(expected.clone()), Some(request)),
-                            cx,
-                        );
-                    }
-                }
-                Ok(command) => s.run_sync_command(command, cx),
-                Err(key) => s.problem(s.t(key), cx),
+                Ok(command) => s.run_sync_command(command.for_binding(binding.as_ref()), cx),
+                Err(error) => s.problem(
+                    s.t(match error {
+                        InputError::MissingField => "vaultSync.failed",
+                        InputError::InvalidWebDav => "vaultSync.davError",
+                        InputError::VerificationRequired => "vaultSync.verify",
+                        InputError::InvalidPhrase => "vaultSync.invalidPhrase",
+                        InputError::InvalidPassphrase => "vaultSync.invalidPassphrase",
+                    }),
+                    cx,
+                ),
             },
         );
         self.dialog_options(570., reconnect, true);

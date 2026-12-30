@@ -1955,40 +1955,34 @@ impl EditObservationAdapter for NativeEditObservationAdapter {
         typed_text: String,
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
-        let app = self.app.lock().clone();
-        let state = app.as_ref().and_then(desktop_host::placement);
-        let observation_id = sink.observation_id();
+        let state = self.app.lock().as_ref().map(|app| app.placement.clone());
         let target = sink
             .session_id()
-            .and_then(|session| state.as_ref()?.take_target(session));
-        if let (Some(state), Some(id)) = (state.as_ref(), observation_id) {
-            state.begin(id, target.as_ref());
+            .and_then(|id| state.as_ref()?.take_target(id));
+        let observation = state.zip(sink.observation_id());
+        if let Some((state, id)) = &observation {
+            state.begin(*id, target.as_ref());
         }
-        drop(state);
-        let update_app = app.clone();
+        let updates = observation.clone();
         *self.watcher.lock() = crate::host_document::watch_for_edits(
             typed_text,
             sink.observation_duration(),
             target,
             move |edit, snapshot| {
-                if let (Some(app), Some(id)) = (update_app.as_ref(), observation_id) {
-                    if let Some(state) = desktop_host::placement(app) {
-                        let mut anchors = state.anchors.lock();
-                        match snapshot {
-                            Some(snapshot) => {
-                                anchors.update(id, snapshot);
-                            }
-                            None => anchors.invalidate(id),
+                if let Some((state, id)) = &updates {
+                    let mut anchors = state.anchors.lock();
+                    match snapshot {
+                        Some(snapshot) => {
+                            anchors.update(*id, snapshot);
                         }
+                        None => anchors.invalidate(*id),
                     }
                 }
                 sink.publish(edit)
             },
             move || {
-                if let (Some(app), Some(id)) = (app.as_ref(), observation_id) {
-                    if let Some(state) = desktop_host::placement(app) {
-                        state.anchors.lock().invalidate(id);
-                    }
+                if let Some((state, id)) = &observation {
+                    state.anchors.lock().invalidate(*id);
                 }
             },
         );
@@ -1997,9 +1991,7 @@ impl EditObservationAdapter for NativeEditObservationAdapter {
 
     fn disarm(&self) {
         if let Some(app) = self.app.lock().as_ref() {
-            if let Some(state) = desktop_host::placement(app) {
-                state.anchors.lock().stop();
-            }
+            app.placement.anchors.lock().stop();
         }
         *self.watcher.lock() = None;
     }
@@ -2126,6 +2118,7 @@ mod frozen_native_insertion_tests {
 
     #[test]
     fn deferred_native_options_keep_the_capture_snapshot_and_original_terminal() {
+        openless_host_profiles::platform_policy::install().unwrap();
         let captured = crate::types::UserPreferences {
             macos_newline_mode: MacosNewlineMode::Auto,
             windows_insertion_mode: WindowsInsertionMode::Tsf,
@@ -2311,11 +2304,10 @@ impl CoreTextInserter for NativeTextInserter {
             });
             let ime_target = ime_target.or_else(|| insertion_target.ime_submit_target());
             if let Some(handle) = app.lock().as_ref() {
-                if let Some(state) = desktop_host::placement(handle) {
-                    state.remember_target(session_id, insertion_target.clone());
-                }
+                handle
+                    .placement
+                    .remember_target(session_id, insertion_target.clone());
             }
-            let _ = app;
             let initial_position = insertion_target.dictation_position();
             let session = Arc::new(NativeTextInsertionSession {
                 session_id,

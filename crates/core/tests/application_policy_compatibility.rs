@@ -91,3 +91,25 @@ fn insertion_and_keyboard_policies_preserve_legacy_decisions() {
         }
     }
 }
+
+#[test]
+fn explicit_host_bootstrap_claims_the_core_policy_once() {
+    use openless_core::{input_scene, settings, shared_types::MacosNewlineMode};
+
+    let safari = InputApp::macos("com.apple.Safari", None).unwrap();
+    assert!(input_scene::recognize(&safari).is_none());
+
+    std::thread::scope(|scope| {
+        let first = scope.spawn(host_policy::install);
+        let second = scope.spawn(host_policy::install);
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+    });
+    host_policy::install().unwrap();
+
+    assert_eq!(input_scene::recognize(&safari).unwrap().id, "safari");
+    assert_eq!(
+        settings::resolve_macos_newline_mode(MacosNewlineMode::Auto, Some("com.apple.Terminal")),
+        MacosNewlineMode::LineFeed
+    );
+}

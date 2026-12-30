@@ -125,8 +125,7 @@ impl Workspace {
         };
         let cloud = &self.settings.cloud;
         let screen = cloud.screen(&status);
-        let sign_in = status.mode == SyncMode::OfficialWebDav
-            && status.error_code.as_deref() == Some("sign_in_required");
+        let sign_in = status.needs_official_login();
         let problem = cloud.error.clone().or_else(|| {
             status
                 .error_code

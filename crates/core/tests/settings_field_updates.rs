@@ -1,7 +1,7 @@
 //! Tests the Core preference-patch and settings-transaction boundary.
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-use openless_core::preference_patch::update_fields;
+use openless_core::settings::patch::update_fields;
 use openless_core::testing::{FixtureDictationEngine, FixtureTextInserter, RecordingHostActions};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, InMemoryCredentialStore,
@@ -59,12 +59,7 @@ fn update_setting_fields(
 ) -> Result<SettingsUpdateOutcome, BackendError> {
     update_fields(
         edits,
-        || {
-            (
-                backend.snapshot().preferences_revision,
-                backend.get_preferences(),
-            )
-        },
+        || backend.settings_snapshot(),
         |prefs, revision| {
             backend.update_settings(
                 prefs,
@@ -182,7 +177,7 @@ fn first_optional_choice_retries_a_real_revision_conflict_without_losing_other_e
     let mut attempts = 0;
     update_fields(
         &count_edit(json!(3)),
-        || (core.snapshot().preferences_revision, core.get_preferences()),
+        || core.settings_snapshot(),
         |prefs, revision| {
             attempts += 1;
             if attempts == 1 {

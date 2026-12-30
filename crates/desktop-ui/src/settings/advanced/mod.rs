@@ -193,11 +193,9 @@ impl Workspace {
                 p.muted,
             ))
             .child(self.number_row(
-                "/polishSkipMaxChars",
+                openless_core::settings::edits::NumberSetting::PolishSkipMaxChars,
                 "settings.recording.polishSkipMaxCharsLabel",
                 "settings.recording.polishSkipMaxCharsDesc",
-                v.polish_skip_max_chars,
-                0..=50,
                 cx,
             ));
         let settings = &v.vocabulary_learning_settings;
@@ -231,31 +229,27 @@ impl Workspace {
                     cx,
                 ))
             });
-        for (field, min, max, value, unit) in [
+        for (setting, value, unit) in [
             (
-                "observationSeconds",
-                10,
-                60,
+                VocabularyLearningSettings::OBSERVATION_SECONDS,
                 settings.observation_seconds,
                 "settings.vocabularyLearning.seconds",
             ),
             (
-                "suggestionSeconds",
-                5,
-                60,
+                VocabularyLearningSettings::SUGGESTION_SECONDS,
                 settings.suggestion_seconds,
                 "settings.vocabularyLearning.seconds",
             ),
             (
-                "maxPhraseChars",
-                2,
-                32,
+                VocabularyLearningSettings::MAX_PHRASE_CHARS,
                 settings.max_phrase_chars,
                 "settings.vocabularyLearning.characters",
             ),
         ] {
+            let field = setting.field;
             let key = format!("/vocabularyLearningSettings/{field}");
-            let options = (min..=max)
+            let options = setting
+                .values()
                 .map(|n| (self.lang.count(unit, n), n == value))
                 .collect();
             let picker = self.picker(
@@ -263,7 +257,11 @@ impl Workspace {
                 self.lang.count(unit, value),
                 options,
                 cx,
-                move |s, index, _, cx| s.edit(&key, min + index as u32, cx),
+                move |s, index, _, cx| {
+                    if let Some(next) = setting.values().nth(index) {
+                        s.edit(&key, next, cx);
+                    }
+                },
             );
             vocabulary = vocabulary.child(self.setting(
                 &format!("settings.vocabularyLearning.{field}"),
@@ -437,13 +435,11 @@ impl Workspace {
                                     w,
                                     cx,
                                     |s, values, _, cx| {
-                                        if values[0].len()
-                                            > openless_core::polish_strategy::MAX_SCRIPT_BYTES
-                                        {
+                                        if !openless_core::polish_strategy::script_fits(&values[0]) {
                                             return s.problem(
                                                 s.lang.fmt(
                                                     "desktop.scriptTooLarge",
-                                                    &[("max", "32,768".into())],
+                                                    &[("max", s.lang.number(openless_core::polish_strategy::MAX_SCRIPT_BYTES))],
                                                 ),
                                                 cx,
                                             );
@@ -464,24 +460,7 @@ impl Workspace {
                                             cx,
                                             |s, _, cx| {
                                                 let text = s.form_text(0, cx);
-                                                let draft = if text.trim().is_empty() {
-                                                    "(empty — write the strategy from scratch)"
-                                                } else {
-                                                    &text
-                                                };
-                                                let longest = draft
-                                                    .split(|c| c != '~')
-                                                    .map(str::len)
-                                                    .max()
-                                                    .unwrap_or(0);
-                                                let fence = "~".repeat((longest + 1).max(3));
-                                                let skill =
-                                                    include_str!("../../../assets/strategy.txt")
-                                                        .replace("~~~", &fence)
-                                                        .replace(
-                                                            "__OPENLESS_EDITOR_DRAFT__",
-                                                            draft,
-                                                        );
+                                                let skill = openless_core::polish_strategy::editor_prompt(&text);
                                                 s.copy_for("advanced-strategy", skill, cx)
                                             },
                                         )),

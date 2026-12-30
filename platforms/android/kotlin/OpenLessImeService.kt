@@ -8,8 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.icu.text.Transliterator
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
@@ -22,7 +20,6 @@ import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -473,27 +470,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // audio link is probably broken upstream (muted mic, dead capture
     // session, etc.) even though the UI otherwise looks like it's recording.
     private var voiceLinkWarning: TextView? = null
-    // Small always-on status dot next to the Logo (every panel's header
-    // rebuilds this via buildBrandView()) — a glance-able "is the backend
-    // voice link actually alive right now" signal, for the symptom where
-    // tapping the mic silently did nothing (no waveform movement) because
-    // the link had quietly dropped, then recovered on its own moments
-    // later. Reassigned on every panel rebuild, same pattern as
-    // voiceButton/status below.
     private var backendLinkIndicator: View? = null
     private var keyboardHeader: ImeKeyboardHeader? = null
-    // Which recognizer the next dictation uses, as nativeAsrRoute() reports
-    // it ("cloud", "local", "localRaw", "unavailable"). The idle dot shows
-    // local in dark green and pure-local raw output (no usable polish
-    // channel, or no network to reach it) in light white. Refreshed off the
-    // main thread by refreshAsrRoute().
     private var asrRoute = "cloud"
     private var networkAvailable = true
     private val asrRouteRefreshing = java.util.concurrent.atomic.AtomicBoolean(false)
-    // Updated only by the heartbeat check (see startBackendHeartbeat()),
-    // not by the normal recording/processing/done states — those already
-    // take priority in updateBackendLinkIndicator(). False means the most
-    // recent heartbeat found isBackendReady() false.
     private var backendLinkHealthy = true
     private val backendHeartbeatHandler = Handler(Looper.getMainLooper())
     private val backendHeartbeatRunnable = object : Runnable {
@@ -517,8 +498,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var dictationResultRow: LinearLayout? = null
     private var englishUi = false
     private val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
-    // Packaged as an asset (not a drawable resource) so it survives the
-    // gen/android scaffolding copy step the same way the Rime assets do.
     private val brandLogoBitmap: android.graphics.Bitmap? by lazy {
         try {
             assets.open("openless_wordmark.png").use { android.graphics.BitmapFactory.decodeStream(it) }
@@ -540,17 +519,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal val strokeEncodeAccentColor: Int
         get() = tone(Color.rgb(120, 190, 255), Color.rgb(20, 110, 220))
 
-    /**
-     * True when the keyboard should render its dark palette — follows the
-     * OpenLess app's OWN Settings > Appearance choice (mirrored into
-     * `openless_ime_ui`'s "theme_mode" by OpenLessApplication's WebView
-     * poll), not the raw OS dark-mode setting. Falls back to the OS setting
-     * only if the app's WebView has never resolved a theme yet (fresh
-     * install before Settings was opened once) — the app's own default
-     * preference is itself "system", so this fallback agrees with it.
-     * Re-read on every call, never cached, so a change is picked up on the
-     * next panel rebuild.
-     */
     private val isDarkTheme: Boolean
         get() {
             val mirrored = getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("theme_mode", null)
@@ -561,7 +529,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
         }
 
-    /** Picks `dark` or `light` for the current system theme — the one place every themed color in this file goes through. */
     internal fun tone(dark: Int, light: Int): Int = if (isDarkTheme) dark else light
     internal fun ui(zh: String, en: String) = if (englishUi) en else zh
 
@@ -1062,8 +1029,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 .start()
         }
     }
-
-    private fun buildDivider(): View = View(this).apply { setBackgroundColor(tone(Color.rgb(68, 68, 68), Color.rgb(215, 215, 218))) }
 
     // Tapping a toggle segment now slides the panel the same way a
     // left/right swipe does (same refreshInputView(slideDirection)
@@ -2096,8 +2061,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipboardPanel?.cancelInteractions()
         strokeController.cancelInteractions()
         if (nativeProducerBridge != null) {
-            // A hidden native producer cannot retain a microphone owner. Legacy
-            // Tauri keeps its previous hide/processing semantics unchanged.
+            // A hidden native producer cannot retain a microphone owner.
             cancelImeSession()
             revokeProducerTarget()
         }
@@ -2320,13 +2284,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         stopImeSession()
     }
 
-    // Also requires a registered Activity Context (see
-    // OpenLessNative.nativeHasRegisteredActivityContext()'s doc comment),
-    // not just a running backend: the Rust backend can stay healthy long
-    // after its last Activity is destroyed, but every dictation/waveform
-    // status notification silently fails without one — recording would
-    // otherwise start with zero visible feedback (no waveform, no red
-    // warning, nothing), looking exactly like the mic tap did nothing.
+    // Rust needs a registered application context to deliver callbacks.
     private fun isBackendReady(): Boolean = try {
         OpenLessNative.requireBackendContract()
         OpenLessNative.nativeHasRegisteredActivityContext()
@@ -2362,16 +2320,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /**
-     * Ready/recording/processing take priority (mirrors the overlay's own
-     * state machine) — the heartbeat's own reading (backendLinkHealthy)
-     * only shows through while otherwise idle, as a distinct color rather
-     * than silently agreeing with "ready". Not gated on an actual
-     * connectivity check (that would need a new ACCESS_NETWORK_STATE
-     * permission the manifest doesn't declare yet): isBackendReady()
-     * false is already the same signal "mictap" reacts to, and is directly
-     * what the user described as the link being "disconnected".
-     */
     private fun updateBackendLinkIndicator() {
         val uiState = voiceUiState()
         val displayCapture = uiState.phase == ImeVoicePhase.RECORDING || uiState.phase == ImeVoicePhase.STARTING
@@ -2395,12 +2343,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         keyboardHeader?.renderLink(color, ready)
     }
 
-    /**
-     * Asks the backend whether the next dictation runs locally and repaints
-     * the dot. The call reads the credential store, so it runs on its own
-     * thread; overlapping requests (heartbeat plus a keyboard show) collapse
-     * into one.
-     */
     private fun refreshAsrRoute() {
         if (!asrRouteRefreshing.compareAndSet(false, true)) return
         Thread {
@@ -3374,13 +3316,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun openSettings() {
         requestHideSelf(0)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            // Always go through OpenLessBackendWarmupActivity so there is ever only
-            // one tracked Tauri host: it reuses the existing instance if one is
-            // running, or starts fresh otherwise. Starting the bare MainActivity
-            // here would spin up an untracked second host and re-run Tauri/Rust
-            // setup from scratch, which is what produced the black window /
-            // native crash seen when settings was opened before any warmup host
-            // was tracked as running.
             OpenLessBackendWarmupActivity.openSettings(this)
         }, 180L)
     }
@@ -3586,44 +3521,5 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
         @Volatile
         private var activeInstance: java.lang.ref.WeakReference<OpenLessImeService>? = null
-
-        /**
-         * Whether the input panel is actually on screen right now — checked by
-         * OpenLessBackendWarmupActivity.launchWarmup() right before it steals
-         * the foreground, so it knows afterward whether restoring the panel is
-         * even meaningful (see requestInputPanelAfterWarmup()'s doc comment).
-         */
-        fun isInputPanelCurrentlyShown(): Boolean {
-            val service = activeInstance?.get() ?: return false
-            return service.isInputViewShown
-        }
-
-        /**
-         * Re-open the IME after the one-time backend Activity gives focus
-         * back — but only when there is still a real, keyboard-wanting field
-         * focused at fire time. Without this check, a warmup silently
-         * triggered by an unrelated onStartInput() (e.g. Camera/Dialer
-         * momentarily focusing their own non-text-entry views) or by the
-         * periodic backend heartbeat could force the panel open over
-         * whatever app the user has since switched to — up to ~500ms after
-         * the original trigger (120ms launch delay + 180ms self-background +
-         * this call's own delay), plenty of time to have left the field, the
-         * app, or even backgrounded to the home screen entirely. Callers are
-         * additionally expected to only invoke this at all when the panel
-         * was visible right before the warmup Activity took focus (see
-         * isInputPanelCurrentlyShown()) — this is the second, independent
-         * check against the state at the moment of firing.
-         */
-        fun requestInputPanelAfterWarmup(delayMs: Long = 260L) {
-            val service = activeInstance?.get() ?: return
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                if (activeInstance?.get() === service) {
-                    val attribute = service.currentInputEditorInfo
-                    if (attribute != null && attribute.inputType != InputType.TYPE_NULL) {
-                        service.requestShowSelf(InputMethodManager.SHOW_IMPLICIT)
-                    }
-                }
-            }, delayMs)
-        }
     }
 }

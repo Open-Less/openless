@@ -1,6 +1,8 @@
 //! Local history, activity and retranscription operations.
 
 use super::*;
+use crate::history::report::{HistorySnapshot, OverviewReport, ReportPeriod};
+use crate::usage_ledger::report::UsageReport;
 
 impl OpenLessBackend {
     /// A cheap freshness watermark for a suspended or hidden history view.
@@ -10,6 +12,55 @@ impl OpenLessBackend {
 
     pub fn list_history(&self) -> Result<Vec<DictationSession>, BackendError> {
         self.history.list_visible()
+    }
+
+    pub fn history_snapshot(&self) -> Result<HistorySnapshot, BackendError> {
+        // Sample first so a concurrent commit forces reconciliation after this read.
+        let revision = self.history_revision();
+        let records = self.list_history()?;
+        let overview = self.overview_for(&records);
+        Ok(HistorySnapshot {
+            revision,
+            records,
+            overview,
+        })
+    }
+
+    pub fn overview_for(&self, records: &[DictationSession]) -> OverviewReport {
+        let today = self.clock.today_local();
+        OverviewReport::summarize(
+            today,
+            &jiff::tz::TimeZone::system(),
+            records,
+            self.list_activity().ok(),
+            self.list_activity_apps(today.year() as u32).ok(),
+        )
+    }
+
+    pub fn usage_report(&self, period: ReportPeriod) -> Result<UsageReport, BackendError> {
+        let now = self
+            .clock
+            .now_utc()
+            .to_zoned_datetime(jiff::tz::TimeZone::system());
+        let history = self.list_history()?;
+        let (ledger, missed) = self
+            .services()
+            .usage_recorder
+            .as_ref()
+            .map(|recorder| recorder.snapshot())
+            .transpose()?
+            .unwrap_or_default();
+        UsageReport::from_records(&now, period, history, ledger, missed)
+    }
+
+    pub fn clear_usage(&self) -> Result<(), BackendError> {
+        self.services()
+            .usage_recorder
+            .as_ref()
+            .ok_or_else(|| {
+                BackendError::new(BackendErrorCode::Unsupported, "usage ledger unavailable")
+            })?
+            .clear()
     }
 
     /// Look up a single record, retaining storage errors for that record.
@@ -171,12 +222,41 @@ impl OpenLessBackend {
         Ok(updated)
     }
 
+    pub fn delete_matching_history_image(
+        &self,
+        id: &str,
+        reference: &crate::HistoryReference,
+    ) -> Result<(), BackendError> {
+        if self
+            .history
+            .delete_reference_image_checked(id, reference.sequence, Some(reference))?
+            .is_some()
+        {
+            self.publish_history_changed();
+        }
+        Ok(())
+    }
+
     pub fn update_history_entry(&self, session: DictationSession) -> Result<bool, BackendError> {
         let updated = self.history.update_entry(session)?;
         if updated {
             self.publish_history_changed();
         }
         Ok(updated)
+    }
+
+    pub async fn repolish_history(
+        &self,
+        request: crate::RepolishRequest,
+    ) -> Result<String, crate::history::record::RepolishError> {
+        use crate::history::record::RepolishError;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.services().auxiliary.repolish(request),
+        )
+        .await
+        .map_err(|_| RepolishError::Timeout)?
+        .map_err(RepolishError::Provider)
     }
 
     pub fn apply_history_repolish(

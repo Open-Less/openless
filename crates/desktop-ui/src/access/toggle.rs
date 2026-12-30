@@ -45,6 +45,14 @@ impl RenderOnce for Toggle {
         });
         let p = Palette::new(Theme::global(cx).is_dark());
         let off = gpui::Hsla::from(rgba(if p.dark { 0xe2e8f02e } else { 0x00000026 }));
+        let stretch = if crate::capsule::reduced_motion() || crate::capsule::transitions_disabled()
+        {
+            0.
+        } else {
+            (position * std::f32::consts::PI).sin().max(0.) * 2.
+        };
+        let thumb_w = 16. + stretch;
+        let thumb_left = 2. + position * (16. - stretch);
         let switch = div()
             .id(id.clone())
             .relative()
@@ -63,9 +71,10 @@ impl RenderOnce for Toggle {
             .child(
                 div()
                     .absolute()
-                    .size(dp(16.))
+                    .w(dp(thumb_w))
+                    .h(dp(16.))
                     .top(dp(2.))
-                    .left(dp(2. + position * 16.))
+                    .left(dp(thumb_left))
                     .rounded_full()
                     .bg(rgb(if p.dark { 0xfafafa } else { 0xffffff }))
                     .shadow(vec![BoxShadow {

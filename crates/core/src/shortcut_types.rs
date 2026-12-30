@@ -6,10 +6,12 @@ use crate::platform_profile::{PlatformProfile, ShortcutPlatformRules};
 use crate::shared_types::{ComboBinding, HotkeyTrigger, ShortcutBinding, UserPreferences};
 
 mod collisions;
+mod edit;
 #[cfg(test)]
 mod tests;
 
 pub use collisions::{reconcile_hotkey_collisions, reject_hotkey_collisions};
+pub use edit::{ShortcutCommand, ShortcutEditError};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ShortcutBindingError {

@@ -3,7 +3,7 @@ use openless_core::app_style_routing::InputApp;
 
 #[test]
 fn classification_is_explicit_offline_idempotent_and_respects_remote_categories() {
-    super::super::platform_policy::install();
+    super::super::platform_policy::install().unwrap();
     let mut catalog = AppCatalog::default();
     enrich(&mut catalog);
     let first = catalog.clone();

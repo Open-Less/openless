@@ -405,7 +405,7 @@ impl HotkeyInterpreter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_profiles::HostProfileFactories as _;
+    use crate::host_profiles::HostProfiles;
 
     #[test]
     fn modifier_toggle_waits_for_a_clean_release_and_keeps_the_pressed_options() {
@@ -554,9 +554,9 @@ mod tests {
     #[test]
     fn mac_fn_tap_arrives_pre_arbitrated_but_hold_and_other_modifiers_do_not() {
         for (profile, grace) in [
-            (crate::PlatformProfile::macos(false), false),
-            (crate::PlatformProfile::windows(), true),
-            (crate::PlatformProfile::linux(), true),
+            (HostProfiles::macos(false), false),
+            (HostProfiles::windows(), true),
+            (HostProfiles::linux(), true),
         ] {
             let hotkeys = &profile.hotkeys;
             assert_eq!(hotkeys.fn_tap_needs_grace, grace);

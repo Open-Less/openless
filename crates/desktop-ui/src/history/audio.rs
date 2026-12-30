@@ -1,12 +1,6 @@
 use super::*;
 use crate::Transport;
-use std::{
-    cell::Cell,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::atomic::Ordering,
-    time::Duration,
-};
+use std::{cell::Cell, rc::Rc, sync::atomic::Ordering, time::Duration};
 
 /// Isolated GPUI entity for the recording audio player bar.
 /// 75ms playback progress ticks notify only this entity while `SidebarView`,
@@ -269,23 +263,10 @@ impl Workspace {
     pub(super) fn inspect_audio(&mut self, id: String, cx: &mut Context<Self>) {
         self.history.inspected = true;
         let generation = self.history.generation;
-        let root = self.desktop.core.data_dir().to_owned();
+        let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let inspected = tokio::task::spawn_blocking(move || {
-                    openless_core::recording_retention::inspect_recording(&root, &id)
-                })
-                .await?;
-                match inspected {
-                    Ok(Some(info)) => Ok(Some(info.duration_ms)),
-                    Ok(None)
-                    | Err(openless_core::recording_retention::RecordingArchiveError::UnsafePath) => {
-                        Ok(None)
-                    }
-                    Err(error) => Err(anyhow::Error::from(error)),
-                }
-            },
+            async move { Ok(tokio::task::spawn_blocking(move || core.recording_duration(&id)).await??) },
             move |s, result, cx| {
                 if s.history.generation == generation
                     && let Ok(duration) = result
@@ -313,7 +294,7 @@ impl Workspace {
             return;
         }
         let platform = self.desktop.platform.clone();
-        let root = self.desktop.core.data_dir().to_owned();
+        let core = self.desktop.core.clone();
         let controls = Arc::new(Transport::default());
         self.history.playing = Some(Clip {
             id: id.into(),
@@ -323,7 +304,7 @@ impl Workspace {
         let key = id.to_string();
         let state = controls.clone();
         let job = tokio::task::spawn_blocking(move || {
-            let path = openless_core::recording_retention::locate_recording(&root, &key)?;
+            let path = core.recording_for_playback(&key)?;
             platform.play(crate::PlaybackSource::Recording(path), state)
         });
         cx.spawn(async move |view, cx| {
@@ -425,28 +406,21 @@ impl Workspace {
     }
 
     pub(super) fn export_audio(&mut self, id: &str, notes: bool, cx: &mut Context<Self>) {
-        let Some(file) = openless_core::recording_retention::recording_export_file_name(id) else {
+        let scope = if notes {
+            HistoryScope::QuickNotes
+        } else {
+            HistoryScope::All
+        };
+        let Some(plan) = openless_core::recording_retention::plan_export(id, scope, &self.prefs)
+        else {
             self.toast(self.t("history.exportError"), true, cx);
             return;
         };
-        let name = self.prefs.quick_note_export_directory.trim();
-        let dir = if notes && !name.is_empty() {
-            Some(PathBuf::from(name))
-        } else {
-            None
-        };
-        let picker = dir.is_none().then(|| {
-            cx.prompt_for_new_path(
-                self.desktop
-                    .core
-                    .config()
-                    .home_dir
-                    .as_deref()
-                    .unwrap_or(Path::new(".")),
-                Some(&file),
-            )
+        let file = plan.file_name;
+        let picker = plan.destination.is_none().then(|| {
+            cx.prompt_for_new_path(self.desktop.core.export_start_directory(), Some(&file))
         });
-        let root = self.desktop.core.data_dir().to_owned();
+        let core = self.desktop.core.clone();
         let id = id.to_string();
         cx.spawn(async move |view, cx| {
             let path = if let Some(picker) = picker {
@@ -460,7 +434,7 @@ impl Workspace {
                     }
                 }
             } else {
-                dir.unwrap().join(&file)
+                plan.destination.expect("preset export path")
             };
             let display = path
                 .file_name()
@@ -476,10 +450,8 @@ impl Workspace {
                 })
                 .unwrap_or(0);
             let reveal_path = path.clone();
-            let exported = tokio::task::spawn_blocking(move || {
-                openless_core::recording_retention::export_recording(&root, &id, &path)
-            })
-            .await;
+            let exported =
+                tokio::task::spawn_blocking(move || core.export_history_audio(&id, &path)).await;
             let _ = view.update(cx, |s, cx| match exported {
                 Ok(Ok(())) => {
                     let msg = s.lang.fmt("desktop.exported", &[("name", display.clone())]);

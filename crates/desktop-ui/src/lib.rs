@@ -2,10 +2,10 @@ mod locale;
 mod playback;
 mod preferences;
 mod shell;
-pub mod startup;
+mod startup;
 mod tray;
 #[cfg(not(target_os = "linux"))]
-pub mod updates;
+mod updates;
 mod window_manager;
 
 mod access;
@@ -37,7 +37,14 @@ pub mod bench;
 #[doc(hidden)]
 pub mod overlay_selftest;
 
-pub use guide::onboarding_complete;
+use openless_core::DesktopPlatform;
+const DESKTOP: DesktopPlatform = if cfg!(target_os = "macos") {
+    DesktopPlatform::MacOs
+} else if cfg!(windows) {
+    DesktopPlatform::Windows
+} else {
+    DesktopPlatform::Linux
+};
 pub use openless_application::playback::{PlaybackSource, Transport};
 
 use anyhow::Result;
@@ -86,7 +93,7 @@ pub trait Platform: SettingsRuntime {
     fn check_release(
         &self,
         channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<'static, Result<Option<updates::Release>>>;
+    ) -> futures_util::future::BoxFuture<'static, Result<Option<openless_core::updates::Release>>>;
     fn export_log(&self, destination: &std::path::Path) -> Result<()>;
     fn cursor_context(&self)
     -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>>;
@@ -395,6 +402,7 @@ fn menus(messages: tokio::sync::mpsc::UnboundedSender<HostMessage>, cx: &mut App
 
 fn awake(
     desktop: Arc<Desktop>,
+    appearance: (settings::Typography, settings::InterfaceBoot),
     initial: Option<CliIntent>,
     startup_failure: std::sync::mpsc::SyncSender<anyhow::Error>,
     main: Option<WindowHandle<Root>>,
@@ -406,7 +414,7 @@ fn awake(
     cx.set_quit_on_last_window(false);
     let commands = command_sender(desktop.messages.clone());
     menus(commands.clone(), cx);
-    let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
+    let view = cx.new(|cx| Workspace::new(desktop.clone(), appearance, cx));
     window_manager::set_app_appearance(view.read(cx).prefs.theme_mode);
     let tray = view.update(cx, |s, cx| s.install_tray(commands, cx));
     let silent = initial.is_some()
@@ -669,7 +677,7 @@ fn handle_recording_escape(
 
 fn application(sender: async_channel::Sender<HostMessage>) -> Application {
     let app = Application::new().with_assets(widgets::Artwork);
-    startup::mark(startup::Step::Platform);
+    openless_core::startup::mark(openless_core::startup::Step::Platform);
     let sender = command_sender(sender);
     app.on_reopen(move |_| {
         let _ = sender.send(HostMessage::Action(HostAction::ShowMain));
@@ -683,7 +691,7 @@ fn launch(
 ) -> Result<()> {
     let (failure, error) = std::sync::mpsc::sync_channel(1);
     application(messages).run(move |cx| {
-        startup::mark(startup::Step::Window);
+        openless_core::startup::mark(openless_core::startup::Step::Window);
         gpui_component::init(cx);
         start(cx, failure);
     });
@@ -694,9 +702,17 @@ fn launch(
 }
 
 pub fn run(desktop: Desktop, initial: Option<CliIntent>) -> Result<()> {
-    startup::mark(startup::Step::Host);
+    openless_core::startup::mark(openless_core::startup::Step::Host);
+    let appearance = desktop.core.initial_appearance();
     launch(desktop.messages.clone(), move |cx, failure| {
-        if let Err(error) = awake(Arc::new(desktop), initial, failure.clone(), None, cx) {
+        if let Err(error) = awake(
+            Arc::new(desktop),
+            appearance,
+            initial,
+            failure.clone(),
+            None,
+            cx,
+        ) {
             let _ = failure.try_send(error);
             cx.stop_event_loop();
         }
@@ -712,8 +728,11 @@ pub fn bootstrap(
     std::thread::Builder::new()
         .name("openless-startup".into())
         .spawn(move || {
-            let result = connect();
-            startup::mark(startup::Step::Host);
+            let result = connect().map(|desktop| {
+                let appearance = desktop.core.initial_appearance();
+                (desktop, appearance)
+            });
+            openless_core::startup::mark(openless_core::startup::Step::Host);
             let _ = send.send_blocking(result);
         })?;
     launch(messages, move |cx, failure| {
@@ -742,7 +761,16 @@ pub fn bootstrap(
                 let result = result
                     .map_err(anyhow::Error::from)
                     .and_then(|value| value)
-                    .and_then(|desktop| awake(Arc::new(desktop), initial, failure.clone(), screen, cx));
+                    .and_then(|(desktop, appearance)| {
+                        awake(
+                            Arc::new(desktop),
+                            appearance,
+                            initial,
+                            failure.clone(),
+                            screen,
+                            cx,
+                        )
+                    });
                 if let Err(e) = result {
                     log::error!("Startup: {e:#}");
                     if initial.is_some() {

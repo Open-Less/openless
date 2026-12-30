@@ -890,3 +890,91 @@ fn history_expression_opt_in_is_abstract_and_once_per_session_on_feedback_day() 
     );
     assert!(backend.expression_profile_directions().unwrap().is_empty());
 }
+
+#[test]
+fn group_delete_and_edit_cannot_overwrite_a_newer_group() {
+    use crate::vocabulary::editor::GroupDraft;
+    let (backend, _) = backend();
+    let draft = GroupDraft::new(None);
+    backend
+        .save_vocabulary_group(draft.clone(), " Terms ".into(), "One\nTwo\none")
+        .unwrap();
+    backend
+        .save_vocabulary_group(draft, " Terms ".into(), "One\nTwo\none")
+        .unwrap();
+    let snapshot = backend.vocabulary_snapshot().unwrap();
+    assert_eq!(snapshot.groups.len(), 1);
+    assert_eq!(snapshot.current().unwrap().name, "Terms");
+    assert_eq!(snapshot.words.len(), 2);
+    let remove = snapshot.removal([snapshot.words[0].id.clone()].into());
+    let edit = snapshot.edit_target(1).unwrap();
+    backend
+        .append_vocabulary_phrases(snapshot.active.as_deref(), vec!["Three".into()])
+        .unwrap();
+    assert_eq!(
+        backend.remove_words(remove).unwrap_err().code,
+        BackendErrorCode::Busy
+    );
+    assert_eq!(
+        backend.edit_word(edit, "Other".into()).unwrap_err().code,
+        BackendErrorCode::Busy
+    );
+    let fresh = backend.vocabulary_snapshot().unwrap();
+    assert_eq!(fresh.current().unwrap().phrases, ["One", "Two", "Three"]);
+    backend
+        .remove_words(fresh.removal([fresh.words[0].id.clone(), fresh.words[2].id.clone()].into()))
+        .unwrap();
+    assert_eq!(
+        backend
+            .vocabulary_snapshot()
+            .unwrap()
+            .current()
+            .unwrap()
+            .phrases,
+        ["Two"]
+    );
+}
+
+#[test]
+fn default_word_edit_reenables_disabled_entries_and_preserves_learned_filter() {
+    use crate::vocabulary::{editor::WordFilter, import::ImportSource};
+    let (backend, _) = backend();
+    backend.add_learned_vocabulary("spoken".into()).unwrap();
+    let manual = backend.add_vocabulary("Editor".into(), None).unwrap();
+    backend.set_vocabulary_enabled(&manual.id, false).unwrap();
+    let snapshot = backend.vocabulary_snapshot().unwrap();
+    let learned = snapshot.matching_words("", WordFilter::Learned);
+    assert_eq!(learned.len(), 1);
+    assert_eq!(snapshot.words[learned[0]].phrase, "spoken");
+    let index = snapshot.matching_words(" EDItor ", WordFilter::Manual)[0];
+    backend
+        .edit_word(snapshot.edit_target(index).unwrap(), "Writer".into())
+        .unwrap();
+    let after = backend.vocabulary_snapshot().unwrap();
+    assert!(after
+        .words
+        .iter()
+        .any(|w| w.phrase == "Writer" && w.enabled));
+    let preview = ImportSource::Lines("writer\nTERMS\nterms\nNew")
+        .preview(&after.words)
+        .unwrap();
+    backend.add_vocabulary("Terms".into(), None).unwrap();
+    let summary = backend.import_vocabulary(None, preview).unwrap();
+    assert_eq!((summary.added, summary.skipped), (1, 3));
+}
+
+#[test]
+fn input_rule_rejects_no_op_and_keeps_create_and_edit_semantics() {
+    let (backend, _) = backend();
+    let noop = backend.edit_correction_rule(None, " same ".into(), "same".into(), false);
+    assert_eq!(noop.unwrap_err().code, BackendErrorCode::InvalidArgument);
+    let rule = backend
+        .edit_correction_rule(None, " cat ".into(), " dog ".into(), false)
+        .unwrap();
+    let updated = backend
+        .edit_correction_rule(Some(&rule.id), "cat".into(), "cot".into(), false)
+        .unwrap();
+    assert_eq!(updated.id, rule.id);
+    assert_eq!(updated.replacement, "cot");
+    assert_eq!(backend.list_correction_rules().unwrap(), [updated]);
+}

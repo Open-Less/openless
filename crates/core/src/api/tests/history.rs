@@ -1,3 +1,6 @@
+mod record;
+mod reports;
+
 use super::*;
 use crate::types::HistoryChange;
 

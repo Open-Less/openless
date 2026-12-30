@@ -1,20 +1,23 @@
 use crate::{shell::Workspace, widgets::*};
-use futures_util::future::BoxFuture;
 use gpui::{prelude::*, *};
 use openless_core::shared_types::UpdateChannel;
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-pub type Finalize = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
-pub type Progress = watch::Sender<(u64, Option<u64>)>;
-pub trait Package: Send + Sync {
-    fn prepare(&self, progress: Progress) -> BoxFuture<'static, anyhow::Result<Finalize>>;
-}
+use openless_core::updates::{
+    CHECK_INTERVAL, Finalize, INITIAL_CHECK_DELAY, Package, Progress, Release, UpdateCheck,
+};
 
-pub struct Release {
-    pub version: String,
-    pub notes: String,
-    pub package: Option<Arc<dyn Package>>,
+struct ProgressSender(watch::Sender<(u64, Option<u64>)>);
+
+impl Progress for ProgressSender {
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    fn report(&self, received: u64, total: Option<u64>) {
+        self.0.send_replace((received, total));
+    }
 }
 
 #[derive(Default)]
@@ -31,7 +34,7 @@ pub(crate) struct Updates {
 impl Workspace {
     pub(crate) fn schedule_updates(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
-            Timer::after(Duration::from_secs(4)).await;
+            Timer::after(INITIAL_CHECK_DELAY).await;
             loop {
                 if view
                     .update(cx, |s, cx| {
@@ -47,7 +50,7 @@ impl Workspace {
                 {
                     break;
                 }
-                Timer::after(Duration::from_secs(3600)).await;
+                Timer::after(CHECK_INTERVAL).await;
             }
         })
         .detach();
@@ -64,6 +67,10 @@ impl Workspace {
         {
             return;
         }
+        let check = UpdateCheck {
+            channel,
+            background,
+        };
         self.updates.serial += 1;
         let serial = self.updates.serial;
         self.updates.checking = Some(channel);
@@ -78,11 +85,11 @@ impl Workspace {
                     return;
                 }
                 s.updates.checking = None;
-                if background && (!s.prefs.auto_update_check || s.update_channel() != channel) {
+                if !check.current(s.prefs.auto_update_check, s.update_channel()) {
                     return;
                 }
                 match result {
-                    Ok(Some(release)) if !background || release.package.is_some() => {
+                    Ok(Some(release)) if check.can_offer(&release) => {
                         if background {
                             s.notify_available_update(release, channel, cx);
                         } else {
@@ -109,8 +116,7 @@ impl Workspace {
                         .detach();
                     }
                     Err(_) if !background => {
-                        s.updates.check_error =
-                            Some((s.t("settings.about.updateError"), channel));
+                        s.updates.check_error = Some((s.t("settings.about.updateError"), channel));
                     }
                     _ => {}
                 }
@@ -162,16 +168,7 @@ impl Workspace {
         .action(crate::notifications::NotifAction::primary(
             action_label,
             Rc::new(|s, w, cx| {
-                let pending = s.updates.pending_release.as_ref().map(|(rel, ch)| {
-                    (
-                        Release {
-                            version: rel.version.clone(),
-                            notes: rel.notes.clone(),
-                            package: rel.package.clone(),
-                        },
-                        *ch,
-                    )
-                });
+                let pending = s.updates.pending_release.clone();
                 if s.has_dialog() || s.updates.transfer.is_some() {
                     if let Some((rel, ch)) = pending {
                         s.updates.offer = Some((rel, false, ch));
@@ -241,7 +238,11 @@ impl Workspace {
         let Some((release, background, channel)) = self.updates.offer.take() else {
             return;
         };
-        if background && (!self.prefs.auto_update_check || self.update_channel() != channel) {
+        let check = UpdateCheck {
+            channel,
+            background,
+        };
+        if !check.current(self.prefs.auto_update_check, self.update_channel()) {
             return;
         }
         self.present_update_dialog(release, channel, w, cx);
@@ -286,15 +287,16 @@ impl Workspace {
             w,
             cx,
             move |s, _, w, cx| {
-            if let Some(package) = &release.package {
-                s.stage_update(package.clone(), release.version.clone(), w, cx)
-            } else {
-                cx.open_url("https://github.com/Open-Less/openless/releases");
-                s.updates.pending_release = None;
-                s.resolve_notification("app-update", cx);
-                s.confirmed(cx)
-            }
-        });
+                if let Some(package) = &release.package {
+                    s.stage_update(package.clone(), release.version.clone(), w, cx)
+                } else {
+                    cx.open_url("https://github.com/Open-Less/openless/releases");
+                    s.updates.pending_release = None;
+                    s.resolve_notification("app-update", cx);
+                    s.confirmed(cx)
+                }
+            },
+        );
         self.dialog_content(move |s, _| {
             if let Some((bytes, total)) = s.updates.transfer {
                 let downloaded = format!("{:.1}\u{00A0}MiB", bytes as f64 / 1048576.);
@@ -322,18 +324,13 @@ impl Workspace {
                         s.p.ink,
                     ))
                     .child(
-                        div()
-                            .w_full()
-                            .h(dp(6.))
-                            .rounded_full()
-                            .bg(s.p.line)
-                            .child(
-                                div()
-                                    .rounded_full()
-                                    .h_full()
-                                    .w(relative(percent.unwrap_or(0.)))
-                                    .bg(s.p.ink),
-                            ),
+                        div().w_full().h(dp(6.)).rounded_full().bg(s.p.line).child(
+                            div()
+                                .rounded_full()
+                                .h_full()
+                                .w(relative(percent.unwrap_or(0.)))
+                                .bg(s.p.ink),
+                        ),
                     )
                     .child(s.p.numeric(message, 12., s.p.secondary));
             }
@@ -374,7 +371,7 @@ impl Workspace {
             }
         })
         .detach();
-        let handle = tokio::spawn(package.prepare(tx));
+        let handle = tokio::spawn(package.prepare(Box::new(ProgressSender(tx))));
         cx.spawn_in(w, async move |view, cx| {
             let result = handle.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = view.update_in(cx, |s, w, cx| {

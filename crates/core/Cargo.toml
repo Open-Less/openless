@@ -4,10 +4,11 @@ version = "0.1.0"
 license = "AGPL-3.0-only"
 description = "Framework-independent OpenLess application core"
 edition = "2021"
-rust-version = "1.99"
+rust-version.workspace = true
 publish = false
 
 [features]
+vocabulary-files = ["dep:csv", "dep:encoding_rs"]
 ask-attachments = ["dep:image", "dep:lopdf"]
 
 [dependencies]
@@ -19,6 +20,8 @@ anyhow = "1"
 argon2 = { version = "0.6.0", features = ["zeroize"] }
 base64 = "0.23.1"
 bzip2 = "0.6.1"
+csv = { version = "1.4", optional = true }
+encoding_rs = { version = "0.8", optional = true }
 chacha20poly1305 = "0.11.0"
 jiff.workspace = true
 futures-util = "0.3"
@@ -43,6 +46,7 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled"] 
 rhai = { version = "1.22", default-features = true }
 roxmltree = "0.21.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "system-proxy"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.11.0"
@@ -62,6 +66,7 @@ zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+static_assertions = "1"
 tokio = { version = "1", features = ["test-util"] }
 openless-sync-client = { path = "../sync-client", features = ["test-loopback"] }
 openless-host-profiles = { path = "../../platforms/shared" }

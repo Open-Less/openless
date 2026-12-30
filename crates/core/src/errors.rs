@@ -114,6 +114,78 @@ impl BackendError {
     }
 }
 
+/// Classification only sees the same bounded, redacted text that can be displayed.
+pub struct FailureDetail {
+    pub detail: Option<String>,
+    pub offline: bool,
+    pub port_in_use: bool,
+    pub permission: bool,
+}
+
+impl FailureDetail {
+    pub fn classify(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let detail = (!trimmed.is_empty()).then(|| BackendError::sanitize_detail(trimmed));
+        let text = detail.as_deref().unwrap_or_default();
+        Self {
+            offline: looks_offline(text),
+            port_in_use: looks_port_in_use(text),
+            permission: looks_permission(text),
+            detail,
+        }
+    }
+}
+
+pub fn looks_offline(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    [
+        "network",
+        "offline",
+        "econnrefused",
+        "econnreset",
+        "enotfound",
+        "etimedout",
+        "timed out",
+        "timeout",
+        "failed to fetch",
+        "load failed",
+        "dns",
+        "socket",
+        "connection dropped",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "err_internet",
+        "unreachable",
+        "broken pipe",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn looks_port_in_use(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("address already in use")
+        || lower.contains("eaddrinuse")
+        || (lower.contains("port") && lower.contains("in use"))
+        || raw.contains("端口") && raw.contains("占用")
+}
+
+fn looks_permission(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    [
+        "permission",
+        "denied",
+        "unauthorized",
+        "401",
+        "403",
+        "forbidden",
+        "not permitted",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn sanitize_token(token: &str) -> String {
     let (core, trailing) = split_trailing_punct(token);
     let lower = core.to_ascii_lowercase();

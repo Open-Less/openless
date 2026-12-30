@@ -251,7 +251,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_commands_do_not_require_a_webdav_connection_or_login() {
-        openless_adapters_storage::filesystem::install();
+        openless_linux_host::install_host_ports().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let store = openless_linux_host::LinuxCredentialStore::open(dir.path()).unwrap();
         let backend = OpenLessBackend::new(

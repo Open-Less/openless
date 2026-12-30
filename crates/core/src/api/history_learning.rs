@@ -52,11 +52,7 @@ fn storage(_: impl std::fmt::Display) -> BackendError {
 }
 
 fn eligible(entry: &DictationSession) -> bool {
-    entry.source == HistorySource::Voice
-        && entry.error_code.is_none()
-        && !entry.translation_active
-        && entry.polish_source.as_deref() != Some("translation")
-        && !entry.final_text.trim().is_empty()
+    entry.is_learning_candidate()
         && entry.final_text.chars().count() <= 16_384
         && uuid::Uuid::parse_str(&entry.id).is_ok()
         && !crate::expression_observation::contains_sensitive_content(&entry.final_text)

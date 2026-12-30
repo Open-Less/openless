@@ -1,8 +1,7 @@
-use host_profiles::HostProfileFactories as _;
+use host_profiles::HostProfiles;
 pub use openless_host_profiles as host_profiles;
 mod credentials;
 mod history;
-mod mobile_sync;
 mod self_test;
 mod siwc;
 mod voice_configuration;
@@ -42,7 +41,7 @@ fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
 use openless_adapters_storage::filesystem;
 
 fn platform_profile() -> openless_core::PlatformProfile {
-    openless_core::PlatformProfile::harmony().with_capabilities(capabilities())
+    HostProfiles::harmony().with_capabilities(capabilities())
 }
 fn response(result: Result<Value, String>) -> *mut c_char {
     let value = match result {
@@ -105,6 +104,7 @@ fn build_host(
     cache: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> Result<Host, String> {
+    host_profiles::platform_policy::install().map_err(|error| error.to_string())?;
     filesystem::install();
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.github_identity = Default::default();
@@ -266,10 +266,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     {
         return Err("protected_account".into());
     }
-    if mobile_sync::handles(command) {
+    if openless_mobile_sync::handles(command) {
         return host
             .runtime
-            .block_on(mobile_sync::invoke(&host.backend, command, args));
+            .block_on(openless_mobile_sync::invoke(&host.backend, command, args));
     }
     let b = &host.backend;
     let value = match command {
@@ -488,7 +488,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .block_on(b.get_credentials_status())
             .map_err(|e| e.to_string())?),
         "get_settings_snapshot" => {
-            json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
+            let (preferences, revision) = b.settings_snapshot();
+            json!({"preferences":preferences,"revision":revision})
         }
         "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "delete_history_entry" => {
@@ -673,22 +674,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "update_setting_fields" => {
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
-            let preferences = openless_core::preference_patch::patch_preferences_with_profile(
-                &b.get_preferences(),
-                &edits,
-                b.platform_profile(),
-            )
-            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
-            let outcome = b
-                .update_settings(
-                    preferences,
-                    openless_core::SettingsUpdateOptions::STRICT
-                        .at_revision(b.snapshot().preferences_revision),
+            let (preferences, revision) = b
+                .commit_preference_patch(
+                    &edits,
+                    openless_core::SettingsUpdateOptions::STRICT,
                     &openless_core::settings::NoopSettingsRuntime,
                 )
                 .map_err(|e| e.to_string())?;
-            json!({"preferences":outcome.preferences,"revision":b.snapshot().preferences_revision})
+            json!({"preferences":preferences,"revision":revision})
         }
         "get_default_style_system_prompts" => json!(openless_core::StyleSystemPrompts::default()),
         "list_provider_models" | "validate_provider_credentials" => {
@@ -950,7 +944,8 @@ unsafe fn invoke_from(command: *const c_char, args: *const c_char, sync: bool) -
     response(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
-            if sync != (mobile_sync::handles(&command) || command == "__drain_sync_events") {
+            if sync != (openless_mobile_sync::handles(&command) || command == "__drain_sync_events")
+            {
                 return Err("invalid_bridge".into());
             }
             let args = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;

@@ -61,6 +61,84 @@ pub fn translation_options(
         .collect()
 }
 
+/// Only mutable choices for the current recording can be offered to a host.
+pub fn recording_languages(
+    core: &OpenLessBackend,
+    session: SessionId,
+) -> Option<Vec<TranslationOption>> {
+    let target = core
+        .dictation_translation_target()
+        .filter(|target| target.session_id == session && target.mutable)?;
+    let (configured, _) = core.list_translation_targets();
+    let catalog = openless_core::language_catalog::catalog_entries()
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect::<Vec<_>>();
+    Some(translation_options(
+        &target.target_language,
+        &configured,
+        &target.working_languages,
+        &catalog,
+    ))
+}
+
+pub struct StyleOptions {
+    pub epoch: u64,
+    pub choices: Vec<StyleChoice>,
+}
+
+pub struct StyleChoice {
+    pub pack: openless_core::StylePack,
+    pub selected: bool,
+}
+
+pub fn recording_styles(
+    core: &OpenLessBackend,
+    session: SessionId,
+    skip_auto: bool,
+    request_session: Option<SessionId>,
+) -> Option<StyleOptions> {
+    let (target, epoch, enabled) = core.dictation_style_target_with_epoch()?;
+    if !enabled || !skip_auto {
+        return None;
+    }
+    style_options(target, epoch, session, request_session)
+}
+
+fn style_options(
+    target: openless_core::DictationStyleTarget,
+    epoch: u64,
+    session: SessionId,
+    request_session: Option<SessionId>,
+) -> Option<StyleOptions> {
+    if target.session_id != session || !target.mutable || !target.skip_auto_style {
+        return None;
+    }
+    if request_session.is_some_and(|id| {
+        id != session || target.selection != openless_core::DictationStyleSelection::SkipAuto
+    }) {
+        return None;
+    }
+    let enabled = target
+        .available_styles
+        .into_iter()
+        .filter(|s| s.enabled)
+        .collect::<Vec<_>>();
+    let preferred = target
+        .polish_style_pack_id
+        .as_ref()
+        .filter(|id| request_session.is_some() && enabled.iter().any(|s| s.id == **id));
+    let selected = preferred.or(target.style_pack_id.as_ref());
+    let choices = enabled
+        .into_iter()
+        .map(|pack| StyleChoice {
+            selected: selected == Some(&pack.id),
+            pack,
+        })
+        .collect();
+    Some(StyleOptions { epoch, choices })
+}
+
 pub fn dispatch<T>(
     core: &OpenLessBackend,
     session_id: SessionId,
@@ -113,17 +191,33 @@ mod tests {
     fn configured_order_is_preserved_and_aliases_deduplicate() {
         let options = translation_options(
             "en",
-            &["日本語".into(), "en".into(), "English".into(), "한국어".into()],
+            &[
+                "日本語".into(),
+                "en".into(),
+                "English".into(),
+                "한국어".into(),
+            ],
             &["简体中文".into(), "English".into()],
             &catalog(),
         );
         let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["日本語", "English", "한국어", "简体中文", "繁体中文", "Français"]
+            vec![
+                "日本語",
+                "English",
+                "한국어",
+                "简体中文",
+                "繁体中文",
+                "Français"
+            ]
         );
         assert_eq!(
-            options.iter().filter(|o| o.selected).map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            options
+                .iter()
+                .filter(|o| o.selected)
+                .map(|o| o.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["English"]
         );
     }
@@ -154,5 +248,48 @@ mod tests {
         assert_eq!(options[0].id, "繁体中文");
         assert!(options.iter().any(|o| o.id == "English"));
         assert!(options.iter().all(|o| !o.selected));
+    }
+
+    #[test]
+    fn recording_menu_uses_only_enabled_styles_and_its_own_session() {
+        use openless_core::{DictationStyleSelection, DictationStyleTarget};
+        let session = SessionId::new();
+        let pack = |id: &str, enabled| openless_core::StylePack {
+            id: id.into(),
+            enabled,
+            ..openless_core::builtin_intent_pack()
+        };
+        let mut target = DictationStyleTarget {
+            session_id: session,
+            selection: DictationStyleSelection::SkipAuto,
+            skip_auto_style: true,
+            style_pack_id: Some("current".into()),
+            style_pack_name: None,
+            polish_style_pack_id: Some("polish".into()),
+            available_styles: vec![
+                pack("current", true),
+                pack("off", false),
+                pack("polish", true),
+            ],
+            mutable: true,
+        };
+        let options = style_options(target.clone(), 42, session, Some(session)).unwrap();
+        assert_eq!(options.epoch, 42);
+        assert_eq!(options.choices.len(), 2);
+        assert!(options.choices[1].selected);
+        let local = style_options(target.clone(), 43, session, None).unwrap();
+        assert!(local.choices[0].selected);
+        target.polish_style_pack_id = Some("off".into());
+        assert!(
+            style_options(target.clone(), 44, session, Some(session))
+                .unwrap()
+                .choices[0]
+                .selected
+        );
+        assert!(style_options(target.clone(), 45, session, Some(SessionId::new())).is_none());
+        target.selection = DictationStyleSelection::Automatic;
+        assert!(style_options(target.clone(), 46, session, Some(session)).is_none());
+        target.mutable = false;
+        assert!(style_options(target, 47, session, None).is_none());
     }
 }

@@ -158,4 +158,30 @@ assert.match(help.stdout, /\.\/build local --run/);
 assert.match(help.stdout, /check contracts/);
 assert.match(help.stdout, /check arch \[--structural-only\]/);
 
+
+function testCommands(area, ...flags) {
+  const result = captureCli(['check', area, ...flags, '--dry-run']);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.split('\n').filter(line => line.includes('cargo test --locked'));
+}
+const coreRun = testCommands('core');
+for (const name of [
+  'openless-core', 'openless-ask-host', 'openless-domain', 'openless-application',
+  'openless-build-support', 'openless-adapters-storage', 'openless-host-profiles',
+  'openless-asr-supervisor', 'openless-sherpa-engine', 'micyou-dsp', 'micyou-infer',
+  'openless-mobile-sync', 'openless-android-host', 'openless-harmony-host',
+]) assert.ok(coreRun[0].split(' ').includes(name), name);
+assert.match(coreRun[0], /openless-core\/vocabulary-files/);
+assert.match(coreRun[0], /openless-ask-host\/attachments/);
+for (const name of ['report_dictation_request_sizes', 'stable_capture_spills_only_when_archive_matches_processed_pcm']) {
+  assert.ok(coreRun.some(line => line.includes(name) && line.includes('--exact')), name);
+}
+const capsule = testCommands('capsule', '--shared-only');
+assert.ok(capsule.some(line => !line.includes('--features')));
+assert.ok(capsule.some(line => line.includes('--features picker')));
+assert.ok(testCommands('linux', '--contracts-only').some(line => line.includes('openless-linux-native')));
+for (const platform of ['macos', 'windows']) {
+  assert.ok(testCommands(platform).some(line => line.includes('openless-ui') && line.includes('desktop_documents')));
+}
+
 console.log('local-build.test.mjs passed');

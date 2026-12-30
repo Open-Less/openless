@@ -127,7 +127,7 @@ impl Workspace {
             .group_card("uiRefinement.startup")
             .gap(dp(8.))
             .child(paragraph(self.t("desktop.startupHint"), 13., p.muted));
-        let times = crate::startup::times();
+        let times = openless_core::startup::times();
         let keys = [
             "desktop.startupStorage",
             "GPUI",
@@ -183,25 +183,14 @@ impl Workspace {
     pub(super) fn diagnostics_page(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let v = &self.prefs;
+        use openless_core::settings::edits::ArchiveOption;
         let debug = &self.settings.advanced.debug;
         let recording = self.switch_control(
             "record-audio",
             self.t("settings.recording.recordAudioForDebugLabel"),
             v.record_audio_for_debug,
             cx,
-            |s, on, _, cx| {
-                if on && !s.prefs.debug_archive_processed && !s.prefs.debug_archive_raw {
-                    s.edit_many(
-                        [
-                            ("/recordAudioForDebug", true.into()),
-                            ("/debugArchiveProcessed", true.into()),
-                        ],
-                        cx,
-                    )
-                } else {
-                    s.edit("/recordAudioForDebug", on, cx)
-                }
-            },
+            |s, on, _, cx| s.edit_patch(ArchiveOption::Enabled.patch(&s.prefs, on), cx),
         );
         let archive = self.group_card("settings.debug.title").child(self.setting(
             "settings.recording.recordAudioForDebugLabel",
@@ -210,18 +199,18 @@ impl Workspace {
         ));
         let archive_options = v.record_audio_for_debug.then(|| {
             let mut inner = col();
-            for (key, name, on, other) in [
+            for (key, name, on, option) in [
                 (
                     "/debugArchiveProcessed",
                     "debugArchiveProcessed",
                     v.debug_archive_processed,
-                    v.debug_archive_raw,
+                    ArchiveOption::Processed,
                 ),
                 (
                     "/debugArchiveRaw",
                     "debugArchiveRaw",
                     v.debug_archive_raw,
-                    v.debug_archive_processed,
+                    ArchiveOption::Raw,
                 ),
             ] {
                 let toggle = self.switch_control(
@@ -229,16 +218,7 @@ impl Workspace {
                     self.t(&format!("settings.recording.{name}Label")),
                     on,
                     cx,
-                    move |s, value, _, cx| {
-                        if !value && !other {
-                            s.edit_many(
-                                [(key, false.into()), ("/recordAudioForDebug", false.into())],
-                                cx,
-                            )
-                        } else {
-                            s.edit(key, value, cx)
-                        }
-                    },
+                    move |s, value, _, cx| s.edit_patch(option.patch(&s.prefs, value), cx),
                 );
                 inner = inner.child(self.setting(
                     &format!("settings.recording.{name}Label"),
@@ -254,11 +234,9 @@ impl Workspace {
                 body: archive_options,
             })
             .child(self.number_row(
-                "/audioRecordingMaxEntries",
+                openless_core::settings::edits::NumberSetting::AudioRecordingLimit,
                 "settings.recording.audioRecordingMaxEntriesLabel",
                 "settings.recording.audioRecordingMaxEntriesDesc",
-                v.audio_recording_max_entries.unwrap_or(200),
-                1..=200,
                 cx,
             ));
         let countdown = debug
@@ -426,6 +404,11 @@ impl Workspace {
         } else {
             "Ctrl+Shift+M"
         };
+        let gallery_shortcut = if cfg!(target_os = "macos") {
+            "⌘⇧G"
+        } else {
+            "Ctrl+Shift+G"
+        };
         card = card
             .child(self.setting_label(
                 "Motion tuning",
@@ -440,6 +423,15 @@ impl Workspace {
                         cx.notify();
                     },
                 ),
+            ))
+            .child(self.setting_label(
+                "Component Gallery",
+                gallery_shortcut,
+                p.button("open-gallery", "Open")
+                    .on_press(self.click(cx, |s, _, cx| {
+                        s.gallery.open = true;
+                        cx.notify();
+                    })),
             ))
             .child(self.setting(
                 "modal.about.exportErrorLog",

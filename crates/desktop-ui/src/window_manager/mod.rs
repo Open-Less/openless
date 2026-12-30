@@ -318,7 +318,7 @@ fn attach_main_workspace(view: &Entity<Workspace>, window: &mut Window, cx: &mut
     let focus = view.read(cx).focus.clone();
     window.focus(&focus);
     window.on_next_frame(move |w, cx| {
-        crate::startup::mark(crate::startup::Step::Frame);
+        openless_core::startup::mark(openless_core::startup::Step::Frame);
         if w.focused(cx).is_none() {
             w.focus(&focus);
         }

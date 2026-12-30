@@ -3,9 +3,15 @@ use std::time::Duration;
 
 fn main() {
     if requested_worker().as_deref() == Some("test") {
+        let mut late: Option<openless_asr_supervisor::Progress> = None;
         std::process::exit(serve::<String, (u32, usize)>(|action, audio, progress| {
+            if let Some(previous) = late.take() {
+                previous.send(&"obsolete")?;
+            }
             progress.send(&std::process::id())?;
             match action.as_str() {
+                "defer" => late = Some(progress),
+                "reject" => anyhow::bail!("unsupported input"),
                 "hang" => std::thread::sleep(Duration::from_secs(30)),
                 "crash" => std::process::exit(1),
                 "exit-after-reply" => {
@@ -45,6 +51,24 @@ async fn run() {
             .unwrap()
             .0,
         pid
+    );
+
+    worker
+        .call::<_, (u32, usize)>(&"defer", &[], deadline)
+        .await
+        .unwrap();
+    let mut updates = Vec::new();
+    let rejected = worker
+        .call_with_progress::<_, ()>(&"reject", &[], deadline, |item| updates.push(item))
+        .await;
+    assert!(matches!(rejected, Err(WorkerError::Failed(reason)) if reason == "unsupported input"));
+    assert_eq!(updates, [serde_json::json!(pid)]);
+    assert_eq!(
+        worker
+            .call::<_, (u32, usize)>(&"decode", &audio, deadline)
+            .await
+            .unwrap(),
+        (pid, audio.len())
     );
 
     let error = worker

@@ -17,6 +17,7 @@ done
 
 app=$(realpath "$1")
 addon=$(realpath "$2")
+window_helpers=$(realpath "$(dirname "$0")/x11-fixture-windows.sh")
 test -x "$app"
 test -s "$addon/libopenless.so" && test -s "$addon/openless.conf"
 fcitx_libdir=$(pkg-config --variable=libdir Fcitx5Core)
@@ -30,10 +31,11 @@ env -i PATH="$PATH" HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" \
   LANG=C.UTF-8 LC_ALL=C.UTF-8 ALSA_CONFIG_PATH=/dev/null \
   FCITX_ADDON_DIRS="$addon:$fcitx_libdir/fcitx5" \
   timeout 90 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
-  bash -euo pipefail -s -- "$app" "$addon" <<'TEST'
+  bash -euo pipefail -s -- "$app" "$addon" "$window_helpers" <<'TEST'
 cd "$HOME"
 app=$1
 addon=$2
+source "$3"
 addon_so="$addon/libopenless.so"
 fcitx_conf=".config/fcitx5/conf/openless.conf"
 mkdir -m 700 pulse
@@ -315,18 +317,7 @@ stop_fcitx() {
   wait_no_fcitx
 }
 
-openbox >wm.log 2>&1 &
-pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix \
-  -L 'module-null-sink sink_name=ol_qa' >pulse.log 2>&1 &
-ready=0
-for _ in {1..60}; do
-  if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' && pactl info >/dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  sleep .1
-done
-(( ready )) || { echo "Timed out waiting for openbox/pulseaudio" >&2; exit 1; }
+start_fixture_desktop
 
 wait_no_fcitx
 python3 check.py grab free

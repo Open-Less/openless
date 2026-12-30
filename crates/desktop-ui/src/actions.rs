@@ -398,7 +398,7 @@ impl Workspace {
             .cleanable(true)
             .rounded(radius::md())
             .text_size(dp(13.))
-            .h(dp(36.));
+            .h(dp(crate::ui::control_height::DEFAULT));
         crate::access::input(
             div().w_full().min_w_0().child(input),
             &state,
@@ -1324,6 +1324,22 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if cmd
+            && e.keystroke.modifiers.shift
+            && !e.keystroke.modifiers.alt
+            && key.eq_ignore_ascii_case("g")
+            && !e.is_held
+        {
+            self.toggle_gallery(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.gallery.open && key == "escape" {
+            self.gallery.open = false;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if crate::access::menu_key(key, window, cx) {
             return;
         }
@@ -1611,15 +1627,8 @@ impl Workspace {
         cx: &mut Context<Self>,
         action: impl FnOnce(std::path::PathBuf) -> anyhow::Result<()> + Send + 'static,
     ) {
-        let request = cx.prompt_for_new_path(
-            self.desktop
-                .core
-                .config()
-                .home_dir
-                .as_deref()
-                .unwrap_or(std::path::Path::new(".")),
-            Some(&filename),
-        );
+        let request =
+            cx.prompt_for_new_path(self.desktop.core.export_start_directory(), Some(&filename));
         cx.spawn(async move |view, cx| {
             let path = match request.await {
                 Ok(Ok(Some(path))) => path,

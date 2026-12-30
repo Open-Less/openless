@@ -152,6 +152,45 @@ try {
       'crates',
     ],
   );
+  const linuxNative = 'platforms/linux/native/src/lib.rs';
+  const linuxDesktop = 'apps/desktop/linux/main.rs';
+  mkdirSync(join(sandbox, linuxNative, '..'), { recursive: true });
+  mkdirSync(join(sandbox, linuxDesktop, '..'), { recursive: true });
+  writeFileSync(join(sandbox, linuxNative), 'pub fn native() {}\n');
+  writeFileSync(join(sandbox, linuxDesktop), 'fn main() {}\n');
+  git(['add', linuxNative, linuxDesktop]);
+  git(['commit', '-q', '-m', 'Linux workspace inputs']);
+
+  const linuxIdentity = (workspacesInput) =>
+    computeRustTargetIdentity({ workspacesInput, repoRoot: sandbox, env, runCommand });
+  const rootBefore = linuxIdentity('. -> target');
+  const desktopBefore = linuxIdentity('apps/desktop/linux -> target');
+
+  writeFileSync(join(sandbox, linuxNative), 'pub fn native_changed() {}\n');
+  git(['add', linuxNative]);
+  git(['commit', '-q', '-m', 'Linux native change']);
+  const rootAfterNative = linuxIdentity('. -> target');
+  const desktopAfterNative = linuxIdentity('apps/desktop/linux -> target');
+
+  writeFileSync(join(sandbox, linuxDesktop), 'fn main() { println!("changed"); }\n');
+  git(['add', linuxDesktop]);
+  git(['commit', '-q', '-m', 'Linux desktop change']);
+  const rootAfterDesktop = linuxIdentity('. -> target');
+
+  assert.deepEqual({
+    rootIncludesLinuxNative: rootAfterNative.sourceHash !== rootBefore.sourceHash,
+    linuxDesktopIncludesLinuxNative: desktopAfterNative.sourceHash !== desktopBefore.sourceHash,
+    rootIncludesLinuxDesktop: rootAfterDesktop.sourceHash !== rootAfterNative.sourceHash,
+  }, {
+    rootIncludesLinuxNative: true,
+    linuxDesktopIncludesLinuxNative: true,
+    rootIncludesLinuxDesktop: true,
+  });
+  assert.equal(rootAfterDesktop.prefix, rootBefore.prefix);
+  normalizeSourceTimestamps({ workspacesInput: '. -> target', repoRoot: sandbox });
+  for (const path of [linuxNative, linuxDesktop]) {
+    assert.equal(statSync(join(sandbox, path)).mtime.getUTCFullYear(), 2000);
+  }
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

@@ -26,7 +26,9 @@ use openless_core::provider_rules::CredentialConfiguration;
 use openless_core::shared_types::{CredentialsStatus, UserPreferences};
 
 pub use document::OmniChannelRecord;
-pub use storage::{MemoryVaultStorage, VaultStorage};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "macos"))))]
+pub use storage::MemoryVaultStorage;
+pub use storage::VaultStorage;
 
 use document::{
     build_credential_configuration, cached_endpoint, channel_public_summary, compute_status,
@@ -125,16 +127,17 @@ impl IosCredentialStore {
         )
     }
 
-    #[cfg(not(all(any(target_os = "ios", target_os = "macos"), not(test))))]
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "macos"))))]
     pub fn open_keychain(_developer_mode: bool) -> Result<Self, BackendError> {
         Self::in_memory()
     }
 
-    #[allow(dead_code)]
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "macos"))))]
     pub fn in_memory() -> Result<Self, BackendError> {
         Self::with_storage(Arc::new(MemoryVaultStorage::default()), None)
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "macos"))))]
     pub fn with_storage(
         storage: Arc<dyn VaultStorage>,
         shared_account: Option<Arc<dyn VaultStorage>>,
@@ -481,11 +484,9 @@ impl CredentialStore for IosCredentialStore {
         let gate = self.bound_gate();
         run_blocking(move || {
             run_gated_update(&vault, gate, ChangeOrigin::User, |doc| {
-                let delete_target = match &mutation {
-                    ChannelMutation::Delete { kind, id }
-                    | ChannelMutation::DeleteIfBlank { kind, id } => Some((*kind, id.clone())),
-                    _ => None,
-                };
+                let delete_target = mutation
+                    .deletion_target()
+                    .map(|(kind, id)| (kind, id.to_owned()));
                 // Compute blank-channel secret presence before mutably borrowing `doc.metadata`
                 // so blank check and channel mutation run atomically in one serialized update.
                 let has_secrets = match &mutation {

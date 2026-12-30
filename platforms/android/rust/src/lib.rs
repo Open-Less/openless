@@ -1,4 +1,4 @@
-use host_profiles::HostProfileFactories as _;
+use host_profiles::HostProfiles;
 pub use openless_host_profiles as host_profiles;
 pub mod asr;
 pub mod audio;
@@ -8,7 +8,6 @@ mod context;
 mod credentials;
 mod host_graph;
 pub mod insertion;
-mod mobile_sync;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},
@@ -79,8 +78,7 @@ fn capabilities() -> openless_core::PlatformCapabilities {
 }
 /// Android owns architecture detection and configuration defaults before Core opens files.
 fn platform_profile() -> openless_core::PlatformProfile {
-    openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
-        .with_capabilities(capabilities())
+    HostProfiles::android(cfg!(target_arch = "aarch64")).with_capabilities(capabilities())
 }
 #[cfg(test)]
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
@@ -264,7 +262,7 @@ fn port_status() -> Value {
 }
 fn native_capabilities() -> Value {
     let mut status = host_metadata();
-    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED.iter().chain(mobile_sync::COMMANDS).collect::<Vec<_>>(),"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug"],"portStatus":port_status()});
+    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED.iter().chain(openless_mobile_sync::COMMANDS).collect::<Vec<_>>(),"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug"],"portStatus":port_status()});
     status.as_object_mut().expect("metadata object").extend(
         capabilities
             .as_object()
@@ -304,10 +302,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     if !args.is_object() {
         return Err("command arguments must be a JSON object".into());
     }
-    if mobile_sync::handles(command) {
+    if openless_mobile_sync::handles(command) {
         return host
             .runtime
-            .block_on(mobile_sync::invoke(&host.backend, command, args));
+            .block_on(openless_mobile_sync::invoke(&host.backend, command, args));
     }
     let b = &host.backend;
     Ok(match command {
@@ -377,7 +375,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences_command_gate
                 .lock()
                 .map_err(|_| "preferences command gate poisoned")?;
-            json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
+            let (preferences, revision) = b.settings_snapshot();
+            json!({"preferences":preferences,"revision":revision})
         }
         "get_history" | "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "get_history_page" => {
@@ -442,21 +441,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences_command_gate
                 .lock()
                 .map_err(|_| "preferences command gate poisoned")?;
-            let prefs = openless_core::preference_patch::patch_preferences_with_profile(
-                &b.get_preferences(),
-                &edits,
-                b.platform_profile(),
-            )
-            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
-            let result = b
-                .update_settings(
-                    prefs,
+            let (preferences, revision) = b
+                .commit_preference_patch(
+                    &edits,
                     openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
                     &openless_core::settings::NoopSettingsRuntime,
                 )
                 .map_err(|e| e.to_string())?;
-            json!({"preferences":result.preferences,"revision":b.snapshot().preferences_revision})
+            json!({"preferences":preferences,"revision":revision})
         }
         "list_correction_rules" => json!(b.list_correction_rules().map_err(|e| e.to_string())?),
         "list_style_packs" => json!(b
@@ -760,36 +753,14 @@ macro_rules! unavailable_string0 {($($name:ident),+)=>{$(#[no_mangle]pub extern 
 unavailable_string0!(
     Java_com_openless_app_OpenLessNative_nativeAsrRoute,
     Java_com_openless_app_OpenLessNative_nativeAsrUsage,
-    Java_com_openless_app_OpenLessNative_nativePendingVocabularySuggestions
+    Java_com_openless_app_OpenLessNative_nativePendingVocabularySuggestions,
+    Java_com_openless_app_OpenLessNative_nativeVocabularyPhrases
 );
 macro_rules! unavailable_voidstring {($($name:ident),+)=>{$(#[no_mangle]pub extern "system" fn $name(mut env:JNIEnv,_class:JClass,_value:JString){throw(&mut env,stringify!($name));})+};}
 unavailable_voidstring!(
     Java_com_openless_app_OpenLessNative_nativeAddVocabularyWord,
-    Java_com_openless_app_OpenLessNative_nativeRemoveVocabularyWord,
-    Java_com_openless_app_OpenLessNative_nativeRemoveCorrectionRule
+    Java_com_openless_app_OpenLessNative_nativeRemoveVocabularyWord
 );
-#[no_mangle]
-pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeAddCorrectionRule(
-    mut env: JNIEnv,
-    _class: JClass,
-    _pattern: JString,
-    _replacement: JString,
-) {
-    throw(&mut env, "correction mutation");
-}
-unavailable_string0!(
-    Java_com_openless_app_OpenLessNative_nativeCorrectionRulePatterns,
-    Java_com_openless_app_OpenLessNative_nativeVocabularyPhrases
-);
-#[no_mangle]
-pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeAddLearnedVocabulary(
-    mut env: JNIEnv,
-    _class: JClass,
-    _phrase: JString,
-) -> jboolean {
-    throw(&mut env, "vocabulary learning");
-    0
-}
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeResolveVocabularySuggestion(
     mut env: JNIEnv,
@@ -808,14 +779,6 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeObserveVocabul
     _text: JString,
 ) -> jboolean {
     throw(&mut env, "vocabulary observation");
-    0
-}
-#[no_mangle]
-pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeVocabularyObservationActive(
-    _env: JNIEnv,
-    _class: JClass,
-    _generation: jlong,
-) -> jboolean {
     0
 }
 #[no_mangle]
@@ -839,22 +802,6 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeStopVocabulary
     _class: JClass,
     _generation: jlong,
 ) {
-}
-#[no_mangle]
-pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeEnsureMainWebviewWindow(
-    mut env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
-    throw(&mut env, "WebView removed; use native Activity routing");
-    0
-}
-#[no_mangle]
-pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeExportProviderSettings(
-    mut env: JNIEnv,
-    _class: JClass,
-    _secrets: jboolean,
-) -> jstring {
-    export(&mut env, &envelope(Err(unavailable("provider export"))))
 }
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImportProviderSettings(

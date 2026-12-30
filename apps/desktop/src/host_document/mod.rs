@@ -9,16 +9,15 @@ mod windows;
 pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome};
 #[cfg(windows)]
 pub(crate) use windows::{
-    focused_edit_position, focused_input_identity, focused_input_position, focused_is_password_or_readonly,
-    insert_with_delivery_check, read_qa_selection, read_selection_full,
+    focused_edit_position, focused_input_identity, focused_input_position,
+    focused_is_password_or_readonly, insert_with_delivery_check, read_selection_full,
 };
 
-#[allow(unused_imports)]
-pub use openless_core::host_document::{
-    edit_is_within_typed_text, is_vocab_worthy, learned_rule, minimal_edit, plan_window,
-    utf16_offset_to_char_offset, window_around_cursor, DocumentWindow, EditPair, LearnedRule,
-    WindowSpan,
-};
+#[cfg(any(target_os = "macos", test))]
+use openless_core::host_document::utf16_offset_to_char_offset;
+#[cfg(target_os = "macos")]
+use openless_core::host_document::{minimal_edit, plan_window};
+use openless_core::host_document::{window_around_cursor, DocumentWindow, EditPair};
 
 use serde::Serialize;
 
@@ -375,6 +374,20 @@ impl Drop for EditWatcher {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn watch_for_edits(
+    typed_text: String,
+    lifetime: std::time::Duration,
+    on_edit: impl Fn(EditPair) -> bool + Send + Sync + 'static,
+) -> Option<EditWatcher> {
+    if typed_text.trim().is_empty() {
+        return None;
+    }
+    macos::spawn_edit_watcher(typed_text, lifetime, Box::new(on_edit))
+        .map(|stop| EditWatcher { stop })
+}
+
+#[cfg(windows)]
 pub fn watch_for_edits<F, E>(
     typed_text: String,
     lifetime: std::time::Duration,
@@ -389,27 +402,14 @@ where
         + 'static,
     E: Fn() + Send + Sync + 'static,
 {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (target, on_end);
-        if typed_text.trim().is_empty() {
-            return None;
-        }
-        let callback = move |edit| on_edit(edit, None);
-        let stop = macos::spawn_edit_watcher(typed_text, lifetime, Box::new(callback))?;
-        Some(EditWatcher { stop })
-    }
-    #[cfg(windows)]
-    {
-        windows::spawn_edit_watcher(
-            typed_text,
-            lifetime,
-            target?,
-            Box::new(on_edit),
-            Box::new(on_end),
-        )
-        .map(|stop| EditWatcher { stop })
-    }
+    windows::spawn_edit_watcher(
+        typed_text,
+        lifetime,
+        target?,
+        Box::new(on_edit),
+        Box::new(on_end),
+    )
+    .map(|stop| EditWatcher { stop })
 }
 
 #[cfg(test)]

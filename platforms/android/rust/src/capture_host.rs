@@ -754,5 +754,4 @@ impl AudioRecorder for ObservedRecorder {
     }
 }
 #[cfg(test)]
-#[path = "capture_host/tests.rs"]
 mod tests;

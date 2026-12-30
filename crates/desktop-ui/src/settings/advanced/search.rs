@@ -1,66 +1,25 @@
 use super::*;
 use gpui_component::input::{Input, InputState};
-use openless_core::{
-    SecretValue,
-    credential_accounts::credential_key,
-    web_search::{CONFIG_ACCOUNT, WebSearchConfig},
+use openless_core::web_search::{
+    SearchProvider,
+    settings::{SearchDraft, SearchError, SearchField, SearchRead},
 };
-use serde_json::Value;
 use std::time::{Duration, Instant};
 
-const PROVIDERS: &[&str] = &[
-    "free",
-    "hybrid",
-    "free_serp",
-    "bing",
-    "tavily",
-    "brave",
-    "searxng",
-    "off",
-];
-
-struct SearchSnapshot {
-    data: Value,
-    raw: Option<SecretValue>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SearchError {
-    MissingApiKey,
-    InvalidEndpoint,
-    SaveFailed,
-    Conflict,
-    ConflictUnreadable,
-}
-
-impl SearchError {
-    fn key(self) -> &'static str {
-        match self {
-            Self::MissingApiKey => "settings.providers.apiKeyMissing",
-            Self::InvalidEndpoint => "settings.providers.endpointInvalid",
-            Self::SaveFailed => "channelEditor.saveFailed",
-            Self::Conflict => "desktop.searchConflict",
-            Self::ConflictUnreadable => "desktop.searchConflictUnreadable",
-        }
+fn search_error_key(error: SearchError) -> &'static str {
+    match error {
+        SearchError::MissingApiKey => "settings.providers.apiKeyMissing",
+        SearchError::InvalidEndpoint => "settings.providers.endpointInvalid",
+        SearchError::SaveFailed => "channelEditor.saveFailed",
+        SearchError::Conflict => "desktop.searchConflict",
+        SearchError::ConflictUnreadable => "desktop.searchConflictUnreadable",
     }
-
-    fn is_conflict(self) -> bool {
-        matches!(self, Self::Conflict | Self::ConflictUnreadable)
-    }
-}
-
-enum SaveSearchOutcome {
-    Saved(SecretValue),
-    Conflict(Option<SearchSnapshot>),
 }
 
 #[derive(Default)]
 pub(super) struct Search {
     generation: u64,
-    data: Option<Value>,
-    baseline: Option<Value>,
-    original: Option<SecretValue>,
-    pending_remote: Option<SearchSnapshot>,
+    draft: Option<SearchDraft>,
     input: Option<Entity<InputState>>,
     loading: bool,
     last_fetch_at: Option<Instant>,
@@ -68,142 +27,65 @@ pub(super) struct Search {
     failed: bool,
     form_error: Option<SearchError>,
 }
-fn parse_search_config(raw: Option<&SecretValue>) -> anyhow::Result<Value> {
-    let mut data = match raw {
-        Some(token) if !token.expose_secret().trim().is_empty() => {
-            serde_json::from_str::<Value>(token.expose_secret())?
-        }
-        _ => json!({}),
-    };
-    let _: WebSearchConfig = serde_json::from_value(data.clone())?;
-    anyhow::ensure!(
-        data.is_object()
-            && (data["providerConfigs"].is_null() || data["providerConfigs"].is_object()),
-        "Invalid search settings"
-    );
-    if data["provider"].is_null() {
-        data["provider"] = "free".into()
-    }
-    for key in ["apiKey", "endpoint"] {
-        if data[key].is_null() {
-            data[key] = "".into()
-        }
-    }
-    Ok(data)
-}
 impl Search {
     fn bump_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
-    fn apply_snapshot(&mut self, snapshot: SearchSnapshot) {
-        self.baseline = Some(snapshot.data.clone());
-        self.data = Some(snapshot.data);
-        self.original = snapshot.raw;
-        self.pending_remote = None;
-        self.input = None;
-        self.failed = false;
-        self.form_error = None;
+    fn input_text(&self, cx: &App) -> Option<SharedString> {
+        self.input.as_ref().map(|input| input.read(cx).value())
     }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.dirty(self.input_text(cx).as_ref().map(AsRef::as_ref)))
+    }
+
     fn apply_sync_result(
         &mut self,
         generation: u64,
         dirty: bool,
-        result: anyhow::Result<(Option<Value>, Option<SecretValue>)>,
+        result: anyhow::Result<SearchRead>,
     ) {
         if self.generation != generation || self.saving {
             return;
         }
         self.loading = false;
-        let Ok((parsed, raw)) = result else {
+        let (Some(draft), Ok(latest)) = (&mut self.draft, result) else {
             return;
         };
-        if raw.as_ref().map(SecretValue::expose_secret)
-            == self.original.as_ref().map(SecretValue::expose_secret)
-        {
-            self.pending_remote = None;
-            if self.form_error.is_some_and(SearchError::is_conflict) {
+        match draft.reconcile(latest, dirty) {
+            Ok(true) => {
+                self.input = None;
                 self.form_error = None;
             }
-            return;
-        }
-        match parsed {
-            Some(data) if dirty => {
-                self.pending_remote = Some(SearchSnapshot { data, raw });
-                self.form_error = Some(SearchError::Conflict);
+            Ok(false) if self.form_error.is_some_and(SearchError::is_conflict) => {
+                self.form_error = None
             }
-            Some(data) => self.apply_snapshot(SearchSnapshot { data, raw }),
-            None => {
-                self.pending_remote = None;
-                self.form_error = Some(SearchError::ConflictUnreadable);
-            }
+            Ok(false) => {}
+            Err(error) => self.form_error = Some(error),
         }
     }
+
     fn discard_cached_remote(&mut self) -> bool {
-        if self.saving {
+        if self.saving || !self.draft.as_mut().is_some_and(SearchDraft::discard) {
             return false;
         }
-        let Some(latest) = self.pending_remote.take() else {
-            return false;
-        };
         self.bump_generation();
         self.loading = false;
-        self.apply_snapshot(latest);
+        self.input = None;
+        self.form_error = None;
         true
     }
-    fn dirty(&self, cx: &App) -> bool {
-        let (Some(data), Some(baseline)) = (&self.data, &self.baseline) else {
-            return false;
-        };
-        let mut candidate = data.clone();
-        if let Some(key) = self.field()
-            && let Some(input) = &self.input
-        {
-            candidate[key] = input.read(cx).value().trim().into();
-        }
-        &candidate != baseline
-    }
-    fn provider(&self) -> &str {
-        let value = self
-            .data
-            .as_ref()
-            .and_then(|v| v["provider"].as_str())
-            .unwrap_or("free");
-        if value == "auto" { "free" } else { value }
-    }
-    fn field(&self) -> Option<&'static str> {
-        match self.provider() {
-            "tavily" | "brave" | "hybrid" => Some("apiKey"),
-            "searxng" => Some("endpoint"),
-            _ => None,
-        }
-    }
-    fn take_input(&mut self, cx: &App) {
-        if let Some(key) = self.field()
-            && let Some(input) = &self.input
-            && let Some(config) = self.data.as_mut()
-        {
-            config[key] = input.read(cx).value().trim().into();
-        }
-    }
-    fn switch(&mut self, id: &str, cx: &App) {
-        if self.saving || id == self.provider() {
+
+    fn switch(&mut self, provider: SearchProvider, cx: &App) {
+        let input = self.input_text(cx);
+        let Some(draft) = &mut self.draft else { return };
+        if self.saving || provider == draft.provider() {
             return;
         }
-        self.take_input(cx);
-        let old = self.provider().to_owned();
-        if let Some(config) = self.data.as_mut() {
-            let before = json!({"apiKey":config["apiKey"],"endpoint":config["endpoint"]});
-            if !config["providerConfigs"].is_object() {
-                config["providerConfigs"] = json!({})
-            }
-            config["providerConfigs"][&old] = before;
-            let target = config["providerConfigs"][id].clone();
-            config["provider"] = id.into();
-            for key in ["apiKey", "endpoint"] {
-                config[key] = target[key].as_str().unwrap_or("").into();
-            }
-        }
+        draft.switch(provider, input.as_ref().map(AsRef::as_ref));
         self.input = None;
         if self.form_error.is_some_and(|err| !err.is_conflict()) {
             self.form_error = None;
@@ -213,7 +95,7 @@ impl Search {
 impl Workspace {
     pub(super) fn needs_search_initial_load(&self) -> bool {
         let state = &self.settings.advanced.search;
-        state.data.is_none() && !state.loading && !state.failed
+        state.draft.is_none() && !state.loading && !state.failed
     }
     pub(crate) fn clear_search_settings(&mut self) {
         let generation = self.settings.advanced.search.generation.wrapping_add(1);
@@ -227,7 +109,7 @@ impl Workspace {
         if state.saving || state.loading {
             return;
         }
-        if state.data.is_none() {
+        if state.draft.is_none() {
             if !state.failed
                 || state
                     .last_fetch_at
@@ -251,13 +133,7 @@ impl Workspace {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let raw = core
-                    .read_credential(credential_key(CONFIG_ACCOUNT, None)?)
-                    .await?;
-                let parsed = parse_search_config(raw.as_ref()).ok();
-                Ok((parsed, raw))
-            },
+            async move { Ok(core.read_search_settings().await?) },
             move |s, result, cx| {
                 let dirty = dirty_before || s.settings.advanced.search.dirty(cx);
                 s.settings
@@ -276,23 +152,15 @@ impl Workspace {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let raw = core
-                    .read_credential(credential_key(CONFIG_ACCOUNT, None)?)
-                    .await?;
-                let data = parse_search_config(raw.as_ref())?;
-                Ok((data, raw))
-            },
+            async move { Ok(core.read_search_settings().await?) },
             move |s, result, _| {
                 let state = &mut s.settings.advanced.search;
                 if state.generation != generation {
                     return;
                 }
                 state.loading = false;
-                match result {
-                    Ok((data, raw)) => state.apply_snapshot(SearchSnapshot { data, raw }),
-                    Err(_) => state.failed = true,
-                }
+                state.draft = result.ok().and_then(SearchRead::edit);
+                state.failed = state.draft.is_none();
             },
         )
     }
@@ -306,77 +174,41 @@ impl Workspace {
         if state.saving {
             return;
         }
-        state.take_input(cx);
-        let Some(data) = &state.data else { return };
-        if state.field() == Some("apiKey")
-            && data["apiKey"].as_str().is_none_or(|v| v.trim().is_empty())
-        {
-            self.settings.advanced.search.form_error = Some(SearchError::MissingApiKey);
-            cx.notify();
+        let input = state.input_text(cx);
+        let Some(draft) = &mut state.draft else {
             return;
-        }
-        if state.field() == Some("endpoint")
-            && !url::Url::parse(data["endpoint"].as_str().unwrap_or("")).is_ok_and(|url| {
-                matches!(url.scheme(), "https" | "http")
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-        {
-            self.settings.advanced.search.form_error = Some(SearchError::InvalidEndpoint);
-            cx.notify();
-            return;
-        }
+        };
+        let write = match draft.prepare(input.as_ref().map(AsRef::as_ref)) {
+            Ok(write) => write,
+            Err(error) => {
+                state.form_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         state.form_error = None;
-        let saved_data = data.clone();
-        let next = SecretValue::new(data.to_string());
-        let before = state.original.clone();
         let generation = state.bump_generation();
         state.loading = false;
         state.saving = true;
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let key = credential_key(CONFIG_ACCOUNT, None)?;
-                let current = core.read_credential(key.clone()).await?;
-                if current.as_ref().map(SecretValue::expose_secret)
-                    != before.as_ref().map(SecretValue::expose_secret)
-                {
-                    let latest = parse_search_config(current.as_ref())
-                        .ok()
-                        .map(|data| SearchSnapshot { data, raw: current });
-                    return Ok(SaveSearchOutcome::Conflict(latest));
-                }
-                core.set_credential(key, SecretValue::new(next.expose_secret()))
-                    .await?;
-                Ok(SaveSearchOutcome::Saved(next))
-            },
+            async move { Ok(core.save_search_settings(write).await?) },
             move |s, result, cx| {
                 let state = &mut s.settings.advanced.search;
                 if generation != state.generation {
                     return;
                 }
                 state.saving = false;
-                match result {
-                    Ok(SaveSearchOutcome::Saved(value)) => {
-                        state.original = Some(value);
-                        state.baseline = Some(saved_data);
-                        state.pending_remote = None;
-                        state.form_error = None;
-                        s.toast(s.t("common.saved"), false, cx)
-                    }
-                    Ok(SaveSearchOutcome::Conflict(latest)) => {
-                        state.form_error = Some(if latest.is_some() {
-                            SearchError::Conflict
-                        } else {
-                            SearchError::ConflictUnreadable
-                        });
-                        state.pending_remote = latest;
-                    }
-                    Err(_) => {
-                        state.form_error = Some(SearchError::SaveFailed);
-                    }
+                let Some(draft) = &mut state.draft else {
+                    return;
+                };
+                match result
+                    .map_err(|_| SearchError::SaveFailed)
+                    .and_then(|outcome| draft.finish(outcome))
+                {
+                    Ok(()) => s.toast(s.t("common.saved"), false, cx),
+                    Err(error) => state.form_error = Some(error),
                 }
             },
         );
@@ -395,7 +227,7 @@ impl Workspace {
                 self.click(cx, |s, _, cx| s.fetch_search_settings(cx)),
             ));
         }
-        let Some(data) = &state.data else {
+        let Some(draft) = &state.draft else {
             return self
                 .group_card("settings.advancedPages.webSearchTitle")
                 .child(crate::skeleton::settings_rows_sized(
@@ -408,29 +240,31 @@ impl Workspace {
                 ));
         };
         if state.input.is_none()
-            && let Some(field) = state.field()
+            && let Some(field) = draft.field()
         {
-            let value = data[field].as_str().unwrap_or("").to_owned();
+            let value = draft.value().to_owned();
             state.input = Some(cx.new(|cx| {
                 InputState::new(w, cx)
                     .default_value(value)
-                    .masked(field == "apiKey")
+                    .masked(field == SearchField::ApiKey)
             }));
         }
+        let current = draft.provider();
+        let secret = draft.field() == Some(SearchField::ApiKey);
+        let has_cached_latest = draft.can_discard();
         let state = &self.settings.advanced.search;
-        let current = state.provider();
-        let options: Vec<_> = PROVIDERS
+        let options: Vec<_> = SearchProvider::OPTIONS
             .iter()
             .map(|id| {
                 let title = match *id {
-                    "free" => self.t("desktop.searchFree"),
-                    "hybrid" => self.t("desktop.searchHybrid"),
-                    "off" => self.t("desktop.searchOff"),
-                    "free_serp" => "FreeSerp".into(),
-                    "bing" => "Bing (RSS)".into(),
-                    "searxng" => "SearXNG".into(),
-                    "brave" => "Brave Search".into(),
-                    _ => "Tavily".into(),
+                    SearchProvider::Free | SearchProvider::Auto => self.t("desktop.searchFree"),
+                    SearchProvider::Hybrid => self.t("desktop.searchHybrid"),
+                    SearchProvider::Off => self.t("desktop.searchOff"),
+                    SearchProvider::FreeSerp => "FreeSerp".into(),
+                    SearchProvider::Bing => "Bing (RSS)".into(),
+                    SearchProvider::Searxng => "SearXNG".into(),
+                    SearchProvider::Brave => "Brave Search".into(),
+                    SearchProvider::Tavily => "Tavily".into(),
                 };
                 (title, *id == current)
             })
@@ -442,7 +276,10 @@ impl Workspace {
             .0
             .clone();
         let picker = self.picker("search-provider", selected, options, cx, |s, i, _, cx| {
-            s.settings.advanced.search.switch(PROVIDERS[i], cx);
+            s.settings
+                .advanced
+                .search
+                .switch(SearchProvider::OPTIONS[i], cx);
             cx.notify()
         });
         let save_label = self.t("channelEditor.save");
@@ -451,7 +288,7 @@ impl Workspace {
         } else {
             "channelEditor.save"
         });
-        let hybrid_block = (current == "hybrid").then(|| {
+        let hybrid_block = (current == SearchProvider::Hybrid).then(|| {
             col()
                 .pt(dp(10.))
                 .gap(dp(10.))
@@ -467,10 +304,9 @@ impl Workspace {
                 )
         });
         let input_block = state.input.as_ref().map(|input| {
-            let secret = state.field() == Some("apiKey");
             let title = if !secret {
                 "SearXNG URL"
-            } else if current == "hybrid" {
+            } else if current == SearchProvider::Hybrid {
                 "DeepSeek API Key"
             } else {
                 "API Key"
@@ -502,9 +338,8 @@ impl Workspace {
             })
             .child(crate::motion::Disclosure {
                 id: "search-form-error".into(),
-                body: (state.form_error.is_some() || state.pending_remote.is_some()).then(|| {
-                    let message = state.form_error.map(|err| self.t(err.key()));
-                    let has_cached_latest = state.pending_remote.is_some();
+                body: (state.form_error.is_some() || has_cached_latest).then(|| {
+                    let message = state.form_error.map(|err| self.t(search_error_key(err)));
                     row()
                         .w_full()
                         .pt(dp(8.))
@@ -532,13 +367,11 @@ impl Workspace {
                 row().pt(dp(10.)).justify_end().child(
                     p.morph(
                         "save-search-morph",
-                        p.solid("save-search", p.ink)
-                            .named(save_name)
-                            .when_else(
-                                state.saving,
-                                |d| d.opacity(0.6).cursor_default(),
-                                |d| d.on_press(self.click(cx, |s, _, cx| s.save_search(cx))),
-                            ),
+                        p.solid("save-search", p.ink).named(save_name).when_else(
+                            state.saving,
+                            |d| d.opacity(0.6).cursor_default(),
+                            |d| d.on_press(self.click(cx, |s, _, cx| s.save_search(cx))),
+                        ),
                         save_label,
                         p.bg,
                     )
@@ -551,104 +384,24 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Search,SearchError,SearchSnapshot,SecretValue};
-    use serde_json::{json,Value};
-
-    fn snapshot(provider: &str, api_key: &str) -> (Value, SecretValue) {
-        let data = json!({
-            "provider": provider,
-            "apiKey": api_key,
-            "endpoint": "",
-        });
-        let raw = SecretValue::new(data.to_string());
-        (data, raw)
-    }
+    use super::{Search, SearchError, SearchRead};
 
     #[test]
-    fn sync_conflict_caches_latest_preserves_local_and_discards_without_refetch() {
-        let (local_data, local_raw) = snapshot("tavily", "sk-old");
-        let mut state = Search::default();
-        state.apply_snapshot(SearchSnapshot {
-            data: local_data.clone(),
-            raw: Some(local_raw.clone()),
-        });
-        let generation = state.generation;
-
-        // Simulate unsaved local edit
-        state.data = Some(json!({
-            "provider": "tavily",
-            "apiKey": "sk-local-draft",
-            "endpoint": "",
-        }));
-
-        // External update arrives while dirty: local draft stays, latest is cached
-        let (remote_data, remote_raw) = snapshot("brave", "sk-remote");
-        state.loading = true;
-        state.apply_sync_result(
-            generation,
-            true,
-            Ok((Some(remote_data.clone()), Some(remote_raw.clone()))),
-        );
-        assert!(!state.loading);
-        assert_eq!(state.form_error, Some(SearchError::Conflict));
-        assert_eq!(state.data.as_ref().unwrap()["apiKey"], "sk-local-draft");
-        assert_eq!(state.original.as_ref(), Some(&local_raw));
-        assert_eq!(
-            state.pending_remote.as_ref().and_then(|s| s.raw.as_ref()),
-            Some(&remote_raw)
-        );
-
-        // Stale sync callback with outdated generation is rejected
-        let (stale_data, stale_raw) = snapshot("free", "");
-        state.loading = true;
-        state.apply_sync_result(
-            generation.wrapping_sub(1),
-            false,
-            Ok((Some(stale_data), Some(stale_raw))),
-        );
+    fn a_stale_fetch_or_failed_read_cannot_clear_a_live_conflict() {
+        let mut state = Search {
+            draft: SearchRead::default().edit(),
+            generation: 2,
+            loading: true,
+            form_error: Some(SearchError::Conflict),
+            ..Default::default()
+        };
+        state.apply_sync_result(1, false, Ok(SearchRead::default()));
         assert!(state.loading);
         assert_eq!(state.form_error, Some(SearchError::Conflict));
-        assert_eq!(
-            state.pending_remote.as_ref().and_then(|s| s.raw.as_ref()),
-            Some(&remote_raw)
-        );
-
-        // Read failure (e.g. locked keychain) never clears cached draft or conflict
-        state.apply_sync_result(generation, true, Err(anyhow::anyhow!("locked")));
+        state.apply_sync_result(2, true, Err(anyhow::anyhow!("locked")));
         assert!(!state.loading);
         assert_eq!(state.form_error, Some(SearchError::Conflict));
-        assert_eq!(state.data.as_ref().unwrap()["apiKey"], "sk-local-draft");
-        assert_eq!(state.original.as_ref(), Some(&local_raw));
-
-        // Explicit discard applies cached latest snapshot immediately and bumps generation
-        assert!(state.discard_cached_remote());
-        assert_eq!(state.generation, generation.wrapping_add(1));
-        assert_eq!(state.data, Some(remote_data.clone()));
-        assert_eq!(state.baseline, Some(remote_data));
-        assert_eq!(state.original, Some(remote_raw));
-        assert!(state.pending_remote.is_none());
-        assert!(state.form_error.is_none());
-    }
-
-    #[test]
-    fn sync_unreadable_external_config_preserves_local_without_discard_target() {
-        let (local_data, local_raw) = snapshot("tavily", "sk-old");
-        let mut state = Search::default();
-        state.apply_snapshot(SearchSnapshot {
-            data: local_data.clone(),
-            raw: Some(local_raw.clone()),
-        });
-        let generation = state.generation;
-        state.loading = true;
-        state.apply_sync_result(
-            generation,
-            false,
-            Ok((None, Some(SecretValue::new("{bad json")))),
-        );
-        assert_eq!(state.form_error, Some(SearchError::ConflictUnreadable));
-        assert!(state.pending_remote.is_none());
-        assert_eq!(state.data, Some(local_data));
-        assert_eq!(state.original, Some(local_raw));
-        assert!(!state.discard_cached_remote());
+        state.apply_sync_result(2, false, Ok(SearchRead::default()));
+        assert_eq!(state.form_error, None);
     }
 }

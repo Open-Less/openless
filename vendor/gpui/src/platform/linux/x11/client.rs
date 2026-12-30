@@ -1494,6 +1494,13 @@ impl LinuxClient for X11Client {
         };
 
         state.windows.insert(x_window, window_ref);
+        // Synchronous XCB replies can buffer MapNotify and leave the socket idle.
+        // Drain after GPUI has installed the new window's callbacks.
+        let connection = state.xcb_connection.clone();
+        state.loop_handle.insert_idle(move |client| {
+            client.process_x11_events(&connection).log_err();
+        });
+        state.common.signal.wakeup();
         Ok(Box::new(window))
     }
 

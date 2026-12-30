@@ -268,10 +268,12 @@ export function parseSha256Sums(rawText) {
   for (const rawLine of String(rawText ?? '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = /^([0-9a-fA-F]{64})\s+\*?([^\s/\\]+)$/.exec(line);
+    // GNU sha256sum keeps the "./" prefix supplied by the package collector.
+    const match = /^([0-9a-fA-F]{64})\s+\*?(?:\.\/)?([^\s/\\]+)$/.exec(line);
     if (!match) {
       throw new Error(`Invalid SHA256SUMS line: "${line}"`);
     }
+    if (entries.has(match[2])) throw new Error('Duplicate SHA256SUMS entry: ' + match[2]);
     entries.set(match[2], match[1].toLowerCase());
   }
   return entries;

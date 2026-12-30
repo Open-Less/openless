@@ -32,25 +32,13 @@ pub fn init_if_needed(root: &Path, launch_at_login: bool) {
     if crate::build_identity::BUNDLE_ID != "com.openless.app" {
         return;
     }
-    let path = root.join("desktop-onboarding.json");
-    let mut state: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .filter(|v: &serde_json::Value| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if state.get("autostartInitialized").and_then(|v| v.as_bool()) == Some(true) {
-        return;
-    }
-    if launch_at_login && !enabled().unwrap_or(false) {
-        if let Err(err) = set_enabled(true) {
-            log::warn!("[autostart] default enable failed: {err}");
+    let result = openless_core::onboarding::initialize_autostart(root, || {
+        if launch_at_login && !enabled()? {
+            set_enabled(true)?;
         }
-    }
-    if let Some(obj) = state.as_object_mut() {
-        obj.insert("autostartInitialized".into(), serde_json::Value::Bool(true));
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
-        let tmp = root.join(format!(".onboarding-{}.tmp", uuid::Uuid::new_v4()));
-        let _ = openless_core::fs_ops::atomic_write(&tmp, &path, &bytes);
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("[autostart] initialization failed: {error}");
     }
 }

@@ -184,6 +184,6 @@ fn render(
 }
 
 fn main() {
-    openless_ui::startup::begin();
+    openless_core::startup::begin();
     openless_linux_runtime::run(Some(render));
 }

@@ -78,3 +78,56 @@ pub enum PlaybackSource {
     Recording(std::path::PathBuf),
     Tutorial(Arc<[u8]>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_latest_seek_is_consumed_and_it_uses_the_decoded_duration() {
+        let player = Transport::default();
+        player.seek_ms(700);
+        player.seek_ratio(0.25);
+        player.duration.store(4001, Ordering::Release);
+        assert_eq!(player.take_seek_ms(), Some(1000));
+        assert_eq!(player.take_seek_ms(), None);
+
+        player.seek_ratio(2.);
+        assert_eq!(player.take_seek_ms(), Some(4000));
+        player.seek_ms(u64::MAX);
+        assert_eq!(player.take_seek_ms(), Some(4000));
+        player.seek_ms(0);
+        assert_eq!(player.take_seek_ms(), Some(0));
+        assert_eq!(player.take_seek_ms(), None);
+    }
+
+    #[test]
+    fn stopping_a_paused_worker_wakes_it_and_releases_the_session() {
+        let player = Arc::new(Transport::default());
+        let weak = Arc::downgrade(&player);
+        player.pause(true);
+        let worker = player.clone();
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            worker.attach();
+            assert!(worker.paused.load(Ordering::Acquire));
+            ready.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                std::thread::park_timeout(
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                );
+                assert!(std::time::Instant::now() < deadline, "worker was not woken");
+                if worker.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        waiting.recv().unwrap();
+        player.stop();
+        player.stop();
+        drop(player);
+        handle.join().unwrap();
+        assert!(weak.upgrade().is_none());
+    }
+}

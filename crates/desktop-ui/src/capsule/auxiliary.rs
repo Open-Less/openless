@@ -1,32 +1,22 @@
 use super::*;
 
-impl Desktop {
-    pub(crate) fn recording_control(&self, id: SessionId, cancel: bool) {
-        let core = self.core.clone();
+impl Workspace {
+    pub(crate) fn control_recording(&self, id: SessionId, cancel: bool) {
+        let core = self.desktop.core.clone();
+        let action = if cancel {
+            RecordingControlAction::Cancel
+        } else {
+            RecordingControlAction::Stop
+        };
+        let active = core.snapshot().dictation.session_id;
+        let Some(request) = self.overlay.jobs.control_request(active, id, action) else {
+            return;
+        };
         tokio::spawn(async move {
-            let result = if cancel {
-                core.cancel_dictation(Some(id)).await
-            } else {
-                core.stop_dictation_session(id).await.map(|_| ())
-            };
-            if let Err(error) = result {
+            if let Err(error) = request.execute(&core).await {
                 log::debug!("Recording control: {:?}", error.code);
             }
         });
-    }
-}
-
-impl Workspace {
-    pub(crate) fn control_recording(&self, id: SessionId, cancel: bool) {
-        if self.desktop.core.snapshot().dictation.session_id == Some(id)
-            || self
-                .overlay
-                .jobs
-                .iter()
-                .any(|job| job.session_id == Some(id))
-        {
-            self.desktop.recording_control(id, cancel);
-        }
     }
 
     pub(crate) fn selection_notice_with_phase(

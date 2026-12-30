@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   MACOS_ROOT,
   isCi,
+  runCommand,
 } from './context.mjs';
 
 const OPTIONAL_SIGNING_ENV_KEYS = [
@@ -91,4 +92,19 @@ export function buildCargoEnv({
   }
 
   return env;
+}
+
+// A successful Cargo filter can match no tests, or only ignored tests.
+export function requireCargoTests(args, names, { dryRun = false } = {}) {
+  const result = runCommand('cargo', ['test', '--locked', ...args, '--show-output', '--format', 'pretty'], {
+    dryRun, capture: true, allowFailure: true,
+  });
+  if (dryRun) return;
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  if (result.status !== 0) throw result.error ?? new Error('Cargo tests failed: ' + names.join(', '));
+  const lines = new Set(result.stdout.split(/\r?\n/));
+  for (const name of names) {
+    if (!lines.has('test ' + name + ' ... ok')) throw new Error('Required Rust test did not pass: ' + name);
+  }
 }

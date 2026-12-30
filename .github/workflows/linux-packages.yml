@@ -2,6 +2,9 @@ name: Linux packages
 
 on:
   workflow_call:
+    outputs:
+      artifact_id:
+        value: ${{ jobs.collect.outputs.artifact_id }}
     inputs:
       source_sha:
         type: string
@@ -21,6 +24,9 @@ permissions:
 
 jobs:
   package:
+    outputs:
+      deb_id: ${{ matrix.format == 'deb' && steps.upload.outputs.artifact-id || '' }}
+      rpm_id: ${{ matrix.format == 'rpm' && steps.upload.outputs.artifact-id || '' }}
     name: Build and verify ${{ matrix.format }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -115,7 +121,8 @@ jobs:
             .cache/rpm/target
             .cache/rpm/fcitx5-plugin
           key: ${{ steps.rpm-cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@v6
+      - id: upload
+        uses: actions/upload-artifact@v6
         with:
           name: linux-${{ matrix.format }}-verified
           path: |
@@ -126,6 +133,8 @@ jobs:
           if-no-files-found: error
 
   collect:
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     name: Verify Linux checksums and collect packages
     needs: package
     runs-on: ubuntu-24.04
@@ -135,9 +144,10 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
-          pattern: linux-*-verified
+          digest-mismatch: error
+          artifact-ids: ${{ format('{0},{1}', needs.package.outputs.deb_id || 'missing', needs.package.outputs.rpm_id || 'missing') }}
           path: ${{ runner.temp }}/linux-inputs
       - name: Check packages against the native build manifests and create aliases
         run: |
@@ -146,6 +156,7 @@ jobs:
             console.log(readLinuxPackageVersion())')
           bash platforms/linux/scripts/build-linux-packages.sh collect "$RUNNER_TEMP/linux-inputs"
       - if: ${{ !inputs.ci }}
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-linux-x86_64

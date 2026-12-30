@@ -341,7 +341,7 @@ impl Render for CalendarHeatmap {
 impl Workspace {
     pub(super) fn calendar(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
-        if self.overview.failed && self.overview.heat.is_empty() {
+        if self.overview.report.activity_unavailable && self.overview.report.calendar.is_empty() {
             return col()
                 .flex_1()
                 .justify_center()
@@ -367,7 +367,7 @@ impl Workspace {
                 )
                 .into_any_element();
         }
-        if self.overview.heat.is_empty() {
+        if self.overview.report.calendar.is_empty() {
             return col()
                 .flex_1()
                 .px(dp(18.))
@@ -375,8 +375,8 @@ impl Workspace {
                 .child(crate::skeleton::heatmap("overview-heatmap-skel", p))
                 .into_any_element();
         }
-        let heat = self.overview.heat.clone();
-        let peak = self.overview.peak;
+        let heat = self.overview.report.calendar.clone();
+        let peak = self.overview.report.peak;
         let lang = self.lang;
         let workspace_focus = self.focus.clone();
         let reset = std::mem::take(&mut self.overview.reset_calendar);

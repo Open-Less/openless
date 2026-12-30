@@ -4,7 +4,7 @@ version = "0.1.0"
 license = "AGPL-3.0-only"
 description = "Linux host adapters (backend, tray, hotkeys, fcitx5) shared by the native hosts"
 edition = "2021"
-rust-version = "1.99"
+rust-version.workspace = true
 publish = false
 
 [build-dependencies]
@@ -25,11 +25,9 @@ fs2 = "0.4"
 futures-util = "0.3"
 log = "0.4"
 simplelog = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["serde", "v4"] }
-anyhow = "1"
 parking_lot = "0.12"
 
 [features]

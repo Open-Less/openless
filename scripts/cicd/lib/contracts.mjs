@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
@@ -23,139 +24,73 @@ function collectFiles(directory, predicate, files = []) {
 }
 
 export function discoverContractTests(contractsRoot = CONTRACTS_ROOT) {
-  return collectFiles(contractsRoot, (name) => name.endsWith('.test.mjs'))
+  const tests = collectFiles(contractsRoot, (name) => name.endsWith('.test.mjs'));
+  // These fixtures live with their hosts. Both run on the Linux contracts job.
+  if (resolve(contractsRoot) === CONTRACTS_ROOT && process.platform !== 'win32') {
+    tests.push(
+      join(REPO_ROOT, 'apps/desktop/src/asr/macos/local/experimental/textstream/test_worker.py'),
+      join(REPO_ROOT, 'platforms/harmony/scripts/test-harmony-packaging.py'),
+    );
+  }
+  return tests
     .map((file) => relative(contractsRoot, file).split(sep).join('/'))
     .sort();
 }
 
-function resolveContractInvocation(testFile, contractsRoot, env = process.env) {
-  if (!testFile.endsWith('.mjs')) return null;
-  return {
-    args: [resolve(contractsRoot, testFile)],
-    env,
-  };
-}
-
-export function runContractTestFiles(
-  testFiles,
-  {
-    contractsRoot = CONTRACTS_ROOT,
-    cwd = REPO_ROOT,
-    env = process.env,
-    log = console.log,
-    spawn: spawnImpl = spawnSync,
-    timeout = 120_000,
-  } = {},
-) {
-  let exitCode = 0;
-
-  for (const testFile of testFiles) {
-    const invocation = resolveContractInvocation(testFile, contractsRoot, env);
-    if (!invocation) {
-      log(`[contracts] unsupported test file: ${testFile}`);
-      exitCode ||= 1;
-      continue;
-    }
-
-    log(`[contracts] ${testFile}`);
-    const started = performance.now();
-    const result = spawnImpl(process.execPath, invocation.args, {
-      cwd,
-      env: invocation.env,
-      stdio: 'inherit',
-      timeout,
-      killSignal: 'SIGKILL',
+function stopContract(child) {
+  // Descendants may hold the output pipes open long after the test itself exits.
+  if (process.platform === 'win32') {
+    const killed = spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+      windowsHide: true, encoding: 'utf8', timeout: 5000,
     });
-    const passed = !result.error && result.status === 0;
-    log(`[contracts] ${passed ? 'PASS' : 'FAIL'} ${testFile}: ${((performance.now() - started) / 1000).toFixed(1)}s`);
-    if (result.error) {
-      if (result.error.code === 'ETIMEDOUT') {
-        log(`[contracts] timed out after ${timeout}ms: ${testFile}`);
-        exitCode ||= 124;
-        continue;
-      }
-      log(`[contracts] failed to start ${testFile}: ${result.error.message}`);
-      exitCode ||= 1;
-      continue;
-    }
-    if (result.status !== 0) {
-      exitCode ||= result.status ?? 1;
-    }
+    if (killed.status !== 0) throw killed.error ?? new Error(killed.stderr || 'taskkill failed');
+  } else {
+    process.kill(-child.pid, 'SIGKILL');
   }
-
-  return exitCode;
 }
 
-function runOneContractTest(testFile, contractsRoot, cwd, env, timeout, spawnImpl) {
-  return new Promise((resolveResult) => {
-    const started = performance.now();
-    const invocation = resolveContractInvocation(testFile, contractsRoot, env);
-    if (!invocation) {
-      resolveResult({
-        file: testFile,
-        status: 1,
-        error: new Error(`unsupported test file: ${testFile}`),
-        stdout: '',
-        stderr: '',
-        seconds: 0,
-      });
-      return;
+async function runOneContractTest(file, { contractsRoot, cwd, env, timeout, start }) {
+  const started = performance.now();
+  const result = { file, stdout: '', stderr: '', status: 1 };
+  let timer;
+  try {
+    const python = file.endsWith('.py');
+    if (!python && !file.endsWith('.mjs')) throw new Error('Unsupported contract file: ' + file);
+    const path = resolve(contractsRoot, file);
+    const child = start(python ? 'python3' : process.execPath, python ? ['-B', path] : [path], {
+      cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+    });
+    for (const key of ['stdout', 'stderr']) {
+      child[key].setEncoding('utf8').on('data', chunk => { result[key] += chunk; });
     }
-
-    const child = spawnImpl(process.execPath, invocation.args, {
-      cwd,
-      env: invocation.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolveResult({
-        file: testFile,
-        seconds: (performance.now() - started) / 1000,
-        stdout,
-        stderr,
-        ...result,
-      });
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeout);
-    if (typeof timer.unref === 'function') timer.unref();
-
-    child.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString();
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on('error', (error) => {
-      finish({ status: 1, error });
-    });
-    child.on('close', (status) => {
-      if (timedOut) {
-        finish({ status: 124, timedOut: true });
-      } else if (status === null) {
-        finish({ status: 1 });
-      } else {
-        finish({ status });
+    timer = setTimeout(() => {
+      result.timedOut = true;
+      try {
+        stopContract(child);
+      } catch (error) {
+        result.stderr += '\nCould not stop the entire test process tree: ' + error.message;
+        child.kill('SIGKILL');
+        child.stdout.destroy();
+        child.stderr.destroy();
       }
-    });
-  });
+    }, timeout);
+    timer.unref();
+    const [code] = await once(child, 'close');
+    result.status = result.timedOut ? 124 : code ?? 1;
+  } catch (error) {
+    result.error = error;
+  } finally {
+    clearTimeout(timer);
+  }
+  return { ...result, seconds: (performance.now() - started) / 1000 };
 }
 
 /**
  * Run contract test files with a bounded worker pool. Every test runs in its
- * own Node process, and the exit code preserves the first failure in discovery
+ * own process, and the exit code preserves the first failure in discovery
  * order.
  */
-export async function runContractTestFilesParallel(
+export async function runContractTestFiles(
   testFiles,
   {
     contractsRoot = CONTRACTS_ROOT,
@@ -168,6 +103,7 @@ export async function runContractTestFilesParallel(
     concurrency = Math.min(8, Math.max(1, availableParallelism())),
   } = {},
 ) {
+  const options = { contractsRoot, cwd, env, timeout, start: spawnImpl };
   const results = new Array(testFiles.length);
   let nextIndex = 0;
   const workerCount = Math.min(Math.max(1, concurrency), testFiles.length);
@@ -176,14 +112,7 @@ export async function runContractTestFilesParallel(
       const index = nextIndex;
       nextIndex += 1;
       if (index >= testFiles.length) return;
-      results[index] = await runOneContractTest(
-        testFiles[index],
-        contractsRoot,
-        cwd,
-        env,
-        timeout,
-        spawnImpl,
-      );
+      results[index] = await runOneContractTest(testFiles[index], options);
     }
   });
   await Promise.all(workers);
@@ -250,7 +179,7 @@ export async function runContractChecks({
   }
 
   process.stdout.write(`[contracts] discovered ${testFiles.length} tests\n`);
-  const exitCode = await runContractTestFilesParallel(testFiles, {
+  const exitCode = await runContractTestFiles(testFiles, {
     contractsRoot,
     cwd: REPO_ROOT,
     env,

@@ -61,7 +61,7 @@ pub fn export(path: &Path) -> anyhow::Result<()> {
         std::env::consts::OS,
         std::env::consts::ARCH
     )?;
-    writeln!(file, "Startup (µs) {:?}", openless_ui::startup::times())?;
+    writeln!(file, "Startup (µs) {:?}", openless_core::startup::times())?;
     #[cfg(windows)]
     if let Some(skipped) = pipe::dropped() {
         writeln!(file, "Stderr pipe skipped {skipped} log records")?;

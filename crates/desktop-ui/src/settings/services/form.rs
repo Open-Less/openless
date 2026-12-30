@@ -3,25 +3,21 @@ mod connection;
 mod help;
 
 use super::{
-    editor::{self, Activity, Editor, Scope, masked},
+    editor::{self, Activity, Editor, masked},
     *,
 };
 use gpui_component::{Disableable, input::Input};
-use serde_json::{Value, json};
+use openless_core::provider_settings::options;
 
 struct ToggleOption {
-    account: &'static str,
-    key: &'static str,
-    default: bool,
+    field: options::Toggle,
     label: &'static str,
     hint: &'static str,
 }
 
 struct SelectOption {
-    account: &'static str,
-    key: &'static str,
+    field: options::Choice,
     label: &'static str,
-    items: &'static [&'static str],
     prefix: &'static str,
 }
 
@@ -40,24 +36,11 @@ impl Workspace {
         let p = self.p;
         let hidden = masked(key);
         let input = Input::new(value)
-            .h(dp(37.))
-            .rounded(radius::inner(radius::CARD, 16.))
+            .h(dp(crate::ui::control_height::DEFAULT))
+            .rounded(radius::md())
             .text_size(dp(13.))
             .disabled(editor.blocked())
             .when(hidden, |input| input.mask_toggle());
-        let default = if key == "volcengine.resource_id" {
-            Some(openless_core::asr::VolcengineCredentials::default_resource_id().to_owned())
-        } else {
-            editor.scope.descriptor().and_then(|d| {
-                if editor.scope.model_key() == key {
-                    d.default_model.clone()
-                } else if editor.scope.endpoint_key() == key {
-                    d.default_endpoint.clone()
-                } else {
-                    None
-                }
-            })
-        };
         let mut controls = row().gap(dp(8.)).child(crate::access::input(
             div().min_w_0().flex_1().child(input),
             value,
@@ -65,9 +48,12 @@ impl Workspace {
             hidden,
             editor.blocked(),
         ));
-        if let Some(default) = default.filter(|default| {
-            !editor.blocked() && can_restore_default(&editor.value(key, cx), default)
-        }) {
+        if !editor.blocked()
+            && let Some(default) = editor
+                .draft
+                .scope()
+                .restorable_default(key, value.read(cx).value().as_ref())
+        {
             controls = controls.child(
                 p.tool(
                     SharedString::from(format!("default-{key}")),
@@ -75,16 +61,17 @@ impl Workspace {
                     self.t("settings.providers.fillDefault"),
                 )
                 .on_press(self.click(cx, move |s, w, cx| {
-                    s.set_channel_field(key, default.clone(), w, cx)
+                    s.set_channel_field(key, default.to_owned(), w, cx)
                 })),
             )
         }
-        if key == editor.scope.model_key() {
+        if key == editor.draft.scope().model_key() {
             controls = self.model_controls(controls, editor, cx);
         }
-        if key == editor.scope.endpoint_key() {
+        if key == editor.draft.scope().endpoint_key() {
             let endpoints = editor
-                .scope
+                .draft
+                .scope()
                 .descriptor()
                 .map(|d| d.endpoint_presets.as_slice())
                 .unwrap_or_default();
@@ -124,7 +111,8 @@ impl Workspace {
                     .flex_wrap()
                     .child(label(self.t(label_key), 13., p.text).font_weight(FontWeight::MEDIUM))
                     .when(
-                        (key.ends_with(".api_key") || key == "suite.key") && editor.saved_key(key),
+                        (key.ends_with(".api_key") || key == "suite.key")
+                            && editor.draft.has_saved_value(key),
                         |d| d.child(label(self.t("common.saved"), 12., p.green)),
                     ),
             )
@@ -196,75 +184,58 @@ impl Workspace {
         self.setting(label, "", picker)
     }
     fn advanced_toggle(&self, editor: &Editor, opt: ToggleOption, cx: &Context<Self>) -> Div {
-        let ToggleOption {
-            account,
-            key,
-            default,
-            label,
-            hint,
-        } = opt;
-        let checked = editor.json(account, cx)[key].as_bool().unwrap_or(default);
+        let ToggleOption { field, label, hint } = opt;
+        let checked = field.checked(&editor.value(field.account, cx));
         self.setting(
             label,
             hint,
-            self.switch_control(key, self.t(label), checked, cx, move |s, next, w, cx| {
-                s.set_channel_option(account, key, next.into(), w, cx)
-            })
+            self.switch_control(
+                field.key,
+                self.t(label),
+                checked,
+                cx,
+                move |s, next, w, cx| s.set_channel_option(field.set(next), w, cx),
+            )
             .disabled(editor.blocked()),
         )
     }
-    fn set_channel_option(
-        &mut self,
-        account: &'static str,
-        key: &str,
-        value: Value,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_channel_option(&mut self, edit: options::Edit, w: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.settings.services.editor.as_ref() else {
             return;
         };
+        let account = edit.account();
         let raw = editor.value(account, cx);
-        let mut config = if raw.trim().is_empty() {
-            json!({})
-        } else {
-            let Ok(Value::Object(map)) = serde_json::from_str(&raw) else {
-                let err = self.t("settings.providers.realtimeOptions.configError");
-                if let Some(ed) = self.settings.services.editor.as_mut() {
-                    ed.notice = Some((err, true));
-                    ed.json_reset = Some(account);
-                    ed.advanced = true;
-                }
-                cx.notify();
-                return;
-            };
-            Value::Object(map)
+        let Ok(config) = edit.apply(&raw) else {
+            let err = self.t("settings.providers.realtimeOptions.configError");
+            if let Some(ed) = self.settings.services.editor.as_mut() {
+                ed.notice = Some((err, true));
+                ed.json_reset = Some(account);
+                ed.advanced = true;
+            }
+            cx.notify();
+            return;
         };
         if let Some(ed) = self.settings.services.editor.as_mut() {
             ed.json_reset = None;
         }
-        config[key] = value;
-        self.set_channel_field(account, config.to_string(), w, cx)
+        self.set_channel_field(account, config, w, cx)
     }
     fn option_pick(&self, editor: &Editor, opt: SelectOption, cx: &Context<Self>) -> Div {
         let SelectOption {
-            account,
-            key,
+            field,
             label,
-            items,
             prefix,
         } = opt;
-        let config = editor.json(account, cx);
-        let selected = config[key].as_str().unwrap_or(items[0]);
-        let options: Vec<_> = items
-            .iter()
-            .map(|item| {
-                let slug = if *item == "api-key" { "apiKey" } else { *item };
+        let options: Vec<_> = field
+            .items(&editor.value(field.account, cx))
+            .into_iter()
+            .map(|(item, selected)| {
+                let slug = if item == "api-key" { "apiKey" } else { item };
                 (
                     self.lang
                         .find(&format!("{prefix}.{slug}"))
-                        .unwrap_or_else(|| SharedString::from(*item)),
-                    selected == *item,
+                        .unwrap_or_else(|| SharedString::from(item)),
+                    selected,
                 )
             })
             .collect();
@@ -277,8 +248,10 @@ impl Workspace {
         self.setting(
             label,
             "",
-            self.picker(key, current, options, cx, move |s, i, w, cx| {
-                s.set_channel_option(account, key, items[i].into(), w, cx)
+            self.picker(field.key, current, options, cx, move |s, i, w, cx| {
+                if let Some(edit) = field.select(i) {
+                    s.set_channel_option(edit, w, cx)
+                }
             }),
         )
     }
@@ -295,7 +268,7 @@ impl Workspace {
                 ),
             );
         };
-        let channel = editor.scope.kind().is_some();
+        let channel = editor.draft.scope().kind().is_some();
         let blocked = editor.blocked();
         let settled_save = self.t(if channel {
             "settings.channels.done"
@@ -403,7 +376,7 @@ impl Workspace {
                 row()
                     .justify_between()
                     .gap(dp(12.))
-                    .map(|d| match &editor.scope {
+                    .map(|d| match editor.draft.scope() {
                         Scope::Channel(kind, value) => {
                             d.child(self.channel_delete_button(*kind, value, true, cx))
                         }
@@ -415,36 +388,14 @@ impl Workspace {
             )
     }
 }
-fn can_restore_default(current: &str, default: &str) -> bool {
-    !default.trim().is_empty() && current.trim() != default.trim()
-}
-
-fn local_or_experimental(id: &str) -> bool {
-    list::local(id) || id.starts_with("experimental-")
-}
-
 impl Workspace {
     fn endpoint_input(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         self.provider_input(
             editor,
-            editor.scope.endpoint_key(),
+            editor.draft.scope().endpoint_key(),
             "settings.providers.baseUrlLabel",
             "",
             cx,
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::can_restore_default;
-
-    #[test]
-    fn restoring_requires_a_real_different_default() {
-        assert!(!can_restore_default("model", "model"));
-        assert!(!can_restore_default(" https://host/v1 ", "https://host/v1"));
-        assert!(!can_restore_default("custom", " "));
-        assert!(can_restore_default("custom", "model"));
-        assert!(can_restore_default("", "model"));
     }
 }

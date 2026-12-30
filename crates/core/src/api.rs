@@ -13,6 +13,7 @@ mod styles;
 mod sync;
 mod vocabulary;
 mod voice;
+pub mod workspace;
 
 pub use composition::BackendRepositories;
 use dictation::TextInsertionPreparation;
@@ -303,6 +304,13 @@ struct SubmittedDictation {
 }
 
 impl MutableState {
+    fn output_target(&self) -> Option<DictationOutputTarget> {
+        self.dictation_context
+            .as_ref()
+            .map(|context| context.output_target)
+            .or(self.dictation_start_output_target)
+    }
+
     fn clear_capture(&mut self) {
         self.dictation = DictationStateSnapshot::default();
         self.dictation_context = None;
@@ -454,7 +462,6 @@ pub struct BackendInner {
     style_pack_revision: Arc<AtomicU64>,
     app_styles: AppStyleStore,
     preferences: Arc<PreferencesStore>,
-    preferences_revision: Arc<AtomicU64>,
     dictation_provider_warmth: Mutex<Option<DictationProviderWarmth>>,
     provider_credentials_revision: Arc<AtomicU64>,
     settings_write_gate: Arc<Mutex<()>>,
@@ -902,18 +909,16 @@ impl OpenLessBackend {
                 .load(Ordering::Acquire),
             history_revision: self.input_history.revision.load(Ordering::Acquire),
             style_pack_revision: self.style_pack_revision.load(Ordering::Acquire),
-            preferences_revision: self.preferences_revision.load(Ordering::Acquire),
+            preferences_revision: self.preferences.revision(),
             credentials: state.credentials.clone(),
         }
     }
 
     pub fn dictation_output_target(&self) -> Option<DictationOutputTarget> {
-        let state = self.state.read().expect("backend state lock poisoned");
-        state
-            .dictation_context
-            .as_ref()
-            .map(|context| context.output_target)
-            .or(state.dictation_start_output_target)
+        self.state
+            .read()
+            .expect("backend state lock poisoned")
+            .output_target()
     }
 
     /// Restore the original processing clock when a queued segment returns to the foreground.

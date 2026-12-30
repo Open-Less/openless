@@ -1,5 +1,5 @@
 use crate::{
-    desktop_host::{self, AppHandle},
+    desktop_host::AppHandle,
     types::VocabularySuggestionPosition,
     vocab_card_placement::{place_card, Rect, Screen},
 };
@@ -76,7 +76,7 @@ pub(super) fn resolve(
     policy: VocabularySuggestionPosition,
     size: [f64; 2],
 ) -> Option<RECT> {
-    let state = desktop_host::placement(host)?;
+    let state = &host.placement;
     let ids: Vec<_> = observations.iter().flatten().copied().collect();
     state.retain(&ids);
     let id = ids

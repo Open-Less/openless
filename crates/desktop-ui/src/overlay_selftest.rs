@@ -142,13 +142,15 @@ impl Platform for TestPlatform {
     fn check_release(
         &self,
         _channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<'static, Result<Option<crate::updates::Release>>> {
+    ) -> futures_util::future::BoxFuture<'static, Result<Option<openless_core::updates::Release>>> {
         Box::pin(async { Ok(None) })
     }
     fn export_log(&self, _destination: &Path) -> Result<()> {
         Ok(())
     }
-    fn cursor_context(&self) -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>> {
+    fn cursor_context(
+        &self,
+    ) -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>> {
         Box::pin(async { Ok(serde_json::json!({})) })
     }
     fn capture_shortcuts(&self, _active: bool) -> Result<()> {
@@ -170,8 +172,7 @@ impl Platform for TestPlatform {
 /// never trigger re-entrant GPUI entity lease panics.
 pub fn run() {
     #[cfg(all(target_os = "macos", debug_assertions))]
-    if let Some(dir) = std::env::var_os("OPENLESS_VISUAL_CAPTURE_DIR").filter(|d| !d.is_empty())
-    {
+    if let Some(dir) = std::env::var_os("OPENLESS_VISUAL_CAPTURE_DIR").filter(|d| !d.is_empty()) {
         return visual_capture::run(std::path::PathBuf::from(dir));
     }
     use openless_application::desktop_files::{ScrollbarVisibility, Typography};
@@ -215,10 +216,15 @@ pub fn run() {
         messages,
     });
 
-    Application::headless().with_assets(Artwork).run(move |cx| {
+    // Linux's headless client cannot open even a hidden window. CI supplies Xvfb.
+    #[cfg(target_os = "linux")]
+    let app = Application::new();
+    #[cfg(not(target_os = "linux"))]
+    let app = Application::headless();
+    app.with_assets(Artwork).run(move |cx| {
         gpui_component::init(cx);
 
-        let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
+        let view = cx.new(|cx| Workspace::new(desktop.clone(), Default::default(), cx));
 
         view.update(cx, |ws, cx| {
             ws.page = crate::shell::Page::Guide;
@@ -345,15 +351,10 @@ pub fn run() {
             },
         );
 
-        #[cfg(target_os = "macos")]
-        assert!(
-            window_res.is_ok(),
-            "headless macOS window failed to open: {:?}",
-            window_res.err()
-        );
-
-        if let Ok(window) = window_res {
-            let window: AnyWindowHandle = window.into();
+        {
+            let window: AnyWindowHandle = window_res
+                .expect("GPUI interaction tests require a window (use xvfb-run on Linux)")
+                .into();
             crate::ui::selftest::exercise(desktop.clone(), cx);
             crate::settings::microphone::selftest::exercise(desktop.clone(), cx);
             // Opening and activating the main window must never bring out the recording capsule (#1703).
@@ -1099,7 +1100,7 @@ pub fn run() {
                                 },
                             );
                             ws.notify_available_update(
-                                crate::updates::Release {
+                                openless_core::updates::Release {
                                     version: "9.9.9".into(),
                                     notes: "Test release".into(),
                                     package: None,
@@ -2049,7 +2050,7 @@ pub fn run() {
 }
 
 // Run the overlay_reentrancy integration test with OPENLESS_VISUAL_CAPTURE_DIR
-// set to an output directory and Pillow available to python3 for the corner crop.
+// set to an output directory.
 // All inputs, stores and device readings are synthetic.
 // UI actions are dispatched directly to the test window, never to the system.
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -2894,6 +2895,13 @@ mod visual_capture {
         async fn play(&self, cx: &mut AsyncApp) -> Result<()> {
             std::fs::create_dir_all(self.dir.join("evidence"))?;
             std::fs::create_dir_all(self.dir.join("supplemental"))?;
+            if std::env::var("OPENLESS_VISUAL_CAPTURE_ONLY")
+                .ok()
+                .as_deref()
+                == Some("polish_showcase")
+            {
+                return self.polish_showcase(cx).await;
+            }
             self.overview_and_usage(cx).await?;
             self.history(cx).await?;
             self.cloud(cx).await?;
@@ -2904,6 +2912,117 @@ mod visual_capture {
             self.capsule(cx).await?;
             self.special_states(cx).await?;
             self.corner_zoom()
+        }
+
+        async fn polish_showcase(&self, cx: &mut AsyncApp) -> Result<()> {
+            // 1. Overview light & dark
+            self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
+            wait(250).await;
+            self.shot(cx, "01-overview-light").await?;
+            self.page(cx, Page::Overview, STANDARD, DARK_110)?;
+            wait(250).await;
+            self.shot(cx, "02-overview-dark").await?;
+
+            // 2. Vocabulary (no per-word switches) light & dark
+            self.page(cx, Page::Vocab, STANDARD, LIGHT_100)?;
+            wait(300).await;
+            self.shot(cx, "03-vocab-light").await?;
+            self.page(cx, Page::Vocab, STANDARD, (ThemeMode::Dark, "100%"))?;
+            wait(250).await;
+            self.shot(cx, "04-vocab-dark").await?;
+
+            // 3. AI channels list & DeepSeek editor
+            self.page(cx, Page::Settings, STANDARD, LIGHT_100)?;
+            self.update(cx, |s, _, cx| {
+                s.prefs.pipeline_mode = PipelineMode::Traditional;
+                s.route_settings("services", "llm", cx);
+            })?;
+            wait(350).await;
+            self.shot(cx, "05-ai-channels-light").await?;
+            self.click(cx, 859., 413.)?;
+            wait(350).await;
+            self.update(cx, |s, _, _| {
+                assert!(s.channel_editor_ready(), "channel editor did not open");
+            })?;
+            self.shot(cx, "06-ai-channel-editor-light").await?;
+
+            // 4. Translation
+            self.page(cx, Page::Translation, STANDARD, LIGHT_100)?;
+            wait(250).await;
+            self.shot(cx, "07-translation-light").await?;
+
+            // 5. Styles
+            self.page(cx, Page::Styles, STANDARD, LIGHT_100)?;
+            wait(350).await;
+            self.shot(cx, "08-styles-light").await?;
+
+            // 6. Usage
+            self.page(cx, Page::Usage, STANDARD, LIGHT_100)?;
+            wait(300).await;
+            self.shot(cx, "09-usage-light").await?;
+
+            // Exercise the full gallery, including the two-row header at minimum size.
+            self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
+            self.update(cx, |s, _, cx| {
+                s.gallery.open = true;
+                s.gallery.tab = 0;
+                cx.notify();
+            })?;
+            wait(200).await;
+            self.shot(cx, "10-gallery-tokens").await?;
+            self.update(cx, |s, _, cx| {
+                s.gallery.tab = 1;
+                cx.notify();
+            })?;
+            wait(200).await;
+            self.shot(cx, "11-gallery-icons").await?;
+            self.update(cx, |s, _, cx| {
+                s.gallery.tab = 2;
+                cx.notify();
+            })?;
+            wait(200).await;
+            self.shot(cx, "12-gallery-controls").await?;
+            self.page(cx, Page::Overview, (760., 520.), DARK_110)?;
+            self.update(cx, |s, _, _| s.gallery.tab = 3)?;
+            self.shot(cx, "12-gallery-feedback-narrow").await?;
+            self.update(cx, |s, _, cx| {
+                s.gallery.open = false;
+                cx.notify();
+            })?;
+
+            self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
+            self.update(cx, |s, _, cx| {
+                s.show_guide(true, cx);
+            })?;
+            wait(300).await;
+            self.shot(cx, "13-onboarding-progress").await?;
+            for step in [
+                "microphone",
+                "accessibility",
+                "mode",
+                "recognition",
+                "polish",
+                "shortcut",
+                "tutorialShortcut",
+                "tutorialAdvanced",
+                "tutorialMaterials",
+                "finish",
+            ] {
+                self.update(cx, |s, _, cx| s.guide_jump(step, cx))?;
+                self.shot(cx, &format!("supplemental/guide-{step}")).await?;
+            }
+            self.escape(cx)?;
+
+            // 9. Mic settings (no manual refresh button)
+            self.page(cx, Page::Settings, STANDARD, LIGHT_100)?;
+            self.update(cx, |s, _, cx| s.route_settings("general", "recording", cx))?;
+            wait(350).await;
+            self.shot(cx, "14-mic-settings-light").await?;
+            self.update(cx, |s, _, cx| {
+                s.route_settings("advanced", "smartMicrophone", cx)
+            })?;
+            self.shot(cx, "15-smart-microphone").await?;
+            Ok(())
         }
 
         async fn overview_and_usage(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -2951,14 +3070,20 @@ mod visual_capture {
                 s.route_settings("services", "llm", cx);
             })?;
             self.shot(cx, "evidence/12-channels").await?;
-            self.click(cx, 859., 394.)?;
+            self.click(cx, 859., 413.)?;
             self.shot(cx, "12-ai-channel-default-light").await?;
             self.update(cx, |s, _, _| {
                 assert!(s.channel_editor_ready());
                 s.prefs.theme_mode = ThemeMode::Dark;
             })?;
             wait(300).await;
-            self.click(cx, 310., 481.)?;
+            self.click(cx, 310., 554.)?;
+            self.update(cx, |s, _, _| {
+                assert!(
+                    s.channel_advanced_open(),
+                    "advanced channel settings are still collapsed"
+                );
+            })?;
             anyhow::ensure!(
                 !self
                     .win
@@ -2975,6 +3100,7 @@ mod visual_capture {
         async fn recording_and_privacy(&self, cx: &mut AsyncApp) -> Result<()> {
             self.update(cx, |s, window, cx| {
                 if !window.is_window_active() {
+                    cx.activate(true);
                     window.activate_window();
                 }
                 s.route_settings("general", "recording", cx);
@@ -3145,20 +3271,16 @@ mod visual_capture {
 
         fn corner_zoom(&self) -> Result<()> {
             // The lower left of the centered disconnect dialog at 1000×700 pt, @2x.
-            let source = image::open(self.dir.join("11-cloud-sync-manage-and-keyloss.png"))?
-                .into_rgba8();
+            let source =
+                image::open(self.dir.join("11-cloud-sync-manage-and-keyloss.png"))?.into_rgba8();
             anyhow::ensure!(
                 source.dimensions() == (2000, 1400),
                 "unexpected dialog capture size {:?}",
                 source.dimensions()
             );
             let crop = image::imageops::crop_imm(&source, 528, 864, 128, 128).to_image();
-            let zoomed = image::imageops::resize(
-                &crop,
-                512,
-                512,
-                image::imageops::FilterType::Nearest,
-            );
+            let zoomed =
+                image::imageops::resize(&crop, 512, 512, image::imageops::FilterType::Nearest);
             zoomed.save(self.dir.join("supplemental/S06-squircle-4x-zoom.png"))?;
             Ok(())
         }
@@ -3214,20 +3336,21 @@ mod visual_capture {
         Application::new().with_assets(Artwork).run(move |cx| {
             gpui_component::init(cx);
             let view = cx.new(|cx| {
-                let mut s = Workspace::new(desktop, cx);
+                let mut s = Workspace::new(desktop, Default::default(), cx);
                 s.apply_locale("zh-CN".into());
                 let mut typography = crate::settings::Typography::default();
                 typography.scrollbar_visibility = crate::ui::ScrollbarVisibility::Always;
                 s.settings.appearance.apply(typography, cx);
                 let core = &s.desktop.core;
-                s.records = core.list_history().unwrap();
+                let history = core.history_snapshot().unwrap();
+                s.records = history.records;
                 s.history.invalidate();
-                s.history.loaded_revision = Some(core.history_revision());
+                s.history.loaded_revision = Some(history.revision);
                 s.styles = core
                     .list_style_packs(&s.prefs.active_style_pack_id)
                     .unwrap();
                 assert!(s.styles.len() >= 2);
-                s.overview = crate::overview::Overview::load(core, &s.records);
+                s.overview.update(history.overview);
                 s.services = core.snapshot().credentials;
                 s.scale = "medium".into();
                 s.ready = true;

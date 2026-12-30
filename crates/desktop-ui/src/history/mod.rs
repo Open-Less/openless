@@ -3,7 +3,6 @@ mod detail;
 mod feedback;
 use crate::{
     locale::Language,
-    overview::local_time,
     playback::Clip,
     shell::{CopyStatus, Page, Workspace},
     ui::{ListDeleteCollapse, OverlayScroll, Popconfirm, SemanticText},
@@ -11,7 +10,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use openless_core::{
-    DictationSession, HistorySource, OpenLessBackend, api::history_learning::LearningResult,
+    DictationSession, HistorySource, OpenLessBackend,
+    api::history_learning::LearningResult,
+    history::record::{self, HistoryIssue, HistoryScope, original_transcript, source_available},
 };
 use std::{
     cell::RefCell,
@@ -353,28 +354,14 @@ impl History {
             })
             .flatten();
             self.dirty = false;
-            self.can_clear = records.iter().any(|r| r.source != HistorySource::QuickNote);
-            self.visible = records
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| {
-                    (!notes || r.source == HistorySource::QuickNote)
-                        && (query.is_empty()
-                            || r.raw_transcript.to_lowercase().contains(&query)
-                            || r.asr_transcript
-                                .as_deref()
-                                .is_some_and(|s| s.to_lowercase().contains(&query))
-                            || r.final_text.to_lowercase().contains(&query)
-                            || r.references
-                                .iter()
-                                .flat_map(|reference| {
-                                    [&reference.text, &reference.url, &reference.name]
-                                })
-                                .flatten()
-                                .any(|s| s.to_lowercase().contains(&query)))
-                })
-                .map(|(i, _)| i)
-                .collect();
+            let scope = if notes {
+                HistoryScope::QuickNotes
+            } else {
+                HistoryScope::All
+            };
+            let matches = record::search(records, &query, scope);
+            self.can_clear = matches.can_clear;
+            self.visible = matches.indexes;
             self.visible_ids = self
                 .visible
                 .iter()
@@ -404,28 +391,6 @@ impl History {
         }
     }
 }
-pub(super) fn original_transcript(record: &DictationSession) -> &str {
-    if !record.raw_transcript.trim().is_empty() {
-        record.raw_transcript.as_str()
-    } else if let Some(asr) = record.asr_transcript.as_deref()
-        && !asr.trim().is_empty()
-    {
-        asr
-    } else {
-        ""
-    }
-}
-
-fn source_available(record: &DictationSession) -> bool {
-    matches!(
-        record.source,
-        HistorySource::Voice
-            | HistorySource::VoiceEdit
-            | HistorySource::SelectionPolish
-            | HistorySource::SelectionVoiceEdit
-    ) && !original_transcript(record).is_empty()
-}
-
 pub(super) type StatusBadge = (SharedString, Hsla, Hsla, Option<SharedString>);
 
 pub(super) fn history_status_badges(
@@ -443,101 +408,77 @@ pub(super) fn history_status_badges(
             Some(lang.t("history.failedHint.insertOutcomeUnknown")),
         )
     };
-    // Old versions stored an uncertain native write as Failed plus a reason.
-    // Never reinterpret a shortcut or a stale history entry as a confirmed edit.
-    let code = match r.error_code.as_deref() {
-        Some("insertOutcomeUnknown" | "selectionPolishWriteUnconfirmed") => "insertOutcomeUnknown",
-        Some(code) => code,
-        None if r.insert_status == openless_core::HistoryInsertStatus::PasteSent => {
-            return vec![paste_sent_badge()];
-        }
-        None => return Vec::new(),
-    };
-    let primary = match code {
-        "llmNotConfigured" => (
-            lang.t("history.failedBadge.llmNotConfigured"),
-            p.amber_bg(),
-            amber,
-            Some(lang.t("history.failedHint.llmNotConfigured")),
-        ),
-        "polishFailed" => {
-            if r.final_text.trim().is_empty() {
-                (
-                    lang.t("history.failedStatus.polishFailed"),
-                    p.red.opacity(bg_alpha),
-                    p.red,
-                    Some(polish_failure_hint(r, lang)),
-                )
-            } else {
-                (
-                    lang.t("history.failedBadge.polishFailed"),
-                    p.amber_bg(),
-                    amber,
-                    Some(polish_failure_hint(r, lang)),
-                )
+    r.issues()
+        .map(|issue| match issue {
+            HistoryIssue::LlmNotConfigured => (
+                lang.t("history.failedBadge.llmNotConfigured"),
+                p.amber_bg(),
+                amber,
+                Some(lang.t("history.failedHint.llmNotConfigured")),
+            ),
+            HistoryIssue::PolishFailed { has_fallback } => {
+                if !has_fallback {
+                    (
+                        lang.t("history.failedStatus.polishFailed"),
+                        p.red.opacity(bg_alpha),
+                        p.red,
+                        Some(polish_failure_hint(r, lang)),
+                    )
+                } else {
+                    (
+                        lang.t("history.failedBadge.polishFailed"),
+                        p.amber_bg(),
+                        amber,
+                        Some(polish_failure_hint(r, lang)),
+                    )
+                }
             }
-        }
-        "transcribeFailed" => (
-            lang.t("history.failedStatus.transcribeFailed"),
-            p.red.opacity(bg_alpha),
-            p.red,
-            provider_failure_hint(r, lang),
-        ),
-        "recordingFailed" => (
-            lang.t("history.failedStatus.recordingFailed"),
-            p.red.opacity(bg_alpha),
-            p.red,
-            None,
-        ),
-        "emptyTranscript" => (
-            lang.t("history.failedStatus.emptyTranscript"),
-            p.surface,
-            p.muted,
-            None,
-        ),
-        "insertOutcomeUnknown" => paste_sent_badge(),
-        "insertTargetChanged" => (
-            lang.t("history.failedStatus.insertFailed"),
-            p.amber_bg(),
-            amber,
-            Some(lang.t("history.failedHint.insertTargetChanged")),
-        ),
-        "insertAccessRequired" | "insertClipboardProtected" => (
-            lang.t("history.failedStatus.insertFailed"),
-            p.amber_bg(),
-            amber,
-            Some(
-                lang.t(if r.error_code.as_deref() == Some("insertAccessRequired") {
+            HistoryIssue::TranscribeFailed => (
+                lang.t("history.failedStatus.transcribeFailed"),
+                p.red.opacity(bg_alpha),
+                p.red,
+                provider_failure_hint(r, lang),
+            ),
+            HistoryIssue::RecordingFailed => (
+                lang.t("history.failedStatus.recordingFailed"),
+                p.red.opacity(bg_alpha),
+                p.red,
+                None,
+            ),
+            HistoryIssue::EmptyTranscript => (
+                lang.t("history.failedStatus.emptyTranscript"),
+                p.surface,
+                p.muted,
+                None,
+            ),
+            HistoryIssue::PasteUnconfirmed => paste_sent_badge(),
+            HistoryIssue::TargetChanged => (
+                lang.t("history.failedStatus.insertFailed"),
+                p.amber_bg(),
+                amber,
+                Some(lang.t("history.failedHint.insertTargetChanged")),
+            ),
+            HistoryIssue::AccessRequired | HistoryIssue::ClipboardProtected => (
+                lang.t("history.failedStatus.insertFailed"),
+                p.amber_bg(),
+                amber,
+                Some(lang.t(if issue == HistoryIssue::AccessRequired {
                     "desktop.insertBlocked"
                 } else {
                     "desktop.clipboardProtected"
-                }),
+                })),
             ),
-        ),
-        "insertFailed" => (
-            lang.t("history.failedStatus.insertFailed"),
-            p.red.opacity(bg_alpha),
-            p.red,
-            Some(lang.t("desktop.insertRecovery")),
-        ),
-        "cancelled" => (lang.t("quickNote.cancelledTitle"), p.surface, p.muted, None),
-        _ => {
-            return if r.insert_status == openless_core::HistoryInsertStatus::PasteSent {
-                vec![paste_sent_badge()]
-            } else {
-                Vec::new()
-            };
-        }
-    };
-    let mut badges = Vec::with_capacity(2);
-    // Keep unconfirmed delivery visible alongside polish fallback errors.
-    if r.insert_status == openless_core::HistoryInsertStatus::PasteSent
-        && matches!(code, "polishFailed" | "llmNotConfigured")
-    {
-        badges.push(paste_sent_badge());
-    }
-    badges.push(primary);
-    badges
+            HistoryIssue::InsertFailed => (
+                lang.t("history.failedStatus.insertFailed"),
+                p.red.opacity(bg_alpha),
+                p.red,
+                Some(lang.t("desktop.insertRecovery")),
+            ),
+            HistoryIssue::Cancelled => {
+                (lang.t("quickNote.cancelledTitle"), p.surface, p.muted, None)
+            }
+        })
+        .collect()
 }
 
 fn provider_failure_hint(r: &DictationSession, lang: Language) -> Option<SharedString> {
@@ -674,7 +615,7 @@ impl Workspace {
             )],
         );
         let search_state = self.watch_input(search_key, search_hint.clone(), window, cx);
-        let query = self.input_value(search_key, cx).trim().to_lowercase();
+        let query = self.input_value(search_key, cx).trim().to_owned();
         if query != self.history.query {
             self.history.missing_open = None;
         }
@@ -757,11 +698,7 @@ impl Workspace {
                 self.inspect_audio(self.records[i].id.clone(), cx);
             }
             if !self.history.materials_inspected {
-                if self.records[i]
-                    .references
-                    .iter()
-                    .any(|reference| reference.stored_file.is_some())
-                {
+                if self.records[i].has_stored_materials() {
                     self.inspect_materials(
                         self.records[i].id.clone(),
                         self.records[i].references.clone(),
@@ -1160,12 +1097,7 @@ impl Workspace {
         let selecting = self.history.originals.is_some();
         let copy_status = self.copy_status("history-originals");
         let selected_count = self.history.originals.as_ref().map_or(0, |ids| {
-            self.history
-                .visible
-                .iter()
-                .map(|&i| &self.records[i])
-                .filter(|r| ids.contains(&r.id) && !original_transcript(r).is_empty())
-                .count()
+            record::selected_originals(&self.records, &self.history.visible, ids).count()
         });
         let status_dot = {
             let (glyph, color, alpha, hint) = match copy_status {
@@ -1266,21 +1198,16 @@ impl Workspace {
                                     |d| d.opacity(0.42).cursor_default(),
                                     |d| {
                                         d.on_press(Self::ws_click(ws, |s, _, cx| {
-                                            let text = s
-                                                .history
-                                                .visible
-                                                .iter()
-                                                .map(|&i| &s.records[i])
-                                                .filter(|r| {
-                                                    s.history
-                                                        .originals
-                                                        .as_ref()
-                                                        .is_some_and(|ids| ids.contains(&r.id))
-                                                })
-                                                .map(original_transcript)
-                                                .filter(|t| !t.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join("\n\n");
+                                            let Some(ids) = s.history.originals.as_ref() else {
+                                                return;
+                                            };
+                                            let text = record::selected_originals(
+                                                &s.records,
+                                                &s.history.visible,
+                                                ids,
+                                            )
+                                            .collect::<Vec<_>>()
+                                            .join("\n\n");
                                             if !text.is_empty() {
                                                 let selected = s.history.originals.clone();
                                                 s.copy_for_key_quiet_then(
@@ -1365,7 +1292,7 @@ impl Workspace {
             .h_full()
             .rounded(radius::inner(radius::CARD, 12.))
             .overflow_hidden()
-            .px(dp(10.))
+            .px(dp(12.))
             .py(dp(8.))
             .when_else(
                 selected,
@@ -1631,7 +1558,7 @@ impl Workspace {
         true
     }
     pub(crate) fn history_stamp(&self, r: &DictationSession) -> String {
-        let Some(time) = local_time(r) else {
+        let Some(time) = openless_core::timestamps::local_timestamp(&r.created_at) else {
             return r.created_at.clone();
         };
         format_history_stamp(&time, jiff::ZonedDateTime::now().date(), self.lang.code)

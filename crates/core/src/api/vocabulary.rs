@@ -1,6 +1,10 @@
 //! Vocabulary entries and word groups.
 
 use super::*;
+use crate::vocabulary::{
+    editor::{GroupDraft, ImportSummary, VocabularySnapshot, WordRemoval, WordTarget},
+    import::ImportPreview,
+};
 
 impl OpenLessBackend {
     pub fn list_vocabulary(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
@@ -115,12 +119,118 @@ impl OpenLessBackend {
     pub fn vocabulary_groups(
         &self,
     ) -> Result<(Option<String>, Vec<crate::VocabPreset>), BackendError> {
+        let (active, store) = self.vocabulary_presets_with_selection()?;
+        Ok((active, store.custom))
+    }
+
+    fn vocabulary_presets_with_selection(
+        &self,
+    ) -> Result<(Option<String>, VocabPresetStore), BackendError> {
         let current = crate::vocabulary::active_vocab_group_id(&self.config.data_dir)?;
-        let groups = self.list_vocabulary_presets()?.custom;
-        Ok((
-            current.filter(|id| groups.iter().any(|group| group.id == *id)),
+        let store = self.list_vocabulary_presets()?;
+        let active = current.filter(|id| store.custom.iter().any(|group| group.id == *id));
+        Ok((active, store))
+    }
+
+    pub fn vocabulary_snapshot(&self) -> Result<VocabularySnapshot, BackendError> {
+        let (active, mut presets) = self.vocabulary_presets_with_selection()?;
+        let groups = std::mem::take(&mut presets.custom);
+        let official = crate::vocabulary::resolve_vocab_presets(&presets);
+        let words = if let Some(group) = groups.iter().find(|g| Some(&g.id) == active.as_ref()) {
+            group
+                .phrases
+                .iter()
+                .enumerate()
+                .map(|(i, phrase)| DictionaryEntry {
+                    id: format!("{}:{i}:{phrase}", group.id),
+                    phrase: phrase.clone(),
+                    enabled: true,
+                    hits: 0,
+                    note: None,
+                    created_at: String::new(),
+                })
+                .collect()
+        } else {
+            self.list_vocabulary()?
+        };
+        let rules = self.list_correction_rules()?;
+        Ok(VocabularySnapshot {
+            active,
             groups,
-        ))
+            words,
+            rules,
+            official,
+        })
+    }
+
+    pub fn save_vocabulary_group(
+        &self,
+        group: GroupDraft,
+        name: String,
+        lines: &str,
+    ) -> Result<(), BackendError> {
+        let new = group.expected.is_none();
+        let draft = crate::VocabPreset {
+            id: group.id,
+            name,
+            phrases: lines.lines().map(String::from).collect(),
+        };
+        let saved = self.write_vocabulary_group(group.expected, draft)?;
+        if new {
+            self.set_active_vocabulary_group(Some(&saved.id))?;
+        }
+        Ok(())
+    }
+
+    pub fn import_vocabulary(
+        &self,
+        target: Option<&str>,
+        preview: ImportPreview,
+    ) -> Result<ImportSummary, BackendError> {
+        let total = preview.words.len() + preview.skipped;
+        let added = self.append_vocabulary_phrases(target, preview.words)?;
+        Ok(ImportSummary {
+            added,
+            skipped: total.saturating_sub(added),
+        })
+    }
+
+    pub fn edit_word(&self, target: WordTarget, phrase: String) -> Result<(), BackendError> {
+        match target {
+            WordTarget::Group { expected, index } => {
+                let mut draft = expected.clone();
+                let word = draft.phrases.get_mut(index).ok_or_else(|| {
+                    BackendError::new(BackendErrorCode::InvalidArgument, "unknown word")
+                })?;
+                *word = phrase;
+                self.write_vocabulary_group(Some(expected), draft)?;
+            }
+            WordTarget::Entry { id, was_disabled } => {
+                self.update_vocabulary_phrase(&id, phrase)?;
+                if was_disabled {
+                    let _ = self.set_vocabulary_enabled(&id, true);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove_words(&self, target: WordRemoval) -> Result<(), BackendError> {
+        match target {
+            WordRemoval::Entries(ids) => self.remove_vocabulary_entries(&ids),
+            WordRemoval::Group { expected, indexes } => {
+                let mut draft = expected.clone();
+                draft.phrases = expected
+                    .phrases
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !indexes.contains(i))
+                    .map(|(_, phrase)| phrase.clone())
+                    .collect();
+                self.write_vocabulary_group(Some(expected), draft)?;
+                Ok(())
+            }
+        }
     }
 
     pub fn set_active_vocabulary_group(&self, id: Option<&str>) -> Result<(), BackendError> {

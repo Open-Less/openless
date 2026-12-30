@@ -2,7 +2,7 @@
 name = "openless-ui"
 version = "2.0.5-Beta.5"
 edition = "2024"
-rust-version = "1.99"
+rust-version.workspace = true
 license = "AGPL-3.0-only"
 publish = false
 
@@ -16,17 +16,13 @@ harness = false
 [dependencies]
 openless-application = { path = "../application" }
 accesskit = "=0.25.2"
-openless-core = { path = "../core" }
+openless-core = { path = "../core", features = ["vocabulary-files"] }
 openless-capsule = { path = "../capsule-core", features = ["picker"] }
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 gpui-component = "=0.5.1"
 anyhow = "1"
 base64 = "0.23"
 resvg = { version = "=0.45.1", default-features = false }
-roxmltree = "0.21"
-csv = "1.4"
-encoding_rs = "0.8"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 unicode-normalization = "0.1"
 tempfile = "3"
 async-channel = "2"
@@ -38,9 +34,7 @@ sys-locale = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 raw-window-handle = "0.6"
-url = "2"
 unicode-segmentation = "1"
-semver = "1"
 mp4 = "0.14.0"
 openh264 = "0.9.3"
 flate2 = "1"
@@ -68,4 +62,5 @@ serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
+roxmltree = "0.21"
 openless-adapters-storage = { path = "../adapters-storage" }

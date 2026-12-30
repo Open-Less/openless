@@ -30,7 +30,7 @@ impl Render for CardFixture {
 // Exercise production layout and page/stream ownership without touching
 // any platform input, permission dialog, or user preferences.
 pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
-    let workspace = cx.new(|cx| Workspace::new(desktop, cx));
+    let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
     let width = Rc::new(Cell::new(660.));
     let layout = Rc::new(RefCell::new(Vec::new()));
     let window: AnyWindowHandle = cx

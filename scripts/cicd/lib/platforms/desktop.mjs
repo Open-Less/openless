@@ -116,9 +116,11 @@ export function checkCapsule({ dryRun = false, sharedOnly = false, env = process
       title: 'Check the in-process GPUI renderer',
     });
   }
-  const args = ['--locked', '-p', 'openless-capsule'];
+  const args = ['--locked', '--package', 'openless-capsule'];
   const options = { cwd: REPO_ROOT, env: cargoEnv, dryRun };
-  runCommand('cargo', ['test', ...args], { ...options, title: 'Check shared capsule behavior' });
+  runCommand('cargo', ['test', ...args], { ...options, title: 'Check the standalone capsule' });
+  args.push('--features', 'picker');
+  runCommand('cargo', ['test', ...args], { ...options, title: 'Check capsule behavior with the picker' });
   runCommand('cargo', ['clippy', ...args, '--no-deps', '--', '-D', 'warnings'], {
     ...options,
     title: 'Lint the shared capsule library',

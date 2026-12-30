@@ -1,3 +1,6 @@
+pub mod edits;
+pub mod patch;
+
 use serde::{Deserialize, Serialize};
 
 use crate::errors::BackendError;
@@ -238,14 +241,6 @@ impl SettingsEffectPlan {
         next: &UserPreferences,
         profile: &PlatformProfile,
     ) -> Self {
-        Self::between_with_profile(previous, next, profile)
-    }
-
-    pub fn between_with_profile(
-        previous: &UserPreferences,
-        next: &UserPreferences,
-        profile: &PlatformProfile,
-    ) -> Self {
         fn changed<T: PartialEq>(previous: T, next: T) -> Option<SettingsValueChange<T>> {
             (previous != next).then_some(SettingsValueChange { previous, next })
         }
@@ -410,8 +405,8 @@ pub fn effective_translation_targets(preferences: &UserPreferences) -> Vec<Strin
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfiles;
 
     fn preferences(mode: WindowsInsertionMode, show: bool) -> UserPreferences {
         UserPreferences {
@@ -424,7 +419,7 @@ mod tests {
 
     #[test]
     fn windows_keyboard_effect_tracks_the_effective_profile_state() {
-        let profile = PlatformProfile::windows();
+        let profile = HostProfiles::windows();
         let cases = [
             (WindowsInsertionMode::Tsf, true, true),
             (WindowsInsertionMode::Tsf, false, true),
@@ -442,7 +437,7 @@ mod tests {
             );
             for (next_mode, next_show, next_enabled) in cases {
                 let next = preferences(next_mode, next_show);
-                let plan = SettingsEffectPlan::between_with_profile(&previous, &next, &profile);
+                let plan = SettingsEffectPlan::between(&previous, &next, &profile);
                 assert_eq!(
                     plan.windows_keyboard.map(|change| (
                         change.previous.openless_language_profile_enabled,
@@ -468,15 +463,15 @@ mod tests {
             )),
             ..previous.clone()
         };
-        let mut with_panel = PlatformProfile::linux();
+        let mut with_panel = HostProfiles::linux();
         with_panel.hotkeys.supports_qa_hotkey = true;
         for (profile, registers) in [
             (with_panel, true),
-            (PlatformProfile::linux(), false),
-            (PlatformProfile::macos(false), false),
-            (PlatformProfile::windows(), false),
-            (PlatformProfile::android(true), false),
-            (PlatformProfile::harmony(), false),
+            (HostProfiles::linux(), false),
+            (HostProfiles::macos(false), false),
+            (HostProfiles::windows(), false),
+            (HostProfiles::android(true), false),
+            (HostProfiles::harmony(), false),
         ] {
             let target = HotkeyRuntimeTarget::from_preferences(&next, &profile);
             assert_eq!(
@@ -488,7 +483,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                SettingsEffectPlan::between_with_profile(&previous, &next, &profile)
+                SettingsEffectPlan::between(&previous, &next, &profile)
                     .hotkeys
                     .is_some(),
                 registers

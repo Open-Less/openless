@@ -1,107 +1,12 @@
 use crate::{shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
+use openless_core::permissions::{
+    PermissionTarget,
+    microphone::{self, MicEmptyState, MicrophoneAvailability, MicrophoneInput as Input},
+};
 use openless_core::{MicrophoneDevice, PermissionState};
 
 pub(crate) mod selftest;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MicEmptyState {
-    Checking,
-    Denied,
-    MissingDevice,
-    Unknown,
-}
-
-/// Unified empty-device / permission state used by both Settings -> Microphone
-/// and the system tray menu so `Unknown` and scan failures are never reported
-/// as "No microphone detected".
-pub(crate) fn classify_mic_empty_state(
-    permission: Option<PermissionState>,
-    scanning: bool,
-    scanned: bool,
-    load_failed: bool,
-) -> MicEmptyState {
-    if scanning && (permission.is_none() || !scanned) {
-        return MicEmptyState::Checking;
-    }
-    match permission {
-        Some(PermissionState::Denied | PermissionState::Restricted) => MicEmptyState::Denied,
-        Some(
-            PermissionState::NoDevice | PermissionState::Granted | PermissionState::Unsupported,
-        ) => MicEmptyState::MissingDevice,
-        Some(PermissionState::Unknown) => MicEmptyState::Unknown,
-        None if load_failed || scanned => MicEmptyState::Unknown,
-        None => MicEmptyState::Checking,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MicRowMode {
-    Devices,
-    Checking,
-    Empty(MicEmptyState),
-}
-
-fn classify_mic_row_mode(
-    permission: Option<PermissionState>,
-    devices_empty: bool,
-    loading: bool,
-    load_failed: bool,
-) -> MicRowMode {
-    let permitted = permission.is_some_and(permission_allows_device_list);
-    if permitted && !devices_empty {
-        return MicRowMode::Devices;
-    }
-    if loading && permission.is_none() {
-        return MicRowMode::Checking;
-    }
-    MicRowMode::Empty(classify_mic_empty_state(
-        permission,
-        loading,
-        permission.is_some() || load_failed,
-        load_failed,
-    ))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Input {
-    Default,
-    Named(String),
-}
-
-impl Input {
-    // Desktop preferences identify a device by name. The same endpoint may
-    // be enumerated twice, but it must never own two selected rows or meters.
-    fn choices(devices: Vec<MicrophoneDevice>) -> Vec<MicrophoneDevice> {
-        let mut choices = Vec::<MicrophoneDevice>::new();
-        for device in devices {
-            if device.name.trim().is_empty() {
-                continue;
-            }
-            if let Some(previous) = choices.iter_mut().find(|d| d.name == device.name) {
-                previous.is_default |= device.is_default;
-            } else {
-                choices.push(device);
-            }
-        }
-        choices
-    }
-
-    fn selected(preferred: &str, devices: &[MicrophoneDevice]) -> Self {
-        if !preferred.trim().is_empty() && devices.iter().any(|d| d.name == preferred) {
-            Self::Named(preferred.to_owned())
-        } else {
-            Self::Default
-        }
-    }
-
-    fn name(&self) -> Option<String> {
-        match self {
-            Self::Default => None,
-            Self::Named(name) => Some(name.clone()),
-        }
-    }
-}
 
 const BAR_COUNT: usize = 19;
 
@@ -186,18 +91,6 @@ pub(super) struct Microphone {
     capturing: bool,
 }
 
-pub(super) fn permission_allows_device_list(permission: PermissionState) -> bool {
-    matches!(
-        permission,
-        PermissionState::Granted | PermissionState::Unsupported
-    ) || (cfg!(target_os = "linux") && permission == PermissionState::Unknown)
-}
-
-fn permission_allows_preview(permission: Option<PermissionState>, native_linux: bool) -> bool {
-    permission == Some(PermissionState::Granted)
-        || (native_linux && permission == Some(PermissionState::Unsupported))
-}
-
 impl Microphone {
     pub(super) fn leave(&mut self) {
         // A late permission/device scan must not reopen the input after navigation.
@@ -213,12 +106,10 @@ impl Microphone {
     }
 
     fn desired_input(&self, preferred: &str, visible: bool) -> Option<Input> {
-        (visible
-            && !self.capturing
-            && !self.loading
-            && !self.devices.is_empty()
-            && permission_allows_preview(self.permission, cfg!(target_os = "linux")))
-        .then(|| Input::selected(preferred, &self.devices))
+        if !visible || self.loading {
+            return None;
+        }
+        crate::DESKTOP.preview_input(self.permission, &self.devices, preferred, self.capturing)
     }
 }
 
@@ -366,16 +257,7 @@ impl Workspace {
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move {
-                let api = &core.services().platform;
-                let permission = api.permission_snapshot().await?.microphone;
-                let devices = if permission_allows_device_list(permission) {
-                    api.microphone_devices().await?
-                } else {
-                    Vec::new()
-                };
-                Ok((permission, devices))
-            },
+            async move { Ok(core.scan_microphones(crate::DESKTOP).await?) },
             move |s, result, _| {
                 let mic = &mut s.settings.mic;
                 if mic.generation != generation {
@@ -454,14 +336,15 @@ impl Workspace {
                 .pb(dp(8.)),
             );
 
-        let mode = classify_mic_row_mode(
+        let mode = microphone::availability(
+            crate::DESKTOP,
             mic.permission,
             mic.devices.is_empty(),
             mic.loading,
             mic.load_error.is_some(),
         );
         match mode {
-            MicRowMode::Devices => {
+            MicrophoneAvailability::Devices => {
                 let preferred = &self.prefs.microphone_device_name;
                 let selected = Input::selected(preferred, &mic.devices);
                 let status = self.desktop.core.latest_smart_mic_status();
@@ -469,33 +352,23 @@ impl Workspace {
                     .as_ref()
                     .filter(|(id, _)| smart && id.is_some() && *id == self.overlay.audio)
                     .and_then(|(_, status)| status.active_device.as_deref());
-                let mut title = row().w_full().gap(dp(8.)).flex_wrap().child(
+                let title = row().w_full().gap(dp(8.)).flex_wrap().child(
                     label(self.t("settings.recording.microphoneLabel"), 12., p.muted)
                         .flex_1()
                         .min_w_0()
                         .whitespace_normal(),
                 );
                 #[cfg(target_os = "macos")]
-                {
-                    title = title.child(
-                        p.secondary_on_card("mic-modes", self.t("desktop.micModes"))
-                            .h(dp(30.))
-                            .px(dp(10.))
-                            .text_size(dp(12.))
-                            .on_press(self.click(cx, |s, _, cx| {
-                                if s.desktop.platform.microphone_modes().is_err() {
-                                    s.toast(s.t("common.operationFailed"), true, cx);
-                                }
-                            })),
-                    );
-                }
-                title = title.child(
-                    p.tool(
-                        "refresh-microphones",
-                        "refresh",
-                        self.t("emptyStates.tryAgain"),
-                    )
-                    .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
+                let title = title.child(
+                    p.secondary_on_card("mic-modes", self.t("desktop.micModes"))
+                        .h(dp(30.))
+                        .px(dp(10.))
+                        .text_size(dp(12.))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            if s.desktop.platform.microphone_modes().is_err() {
+                                s.toast(s.t("common.operationFailed"), true, cx);
+                            }
+                        })),
                 );
                 card = card
                     .child(title)
@@ -541,13 +414,14 @@ impl Workspace {
                     }
                 }
             }
-            MicRowMode::Checking | MicRowMode::Empty(MicEmptyState::Checking) => {
+            MicrophoneAvailability::Checking
+            | MicrophoneAvailability::Empty(MicEmptyState::Checking) => {
                 card = card.child(
                     label(self.t("settings.permissions.checking"), 13., p.muted).py(dp(10.)),
                 );
             }
-            MicRowMode::Empty(empty) => {
-                let retry = empty == MicEmptyState::MissingDevice || mic.permission.is_none();
+            MicrophoneAvailability::Empty(empty) => {
+                let retry = empty.can_retry_scan(mic.permission);
                 let hint = mic.load_error.clone().unwrap_or_else(|| {
                     self.t(if retry {
                         "settings.smartMic.devicesEmpty"
@@ -584,7 +458,7 @@ impl Workspace {
                                 if retry {
                                     s.load_devices(cx)
                                 } else {
-                                    s.request_permission(true, cx)
+                                    s.request_permission(PermissionTarget::Microphone, cx)
                                 }
                             },
                         ))),
@@ -683,22 +557,21 @@ impl Workspace {
             .child(choose);
         if smart && let Some(device) = device {
             let name = device.name.clone();
-            let included = !self
-                .prefs
-                .smart_microphone_excluded_devices
-                .iter()
-                .any(|d| d.trim() == name.trim());
+            let included = microphone::smart_mic_included(
+                &self.prefs.smart_microphone_excluded_devices,
+                &name,
+            );
             entry = entry.child(self.switch_control(
                 ("smart-mic-device", index),
                 format!("{} · {name}", self.t("settings.smartMic.devicesTitle")).into(),
                 included,
                 cx,
                 move |s, include, _, cx| {
-                    let mut excluded = s.prefs.smart_microphone_excluded_devices.clone();
-                    excluded.retain(|d| d.trim() != name.trim());
-                    if !include {
-                        excluded.push(name.clone());
-                    }
+                    let excluded = microphone::smart_mic_exclusions(
+                        &s.prefs.smart_microphone_excluded_devices,
+                        &name,
+                        include,
+                    );
                     s.edit(
                         "/smartMicrophoneExcludedDevices",
                         serde_json::json!(excluded),
@@ -717,45 +590,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BAR_COUNT, Input, MicEmptyState, MicRowMode, Microphone, Waveform,
-        classify_mic_empty_state, classify_mic_row_mode, permission_allows_preview,
-    };
+    use super::{BAR_COUNT, Input, Microphone, Waveform};
     use openless_core::{MicrophoneDevice, PermissionState};
-
-    #[test]
-    fn duplicate_endpoint_names_have_one_selectable_meter_and_keep_default_identity() {
-        let device = |name: &str, is_default| MicrophoneDevice {
-            id: name.into(),
-            name: name.into(),
-            is_default,
-        };
-        let options = Input::choices(vec![
-            device("Desk", false),
-            device("", false),
-            device("Desk", true),
-            device("USB", false),
-        ]);
-        assert_eq!(options, [device("Desk", true), device("USB", false)]);
-    }
-
-    #[test]
-    fn preview_requires_authorization_even_when_passive_enumeration_is_available() {
-        use PermissionState::*;
-        for linux in [false, true] {
-            for rejected in [
-                None,
-                Some(Unknown),
-                Some(Denied),
-                Some(Restricted),
-                Some(NoDevice),
-            ] {
-                assert!(!permission_allows_preview(rejected, linux));
-            }
-            assert!(permission_allows_preview(Some(Granted), linux));
-            assert_eq!(permission_allows_preview(Some(Unsupported), linux), linux);
-        }
-    }
 
     #[test]
     fn preview_tracks_the_visible_device_and_invalidates_late_scans_on_exit() {
@@ -810,73 +646,5 @@ mod tests {
     fn mic_preview_is_an_optional_port_for_hosts_without_a_meter() {
         use openless_core::{PlatformApi, UnsupportedDomainServices};
         assert!(UnsupportedDomainServices.microphone_preview(None).is_none());
-    }
-
-    #[test]
-    fn mic_row_mode_aligns_empty_granted_and_failed_scans_with_tray() {
-        assert_eq!(
-            classify_mic_row_mode(Some(PermissionState::Granted), false, false, false),
-            MicRowMode::Devices
-        );
-        assert_eq!(
-            classify_mic_row_mode(Some(PermissionState::Granted), true, false, false),
-            MicRowMode::Empty(MicEmptyState::MissingDevice)
-        );
-        assert_eq!(
-            classify_mic_row_mode(Some(PermissionState::Unsupported), true, false, false),
-            MicRowMode::Empty(MicEmptyState::MissingDevice)
-        );
-        assert_eq!(
-            classify_mic_row_mode(None, true, true, false),
-            MicRowMode::Checking
-        );
-        assert_eq!(
-            classify_mic_row_mode(None, true, false, true),
-            MicRowMode::Empty(MicEmptyState::Unknown)
-        );
-        assert_eq!(
-            classify_mic_row_mode(Some(PermissionState::Unknown), true, false, false),
-            MicRowMode::Empty(MicEmptyState::Unknown)
-        );
-    }
-
-    #[test]
-    fn mic_empty_state_never_maps_unknown_or_error_to_missing_device() {
-        assert_eq!(
-            classify_mic_empty_state(None, true, false, false),
-            MicEmptyState::Checking
-        );
-        assert_eq!(
-            classify_mic_empty_state(None, false, false, false),
-            MicEmptyState::Checking
-        );
-        assert_eq!(
-            classify_mic_empty_state(Some(PermissionState::Unknown), false, true, false),
-            MicEmptyState::Unknown
-        );
-        assert_eq!(
-            classify_mic_empty_state(None, false, true, true),
-            MicEmptyState::Unknown
-        );
-        assert_eq!(
-            classify_mic_empty_state(Some(PermissionState::Denied), false, true, false),
-            MicEmptyState::Denied
-        );
-        assert_eq!(
-            classify_mic_empty_state(Some(PermissionState::Restricted), false, true, false),
-            MicEmptyState::Denied
-        );
-        assert_eq!(
-            classify_mic_empty_state(Some(PermissionState::NoDevice), false, true, false),
-            MicEmptyState::MissingDevice
-        );
-        assert_eq!(
-            classify_mic_empty_state(Some(PermissionState::Granted), false, true, false),
-            MicEmptyState::MissingDevice
-        );
-        assert_eq!(
-            classify_mic_empty_state(Some(PermissionState::Unsupported), false, true, false),
-            MicEmptyState::MissingDevice
-        );
     }
 }

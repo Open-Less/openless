@@ -603,6 +603,10 @@ impl CredentialStore for AndroidCredentials {
 }
 fn ensure_mutation_supported(root: &Value, mutation: &ChannelMutation) -> Result<(), BackendError> {
     let target = match mutation {
+        ChannelMutation::DeleteMatching { kind, target } => Some((*kind, Some(target.id.as_str()))),
+        ChannelMutation::RecordMatchingTest { kind, binding, .. } => {
+            Some((*kind, Some(binding.channel_id.as_str())))
+        }
         ChannelMutation::Rename { kind, id, .. }
         | ChannelMutation::Delete { kind, id }
         | ChannelMutation::DeleteIfBlank { kind, id }

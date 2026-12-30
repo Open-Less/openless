@@ -19,11 +19,11 @@ use crate::shared_types::{BackupChannel, PipelineMode, UserPreferences};
 
 pub use openless_domain::channel::is_local_backup_asr;
 
-fn backup_capable_asr(provider_type: &str) -> bool {
+pub(crate) fn backup_capable_asr(provider_type: &str) -> bool {
     SHARED_CLOUD_ASR_PROVIDER_TYPES.contains(&provider_type) || is_local_backup_asr(provider_type)
 }
 
-fn backup_capable_llm(provider_type: &str) -> bool {
+pub(crate) fn backup_capable_llm(provider_type: &str) -> bool {
     SHARED_CLOUD_LLM_PROVIDER_TYPES.contains(&provider_type)
 }
 

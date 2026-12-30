@@ -7,7 +7,7 @@ mod local_compatibility;
 
 use super::*;
 use crate::credentials::{CredentialKey, SecretValue, SyncCredentials};
-use crate::host_profiles::HostProfileFactories as _;
+use crate::host_profiles::HostProfiles;
 use crate::local_documents::*;
 use crate::local_documents::{
     crypto::DerivedKey,
@@ -344,13 +344,13 @@ async fn sqlite_recovery_guard_blocks_readonly_and_locked_exports_before_tombsto
 
 impl Fixture {
     fn new() -> Self {
-        Self::with_profile(crate::PlatformProfile::linux(), "fixture-device", "macos")
+        Self::with_profile(HostProfiles::linux(), "fixture-device", "macos")
     }
 
     fn with_profile(profile: crate::PlatformProfile, device_id: &str, os: &str) -> Self {
         let temp = Temp::new();
         let gate = gate::open_for_data_dir(&temp.0).unwrap();
-        let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+        let repo = BackendRepositories::open(&temp.0, &profile).unwrap();
         let credentials = TestCredentials {
             value: Arc::new(Mutex::new(SyncCredentials {
                 channels: vec![],
@@ -431,7 +431,7 @@ impl Fixture {
         drop(repo);
         credentials.bound_gate.lock().unwrap().take();
         let gate = gate::open_for_data_dir(&_temp.0).unwrap();
-        let repo = BackendRepositories::open_with_profile(&_temp.0, &profile).unwrap();
+        let repo = BackendRepositories::open(&_temp.0, &profile).unwrap();
         let store = CoreSyncStore::new(
             repo.clone(),
             Arc::new(credentials.clone()),
@@ -725,7 +725,7 @@ async fn capsule_display_upgrade_does_not_overwrite_an_older_clients_retained_v2
         crate::CapsuleDisplayMode::PrimaryScreen
     );
 
-    let next = crate::preference_patch::patch_preferences(
+    let next = crate::settings::patch::patch_preferences(
         &fixture.repo.preferences.get(),
         &BTreeMap::from([("/capsuleDisplayMode".into(), json!("cursorScreen"))]),
         &crate::PlatformProfile::portable(),
@@ -1375,6 +1375,36 @@ async fn deletion_ledger_and_upload_baseline_are_isolated_by_account_vault_scope
         .iter()
         .any(|mark| mark.id == "deleted-word"));
     assert!(later.generation > deleted.generation);
+}
+
+#[tokio::test]
+async fn a_delayed_refresh_does_not_overwrite_the_committed_startup_cache() {
+    use openless_application::desktop_files::InterfaceBoot;
+    let fixture = Fixture::new();
+    let old = fixture.extensions.read_ui_revision().await.unwrap();
+    fixture
+        .store
+        .set_ui_preferences(ui_preferences("fr", "small"))
+        .await
+        .unwrap();
+    let current = fixture.extensions.read_ui_revision().await.unwrap();
+    assert_ne!(old, current);
+    let boot = InterfaceBoot {
+        locale: "fr".into(),
+        scale: "small".into(),
+    };
+    fixture
+        .store
+        .cache_interface_if_current(boot.clone(), current)
+        .await;
+    fixture
+        .store
+        .cache_interface_if_current(InterfaceBoot::default(), old)
+        .await;
+    assert_eq!(
+        InterfaceBoot::load(&fixture.store.inner.data_dir),
+        Some(boot)
+    );
 }
 
 #[tokio::test]
@@ -2300,9 +2330,9 @@ fn set_future_style_mode(set: &mut DocumentSet, mode: &str) {
 #[test]
 fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_write() {
     for mut profile in [
-        crate::PlatformProfile::windows(),
-        crate::PlatformProfile::macos(false),
-        crate::PlatformProfile::android(false),
+        HostProfiles::windows(),
+        HostProfiles::macos(false),
+        HostProfiles::android(false),
     ] {
         profile.default_asr_provider = "pending-profile-provider".into();
         let fixture = Fixture::with_profile(profile.clone(), "fixture-device", "macos");
@@ -2350,7 +2380,7 @@ fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_wr
 
 #[test]
 fn strict_update_reread_and_sync_replace_use_the_stores_profile_and_validate_before_writing() {
-    let mut profile = step3_profile(crate::PlatformProfile::linux());
+    let mut profile = step3_profile(HostProfiles::linux());
     profile.default_asr_provider = "strict-profile-provider".into();
     let fixture = Fixture::with_profile(profile.clone(), "fixture-device", "linux");
     let path = fixture._temp.0.join("preferences.json");
@@ -2412,7 +2442,7 @@ fn strict_update_reread_and_sync_replace_use_the_stores_profile_and_validate_bef
 
 #[tokio::test]
 async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sync() {
-    let receiver = Fixture::with_profile(crate::PlatformProfile::linux(), "receiver", "linux");
+    let receiver = Fixture::with_profile(HostProfiles::linux(), "receiver", "linux");
     let path = receiver._temp.0.join("preferences.json");
     let local =
         json!({"futureRules": [{"v": 1}], "localApiToken": "secret", "privateKey": "local"});
@@ -2425,7 +2455,7 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
     raw["audioDsp"]["futureControl"] = json!("local");
     write_document(&path, &serde_json::to_vec(&raw).unwrap());
 
-    let peer = Fixture::with_profile(crate::PlatformProfile::linux(), "peer", "linux");
+    let peer = Fixture::with_profile(HostProfiles::linux(), "peer", "linux");
     let remote = peer.store.export_scope(peer.scope.clone()).await.unwrap();
     for from_peer in [false, true] {
         let current = receiver
@@ -2505,8 +2535,8 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
 
 #[tokio::test]
 async fn failed_peer_restore_removes_a_nested_field_absent_from_the_before_image() {
-    let receiver = Fixture::with_profile(crate::PlatformProfile::linux(), "receiver", "linux");
-    let peer = Fixture::with_profile(crate::PlatformProfile::linux(), "peer", "linux");
+    let receiver = Fixture::with_profile(HostProfiles::linux(), "receiver", "linux");
+    let peer = Fixture::with_profile(HostProfiles::linux(), "peer", "linux");
     let before = receiver.export().await;
     let prompts = step3_doc(
         before.documents.documents(),
@@ -2543,7 +2573,7 @@ async fn failed_peer_restore_removes_a_nested_field_absent_from_the_before_image
 
 #[tokio::test]
 async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync_rights() {
-    let profile = step3_profile(crate::PlatformProfile::windows());
+    let profile = step3_profile(HostProfiles::windows());
     assert!(!profile
         .preference_extension("privateKey")
         .unwrap()
@@ -2730,7 +2760,7 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
 
 #[tokio::test]
 async fn withdrawn_preference_declaration_preserves_the_peers_value_through_merge() {
-    let profile = step3_profile(crate::PlatformProfile::linux());
+    let profile = step3_profile(HostProfiles::linux());
     let kind = DocumentKind::Preferences;
     for peer_updated in [false, true] {
         let a = Fixture::with_profile(profile.clone(), "device-a", "linux");
@@ -2756,7 +2786,7 @@ async fn withdrawn_preference_declaration_preserves_the_peers_value_through_merg
 
         let path = a._temp.0.join("preferences.json");
         let bytes = disk_document(&path);
-        let a = a.reopened_with_profile(crate::PlatformProfile::linux());
+        let a = a.reopened_with_profile(HostProfiles::linux());
         assert!(!a
             .repo
             .preferences
@@ -2855,8 +2885,8 @@ async fn establish_shared_baseline(a: &Fixture, b: &Fixture) -> ValidatedSyncDoc
 
 #[tokio::test]
 async fn clearing_the_optional_translation_tap_count_removes_it_on_the_peer() {
-    let a = Fixture::with_profile(crate::PlatformProfile::linux(), "device-a", "linux");
-    let b = Fixture::with_profile(crate::PlatformProfile::linux(), "device-b", "linux");
+    let a = Fixture::with_profile(HostProfiles::linux(), "device-a", "linux");
+    let b = Fixture::with_profile(HostProfiles::linux(), "device-b", "linux");
     a.repo
         .preferences
         .update(|prefs| {
@@ -2904,7 +2934,7 @@ async fn clearing_the_optional_translation_tap_count_removes_it_on_the_peer() {
     assert!(b.disk_preferences().get(id).is_none());
 
     // The receiver's before image for a first insertion can lack both a value and a tombstone.
-    let fresh = Fixture::with_profile(crate::PlatformProfile::linux(), "fresh", "linux");
+    let fresh = Fixture::with_profile(HostProfiles::linux(), "fresh", "linux");
     let empty = fresh.export().await;
     fresh.credentials.failures.lock().unwrap().push_back(true);
     let result = fresh
@@ -2923,11 +2953,7 @@ async fn clearing_the_optional_translation_tap_count_removes_it_on_the_peer() {
 
 #[tokio::test]
 async fn retained_extension_promotes_once_after_a_profile_upgrade_but_local_only_stays_local() {
-    let fixture = Fixture::with_profile(
-        crate::PlatformProfile::macos(false),
-        "fixture-device",
-        "macos",
-    );
+    let fixture = Fixture::with_profile(HostProfiles::macos(false), "fixture-device", "macos");
     let before = fixture
         .store
         .export_scope(fixture.scope.clone())
@@ -2961,8 +2987,7 @@ async fn retained_extension_promotes_once_after_a_profile_upgrade_but_local_only
         .retained_documents
         .iter()
         .any(|doc| doc.id == "hostRules"));
-    let fixture =
-        fixture.reopened_with_profile(step3_profile(crate::PlatformProfile::macos(false)));
+    let fixture = fixture.reopened_with_profile(step3_profile(HostProfiles::macos(false)));
     fixture
         .repo
         .preferences
@@ -3018,12 +3043,12 @@ async fn retained_extension_promotes_once_after_a_profile_upgrade_but_local_only
 async fn macos_to_windows_restore_transfers_portable_extensions_and_retains_foreign_profile_verbatim(
 ) {
     let source = Fixture::with_profile(
-        step3_profile(crate::PlatformProfile::macos(false)),
+        step3_profile(HostProfiles::macos(false)),
         "mac-device",
         "macos",
     );
     let target = Fixture::with_profile(
-        step3_profile(crate::PlatformProfile::windows()),
+        step3_profile(HostProfiles::windows()),
         "win-device",
         "windows",
     );
@@ -3088,9 +3113,7 @@ async fn macos_to_windows_restore_transfers_portable_extensions_and_retains_fore
     assert_eq!(live.microphone_device_name, "windows microphone");
     assert_eq!(
         live.hotkey.trigger,
-        crate::PlatformProfile::windows()
-            .hotkeys
-            .default_legacy_trigger
+        HostProfiles::windows().hotkeys.default_legacy_trigger
     );
     assert_eq!(
         live.host_extensions["hostRules"],
@@ -3173,7 +3196,7 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
 ) {
     for committed in [false, true] {
         let fixture = Fixture::with_profile(
-            step3_profile(crate::PlatformProfile::windows()),
+            step3_profile(HostProfiles::windows()),
             "fixture-device",
             "windows",
         );
@@ -3269,7 +3292,7 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
 
 #[tokio::test]
 async fn journal_recovery_repairs_duplicate_roots_and_preserves_receiver_local_preferences() {
-    let profile = step3_profile(crate::PlatformProfile::linux());
+    let profile = step3_profile(HostProfiles::linux());
     for committed in [false, true] {
         let fixture = Fixture::with_profile(profile.clone(), "receiver", "linux");
         let captured = fixture.export().await;
@@ -3336,7 +3359,7 @@ async fn journal_recovery_repairs_duplicate_roots_and_preserves_receiver_local_p
 #[tokio::test]
 async fn recovery_applies_the_durable_phase_under_the_upgraded_receiver_profile() {
     for committed in [false, true] {
-        let profile = step3_profile(crate::PlatformProfile::windows());
+        let profile = step3_profile(HostProfiles::windows());
         let fixture = Fixture::with_profile(profile.clone(), "receiver", "windows");
         fixture
             .repo
@@ -3455,11 +3478,7 @@ async fn recovery_applies_the_durable_phase_under_the_upgraded_receiver_profile(
 #[tokio::test]
 async fn retired_receiver_reference_is_removed_from_the_prepared_journal_but_foreign_reference_is_kept(
 ) {
-    let fixture = Fixture::with_profile(
-        crate::PlatformProfile::windows(),
-        "fixture-device",
-        "windows",
-    );
+    let fixture = Fixture::with_profile(HostProfiles::windows(), "fixture-device", "windows");
     let before = fixture
         .store
         .export_scope(fixture.scope.clone())
@@ -3684,9 +3703,9 @@ fn channel_pair(
 async fn issue_1521_windows_seeded_foundry_local_asr_yields_to_active_cloud_asr_and_verifies() {
     for cloud_order in [0_u32, 5_u32] {
         let temp = Temp::new();
-        let profile = crate::PlatformProfile::windows();
+        let profile = HostProfiles::windows();
         let gate = gate::open_for_data_dir(&temp.0).unwrap();
-        let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+        let repo = BackendRepositories::open(&temp.0, &profile).unwrap();
         let (foundry_ch, foundry_cred) = channel_pair(
             "foundry-local-whisper",
             "foundry-local-whisper",
@@ -3820,9 +3839,9 @@ async fn issue_1521_windows_seeded_foundry_local_asr_yields_to_active_cloud_asr_
 async fn issue_1519_interrupted_restore_verifies_local_before_or_after_before_rewriting() {
     for committed in [false, true] {
         let temp = Temp::new();
-        let profile = crate::PlatformProfile::windows();
+        let profile = HostProfiles::windows();
         let gate = gate::open_for_data_dir(&temp.0).unwrap();
-        let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+        let repo = BackendRepositories::open(&temp.0, &profile).unwrap();
         let credentials = RecomputingHostCredentials::new(
             SyncCredentials {
                 channels: vec![],
@@ -3945,9 +3964,9 @@ async fn issue_1519_interrupted_restore_verifies_local_before_or_after_before_re
 #[tokio::test]
 async fn issue_1519_legacy_unaligned_foundry_journal_recovers_cleanly_after_upgrade() {
     let temp = Temp::new();
-    let profile = crate::PlatformProfile::windows();
+    let profile = HostProfiles::windows();
     let gate = gate::open_for_data_dir(&temp.0).unwrap();
-    let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+    let repo = BackendRepositories::open(&temp.0, &profile).unwrap();
     let (foundry_ch, foundry_cred) = channel_pair(
         "foundry-local-whisper",
         "foundry-local-whisper",
@@ -4290,8 +4309,7 @@ async fn missing_device_id_over_ciphertext_starts_fenced_and_quarantines_without
     crate::fs_ops::create_dir_all(&protected).unwrap();
     crate::fs_ops::write(protected.join("orphan.enc"), b"existing-ciphertext").unwrap();
 
-    let repo = BackendRepositories::open_with_profile(&temp.0, &crate::PlatformProfile::portable())
-        .unwrap();
+    let repo = BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
     let credentials = TestCredentials {
         value: Arc::new(Mutex::new(SyncCredentials {
             channels: vec![],
@@ -4371,8 +4389,7 @@ async fn missing_device_id_over_nested_ciphertext_never_fabricates_identity_and_
     let nested_cache_file = nested_cache_dir.join("local-state.enc");
     crate::fs_ops::write(&nested_cache_file, b"protected-ciphertext").unwrap();
 
-    let repo = BackendRepositories::open_with_profile(&temp.0, &crate::PlatformProfile::portable())
-        .unwrap();
+    let repo = BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
     let credentials = TestCredentials {
         value: Arc::new(Mutex::new(SyncCredentials {
             channels: vec![],

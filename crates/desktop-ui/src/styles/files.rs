@@ -1,7 +1,6 @@
 use super::*;
-use anyhow::{Result, ensure};
-use openless_application::desktop_files::read_bounded;
-use std::path::PathBuf;
+use anyhow::Result;
+use openless_core::style_packs::editing::{archive_name, import_style_icon};
 
 impl Workspace {
     pub(super) fn style_delete_trigger(
@@ -11,7 +10,7 @@ impl Workspace {
         trigger: Stateful<Div>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if pack.kind == StylePackKind::Builtin || self.packs.removing.is_some() {
+        if !pack.is_editable() || self.packs.removing.is_some() {
             return trigger.opacity(0.4).cursor_default().into_any_element();
         }
         let id = pack.id.clone();
@@ -38,7 +37,7 @@ impl Workspace {
             .styles
             .iter()
             .enumerate()
-            .find(|(_, pack)| pack.id == key && pack.kind != StylePackKind::Builtin)
+            .find(|(_, pack)| pack.id == key && pack.is_editable())
         else {
             return;
         };
@@ -55,17 +54,9 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let plan = desktop.core.remove_style_pack(&target)?.effects;
-                // The store has already committed even if applying hotkeys fails.
-                Ok(if plan.hotkeys.is_some() {
-                    desktop
-                        .platform
-                        .commit(&plan, &mut Default::default())
-                        .err()
-                        .map(|error| error.error.to_string())
-                } else {
-                    None
-                })
+                Ok(desktop
+                    .core
+                    .remove_style_pack_with_runtime(&target, desktop.platform.as_ref())?)
             },
             move |s, result, cx| {
                 let editing =
@@ -80,7 +71,7 @@ impl Workspace {
                             s.packs.removing = None;
                         }
                         if let Some(message) = commit_error {
-                            s.toast(message, true, cx);
+                            s.toast(message.to_string(), true, cx);
                         } else {
                             s.toast(s.t("common.deleted"), false, cx);
                         }
@@ -110,7 +101,9 @@ impl Workspace {
         self.choose_file(self.t("style.pack.fieldName"), cx, move |s, path, cx| {
             s.work(
                 cx,
-                async move { tokio::task::spawn_blocking(move || rasterize(path)).await? },
+                async move {
+                    tokio::task::spawn_blocking(move || import_style_icon(&path, rasterize)).await?
+                },
                 move |s, result, cx| match result {
                     Ok(png) => s.save_icon(key, Some(png), cx),
                     Err(err) => {
@@ -129,93 +122,54 @@ impl Workspace {
     }
     pub(super) fn save_icon(&self, key: String, png: Option<Vec<u8>>, cx: &mut Context<Self>) {
         let is_reset = png.is_none();
-        let prev_icon_path = is_reset
-            .then(|| {
-                self.styles
-                    .iter()
-                    .find(|p| p.id == key)
-                    .and_then(|p| p.icon_path.clone())
-            })
-            .flatten();
         let core = self.desktop.core.clone();
-        let undo_key = key.clone();
         self.work(
             cx,
-            async move {
-                let prev_bytes =
-                    prev_icon_path.and_then(|p| read_bounded(p.as_ref(), 1024 * 1024).ok());
-                core.set_style_pack_icon(&key, png.as_deref())?;
-                Ok(prev_bytes)
-            },
+            async move { Ok(core.change_style_pack_icon(&key, png.as_deref())?) },
             move |s, r, cx| match r {
                 Err(error) => s.toast(error.to_string(), true, cx),
-                Ok(prev_bytes) if is_reset => {
-                    if let Some(bytes) = prev_bytes {
-                        let key = undo_key.clone();
-                        s.toast_undo(
-                            s.t("desktop.iconRestored"),
-                            std::rc::Rc::new(move |s, _, cx| {
-                                s.save_icon(key.clone(), Some(bytes.clone()), cx);
-                            }),
-                            cx,
-                        );
-                    } else {
-                        s.toast(s.t("desktop.iconRestored"), false, cx);
-                    }
+                Ok(Some(undo)) => {
+                    let undo = Arc::new(undo);
+                    s.toast_undo(
+                        s.t("desktop.iconRestored"),
+                        std::rc::Rc::new(move |s, _, cx| {
+                            s.undo_style_icon(undo.clone(), cx);
+                        }),
+                        cx,
+                    );
                 }
-                Ok(_) => s.toast(s.t("style.pack.iconSaved"), false, cx),
+                Ok(None) if is_reset => s.toast(s.t("desktop.iconRestored"), false, cx),
+                Ok(None) => s.toast(s.t("style.pack.iconSaved"), false, cx),
+            },
+        );
+    }
+
+    fn undo_style_icon(
+        &self,
+        token: Arc<openless_core::style_pack_store::StyleIconUndo>,
+        cx: &mut Context<Self>,
+    ) {
+        let core = self.desktop.core.clone();
+        self.work(
+            cx,
+            async move { Ok(core.undo_style_pack_icon(&token)?) },
+            |s, outcome, cx| match outcome {
+                Ok(()) => s.toast(s.t("style.pack.iconSaved"), false, cx),
+                Err(error)
+                    if error
+                        .downcast_ref::<openless_core::BackendError>()
+                        .is_some_and(openless_core::BackendError::is_style_pack_conflict) =>
+                {
+                    s.toast(s.t("desktop.styleChanged"), true, cx)
+                }
+                Err(error) => s.toast(error.to_string(), true, cx),
             },
         );
     }
 }
 
-pub(super) fn archive_name(id: &str) -> String {
-    let stem: String = id
-        .chars()
-        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        .take(90)
-        .collect();
-    format!("openless-{stem}.zip")
-}
-
-fn rasterize(path: PathBuf) -> Result<Vec<u8>> {
+fn rasterize(source: &str) -> Result<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
-    ensure!(
-        path.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("svg")),
-        "Expected SVG"
-    );
-    let source = String::from_utf8(read_bounded(&path, 256 * 1024)?)?;
-    let document = roxmltree::Document::parse(&source)?;
-    ensure!(
-        document.root_element().tag_name().name() == "svg",
-        "Invalid root element"
-    );
-    for element in document.descendants().filter(|item| item.is_element()) {
-        ensure!(
-            !matches!(
-                element.tag_name().name(),
-                "script"
-                    | "image"
-                    | "foreignObject"
-                    | "feImage"
-                    | "iframe"
-                    | "object"
-                    | "embed"
-                    | "animate"
-                    | "animateMotion"
-                    | "animateTransform"
-                    | "set"
-            ),
-            "Unsupported SVG content"
-        );
-        for attr in element.attributes() {
-            ensure!(
-                attr.name() != "href" || attr.value().trim_start().starts_with('#'),
-                "External reference"
-            );
-        }
-    }
     let options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
@@ -223,7 +177,7 @@ fn rasterize(path: PathBuf) -> Result<Vec<u8>> {
         },
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(&source, &options)?;
+    let tree = usvg::Tree::from_str(source, &options)?;
     let mut pixmap = tiny_skia::Pixmap::new(128, 128).unwrap();
     let size = tree.size();
     let scale = 128. / size.width().max(size.height());
@@ -233,6 +187,5 @@ fn rasterize(path: PathBuf) -> Result<Vec<u8>> {
     );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let png = pixmap.encode_png()?;
-    ensure!(png.len() <= 65536, "Icon too large");
     Ok(png)
 }

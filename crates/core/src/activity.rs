@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayStats {
     pub count: u32,

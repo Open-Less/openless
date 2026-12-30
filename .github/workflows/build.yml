@@ -53,6 +53,11 @@ on:
         default: false
 
   workflow_call:
+    outputs:
+      artifact_ids:
+        value: ${{ jobs.accept.outputs.artifact_ids }}
+      accepted_sha:
+        value: ${{ jobs.accept.outputs.accepted_sha }}
     inputs:
       platform:
         type: string
@@ -112,6 +117,9 @@ jobs:
       build_ios: ${{ steps.resolve.outputs.build_ios }}
       build_linux: ${{ steps.resolve.outputs.build_linux }}
       release_signing: ${{ steps.resolve.outputs.release_signing }}
+      smoke: ${{ steps.resolve.outputs.smoke }}
+      verify_install: ${{ steps.resolve.outputs.smoke == 'true' && steps.resolve.outputs.cache_only != 'true' && (github.event_name == 'workflow_dispatch' || steps.resolve.outputs.release_signing == 'true') }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -128,7 +136,8 @@ jobs:
         env:
           INPUT_PLATFORM: ${{ github.event_name == 'schedule' && 'release-cache' || inputs.platform || 'macos' }}
           INPUT_MODE: ${{ (github.event_name == 'schedule' || inputs.warm_release_cache) && 'release' || inputs.mode || 'fast' }}
-          CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache }}
+          CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache == true }}
+          INPUT_SMOKE: ${{ inputs.smoke == true }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
           INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER || 'macos-15-intel' }}
@@ -172,6 +181,13 @@ jobs:
             p=all
             INPUT_MODE=release
             release_signing=true
+          fi
+          if [ "$release_signing" = true ]; then
+            INPUT_SMOKE=true
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch &&
+                  ( "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/v*-tauri ) ]]; then
+              echo '::error::Signed builds require a release tag or manual dispatch.'; exit 1
+            fi
           fi
           case "$p" in
             macos) macos_arm=true; macos_x64=true ;;
@@ -224,18 +240,13 @@ jobs:
             echo "build_ios=$ios"
             echo "build_linux=$linux"
             echo "release_signing=$release_signing"
+            echo "smoke=$INPUT_SMOKE"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Mark protected release candidate configuration
-        if: inputs.platform == 'release-candidate' || (inputs.release_signing && inputs.platform == 'all' && inputs.smoke && inputs.mode == 'release')
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-candidate-v1
-          path: VERSION
-          retention-days: 14
-          if-no-files-found: error
-
   macos:
+    outputs:
+      aarch64_id: ${{ matrix.arch == 'aarch64' && steps.upload.outputs.artifact-id || '' }}
+      x86_64_id: ${{ matrix.arch == 'x86_64' && steps.upload.outputs.artifact-id || '' }}
     name: Build macOS (${{ matrix.arch }})
     needs: [plan]
     if: needs.plan.outputs.build_macos == 'true'
@@ -283,7 +294,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET_ARCH: ${{ matrix.arch }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ needs.plan.outputs.smoke == 'true' && '--smoke' || '' }}
           REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
         run: |
           set -euo pipefail
@@ -294,7 +305,7 @@ jobs:
 
       - name: Measure release UI rendering and capsule reuse on an isolated Mac
         if: >-
-          inputs.smoke && matrix.arch == 'aarch64' && runner.environment == 'github-hosted' &&
+          needs.plan.outputs.smoke == 'true' && matrix.arch == 'aarch64' && runner.environment == 'github-hosted' &&
           needs.plan.outputs.cache_only != 'true' && needs.plan.outputs.mode == 'release'
         timeout-minutes: 20
         env:
@@ -315,6 +326,7 @@ jobs:
 
       - name: Upload macOS package artifacts (${{ matrix.arch }})
         if: needs.plan.outputs.cache_only != 'true'
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-macos-${{ matrix.arch }}
@@ -330,8 +342,7 @@ jobs:
     name: Install and launch the downloaded Apple silicon DMG
     needs: [plan, macos]
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.smoke &&
-      needs.plan.outputs.cache_only != 'true' &&
+      needs.plan.outputs.verify_install == 'true' && needs.plan.outputs.build_macos == 'true' &&
       contains(needs.plan.outputs.macos_matrix, 'aarch64')
     runs-on: xcode-27
     timeout-minutes: 12
@@ -343,7 +354,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: openless-macos-aarch64
+          artifact-ids: ${{ needs.macos.outputs.aarch64_id || 'missing' }}
           path: ${{ runner.temp }}/original
           digest-mismatch: error
       - name: Verify the disk image, installed application and restart
@@ -352,6 +363,8 @@ jobs:
         run: bash scripts/cicd/lib/acceptance/macos-dmg.sh "$RUNNER_TEMP/original" "$EXPECTED_VERSION"
 
   windows:
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id || steps.diagnostics.outputs.artifact-id }}
     name: Build Windows (x64)
     needs: [plan]
     if: needs.plan.outputs.build_windows == 'true'
@@ -399,7 +412,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ needs.plan.outputs.smoke == 'true' && '--smoke' || '' }}
           REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
           DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
@@ -415,6 +428,7 @@ jobs:
           failure() && steps.windows_package.outcome == 'failure' &&
           github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' &&
           inputs.smoke && needs.plan.outputs.release_signing != 'true'
+        id: diagnostics
         uses: actions/upload-artifact@v6
         with:
           name: windows-install-diagnostics
@@ -432,6 +446,7 @@ jobs:
 
       - name: Upload Windows package & diagnostic symbol artifacts
         if: needs.plan.outputs.cache_only != 'true'
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-windows-x64
@@ -447,6 +462,8 @@ jobs:
             apps/desktop/target/release/bundle/provenance/*.json
 
   ios:
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     name: Build iOS ${{ (inputs.full_beta || inputs.platform == 'release-candidate') && 'Signed' || 'Unsigned' }} IPA
     needs: [plan]
     if: needs.plan.outputs.build_ios == 'true'
@@ -540,6 +557,7 @@ jobs:
           PY
 
       - name: Upload iOS IPA
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-ios-arm64
@@ -553,9 +571,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           key: ${{ steps.ios_core.outputs.key }}
-          path: |
-            apps/ios/Frameworks/device/libOpenLessCore.a
-            apps/ios/Resources/Licenses/Rust
+          path: ${{ steps.ios_core.outputs.paths }}
 
   linux:
     name: Build Linux Packages (.deb & .rpm)
@@ -571,8 +587,7 @@ jobs:
     name: Install the downloaded Windows packages and verify TSF on Server 2022
     needs: [plan, windows]
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.smoke &&
-      needs.plan.outputs.cache_only != 'true' &&
+      !cancelled() && needs.plan.outputs.verify_install == 'true' && needs.plan.outputs.build_windows == 'true' &&
       (needs.windows.result == 'success' ||
        (inputs.platform == 'windows' && needs.windows.result == 'failure' &&
         needs.plan.outputs.release_signing != 'true'))
@@ -586,7 +601,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.windows.result == 'success' && 'openless-windows-x64' || 'windows-install-diagnostics' }}
+          artifact-ids: ${{ needs.windows.outputs.artifact_id || 'missing' }}
           path: ${{ needs.windows.result == 'success' && format('{0}/original', runner.temp) || format('{0}/original/bundle/nsis', runner.temp) }}
           digest-mismatch: error
       - uses: actions/setup-node@v6
@@ -616,7 +631,7 @@ jobs:
   verify-linux-install:
     name: Install the downloaded Linux package and test dictation
     needs: [plan, linux]
-    if: github.event_name == 'workflow_dispatch' && inputs.smoke && needs.plan.outputs.cache_only != 'true'
+    if: needs.plan.outputs.verify_install == 'true' && needs.plan.outputs.build_linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -627,7 +642,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: openless-linux-x86_64
+          artifact-ids: ${{ needs.linux.outputs.artifact_id || 'missing' }}
           path: ${{ runner.temp }}/original
           digest-mismatch: error
       - name: Verify published bytes and run the installed application
@@ -643,7 +658,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y "${deb[0]}" \
             mesa-vulkan-drivers xvfb xauth openbox dbus-x11 xdotool x11-utils xclip \
             pulseaudio pulseaudio-utils gnome-keyring python3-gi python3-dbus \
-            gir1.2-gtk-3.0 at-spi2-core python3-pyatspi libglib2.0-bin fonts-noto-cjk imagemagick
+            gir1.2-gtk-3.0 at-spi2-core python3-pyatspi libglib2.0-bin fontconfig fonts-noto-cjk imagemagick
           export PATH="/usr/bin:$PATH"
           dpkg-deb -x "${deb[0]}" "$RUNNER_TEMP/payload"
           cmp "$RUNNER_TEMP/payload/usr/bin/openless" /usr/bin/openless
@@ -690,3 +705,47 @@ jobs:
             --require-hashes --no-deps --target "$RUNNER_TEMP/tokenizer" -r "$qa/tokenizer-requirements.txt"
           PYTHONPATH="$RUNNER_TEMP/tokenizer" TIKTOKEN_CACHE_DIR="$RUNNER_TEMP/tokenizer-cache" \
             /usr/bin/python3 "$qa/prompt-budget.py" "$RUNNER_TEMP/beta3-prompts.rs"
+
+  accept:
+    name: Require signed package acceptance
+    needs: [plan, macos, windows, linux, ios, verify-macos-dmg, verify-windows-install, verify-linux-install]
+    if: "!cancelled() && (inputs.release_signing || inputs.platform == 'release-candidate')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_ids: ${{ steps.accept.outputs.artifact_ids }}
+      accepted_sha: ${{ steps.accept.outputs.accepted_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Match required results to the immutable package inventory
+        id: accept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          BUILD_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module <<'JS'
+          import { recordAcceptance } from './scripts/cicd/lib/release/candidate.mjs';
+          recordAcceptance();
+          JS
+      - name: Record acceptance for this complete package set
+        # A draft Beta may contain an unsigned IPA. Only a signed set is reusable.
+        if: >-
+          inputs.platform == 'release-candidate' ||
+          (inputs.platform == 'all' && (inputs.full_beta || needs.plan.outputs.channel == 'stable'))
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.accept.outputs.receipt }}
+          path: ${{ runner.temp }}/release-acceptance.json
+          retention-days: 14
+          if-no-files-found: error

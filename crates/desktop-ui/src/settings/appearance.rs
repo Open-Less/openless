@@ -147,12 +147,14 @@ impl Workspace {
             return;
         }
         appearance.writing_font = true;
-        let dir = self.desktop.core.config().data_dir.clone();
+        let core = self.desktop.core.clone();
         let value = appearance.stored.clone();
         let saved = value.clone();
         self.work(
             cx,
-            async move { Ok(tokio::task::spawn_blocking(move || saved.write(&dir)).await??) },
+            async move {
+                Ok(tokio::task::spawn_blocking(move || core.commit_typography(&saved)).await??)
+            },
             move |s, result, cx| {
                 let err_msg = s.t("uiRefinement.storageError");
                 let state = &mut s.settings.appearance;
@@ -198,27 +200,20 @@ impl Workspace {
         let generation = self.settings.appearance.generation;
         let core = self.desktop.core.clone();
         let revision = self.revision.clone();
-        let locale = self.locale.clone();
-        let scale = self.scale.clone();
-        let dir = core.config().data_dir.clone();
         let boot = InterfaceBoot {
-            locale: locale.clone(),
-            scale: scale.clone(),
+            locale: self.locale.clone(),
+            scale: self.scale.clone(),
         };
         let conflict_msg = self.t("desktop.interfaceConflict").to_string();
         self.work(
             cx,
             async move {
-                let _ = tokio::task::spawn_blocking(move || boot.write(&dir)).await;
-                core.sync_set_ui_preferences_checked(locale.clone(), scale.clone(), revision)
-                    .await?;
-                let latest = core.sync_ui_preferences_snapshot().await?;
-                let wrote = serde_json::to_value(latest.preferences)?;
-                anyhow::ensure!(
-                    wrote["locale"] == locale && wrote["fontScale"] == scale,
-                    "{conflict_msg}"
-                );
-                Ok(latest.revision)
+                use openless_core::api::workspace::InterfaceSaveError;
+                match core.commit_interface(boot, revision).await {
+                    Ok(revision) => Ok(revision),
+                    Err(InterfaceSaveError::Conflict) => anyhow::bail!(conflict_msg),
+                    Err(InterfaceSaveError::Backend(error)) => Err(error.into()),
+                }
             },
             move |s, result, cx| {
                 s.settings.appearance.ui_write = false;

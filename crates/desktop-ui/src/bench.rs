@@ -2,7 +2,6 @@ use crate::{
     Desktop, HostMessage, MicrophonePreview, Platform, Transport,
     capsule::panel::Panel,
     locale::Language,
-    overview::Overview,
     shell::{MainShell, Page, Workspace},
     widgets::{Artwork, Palette, duotone, icon},
 };
@@ -85,7 +84,7 @@ impl Platform for BenchPlatform {
     fn check_release(
         &self,
         _channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<'static, Result<Option<crate::updates::Release>>> {
+    ) -> futures_util::future::BoxFuture<'static, Result<Option<openless_core::updates::Release>>> {
         Box::pin(async { Ok(None) })
     }
     fn export_log(&self, _destination: &Path) -> Result<()> {
@@ -239,16 +238,16 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
         gpui_component::init(cx);
 
         let view = cx.new(|cx| {
-            let mut ws = Workspace::new(desktop.clone(), cx);
+            let mut ws = Workspace::new(desktop.clone(), Default::default(), cx);
             ws.lang = Language::new("en");
             ws.locale = "en".into();
             ws.ready = true;
             ws.records = synthetic_records(200);
             ws.history.invalidate();
             ws.styles = synthetic_styles(12);
-            ws.overview = Overview::load(&core, &ws.records);
+            ws.overview.update(core.overview_for(&ws.records));
             ws.packs.routing = Some(routing_data.clone());
-            ws.packs.market.items = synthetic_marketplace(50);
+            ws.packs.market.catalog.items = synthetic_marketplace(50);
             ws
         });
 
@@ -397,7 +396,7 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
         bench_page("5. Marketplace grid (50 cards)", 40, Box::new(|_, _, _, _| {}), cx);
 
         // 6. Marketplace detail preview modal (check infinite RAF bug C2!)
-        let detail_item = view.read(cx).packs.market.items[0].clone();
+        let detail_item = view.read(cx).packs.market.catalog.items[0].clone();
         view.update(cx, |ws, cx| {
             ws.packs.market.detail = Some(MarketplaceDetail {
                 summary: detail_item,

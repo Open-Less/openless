@@ -218,17 +218,17 @@ fn audio_processing_budget_is_duration_based_and_released_on_disconnect() {
             sender.try_send(frame()),
             Err(TrySendError::Full(_))
         ));
-        assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 3_000_000);
-        assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 3 * 48_000 * 4);
+        assert_eq!(sender.backlog.micros(), 3_000_000);
+        assert_eq!(sender.backlog.bytes(), 3 * 48_000 * 4);
         drop(rx);
-        assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
-        assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+        assert_eq!(sender.backlog.micros(), 0);
+        assert_eq!(sender.backlog.bytes(), 0);
         assert!(matches!(
             sender.try_send(frame()),
             Err(TrySendError::Disconnected(_))
         ));
-        assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
-        assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+        assert_eq!(sender.backlog.micros(), 0);
+        assert_eq!(sender.backlog.bytes(), 0);
     }
 }
 
@@ -247,8 +247,8 @@ fn audio_processing_budget_also_bounds_large_multichannel_frames() {
         generation: 0,
     });
     assert!(matches!(sender.try_send(frame), Err(TrySendError::Full(_))));
-    assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
-    assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+    assert_eq!(sender.backlog.micros(), 0);
+    assert_eq!(sender.backlog.bytes(), 0);
 }
 
 #[test]
@@ -328,8 +328,8 @@ fn audio_processing_backlog_sheds_enhancement_without_losing_pcm() {
     assert!(decoded[997..segment_samples]
         .iter()
         .all(|sample| *sample == 16383));
-    assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
-    assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+    assert_eq!(sender.backlog.micros(), 0);
+    assert_eq!(sender.backlog.bytes(), 0);
 }
 
 #[test]
@@ -1050,7 +1050,7 @@ fn enhancement_restarts_after_the_input_format_changes() {
                     generation: 0,
                 }))
                 .unwrap();
-            while sender.backlog.micros.load(Ordering::Acquire) != 0 {
+            while sender.backlog.micros() != 0 {
                 thread::yield_now();
             }
         }
@@ -1101,7 +1101,7 @@ fn send_mono_16k_from(sender: &AudioProcessingSender, generation: u64, samples: 
 }
 
 fn settle(sender: &AudioProcessingSender) {
-    while sender.backlog.micros.load(Ordering::Acquire) != 0 {
+    while sender.backlog.micros() != 0 {
         thread::yield_now();
     }
 }

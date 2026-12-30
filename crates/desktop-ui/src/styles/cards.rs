@@ -1,17 +1,20 @@
 use super::*;
 use crate::ui::space;
+use openless_core::style_packs::editing::{
+    normalized_origin_author, order_style_packs, selectable_pack_count,
+};
 
 const STYLE_GRID_SIDEBAR_DP: f32 = crate::shell::SIDEBAR_WIDTH_DP;
 const STYLE_GRID_SHELL_PAD_X_DP: f32 = 48.;
 const STYLE_GRID_LIST_PAD_X_DP: f32 = 16.;
 const STYLE_GRID_GAP_DP: f32 = 16.;
 const STYLE_CARD_MIN_W_DP: f32 = 300.;
-const STYLE_CARD_PAD_X_DP: f32 = 24.;
+const STYLE_CARD_PAD_X_DP: f32 = 32.;
 const STYLE_CARD_ICON_DP: f32 = 40.;
 const STYLE_CARD_HEADER_GAP_DP: f32 = 10.;
 const STYLE_CARD_ORIGIN_SLOT_DP: f32 = 24.;
 const STYLE_CARD_ORIGIN_GAP_DP: f32 = 6.;
-const STYLE_CARD_ACTION_H_DP: f32 = 27.;
+const STYLE_CARD_ACTION_H_DP: f32 = 30.;
 const STYLE_CARD_ACTION_GAP_DP: f32 = 8.;
 const STYLE_CARD_MIN_H_DP: f32 = 236.;
 
@@ -45,13 +48,6 @@ fn style_card_inner_width_dp(viewport_width_dp: f32, columns: u16) -> f32 {
     let cols = f32::from(columns.max(1));
     let available = style_grid_width(viewport_width_dp) - STYLE_GRID_GAP_DP * (cols - 1.);
     (available / cols - STYLE_CARD_PAD_X_DP).max(0.)
-}
-
-fn selectable_pack_count(packs: &[StylePack], selection: bool) -> usize {
-    packs
-        .iter()
-        .filter(|pack| !selection || pack.id != "builtin.raw")
-        .count()
 }
 
 fn style_action_row_width_dp(
@@ -99,13 +95,6 @@ fn style_grid_layout(
         actions_min_h_dp,
         card_min_h_dp,
     }
-}
-
-fn normalized_origin_author<'a>(origin: Option<&'a str>, dev_login: &str) -> Option<&'a str> {
-    let dev = dev_login.trim();
-    origin
-        .map(str::trim)
-        .filter(|author| !author.is_empty() && *author != dev)
 }
 
 fn style_activate_labels(lang: &crate::locale::Language, selection: bool) -> [SharedString; 2] {
@@ -218,7 +207,7 @@ impl Workspace {
             .map(|key| p.text_width(w, self.t(key), 13., FontWeight::MEDIUM) + 28.)
             .sum::<f32>();
         let stacked = self.prefs.stacked_row_layout || width < mode_width + 340.;
-        let raw = self.styles.iter().find(|s| s.id == "builtin.raw");
+        let raw = self.styles.iter().find(|pack| pack.is_raw());
         let mut packs = self.styles.iter().collect::<Vec<_>>();
         let removed = self
             .packs
@@ -228,14 +217,7 @@ impl Workspace {
         if let Some((index, pack)) = removed {
             packs.insert((*index).min(packs.len()), pack);
         }
-        packs.retain(|s| s.id != "builtin.raw");
-        packs.sort_by_key(|s| match s.id.as_str() {
-            "builtin.light" => 1,
-            "builtin.structured" => 2,
-            "builtin.formal" => 3,
-            _ if s.kind == StylePackKind::Builtin => 0,
-            _ => 4,
-        });
+        order_style_packs(&mut packs);
         let import_label = self.t("style.pack.importZip");
         let import_name = self.t(if self.packs.importing {
             "common.loading"
@@ -257,12 +239,13 @@ impl Workspace {
                 .on_press(self.click(cx, |s, _, cx| s.import_pack(cx)))
         };
         let toolbar = row()
+            .items_start()
             .flex_shrink_0()
             .gap(dp(8.))
             .pr(dp(space::SECTION))
-            .when(width < 480., |d| d.flex_col().items_start())
+            .when(width < import_width + 190., |d| d.flex_col())
             .child(p.heading("", self.t("style.pack.title"), self.t("style.pack.desc")))
-            .child(import.w(dp(import_width)).h(dp(40.)).text_size(dp(14.)));
+            .child(import.w(dp(import_width)));
         let segments = p.segments();
         let modes = segments.track().children(
             [
@@ -283,9 +266,8 @@ impl Workspace {
             .gap(dp(12.))
             .flex_shrink_0()
             .justify_between()
-            .items_start()
-            .when(stacked, |d| d.flex_col())
-            .py(dp(if stacked { 10. } else { 14. }))
+            .when(stacked, |d| d.flex_col().items_start())
+            .py(dp(10.))
             .px(dp(8.))
             .mr(dp(space::SECTION))
             .border_b_1()
@@ -295,7 +277,6 @@ impl Workspace {
                     .gap(dp(12.))
                     .when_else(stacked, |d| d.w_full(), |d| d.flex_1())
                     .min_w_0()
-                    .items_start()
                     .child(
                         col()
                             .flex_1()
@@ -346,13 +327,16 @@ impl Workspace {
                                 |d| d.opacity(0.6).cursor_default(),
                                 |d| {
                                     d.on_press(self.click(cx, |s, _, cx| {
-                                        s.activate_style("builtin.raw".into(), cx)
+                                        s.activate_style(
+                                            openless_core::BUILTIN_STYLE_PACK_RAW_ID.into(),
+                                            cx,
+                                        )
                                     }))
                                 },
                             );
                         d.child(
                             p.morph("raw-style-morph", raw_shell, title, p.ink)
-                                .height(27.)
+                                .height(crate::ui::control_height::DEFAULT)
                                 .pad_x(12.)
                                 .lock_labels([raw_base, raw_active]),
                         )
@@ -368,7 +352,6 @@ impl Workspace {
                         ),
                         58.,
                     )
-                    .mt(dp(4.))
                     .text_color(p.secondary)
                     .text_size(dp(12.)),
                 )
@@ -397,7 +380,7 @@ impl Workspace {
                     activate_w,
                     export_w,
                     edit_w,
-                    pack.kind != StylePackKind::Builtin,
+                    pack.is_editable(),
                 )
             })
             .fold(0_f32, f32::max);
@@ -477,19 +460,23 @@ impl Workspace {
                         |d| d.on_press(self.click(cx, |s, w, cx| s.edit_style(None, w, cx))),
                     ),
             );
-        col().size_full().gap(dp(24.)).child(toolbar).child(
-            col().overflow_hidden().flex_1().child(header).child(
-                OverlayScroll::new(
-                    "packs",
-                    p,
-                    col()
-                        .p(dp(8.))
-                        .pr(dp(space::SECTION + 8.))
-                        .child(inspect(grid.flex_shrink_0())),
-                )
-                .flex_1(),
-            ),
-        )
+        col()
+            .size_full()
+            .gap(dp(space::GROUP))
+            .child(toolbar)
+            .child(
+                col().overflow_hidden().flex_1().child(header).child(
+                    OverlayScroll::new(
+                        "packs",
+                        p,
+                        col()
+                            .p(dp(8.))
+                            .pr(dp(space::SECTION + 8.))
+                            .child(inspect(grid.flex_shrink_0())),
+                    )
+                    .flex_1(),
+                ),
+            )
     }
 
     fn style_icon(&self, pack: &StylePack, cx: &Context<Self>) -> Div {
@@ -655,7 +642,7 @@ impl Workspace {
             .w_full()
             .items_start()
             .child(clipped)
-            .child(row().h(dp(24.)).flex_shrink_0().when(overflow, |d| {
+            .child(row().flex_shrink_0().when(overflow, |d| {
                 let title = self.t(if expanded {
                     "uiRefinement.collapse"
                 } else {
@@ -696,12 +683,8 @@ impl Workspace {
         let p = self.p;
         let name = self.style_label(pack);
         let selection = self.packs.selection;
-        let active = if selection {
-            pack.id == self.prefs.selection_polish_style_pack_id
-        } else {
-            pack.id == self.prefs.active_style_pack_id
-        };
-        let builtin = pack.kind == StylePackKind::Builtin;
+        let active = pack.is_selected(&self.prefs, selection);
+        let builtin = !pack.is_editable();
         let pill = |title: SharedString| {
             p.tabular(
                 row()
@@ -866,7 +849,7 @@ impl Workspace {
             .child(
                 p.control(card_id(pack, "export"))
                     .named(archive.clone())
-                    .h(dp(27.))
+                    .h(dp(STYLE_CARD_ACTION_H_DP))
                     .px(dp(12.))
                     .rounded(card_btn_radius)
                     .child(icon("archive", 14., p.text))
@@ -876,7 +859,7 @@ impl Workspace {
             .child(
                 p.control(card_id(pack, "edit"))
                     .named(edit_title.clone())
-                    .h(dp(27.))
+                    .h(dp(STYLE_CARD_ACTION_H_DP))
                     .px(dp(12.))
                     .rounded(card_btn_radius)
                     .child(icon("pencil", 14., p.text))
@@ -903,7 +886,7 @@ impl Workspace {
                         pack,
                         p.control(card_id(pack, "delete"))
                             .named(hint.clone())
-                            .size(dp(27.))
+                            .size(dp(STYLE_CARD_ACTION_H_DP))
                             .rounded(card_btn_radius)
                             .child(icon("trash", 14., p.red))
                             .hover_label(hint),
@@ -928,7 +911,7 @@ impl Workspace {
             );
         col()
             .w_full()
-            .p(dp(12.))
+            .p(dp(16.))
             .rounded(radius::inner(radius::CARD, 8.))
             .min_h(dp(layout.card_min_h_dp))
             .justify_between()
@@ -953,7 +936,7 @@ mod tests {
     use super::{
         STYLE_CARD_ACTION_GAP_DP, STYLE_CARD_ACTION_H_DP, STYLE_CARD_HEADER_GAP_DP,
         STYLE_CARD_ICON_DP, STYLE_CARD_MIN_H_DP, STYLE_CARD_ORIGIN_GAP_DP,
-        STYLE_CARD_ORIGIN_SLOT_DP, normalized_origin_author, style_action_row_width_dp,
+        STYLE_CARD_ORIGIN_SLOT_DP, style_action_row_width_dp,
         style_card_inner_width_dp, style_grid_layout,
     };
 
@@ -1022,26 +1005,6 @@ mod tests {
         assert_eq!(
             narrow_wrapped.actions_min_h_dp,
             STYLE_CARD_ACTION_H_DP * 2. + STYLE_CARD_ACTION_GAP_DP
-        );
-    }
-
-    #[test]
-    fn selection_count_excludes_only_the_separate_raw_entry() {
-        let mut packs = openless_core::builtin_style_packs();
-        assert_eq!(super::selectable_pack_count(&packs, false), 5);
-        assert_eq!(super::selectable_pack_count(&packs, true), 4);
-        packs.retain(|item| item.id != "builtin.raw");
-        assert_eq!(super::selectable_pack_count(&packs, true), 4);
-    }
-
-    #[test]
-    fn origin_author_normalization_handles_whitespace_and_self_login() {
-        assert_eq!(normalized_origin_author(None, "dev"), None);
-        assert_eq!(normalized_origin_author(Some("   "), "dev"), None);
-        assert_eq!(normalized_origin_author(Some(" dev "), "dev"), None);
-        assert_eq!(
-            normalized_origin_author(Some(" octocat "), "dev"),
-            Some("octocat")
         );
     }
 

@@ -133,7 +133,8 @@ export function checkLinux({
       'cargo',
       [
         'test', '--locked', '--package', 'openless-desktop-host', '--package', 'openless-desktop-audio',
-        '--package', 'openless-linux-host', '--package', 'openless-linux-runtime', '--all-targets',
+        '--package', 'openless-linux-native', '--package', 'openless-linux-host',
+        '--package', 'openless-linux-runtime', '--all-targets',
       ],
       { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Test the shared desktop host, Linux host and runtime' },
     );

@@ -240,7 +240,7 @@ impl OpenLessBackend {
                 &preferences,
                 &context,
                 revision,
-                Arc::clone(&self.preferences_revision),
+                self.preferences.revision_clock(),
                 Arc::clone(&self.provider_credentials_revision),
             )
             .await;
@@ -324,7 +324,7 @@ impl OpenLessBackend {
 
     pub(in crate::api) fn dictation_provider_revision(&self) -> (u64, u64) {
         (
-            self.preferences_revision.load(Ordering::Acquire),
+            self.preferences.revision(),
             self.provider_credentials_revision.load(Ordering::Acquire),
         )
     }

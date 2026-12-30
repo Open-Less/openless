@@ -2,7 +2,7 @@ use super::setup::Setup;
 use super::*;
 use crate::locale::LANGUAGES;
 use gpui_component::input::Input;
-use openless_core::HotkeyMode;
+use openless_core::{HotkeyMode, permissions::PermissionTarget, shared_types::PipelineMode};
 
 impl Workspace {
     pub(super) fn guide_link_button(
@@ -27,10 +27,12 @@ impl Workspace {
     fn guide_title(&self, id: &str) -> SharedString {
         let key = match id {
             "welcome" => "desktopGuide.title".to_owned(),
-            "recognition" if self.multimodal() => "desktopGuide.omniTitle".to_owned(),
+            "recognition" if onboarding::multimodal(&self.prefs) => {
+                "desktopGuide.omniTitle".to_owned()
+            }
             _ => format!("desktopGuide.{id}Title"),
         };
-        let name = &self.guide.progress.name;
+        let name = self.guide.session.name();
         let suffix = if name.is_empty() {
             String::new()
         } else if self.lang.code.starts_with("zh") {
@@ -57,14 +59,21 @@ impl Workspace {
             .unwrap_or(&entries[0])
             .0
             .clone();
-        self.picker_with_icon("guide-language", "globe", current, entries, cx, |s, i, _, cx| {
-            let code = if i == 0 { "system" } else { LANGUAGES[i - 1].0 };
-            s.set_interface(code.into(), s.scale.clone(), cx)
-        })
+        self.picker_with_icon(
+            "guide-language",
+            "globe",
+            current,
+            entries,
+            cx,
+            |s, i, _, cx| {
+                let code = if i == 0 { "system" } else { LANGUAGES[i - 1].0 };
+                s.set_interface(code.into(), s.scale.clone(), cx)
+            },
+        )
     }
     fn guide_mode(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
-        let mode = self.multimodal();
+        let mode = onboarding::pipeline(&self.prefs);
         div()
             .flex()
             .flex_row()
@@ -74,66 +83,55 @@ impl Workspace {
             .bg(p.card)
             .p(dp(8.))
             .children(
-                ["traditional", "multimodal"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, id)| {
-                        let selected = (index == 1) == mode
-                            && self.prefs.pipeline_mode != PipelineMode::Deepseek;
-                        col()
-                            .id(id)
-                            .tab(self.t(&format!("desktopGuide.{id}")), selected)
-                            .p(dp(16.))
-                            .gap(dp(8.))
-                            .rounded(radius::inner(radius::CARD_SM, 8.))
-                            .cursor_pointer()
-                            .w_0()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .when_else(
-                                selected,
-                                |d| d.bg(p.bg).shadow_sm(),
-                                |d| d.hover(move |s| s.bg(p.surface)),
-                            )
-                            .child(
-                                row()
-                                    .gap(dp(6.))
-                                    .min_h(dp(22.))
-                                    .child(
-                                        paragraph(
-                                            self.t(&format!("desktopGuide.{id}")),
-                                            14.,
-                                            p.ink,
-                                        )
+                [
+                    ("traditional", PipelineMode::Traditional),
+                    ("multimodal", PipelineMode::Multimodal),
+                ]
+                .into_iter()
+                .map(|(id, candidate)| {
+                    let selected = candidate == mode;
+                    col()
+                        .id(id)
+                        .tab(self.t(&format!("desktopGuide.{id}")), selected)
+                        .p(dp(16.))
+                        .gap(dp(8.))
+                        .rounded(radius::inner(radius::CARD_SM, 8.))
+                        .cursor_pointer()
+                        .w_0()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when_else(
+                            selected,
+                            |d| d.bg(p.bg).shadow_sm(),
+                            |d| d.hover(move |s| s.bg(p.surface)),
+                        )
+                        .child(
+                            row()
+                                .gap(dp(6.))
+                                .min_h(dp(22.))
+                                .child(
+                                    paragraph(self.t(&format!("desktopGuide.{id}")), 14., p.ink)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .flex_1(),
-                                    )
-                                    .child(
-                                        row()
-                                            .size(dp(15.))
-                                            .justify_center()
-                                            .flex_shrink_0()
-                                            .when(selected, |d| {
-                                                d.child(icon("check", 15., p.blue))
-                                            }),
-                                    ),
-                            )
-                            .child(paragraph(
-                                self.t(&format!("desktopGuide.{id}Hint")),
-                                12.,
-                                p.muted,
-                            ))
-                            .on_press(self.click(cx, move |s, _, cx| {
-                                s.edit_many(
-                                    [
-                                        ("/pipelineMode", id.into()),
-                                        ("/multimodalPipelineEnabled", (id == "multimodal").into()),
-                                    ],
-                                    cx,
                                 )
-                            }))
-                    }),
+                                .child(
+                                    row()
+                                        .size(dp(15.))
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .when(selected, |d| d.child(icon("check", 15., p.blue))),
+                                ),
+                        )
+                        .child(paragraph(
+                            self.t(&format!("desktopGuide.{id}Hint")),
+                            12.,
+                            p.muted,
+                        ))
+                        .on_press(self.click(cx, move |s, _, cx| {
+                            s.edit_many(onboarding::pipeline_edits(candidate), cx)
+                        }))
+                }),
             )
     }
     fn guide_tutorial(
@@ -143,12 +141,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> (Div, AnyElement) {
         let p = self.p;
-        let page = MANIFEST["pages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["id"] == id)
-            .unwrap();
+        let page = MANIFEST.pages.iter().find(|v| v["id"] == id).unwrap();
         let key = page["video"].as_str().unwrap();
         if self
             .guide
@@ -237,8 +230,9 @@ impl Workspace {
         };
         (points, slot)
     }
-    fn guide_detail(&mut self, step: &str, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn guide_detail(&mut self, current: GuideStep, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
+        let step = current.id();
         let title = self.guide_title(step);
         let mut main = col().gap(dp(17.)).flex_auto().min_w_0().child(
             paragraph(title, if step == "welcome" { 28. } else { 22. }, p.ink)
@@ -246,28 +240,35 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(dp(if step == "welcome" { 38. } else { 32. })),
         );
-        if step.starts_with("tutorial") {
+        if current.is_tutorial() {
             let (points, video) = self.guide_tutorial(step, w, cx);
+            let docs_url = view_model::guide_docs_url(self.lang.code.starts_with("zh"), current);
+            let docs_btn = self.guide_link_button(
+                "guide-tutorial-docs",
+                self.t("modal.sections.helpCenter"),
+                docs_url,
+                cx,
+            );
             return row()
                 .flex_shrink_0()
                 .gap(dp(36.))
-                .child(main.child(points))
+                .child(main.child(points).child(row().pt(dp(4.)).child(docs_btn)))
                 .child(video);
         }
         let body = match step {
             "welcome" => self.t("desktopGuide.intro"),
-            "recognition" if self.multimodal() => self.t("desktopGuide.omniBody"),
+            "recognition" if onboarding::multimodal(&self.prefs) => self.t("desktopGuide.omniBody"),
             _ => self.t(&format!("desktopGuide.{step}Body")),
         };
         main = main.child(paragraph(body, 14., p.secondary).line_height(dp(26.)));
-        match step {
-            "welcome" => {
+        match (current, current.service(&self.prefs)) {
+            (GuideStep::Welcome, _) => {
                 if self.guide.name.is_none() {
-                    let name = self.guide.progress.name.clone();
+                    let name = self.guide.session.name().to_owned();
                     let input = cx.new(|cx| {
                         InputState::new(w, cx)
                             .default_value(name)
-                            .validate(|text, _| text.chars().count() <= 40)
+                            .validate(|text, _| text.chars().count() <= GuideSession::NAME_LIMIT)
                             .placeholder(self.t("desktopGuide.name"))
                     });
                     self.guide.name = Some(input);
@@ -300,8 +301,13 @@ impl Workspace {
                         ),
                     );
             }
-            "microphone" | "accessibility" => {
-                let mic = step == "microphone";
+            (GuideStep::Microphone | GuideStep::Accessibility, _) => {
+                let mic = current == GuideStep::Microphone;
+                let target = if mic {
+                    PermissionTarget::Microphone
+                } else {
+                    PermissionTarget::Accessibility
+                };
                 let title = self.t(if mic {
                     "settings.permissions.micLabel"
                 } else if self.desktop.platform.scoped_app_access() {
@@ -330,7 +336,7 @@ impl Workspace {
                             .bg(p.card)
                             .child(icon(if mic { "mic" } else { "shield" }, 21., p.ink))
                             .child(label(title, 14., p.ink).flex_1())
-                            .child(self.permission_controls(mic, cx)),
+                            .child(self.permission_controls(target, cx)),
                     )
                     .child(
                         div()
@@ -338,15 +344,14 @@ impl Workspace {
                             .child(paragraph(self.t(hint), 12., p.muted)),
                     );
             }
-            "mode" => main = main.child(self.guide_mode(cx)),
-            "recognition" | "polish" => {
-                let (route, configured) = if step == "polish" {
-                    ("llm", self.services.polish_ready())
-                } else if self.multimodal() {
-                    ("omni", self.services.recognition_ready())
-                } else {
-                    ("asr", self.services.recognition_ready())
+            (GuideStep::Mode, _) => main = main.child(self.guide_mode(cx)),
+            (_, Some(service)) => {
+                let route = match service {
+                    SetupService::Asr => "asr",
+                    SetupService::Omni => "omni",
+                    SetupService::Polish => "llm",
                 };
+                let configured = service.ready(&self.services);
                 let setup_docs_url = self.guide_setup_docs_url();
                 let deepseek_key_label = || -> SharedString {
                     format!(
@@ -356,7 +361,7 @@ impl Workspace {
                     )
                     .into()
                 };
-                let quick_links = if step == "polish" {
+                let quick_links = if service == SetupService::Polish {
                     let ark_key_label: SharedString = format!(
                         "{} · {}",
                         self.t("settings.providers.presets.ark"),
@@ -383,7 +388,7 @@ impl Workspace {
                             cx,
                         ),
                     ]
-                } else if self.multimodal() {
+                } else if service == SetupService::Omni {
                     vec![self.guide_link_button(
                         "guide-link-setup-docs-omni",
                         self.t("modal.sections.helpCenter"),
@@ -412,6 +417,18 @@ impl Workspace {
                         ),
                     ]
                 };
+                let status_text = if configured {
+                    service
+                        .configured_provider(&self.services)
+                        .and_then(|id| {
+                            self.lang
+                                .find(&format!("settings.providers.presets.{id}"))
+                                .or_else(|| Some(SharedString::from(id.to_owned())))
+                        })
+                        .unwrap_or_else(|| self.t("desktopGuide.configured"))
+                } else {
+                    self.t("desktopGuide.notConfigured")
+                };
                 main = main
                     .child(
                         row()
@@ -419,23 +436,18 @@ impl Workspace {
                             .bg(p.card)
                             .p(dp(16.))
                             .gap(dp(12.))
-                            .child(icon(
-                                if configured { "check" } else { "cloud" },
-                                18.,
-                                if configured { p.green } else { p.muted },
-                            ))
-                            .child(
-                                paragraph(
-                                    self.t(if configured {
-                                        "desktopGuide.configured"
-                                    } else {
-                                        "desktopGuide.notConfigured"
-                                    }),
-                                    14.,
-                                    p.text,
-                                )
-                                .flex_1(),
-                            )
+                            .child(icon("cloud", 18., p.muted))
+                            .child(row().flex_1().min_w_0().gap(dp(8.)).map(|d| {
+                                if configured {
+                                    d.child(
+                                        crate::ui::UiBadge::new(p, status_text)
+                                            .tone(crate::ui::StatusTone::Success)
+                                            .icon("check"),
+                                    )
+                                } else {
+                                    d.child(paragraph(status_text, 14., p.text).flex_1())
+                                }
+                            }))
                             .child({
                                 let label_text = self.t(if configured {
                                     "desktopGuide.edit"
@@ -457,7 +469,7 @@ impl Workspace {
                     )
                     .child(row().flex_wrap().gap(dp(8.)).children(quick_links));
             }
-            "shortcut" => {
+            (GuideStep::Shortcut, _) => {
                 let active = self.lang.shortcut(&self.prefs.dictation_hotkey);
                 main = main
                     .child(
@@ -499,23 +511,30 @@ impl Workspace {
                         p.muted,
                     ));
             }
-            "finish" => {
+            (GuideStep::Finish, _) => {
                 let items = self
-                    .guide_steps()
+                    .guide
+                    .session
+                    .steps(DESKTOP, &self.prefs)
                     .into_iter()
-                    .filter(|id| {
-                        !matches!(*id, "welcome" | "mode" | "finish") && !id.starts_with("tutorial")
+                    .filter(|step| {
+                        !matches!(
+                            step,
+                            GuideStep::Welcome | GuideStep::Mode | GuideStep::Finish
+                        ) && !step.is_tutorial()
                     })
-                    .map(|id| {
-                        let done = self
-                            .guide
-                            .progress
-                            .answers
-                            .get(id)
-                            .is_some_and(|v| v == "done");
+                    .map(|step| {
+                        let id = step.id();
+                        let done = self.guide.session.done(step);
                         row()
-                            .min_h(dp(40.))
+                            .id(SharedString::from(format!("guide-finish-item-{id}")))
+                            .min_h(dp(42.))
+                            .px(dp(8.))
                             .gap(dp(10.))
+                            .rounded(radius::sm())
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.surface))
+                            .active(move |s| s.bg(p.pressed_bg()))
                             .child(paragraph(self.guide_title(id), 13., p.text).flex_1())
                             .child(self.status_badge(
                                 SharedString::from(format!("guide-status-{id}")),
@@ -526,9 +545,11 @@ impl Workspace {
                                 }),
                                 done,
                             ))
+                            .child(icon("chevRight", 13., p.muted))
+                            .on_press(self.click(cx, move |s, _, cx| s.guide_jump(id, cx)))
                     });
                 let summary = self.group_card("").w(relative(0.49)).children(items);
-                if self.guide.progress.answers.values().any(|v| v == "later") {
+                if self.guide.session.has_pending() {
                     main = main.child(paragraph(
                         self.t("desktopGuide.finishPending"),
                         13.,
@@ -549,15 +570,13 @@ impl Workspace {
     }
     pub fn guide_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        let steps = self.guide_steps();
-        let index = steps
-            .iter()
-            .position(|s| *s == self.guide.progress.step)
-            .unwrap_or(0);
-        let step = steps[index];
-        let tutorial = step.starts_with("tutorial");
-        let split = tutorial || step == "finish";
-        let detail = self.guide_detail(step, w, cx);
+        let steps = self.guide.session.steps(DESKTOP, &self.prefs);
+        let (step_num, step_total) = view_model::step_progress(&steps, self.guide.session.step());
+        let index = step_num - 1;
+        let current = steps[index];
+        let step = current.id();
+        let split = current.is_tutorial() || current == GuideStep::Finish;
+        let detail = self.guide_detail(current, w, cx);
         let permission = match step {
             "microphone" => Some(self.settings.privacy.microphone),
             "accessibility" => Some(self.settings.privacy.accessibility),
@@ -565,7 +584,9 @@ impl Workspace {
         };
         let next = match step {
             "welcome" => "desktopGuide.start",
-            "microphone" | "accessibility" if !permission.flatten().is_some_and(permitted) => {
+            "microphone" | "accessibility"
+                if !permission.flatten().is_some_and(onboarding::permitted) =>
+            {
                 if step == "accessibility"
                     || cfg!(windows)
                     || matches!(
@@ -583,7 +604,7 @@ impl Workspace {
             "finish" => "desktopGuide.enter",
             _ => "desktopGuide.next",
         };
-        let disabled = self.guide_primary_disabled(step);
+        let disabled = self.guide_action(current).is_none();
         let actions = row()
             .gap(dp(10.))
             .flex_shrink_0()
@@ -593,7 +614,7 @@ impl Workspace {
                 d.child(
                     p.button("back", self.t("desktopGuide.back"))
                         .bg(p.bg)
-                        .on_press(self.click(cx, |s, _, cx| s.guide_move(-1, None, cx))),
+                        .on_press(self.click(cx, |s, _, cx| s.guide_move(GuideMove::Back, cx))),
                 )
             })
             .child(div().flex_1())
@@ -640,40 +661,43 @@ impl Workspace {
                     .bg(p.bg)
                     .on_press(self.click(cx, |s, _, cx| s.leave_guide(false, cx))),
             );
+        let progress_track = row()
+            .flex_none()
+            .gap(dp(6.))
+            .children(steps.iter().enumerate().map(|(i, name)| {
+                let is_current = *name == current;
+                let is_past = i < index;
+                div()
+                    .bg(if is_current {
+                        p.ink
+                    } else if is_past {
+                        p.secondary
+                    } else {
+                        p.line
+                    })
+                    .h(dp(6.))
+                    .w(dp(if is_current { 18. } else { 6. }))
+                    .rounded_full()
+            }))
+            .child(
+                p.numeric(format!("{step_num} / {step_total}"), 11., p.muted)
+                    .w(dp(48.))
+                    .pl(dp(6.)),
+            );
         let footer = row()
             .px(dp(32.))
             .py(dp(23.))
-            .justify_between()
+            .gap(dp(16.))
             .flex_shrink_0()
-            .when(!split && step != "welcome", |d| {
+            .child(row().flex_1().when(!split && step != "welcome", |d| {
                 d.child(
                     p.button("later", self.t("desktopGuide.later"))
                         .bg(p.bg)
-                        .on_press(self.click(cx, |s, _, cx| s.guide_move(1, Some("later"), cx))),
+                        .on_press(self.click(cx, |s, _, cx| s.guide_move(GuideMove::Later, cx))),
                 )
-            })
-            .when(split, |d| {
-                d.child(
-                    row().gap(dp(7.)).children(
-                        [
-                            "tutorialShortcut",
-                            "tutorialAdvanced",
-                            "tutorialMaterials",
-                            "finish",
-                        ]
-                        .into_iter()
-                        .map(|name| {
-                            div()
-                                .bg(if name == step { p.ink } else { p.line })
-                                .h(dp(6.))
-                                .w(dp(if name == step { 19. } else { 6. }))
-                                .rounded_full()
-                        }),
-                    ),
-                )
-            })
-            .child(div().flex_1())
-            .child(self.guide_language(cx));
+            }))
+            .child(progress_track)
+            .child(row().flex_1().justify_end().child(self.guide_language(cx)));
         col()
             .size_full()
             .bg(p.bg)

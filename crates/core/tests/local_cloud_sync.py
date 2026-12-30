@@ -200,7 +200,12 @@ class Fixture:
         entries = self.audit.read_bytes().splitlines()
         assert entries and all(re.fullmatch(rb"[1-5][0-9]{2} (dav|auth|health|other) [0-9]+", line)
                                for line in entries)
-        with contextlib.closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as db:
+        # Require a completed checkpoint after shutdown so the read-only observer
+        # sees every commit without needing write access to SQLite sidecars.
+        wal = self.database.with_name(self.database.name + "-wal")
+        assert not wal.exists() or wal.stat().st_size == 0, "server left an uncheckpointed WAL"
+        uri = self.database.as_uri() + "?mode=ro&immutable=1"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             count, size, sealed = db.execute(
                 "SELECT count(*), sum(size), sum(length(sealed_body)) "

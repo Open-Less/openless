@@ -69,6 +69,20 @@ pub struct ProviderBinding {
     pub provider_type: String,
 }
 
+/// A deletion confirms the displayed name as well as the provider binding.
+/// Ordering, enablement and test results do not change that identity.
+pub fn channel_matches(row: &ChannelSummary, expected: &ChannelSummary) -> bool {
+    row.id == expected.id
+        && row.provider_type == expected.provider_type
+        && row.name == expected.name
+}
+
+impl ProviderBinding {
+    pub fn matches(&self, channel: &ChannelSummary) -> bool {
+        self.channel_id == channel.id && self.provider_type == channel.provider_type
+    }
+}
+
 impl From<&ChannelSummary> for ProviderBinding {
     fn from(channel: &ChannelSummary) -> Self {
         Self {

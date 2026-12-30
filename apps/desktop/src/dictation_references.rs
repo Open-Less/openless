@@ -532,10 +532,11 @@ mod tests {
         Arc<openless_core::OpenLessBackend>,
         Arc<openless_core::PreferencesStore>,
     ) {
+        openless_host_profiles::platform_policy::install().unwrap();
         let platform_profile =
             crate::build_identity::platform_profile().with_capabilities(Default::default());
         let repositories =
-            openless_core::BackendRepositories::open_with_profile(root, &platform_profile).unwrap();
+            openless_core::BackendRepositories::open(root, &platform_profile).unwrap();
         let preferences = repositories.preferences.clone();
         let mut value = preferences.get();
         value.dictation_references_enabled = true;
@@ -670,11 +671,11 @@ mod tests {
         crate::filesystem::install();
         let root =
             std::env::temp_dir().join(format!("references-revoked-{}", uuid::Uuid::new_v4()));
+        openless_host_profiles::platform_policy::install().unwrap();
         let platform_profile =
             crate::build_identity::platform_profile().with_capabilities(Default::default());
         let repositories =
-            openless_core::BackendRepositories::open_with_profile(&root, &platform_profile)
-                .unwrap();
+            openless_core::BackendRepositories::open(&root, &platform_profile).unwrap();
         let mut preferences = repositories.preferences.get();
         preferences.dictation_references_enabled = false;
         repositories.preferences.set(preferences).unwrap();

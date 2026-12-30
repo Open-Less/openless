@@ -1,8 +1,8 @@
 fn main() {
-    openless_build_support::build_namespace::emit("top.openless.linux", true);
+    openless_build_support::emit_desktop_identity("top.openless.linux");
     println!("cargo:rerun-if-env-changed=OPENLESS_LINUX_VERSION");
-    let state: serde_json::Value = serde_json::from_str(include_str!("../../../version.json"))
-        .expect("invalid version.json");
+    let state: serde_json::Value =
+        serde_json::from_str(include_str!("../../../version.json")).expect("invalid version.json");
     let base = state["version"]
         .as_str()
         .filter(|s| !s.is_empty())

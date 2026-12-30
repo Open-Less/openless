@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractCacheFamily, planCachePruning } from '../cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../cicd/lib/context.mjs';
-import { findReleaseCandidate } from '../cicd/lib/release/candidate.mjs';
+import { findReleaseCandidate, recordAcceptance } from '../cicd/lib/release/candidate.mjs';
+import { readVersionState } from '../cicd/lib/version.mjs';
 import { publishReleaseAssets } from '../cicd/lib/release/github-release.mjs';
 import {
   openCaskPullRequest,
@@ -14,6 +15,7 @@ import {
 } from '../cicd/lib/release/homebrew.mjs';
 import {
   buildSignatureIndex,
+  sha256Buffer,
   stageCompatibilityAliases,
   writeSha256Sums,
   writeUpdaterManifest,
@@ -45,28 +47,53 @@ try {
   const sha = 'a'.repeat(40);
   const repository = 'Open-Less/openless';
   const run = {
-    path: '.github/workflows/build.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success',
+    id: 42, run_attempt: 1, path: '.github/workflows/build.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success',
     head_sha: sha, head_branch: 'beta', repository: { id: 1, full_name: repository }, head_repository: { id: 1 },
   };
-  const marker = { name: 'release-candidate-v1', expired: false, workflow_run: {
-    id: 42, head_sha: sha, head_branch: 'beta', repository_id: 1, head_repository_id: 1,
-  } };
+  const source = { id: 42, head_sha: sha, head_branch: 'beta', repository_id: 1, head_repository_id: 1 };
   const packages = [
     'macos-aarch64', 'macos-x86_64', 'windows-x64', 'linux-x86_64', 'ios-arm64',
-  ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, digest: `sha256:${'1'.repeat(64)}` }));
+  ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, expired: false,
+    workflow_run: source, digest: `sha256:${String(i + 1).repeat(64)}` }));
   const candidateTag = 'v2.0.3-Beta.6-tauri';
+  const jobs = ['plan', 'macos', 'windows', 'linux', 'ios', 'verify-macos-dmg', 'verify-windows-install', 'verify-linux-install'];
+  const needs = Object.fromEntries(jobs.map(job => [job, { result: 'success' }]));
+  needs.macos.outputs = { aarch64_id: '1', x86_64_id: '2' };
+  needs.windows.outputs = { artifact_id: '3' };
+  needs.linux.outputs = { artifact_id: '4' };
+  needs.ios.outputs = { artifact_id: '5' };
+  needs.plan.outputs = { release_tag: candidateTag, source_sha: sha, mode: 'release', release_signing: 'true',
+    smoke: 'true', cache_only: 'false' };
+  const output = join(sandbox, 'acceptance');
+  recordAcceptance({
+    GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', GITHUB_REPOSITORY: repository, GITHUB_SHA: sha, RUNNER_TEMP: sandbox,
+    SOURCE_REF: sha, PLATFORM: 'release-candidate', BUILD_RESULTS: JSON.stringify(needs), GITHUB_OUTPUT: output,
+  }, path => {
+    assert.equal(path, `repos/${repository}/actions/runs/42/artifacts?per_page=100`);
+    return { artifacts: packages };
+  });
+  const receipt = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
+  assert.deepEqual(JSON.parse(readFileSync(join(sandbox, 'release-acceptance.json'), 'utf8')), {
+    sha, tag: candidateTag, runId: 42, attempt: 1, inventory: packages.map(({ name, id, digest }) => [name, id, digest]),
+  });
+  assert.equal(receipt.accepted_sha, sha);
+  assert.equal(receipt.artifact_ids, '1,2,3,4,5');
+  const marker = { ...packages[0], name: receipt.receipt, id: 8 };
   function lookup({ markers = [marker], metadata = run, artifacts = packages, requestedRun = '' } = {}) {
     return findReleaseCandidate({ sha, tag: candidateTag, repository, requestedRun, api(path) {
-      if (path.endsWith('artifacts?name=release-candidate-v1&per_page=100')) return { artifacts: markers };
-      if (path.endsWith('/runs/42')) return metadata;
+      if (path.endsWith(`/runs?head_sha=${sha}&status=success&per_page=100`)) return { workflow_runs: [metadata] };
+      if (requestedRun && path.endsWith('/runs/' + requestedRun)) return metadata;
       assert.ok(path.endsWith('/runs/42/artifacts?per_page=100'), path);
-      return { artifacts };
+      return { artifacts: [...artifacts, ...markers] };
     } });
   }
-  assert.deepEqual(lookup({ requestedRun: '42' }), { runId: 42, artifactIds: packages.map((p) => p.id) });
-  const taggedMarker = { ...marker, workflow_run: { ...marker.workflow_run, head_branch: candidateTag } };
+  const accepted = { runId: 42, artifactIds: packages.map(p => p.id) };
+  assert.deepEqual(lookup({ requestedRun: '42' }), accepted);
+  assert.deepEqual(lookup({ artifacts: packages.toReversed() }), accepted);
+  const taggedMarker = { ...marker, workflow_run: { ...source, head_branch: candidateTag } };
   const taggedRun = { ...run, event: 'push', path: '.github/workflows/release.yml', head_branch: candidateTag };
-  assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun }), lookup());
+  const taggedPackages = packages.map(pkg => ({ ...pkg, workflow_run: taggedMarker.workflow_run }));
+  assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun, artifacts: taggedPackages }), accepted);
   const incompleteDownload = join(sandbox, 'download-without-linux');
   assert.throws(() => publishReleaseAssets({
     tag: candidateTag, repository, artifactsDir: incompleteDownload, stageDir, updaterDir,
@@ -78,6 +105,11 @@ try {
     stageDir: join(sandbox, 'incomplete-stage'), updaterDir, expectedPlatforms: 'all',
     env: { REQUIRE_SIGNED_CANDIDATE: 'true' },
   }), /Missing downloaded candidate artifact: openless-linux-x86_64/);
+  assert.throws(() => publishReleaseAssets({
+    tag: candidateTag, repository, artifactsDir: incompleteDownload,
+    stageDir: join(sandbox, 'incomplete-stage'), updaterDir, expectedPlatforms: 'all', dryRun: true,
+    env: { REQUIRE_ACCEPTED_PACKAGES: 'true' },
+  }), /Missing downloaded release artifact: openless-linux-x86_64/);
   mkdirSync(join(incompleteDownload, 'openless-linux-x86_64'));
   rmSync(join(incompleteDownload, 'openless-ios-arm64'), { recursive: true });
   assert.throws(() => publishReleaseAssets({
@@ -87,16 +119,156 @@ try {
   }), /Missing downloaded candidate artifact: openless-ios-arm64/);
   for (const bad of [
     { requestedRun: '43' }, { markers: [] }, { markers: [{ ...marker, expired: true }] },
-    { markers: [taggedMarker], metadata: { ...taggedRun, event: 'workflow_dispatch' } },
-    { markers: [taggedMarker], metadata: { ...taggedRun, path: run.path } },
+    { markers: [taggedMarker], metadata: { ...taggedRun, event: 'workflow_dispatch' }, artifacts: taggedPackages },
+    { markers: [taggedMarker], metadata: { ...taggedRun, path: run.path }, artifacts: taggedPackages },
     ...[{ head_sha: 'b'.repeat(40) }, { head_branch: 'topic' }, { head_repository_id: 2 }]
       .map((change) => ({ markers: [{ ...marker, workflow_run: { ...marker.workflow_run, ...change } }] })),
-    ...[{ event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' },
+    ...[{ run_attempt: 2 }, { head_branch: 'topic' }, { head_sha: 'b'.repeat(40) }, { event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' },
       { head_repository: { id: 2 } }, { path: '.github/workflows/ci.yml' }].map((change) => ({ metadata: { ...run, ...change } })),
     { artifacts: packages.slice(1) }, { artifacts: [...packages, packages[0]] },
-    ...[{ expired: true }, { size_in_bytes: 0 }, { digest: '' }]
+    { markers: [marker, marker] }, { markers: [{ ...marker, name: 'release-candidate-v1' }] },
+    ...[{ expired: true }, { size_in_bytes: 0 }, { id: 0 }, { id: 9 }, { id: 2 }, { digest: '' },
+      { digest: 'sha256:' + 'a'.repeat(64) }, { workflow_run: { ...source, head_sha: 'b'.repeat(40) } }]
       .map((change) => ({ artifacts: [{ ...packages[0], ...change }, ...packages.slice(1)] })),
-  ]) assert.equal(lookup(bad), null);
+  ]) {
+    assert.equal(lookup(bad), null);
+    assert.equal(lookup({ requestedRun: '42', ...bad }), null);
+  }
+
+  if (process.platform !== 'win32') {
+    // Verify every updater payload even when only Windows is requested. The
+    // fixture records the verifier's arguments without touching signing keys.
+    const { version, parsed } = readVersionState();
+    const raw = join(sandbox, 'repair-download');
+    const repairStage = join(sandbox, 'repair-stage');
+    const verified = join(sandbox, 'verified');
+    const windows = `OpenLess_${version}_x64-setup.exe`;
+    const msi = `OpenLess_${version}_x64_en-US.msi`;
+    const payloads = ['OpenLess_aarch64.app.tar.gz', 'OpenLess_x86_64.app.tar.gz', windows];
+    for (const [i, pkg] of packages.entries()) {
+      const folder = join(raw, pkg.name);
+      mkdirSync(folder, { recursive: true });
+      if (i < 3) {
+        writeFileSync(join(folder, payloads[i]), 'payload');
+        writeFileSync(join(folder, payloads[i] + '.sig'),
+          Buffer.from('trusted comment: version:' + version).toString('base64'));
+      }
+      if (i < 2) writeFileSync(join(folder, `OpenLess_${version}_${i ? 'x64' : 'aarch64'}.dmg`), 'installer');
+      if (i === 2 && !parsed.isPrerelease) writeFileSync(join(folder, msi), 'msi');
+      if (i === 3) writeFileSync(join(folder, 'OpenLess-Linux-test.deb'), 'deb');
+      if (i === 4 && parsed.isPrerelease) writeFileSync(join(folder, `OpenLess_${version}_ios_arm64-deadbeef-signed.ipa`), 'ipa');
+    }
+    writeFileSync(join(sandbox, 'minisign'), `#!/bin/sh
+set -eu
+[ "$1" = -Vm ] && [ -s "$2" ] && [ -s "$4" ] && [ -s "$6" ] || exit 9
+echo "\${2##*/}" >> "$VERIFIED"
+`, { mode: 0o755 });
+    const repair = () => publishReleaseAssets({
+      tag: parsed.releaseTag, repository, artifactsDir: raw, stageDir: repairStage, updaterDir,
+      expectedPlatforms: 'windows', dryRun: true,
+      env: { REQUIRE_SIGNED_CANDIDATE: 'true', RELEASE_SOURCE_SHA: 'deadbeef'.repeat(5), PATH: sandbox, VERIFIED: verified },
+    });
+    repair();
+    assert.deepEqual(readFileSync(verified, 'utf8').trim().split('\n'), payloads);
+    assert.deepEqual(readdirSync(repairStage).sort(), [windows, windows + '.sig', ...(parsed.isPrerelease ? [] : [msi])].sort());
+    const winDir = join(raw, packages[2].name);
+    for (const name of ['OpenLess_9.9.9_x64-setup.exe', 'OpenLess_x64.app.tar.gz', 'stale.dmg', 'unexpected.ipa']) {
+      const other = join(winDir, name);
+      writeFileSync(other, 'not covered by installer checks');
+      assert.throws(repair, /Unexpected release asset/);
+      rmSync(other);
+    }
+    const stale = join(raw, packages[1].name, windows);
+    renameSync(join(winDir, windows), stale);
+    assert.throws(repair, /Unexpected release asset/);
+    renameSync(stale, join(winDir, windows));
+    const fresh = () => publishReleaseAssets({
+      tag: parsed.releaseTag, repository, artifactsDir: winDir, stageDir: join(sandbox, 'fresh'), updaterDir,
+      expectedPlatforms: 'windows', dryRun: true, env: { REQUIRE_ACCEPTED_PACKAGES: 'true', PATH: sandbox, VERIFIED: verified },
+    });
+    fresh();
+    writeFileSync(join(winDir, 'old_x64-setup.exe'), 'stale binary');
+    assert.throws(fresh, /Unexpected release asset/);
+    rmSync(join(winDir, 'old_x64-setup.exe'));
+    const outside = join(sandbox, 'outside');
+    const link = join(winDir, windows);
+    renameSync(link, outside);
+    symlinkSync(outside, link);
+    assert.throws(fresh, /symbolic link/i);
+    rmSync(link);
+    renameSync(outside, link);
+    symlinkSync(raw, join(winDir, 'loop'));
+    assert.throws(fresh, /symbolic link/i);
+    rmSync(join(winDir, 'loop'));
+    const sidecar = join(winDir, windows + '.sig');
+    const signature = readFileSync(sidecar);
+    rmSync(sidecar);
+    assert.throws(fresh, /Incomplete signed release payload/);
+    writeFileSync(sidecar, signature);
+    writeFileSync(join(repairStage, 'stale.dmg'), 'left by another run');
+    assert.throws(repair, /Unverified files in release stage/);
+    rmSync(join(raw, packages[0].name, payloads[0] + '.sig'));
+    assert.throws(repair, /Incomplete signed release payload/);
+
+    // Exercise all producer filenames, including a stable MSI and both Beta IPA modes.
+    for (const beta of [false, true]) {
+      const version = beta ? '2.4.0-Beta.2' : '2.4.0';
+      const tag = 'v' + version + '-tauri';
+      const input = join(sandbox, 'full-' + version);
+      const env = {
+        REQUIRE_ACCEPTED_PACKAGES: 'true', LINUX_ACCEPTED_RELEASE_TAG: tag, RELEASE_REVISION: '7',
+        RELEASE_SOURCE_SHA: sha, PATH: sandbox, VERIFIED: verified,
+      };
+      const put = (platform, name, contents = name) => {
+        const folder = join(input, 'openless-' + platform);
+        mkdirSync(folder, { recursive: true });
+        const path = join(folder, name);
+        writeFileSync(path, contents);
+        return path;
+      };
+      const signed = (platform, name) => {
+        put(platform, name);
+        put(platform, name + '.sig', Buffer.from('trusted comment: version:' + version).toString('base64'));
+      };
+      for (const arch of ['aarch64', 'x86_64']) {
+        signed('macos-' + arch, 'OpenLess_' + arch + '.app.tar.gz');
+        put('macos-' + arch, 'OpenLess_' + version + (arch === 'aarch64' ? '_aarch64.dmg' : '_x64.dmg'));
+      }
+      signed('windows-x64', 'OpenLess_' + version + '_x64-setup.exe');
+      if (!beta) put('windows-x64', 'OpenLess_' + version + '_x64_en-US.msi');
+      const linux = 'linux-x86_64';
+      let sums = '';
+      for (const ext of ['deb', 'rpm']) {
+        const file = 'OpenLess-Linux-' + version + '-7-x86_64.' + ext;
+        put(linux, file, ext);
+        put(linux, 'OpenLess_linux_x86_64.' + ext, ext);
+        sums += sha256Buffer(ext) + '  ./' + file + '\n';
+      }
+      const checksums = put(linux, 'SHA256SUMS-linux', sums);
+      const publish = (overrides = {}) => publishReleaseAssets({
+        tag, repository, artifactsDir: input, stageDir: mkdtempSync(join(sandbox, 'complete-')), updaterDir,
+        expectedPlatforms: 'all', dryRun: true, env: { ...env, ...overrides },
+      });
+      if (beta) {
+        const unsigned = put('ios-arm64', 'OpenLess_2.4.0_ios_arm64-aaaaaaaa-unsigned.ipa');
+        assert.equal(publish().stagedCount, 14);
+        assert.throws(() => publish({ OPENLESS_FULL_BETA: 'true' }), /Unexpected release asset/);
+        rmSync(unsigned);
+        put('ios-arm64', 'OpenLess_' + version + '_ios_arm64-aaaaaaaa-signed.ipa');
+        assert.throws(() => publish({ OPENLESS_FULL_BETA: 'true', RELEASE_SOURCE_SHA: 'b'.repeat(40) }),
+          /Unexpected release asset/);
+        env.OPENLESS_FULL_BETA = 'true';
+      }
+      assert.equal(publish().stagedCount, 14);
+      put(linux, 'OpenLess_linux_x86_64.deb', 'different binary');
+      assert.throws(publish, /Linux package mismatch/);
+      put(linux, 'OpenLess_linux_x86_64.deb', 'deb');
+      writeFileSync(checksums, sums.replace(/^.{64}/, '0'.repeat(64)));
+      assert.throws(publish, /Linux package mismatch/);
+      writeFileSync(checksums, sums + sums);
+      assert.throws(publish, /Duplicate SHA256SUMS/);
+    }
+  }
 
   writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz'), 'mac-arm-payload');
   writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz.sig'), fakeSig);

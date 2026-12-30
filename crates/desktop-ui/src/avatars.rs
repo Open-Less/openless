@@ -4,10 +4,9 @@ use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::Arc,
-    time::Duration,
 };
 
-use openless_application::desktop_files::{AvatarCache, MAX_AVATAR_BYTES};
+use openless_application::desktop_files::AvatarLogin;
 
 enum AvatarEntry {
     Loading,
@@ -17,27 +16,10 @@ enum AvatarEntry {
 
 #[derive(Default)]
 pub struct Avatars {
-    entries: HashMap<String, AvatarEntry>,
-}
-
-fn sanitize_login(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_start_matches('@');
-    if trimmed.is_empty() || trimmed.len() > 39 {
-        return None;
-    }
-    if !trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
-        return None;
-    }
-    Some(trimmed.to_ascii_lowercase())
+    entries: HashMap<AvatarLogin, AvatarEntry>,
 }
 
 fn decode_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
-    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
-        return None;
-    }
     let fmt = match image::guess_format(&bytes).ok()? {
         image::ImageFormat::Png => ImageFormat::Png,
         image::ImageFormat::Jpeg => ImageFormat::Jpeg,
@@ -66,7 +48,7 @@ impl Workspace {
         github_id: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = sanitize_login(login) else {
+        let Some(key) = AvatarLogin::parse(login) else {
             return;
         };
         if self.avatars.entries.contains_key(&key) {
@@ -75,56 +57,12 @@ impl Workspace {
         self.avatars
             .entries
             .insert(key.clone(), AvatarEntry::Loading);
-        let cache_dir = self.desktop.core.config().cache_dir.clone();
-        let numeric_id = github_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-            .map(ToOwned::to_owned);
-        let url = if let Some(id) = numeric_id {
-            format!("https://avatars.githubusercontent.com/u/{id}?v=4&s=96")
-        } else {
-            format!("https://github.com/{key}.png?size=96")
-        };
-        let key_for_task = key.clone();
+        let core = self.desktop.core.clone();
+        let request = key.clone();
+        let github_id = github_id.map(str::to_owned);
         self.work(
             cx,
-            async move {
-                let Some(cache) = AvatarCache::new(&cache_dir, &key_for_task) else {
-                    return Ok(None);
-                };
-                let (cache, cached) = tokio::task::spawn_blocking(move || {
-                    let image = cache.load().and_then(decode_image);
-                    (cache, image)
-                })
-                .await?;
-                if cached.is_some() {
-                    return Ok(cached);
-                }
-                let response = openless_core::net::http()
-                    .get(&url)
-                    .header("User-Agent", "OpenLess")
-                    .timeout(Duration::from_secs(8))
-                    .send()
-                    .await;
-                let Ok(mut resp) = response else {
-                    return Ok(None);
-                };
-                if !resp.status().is_success() {
-                    return Ok(None);
-                }
-                let mut raw = Vec::new();
-                while let Some(chunk) = resp.chunk().await? {
-                    if chunk.len() > MAX_AVATAR_BYTES - raw.len() {
-                        return Ok(None);
-                    }
-                    raw.extend_from_slice(&chunk);
-                }
-                let Some(decoded) = decode_image(raw.clone()) else {
-                    return Ok(None);
-                };
-                let _ = tokio::task::spawn_blocking(move || cache.store(&raw)).await;
-                Ok(Some(decoded))
-            },
+            async move { core.github_avatar(request, github_id, decode_image).await },
             move |s, result, cx| {
                 let entry = match result {
                     Ok(Some(image)) => AvatarEntry::Ready(image),
@@ -138,9 +76,9 @@ impl Workspace {
 
     pub(crate) fn github_avatar(&self, login: &str, size: f32) -> Div {
         let p = self.p;
-        let sanitized = sanitize_login(login);
+        let sanitized = AvatarLogin::parse(login);
         let image = sanitized
-            .as_deref()
+            .as_ref()
             .and_then(|key| match self.avatars.entries.get(key) {
                 Some(AvatarEntry::Ready(img)) => Some(img.clone()),
                 _ => None,
@@ -164,7 +102,8 @@ impl Workspace {
             )
         } else {
             let clean = sanitized
-                .as_deref()
+                .as_ref()
+                .map(AvatarLogin::as_str)
                 .unwrap_or(login.trim().trim_start_matches('@'));
             let initial = clean
                 .chars()

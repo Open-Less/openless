@@ -1219,8 +1219,8 @@ fn non_blank_owned(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfiles;
     use crate::style_packs::builtin_style_pack_for_mode;
 
     fn fallback_preferences() -> UserPreferences {
@@ -1282,9 +1282,17 @@ mod tests {
         };
         let prefs = fallback_preferences();
         for (profile, advertised_local, sherpa) in [
-            (PlatformProfile::android(true).with_capabilities(standalone.clone()), false, true),
-            (PlatformProfile::android(false).with_capabilities(standalone), false, false),
-            (PlatformProfile::ios(), true, false),
+            (
+                HostProfiles::android(true).with_capabilities(standalone.clone()),
+                false,
+                true,
+            ),
+            (
+                HostProfiles::android(false).with_capabilities(standalone),
+                false,
+                false,
+            ),
+            (HostProfiles::ios(), true, false),
         ] {
             assert_eq!(profile.capabilities.supports_local_asr, advertised_local);
             let context = DictationContext::capture_with_policy(

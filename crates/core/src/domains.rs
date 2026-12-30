@@ -532,6 +532,7 @@ pub struct SelectionPolishRequest {
     pub instruction: Option<String>,
 }
 
+pub use crate::selection::preview as selection_preview;
 pub use openless_domain::selection::PreviewRevision as SelectionRevision;
 
 pub trait SelectionApi: Send + Sync {
@@ -1158,9 +1159,6 @@ pub trait QaProgressSink: Send + Sync {
 /// implementations only capture host context, operate recording resources and
 /// execute the provider request described by [`QaTurnRequest`].
 pub trait QaRuntimeAdapter: Send + Sync {
-    /// Discard selection data captured for a previous Ask window invocation.
-    fn clear_pending_input(&self) {}
-
     /// Whether a voice question can be recorded and stopped by the user.
     /// Text requests and selection editing do not require a recording surface.
     fn voice_questions_available(&self) -> bool {
