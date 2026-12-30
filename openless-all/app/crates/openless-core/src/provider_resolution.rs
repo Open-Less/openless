@@ -150,18 +150,15 @@ pub(crate) async fn resolve_active_omni_provider_invocation(
     credential_store: &Arc<dyn CredentialStore>,
     preference_fallback: &str,
 ) -> Result<ProviderInvocation, BackendError> {
-    let mut invocation = resolve_session_provider(
-        credential_store,
-        ProviderSlot::Omni,
-        preference_fallback,
-    )
-    .await?;
+    let mut invocation =
+        resolve_session_provider(credential_store, ProviderSlot::Omni, preference_fallback).await?;
     if invocation
         .model
         .as_deref()
         .is_none_or(|model| model.trim().is_empty())
     {
-        invocation.model = read_scoped_omni_model(credential_store, &invocation.provider_id).await?;
+        invocation.model =
+            read_scoped_omni_model(credential_store, &invocation.provider_id).await?;
     }
     Ok(invocation)
 }

@@ -651,21 +651,96 @@ fn reconcile_builtin_packs_upgrades_prompt_only_and_preserves_user_fields() {
 #[test]
 fn reconcile_builtin_packs_upgrades_light_structured_and_formal_from_prior_releases() {
     let cases = [
-        ("builtin.light", "2.0.0", crate::style_packs::legacy_light_v2_0_prompt().to_string(), "3.1.0"),
-        ("builtin.light", "2.1.0", crate::style_packs::legacy_light_v2_1_prompt(), "3.1.0"),
-        ("builtin.light", "2.2.0", crate::style_packs::legacy_light_v2_2_prompt(), "3.1.0"),
-        ("builtin.light", "2.3.0", crate::style_packs::legacy_light_v2_3_prompt(), "3.1.0"),
-        ("builtin.light", "3.0.0", crate::style_packs::legacy_light_v3_0_prompt().to_string(), "3.1.0"),
-        ("builtin.structured", "3.0.0", crate::style_packs::legacy_structured_prompt().to_string(), "5.1.0"),
-        ("builtin.structured", "3.1.0", crate::style_packs::legacy_structured_v3_1_prompt(), "5.1.0"),
-        ("builtin.structured", "4.0.0", crate::style_packs::legacy_structured_v4_0_prompt(), "5.1.0"),
-        ("builtin.structured", "4.1.0", crate::style_packs::legacy_structured_v4_1_prompt(), "5.1.0"),
-        ("builtin.structured", "5.0.0", crate::style_packs::legacy_structured_v5_0_prompt().to_string(), "5.1.0"),
-        ("builtin.formal", "2.0.0", crate::style_packs::legacy_formal_v2_0_prompt().to_string(), "4.1.0"),
-        ("builtin.formal", "2.1.0", crate::style_packs::legacy_formal_v2_1_prompt(), "4.1.0"),
-        ("builtin.formal", "3.0.0", crate::style_packs::legacy_formal_v3_0_prompt(), "4.1.0"),
-        ("builtin.formal", "3.1.0", crate::style_packs::legacy_formal_v3_1_prompt(), "4.1.0"),
-        ("builtin.formal", "4.0.0", crate::style_packs::legacy_formal_v4_0_prompt().to_string(), "4.1.0"),
+        (
+            "builtin.light",
+            "2.0.0",
+            crate::style_packs::legacy_light_v2_0_prompt().to_string(),
+            "3.1.0",
+        ),
+        (
+            "builtin.light",
+            "2.1.0",
+            crate::style_packs::legacy_light_v2_1_prompt(),
+            "3.1.0",
+        ),
+        (
+            "builtin.light",
+            "2.2.0",
+            crate::style_packs::legacy_light_v2_2_prompt(),
+            "3.1.0",
+        ),
+        (
+            "builtin.light",
+            "2.3.0",
+            crate::style_packs::legacy_light_v2_3_prompt(),
+            "3.1.0",
+        ),
+        (
+            "builtin.light",
+            "3.0.0",
+            crate::style_packs::legacy_light_v3_0_prompt().to_string(),
+            "3.1.0",
+        ),
+        (
+            "builtin.structured",
+            "3.0.0",
+            crate::style_packs::legacy_structured_prompt().to_string(),
+            "5.1.0",
+        ),
+        (
+            "builtin.structured",
+            "3.1.0",
+            crate::style_packs::legacy_structured_v3_1_prompt(),
+            "5.1.0",
+        ),
+        (
+            "builtin.structured",
+            "4.0.0",
+            crate::style_packs::legacy_structured_v4_0_prompt(),
+            "5.1.0",
+        ),
+        (
+            "builtin.structured",
+            "4.1.0",
+            crate::style_packs::legacy_structured_v4_1_prompt(),
+            "5.1.0",
+        ),
+        (
+            "builtin.structured",
+            "5.0.0",
+            crate::style_packs::legacy_structured_v5_0_prompt().to_string(),
+            "5.1.0",
+        ),
+        (
+            "builtin.formal",
+            "2.0.0",
+            crate::style_packs::legacy_formal_v2_0_prompt().to_string(),
+            "4.1.0",
+        ),
+        (
+            "builtin.formal",
+            "2.1.0",
+            crate::style_packs::legacy_formal_v2_1_prompt(),
+            "4.1.0",
+        ),
+        (
+            "builtin.formal",
+            "3.0.0",
+            crate::style_packs::legacy_formal_v3_0_prompt(),
+            "4.1.0",
+        ),
+        (
+            "builtin.formal",
+            "3.1.0",
+            crate::style_packs::legacy_formal_v3_1_prompt(),
+            "4.1.0",
+        ),
+        (
+            "builtin.formal",
+            "4.0.0",
+            crate::style_packs::legacy_formal_v4_0_prompt().to_string(),
+            "4.1.0",
+        ),
     ];
     for (id, old_version, old_prompt, expected_version) in cases {
         let mut packs = builtin_style_packs();

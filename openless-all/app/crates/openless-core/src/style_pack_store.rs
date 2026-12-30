@@ -1,7 +1,7 @@
 //! Shared style-pack repository and lifecycle rules.
 
-use base64::Engine;
 use crate::fs_ops as fs;
+use base64::Engine;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -542,7 +542,8 @@ impl StylePackStore {
                 *packs = next;
                 if let (Some(root), Some(old)) = (&self.asset_root, old_path) {
                     let old = Path::new(&old);
-                    if let (Ok(owned), Some(parent)) = (crate::fs_ops::canonicalize(root.join(id)), old.parent())
+                    if let (Ok(owned), Some(parent)) =
+                        (crate::fs_ops::canonicalize(root.join(id)), old.parent())
                     {
                         if crate::fs_ops::canonicalize(parent).ok().as_ref() == Some(&owned) {
                             let _ = fs::remove_file(old);

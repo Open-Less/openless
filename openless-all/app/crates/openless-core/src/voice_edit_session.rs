@@ -344,7 +344,10 @@ impl VoiceEditSession {
     pub fn cancel(&mut self) -> Result<(), VoiceEditError> {
         if matches!(
             self.phase,
-            VoiceEditPhase::Committing | VoiceEditPhase::OutcomeUnknown | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
+            VoiceEditPhase::Committing
+                | VoiceEditPhase::OutcomeUnknown
+                | VoiceEditPhase::Completed
+                | VoiceEditPhase::Cancelled
         ) {
             return Err(VoiceEditError::InvalidPhase { phase: self.phase });
         }

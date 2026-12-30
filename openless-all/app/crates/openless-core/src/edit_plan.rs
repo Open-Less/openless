@@ -571,11 +571,18 @@ pub fn apply_edit_plan(draft: &str, plan: &EditPlan) -> Result<String, EditApply
     apply_plan(draft, plan, false)
 }
 
-pub(crate) fn apply_selection_edit_plan(draft: &str, plan: &EditPlan) -> Result<String, EditApplyError> {
+pub(crate) fn apply_selection_edit_plan(
+    draft: &str,
+    plan: &EditPlan,
+) -> Result<String, EditApplyError> {
     apply_plan(draft, plan, true)
 }
 
-fn apply_plan(draft: &str, plan: &EditPlan, complete_rewrite: bool) -> Result<String, EditApplyError> {
+fn apply_plan(
+    draft: &str,
+    plan: &EditPlan,
+    complete_rewrite: bool,
+) -> Result<String, EditApplyError> {
     if draft.is_empty() {
         return Err(EditApplyError::EmptyDraft);
     }
@@ -764,9 +771,18 @@ mod tests {
             summary: None,
         };
         assert_eq!(apply_selection_edit_plan("original", &plan).unwrap(), text);
-        assert_eq!(apply_edit_plan("original", &plan), Err(EditApplyError::OperationTooLarge));
-        plan.operations = vec![EditOperation::LiteralReplace { find: "original".into(), replace: text }];
-        assert_eq!(apply_selection_edit_plan("original", &plan), Err(EditApplyError::OperationTooLarge));
+        assert_eq!(
+            apply_edit_plan("original", &plan),
+            Err(EditApplyError::OperationTooLarge)
+        );
+        plan.operations = vec![EditOperation::LiteralReplace {
+            find: "original".into(),
+            replace: text,
+        }];
+        assert_eq!(
+            apply_selection_edit_plan("original", &plan),
+            Err(EditApplyError::OperationTooLarge)
+        );
     }
 
     #[test]

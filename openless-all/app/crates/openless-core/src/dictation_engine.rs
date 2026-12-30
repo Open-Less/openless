@@ -1234,27 +1234,59 @@ impl PipelineDictationEngine {
                                 }
                             }
                             None => {
-                                demote_failed_archive(
-                                    archive.as_ref(),
-                                    context.output_target,
-                                    &mut has_audio_recording,
-                                )
-                                .await;
-                                remove_session(&sessions, session_id, &session);
-                                let error = if cancelled {
-                                    cancelled_error(
-                                        "dictation was cancelled while transcription was finishing",
-                                    )
+                                if !cancelled && first_error.retryable && !long_recording {
+                                    if let Some(pcm) = crate::ime_sixteen::runtime::restart_pcm(
+                                        session_id,
+                                        captured_pcm_bytes,
+                                    ) {
+                                        match retry_transcription_segment(
+                                            prepared,
+                                            Arc::clone(&session),
+                                            session_id,
+                                            Arc::clone(&progress),
+                                            pcm,
+                                            CLOUD_RETRY,
+                                            false,
+                                        )
+                                        .await
+                                        {
+                                            Ok((transcript, label, metadata)) => {
+                                                asr_call_label = label;
+                                                asr_metadata = metadata;
+                                                transcript
+                                            }
+                                            Err((error, label)) => {
+                                                asr_call_label = label.or(asr_call_label);
+                                                remove_session(&sessions, session_id, &session);
+                                                let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
+                                                failure.duration_ms = Some(captured_duration_ms);
+                                                failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
+                                                failure.has_audio_recording = has_audio_recording;
+                                                failure.asr_call_label = asr_call_label;
+                                                return Err(failure);
+                                            }
+                                        }
+                                    } else {
+                                        demote_failed_archive(archive.as_ref(), context.output_target, &mut has_audio_recording).await;
+                                        remove_session(&sessions, session_id, &session);
+                                        let mut failure = EngineFailure::new(first_error, EngineFailureStage::Transcribing);
+                                        failure.duration_ms = Some(captured_duration_ms);
+                                        failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
+                                        failure.has_audio_recording = has_audio_recording;
+                                        failure.asr_call_label = asr_call_label;
+                                        return Err(failure);
+                                    }
                                 } else {
-                                    first_error
-                                };
-                                let mut failure =
-                                    EngineFailure::new(error, EngineFailureStage::Transcribing);
-                                failure.duration_ms = Some(captured_duration_ms);
-                                failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
-                                failure.has_audio_recording = has_audio_recording;
-                                failure.asr_call_label = asr_call_label;
-                                return Err(failure);
+                                    demote_failed_archive(archive.as_ref(), context.output_target, &mut has_audio_recording).await;
+                                    remove_session(&sessions, session_id, &session);
+                                    let error = if cancelled { cancelled_error("dictation was cancelled while transcription was finishing") } else { first_error };
+                                    let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
+                                    failure.duration_ms = Some(captured_duration_ms);
+                                    failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
+                                    failure.has_audio_recording = has_audio_recording;
+                                    failure.asr_call_label = asr_call_label;
+                                    return Err(failure);
+                                }
                             }
                         }
                     }
@@ -1339,6 +1371,16 @@ impl PipelineDictationEngine {
                 crate::output_cleaning::privacy_text_hash(&transcript.text),
                 crate::output_cleaning::find_adjacent_near_duplicates(&transcript.text).len(),
             );
+            if let Some(coverage) = asr_metadata.coverage.take() {
+                if coverage.source == transcript.text {
+                    crate::ime_sixteen::runtime::provider_coverage(session_id, coverage);
+                }
+            }
+            if let Some((source, words)) = asr_metadata.word_alternatives.take() {
+                if source == transcript.text {
+                    crate::ime_sixteen::runtime::publish_provider_words(session_id, &source, words);
+                }
+            }
             let asr_transcript =
                 (transcript.text != original_asr_text).then_some(original_asr_text);
             if long_recording {

@@ -212,7 +212,11 @@ fn shortcut_event_matches(binding: &ShortcutBinding, symbol: u32, states: u32) -
 
 pub fn translation_hotkey_event(target: &HotkeyRuntimeTarget) -> Option<LinuxHotkeyEvent> {
     let (symbol, states) = crate::settings::shortcut_to_raw(&target.translation).ok()?;
-    Some(LinuxHotkeyEvent::TranslationPressed { symbol, states, pressed: true })
+    Some(LinuxHotkeyEvent::TranslationPressed {
+        symbol,
+        states,
+        pressed: true,
+    })
 }
 
 #[derive(Default)]

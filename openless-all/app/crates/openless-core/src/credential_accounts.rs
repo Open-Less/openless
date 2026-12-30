@@ -158,7 +158,11 @@ mod tests {
         assert_eq!(llm.namespace, CredentialNamespace::Llm);
         assert_eq!(asr.namespace, CredentialNamespace::Asr);
         assert_eq!(omni.namespace, CredentialNamespace::Omni);
-        let realtime = credential_key(crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT, Some("openai-realtime".into())).unwrap();
+        let realtime = credential_key(
+            crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
+            Some("openai-realtime".into()),
+        )
+        .unwrap();
         assert_eq!(realtime.namespace, CredentialNamespace::Omni);
         assert_eq!(realtime.provider_id.as_deref(), Some("openai-realtime"));
     }

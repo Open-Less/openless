@@ -39,7 +39,7 @@ cd "$APP_ROOT"
 npm run build -- --base=./ --outDir="$WEB_DIST"
 python3 - "$APP_ROOT/../harmony" "$BUILD_PROJECT" "$WEB_DIST" "$SIGNING_DIR" "$APP_ROOT/mobile-ime" << 'PY'
 from pathlib import Path
-import json, os, shutil, sys
+import json, os, shutil, subprocess, sys
 source, target, web, signing, mobile_ime = map(Path, sys.argv[1:])
 shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.hvigor', 'build', 'oh_modules', 'local.properties'))
 if os.environ['OPENLESS_HARMONY_CLIPBOARD_ACCESS'] == '1':
@@ -55,6 +55,8 @@ if os.environ['OPENLESS_HARMONY_CLIPBOARD_ACCESS'] == '1':
     flags.write_text(json.dumps({'boolean': [{'name': 'ime_clipboard_auto_read', 'value': True}]}))
 shutil.copytree(mobile_ime, target / 'mobile-ime', dirs_exist_ok=True)
 shutil.copytree(target.parents[1] / 'mobile-rime/data', target / 'entry/src/main/resources/rawfile/rime', dirs_exist_ok=True)
+subprocess.run([sys.executable, str(mobile_ime.parent / 'scripts/build-mobile-ime-olx.py'),
+                '--output', str(target / 'entry/src/main/resources/rawfile/rime')], check=True)
 resources = target / 'entry/src/main/resources/rawfile/web'
 if resources.exists():
     shutil.rmtree(resources)

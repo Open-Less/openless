@@ -47,12 +47,17 @@ impl VoiceActivationRuntime for Runtime {
             if fail {
                 Err(VoiceActivationError::ModelMissing)
             } else {
-                Ok(Box::new(Handle(stopped, handoff_delay, handoff_started)) as Box<dyn VoiceActivationHandle>)
+                Ok(Box::new(Handle(stopped, handoff_delay, handoff_started))
+                    as Box<dyn VoiceActivationHandle>)
             }
         })
     }
 }
-struct Handle(Arc<AtomicUsize>, Arc<Mutex<Option<Arc<Semaphore>>>>, Arc<AtomicBool>);
+struct Handle(
+    Arc<AtomicUsize>,
+    Arc<Mutex<Option<Arc<Semaphore>>>>,
+    Arc<AtomicBool>,
+);
 impl VoiceActivationHandle for Handle {
     fn handoff_to_dictation(
         &self,
@@ -61,8 +66,12 @@ impl VoiceActivationHandle for Handle {
         let delay = self.1.lock().unwrap().take();
         self.2.store(true, Ordering::SeqCst);
         Box::pin(async move {
-            if let Some(delay) = delay { delay.acquire_owned().await.unwrap().forget(); }
-            Ok(VoiceDictationHandoff { capture: Box::new(Capture) })
+            if let Some(delay) = delay {
+                delay.acquire_owned().await.unwrap().forget();
+            }
+            Ok(VoiceDictationHandoff {
+                capture: Box::new(Capture),
+            })
         })
     }
     fn stop(&self, _: VoiceActivationStopReason) -> Task<Result<(), VoiceActivationError>> {
@@ -72,11 +81,19 @@ impl VoiceActivationHandle for Handle {
 }
 struct Capture;
 impl PendingAudioCapture for Capture {
-    fn commit(self: Box<Self>, _: SessionId, _: Arc<DictationContext>,
-        _: Arc<dyn AudioConsumer>, _: Arc<dyn RecordingProgressSink>)
-        -> Task<Result<Box<dyn ActiveRecording>, BackendError>>
-    {
-        Box::pin(async { Err(BackendError::new(BackendErrorCode::Unsupported, "fixture capture")) })
+    fn commit(
+        self: Box<Self>,
+        _: SessionId,
+        _: Arc<DictationContext>,
+        _: Arc<dyn AudioConsumer>,
+        _: Arc<dyn RecordingProgressSink>,
+    ) -> Task<Result<Box<dyn ActiveRecording>, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "fixture capture",
+            ))
+        })
     }
     fn discard(self: Box<Self>) -> Task<Result<(), BackendError>> {
         Box::pin(async { Ok(()) })
@@ -84,32 +101,55 @@ impl PendingAudioCapture for Capture {
 }
 struct Engine(FixtureDictationEngine, Arc<Runtime>);
 impl DictationEngine for Engine {
-    fn start_with_audio_capture(&self, id: SessionId, context: Arc<DictationContext>,
-        progress: Arc<dyn EngineProgressSink>, capture: Box<dyn PendingAudioCapture>)
-        -> Task<Result<(), BackendError>>
-    {
+    fn start_with_audio_capture(
+        &self,
+        id: SessionId,
+        context: Arc<DictationContext>,
+        progress: Arc<dyn EngineProgressSink>,
+        capture: Box<dyn PendingAudioCapture>,
+    ) -> Task<Result<(), BackendError>> {
         let start = self.0.start(id, context, progress);
         let delay = self.1.engine_start_delay.lock().unwrap().take();
         Box::pin(async move {
-            if let Some(delay) = delay { delay.acquire_owned().await.unwrap().forget(); }
+            if let Some(delay) = delay {
+                delay.acquire_owned().await.unwrap().forget();
+            }
             capture.discard().await?;
             start.await
         })
     }
-    fn start(&self, id: SessionId, context: Arc<DictationContext>, progress: Arc<dyn EngineProgressSink>)
-        -> Task<Result<(), BackendError>> { self.0.start(id, context, progress) }
-    fn finish(&self, id: SessionId, progress: Arc<dyn EngineProgressSink>)
-        -> Task<Result<EngineResult, EngineFailure>> {
+    fn start(
+        &self,
+        id: SessionId,
+        context: Arc<DictationContext>,
+        progress: Arc<dyn EngineProgressSink>,
+    ) -> Task<Result<(), BackendError>> {
+        self.0.start(id, context, progress)
+    }
+    fn finish(
+        &self,
+        id: SessionId,
+        progress: Arc<dyn EngineProgressSink>,
+    ) -> Task<Result<EngineResult, EngineFailure>> {
         let finish = self.0.finish(id, progress);
         let delay = self.1.engine_finish_delay.lock().unwrap().take();
         Box::pin(async move {
-            if let Some(delay) = delay { delay.acquire_owned().await.unwrap().forget(); }
+            if let Some(delay) = delay {
+                delay.acquire_owned().await.unwrap().forget();
+            }
             finish.await
         })
     }
-    fn update_context(&self, id: SessionId, context: Arc<DictationContext>)
-        -> Task<Result<(), BackendError>> { self.0.update_context(id, context) }
-    fn cancel(&self, id: SessionId) -> Task<Result<(), BackendError>> { self.0.cancel(id) }
+    fn update_context(
+        &self,
+        id: SessionId,
+        context: Arc<DictationContext>,
+    ) -> Task<Result<(), BackendError>> {
+        self.0.update_context(id, context)
+    }
+    fn cancel(&self, id: SessionId) -> Task<Result<(), BackendError>> {
+        self.0.cancel(id)
+    }
 }
 struct Directory(std::path::PathBuf);
 impl Drop for Directory {
@@ -117,7 +157,12 @@ impl Drop for Directory {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn fixture() -> (Directory, Arc<OpenLessBackend>, Arc<Runtime>, FixtureDictationEngine) {
+fn fixture() -> (
+    Directory,
+    Arc<OpenLessBackend>,
+    Arc<Runtime>,
+    FixtureDictationEngine,
+) {
     let dir = Directory(std::env::temp_dir().join(format!(
         "openless-voice-link-{}-{}",
         std::process::id(),
@@ -131,16 +176,26 @@ fn fixture() -> (Directory, Arc<OpenLessBackend>, Arc<Runtime>, FixtureDictation
     deps.text_inserter = Arc::new(FixtureTextInserter::with_outcome(InsertOutcome::Inserted));
     deps.dictation_engine = Arc::new(Engine(engine.clone(), runtime.clone()));
     deps.task_spawner = Arc::new(TokioTaskSpawner);
-    let backend = Arc::new(OpenLessBackend::new(BackendConfig {
-        data_dir: dir.0.clone(), ..Default::default()
-    }, deps).unwrap());
+    let backend = Arc::new(
+        OpenLessBackend::new(
+            BackendConfig {
+                data_dir: dir.0.clone(),
+                ..Default::default()
+            },
+            deps,
+        )
+        .unwrap(),
+    );
     (dir, backend, runtime, engine)
 }
 fn edges(id: u64) -> [DictationHotkeyEdge; 2] {
     let at = Instant::now() + Duration::from_secs(id);
     [
         DictationHotkeyEdge::Pressed { press_id: id, at },
-        DictationHotkeyEdge::Released { press_id: id, at: at + Duration::from_millis(10) },
+        DictationHotkeyEdge::Released {
+            press_id: id,
+            at: at + Duration::from_millis(10),
+        },
     ]
 }
 async fn click(backend: &OpenLessBackend, id: u64) {
@@ -158,31 +213,51 @@ fn enable(backend: &OpenLessBackend, mode: HotkeyMode) {
 
 #[test]
 fn linked_preference_is_local_only_and_old_configs_default_off() {
-    use openless_core::cloud_sync_e2ee_documents::registry::{PREFERENCE_FIELDS, PreferenceClass};
+    use openless_core::cloud_sync_e2ee_documents::registry::{PreferenceClass, PREFERENCE_FIELDS};
     let old: UserPreferences = serde_json::from_str("{}").unwrap();
     assert!(!old.voice_activation_hotkey_linked);
-    let prefs = UserPreferences { voice_activation_hotkey_linked: true, ..old };
+    let prefs = UserPreferences {
+        voice_activation_hotkey_linked: true,
+        ..old
+    };
     let json = serde_json::to_value(&prefs).unwrap();
     assert_eq!(json["voiceActivationHotkeyLinked"], true);
     let loaded: UserPreferences = serde_json::from_value(json).unwrap();
     assert!(loaded.voice_activation_hotkey_linked);
-    let field = PREFERENCE_FIELDS.iter().find(|f| f.key == "voiceActivationHotkeyLinked").unwrap();
+    let field = PREFERENCE_FIELDS
+        .iter()
+        .find(|f| f.key == "voiceActivationHotkeyLinked")
+        .unwrap();
     assert_eq!(field.class, PreferenceClass::Excluded);
 }
 
 #[tokio::test]
 async fn all_recording_modes_use_one_click_and_never_start_dictation() {
-    for mode in [HotkeyMode::Toggle, HotkeyMode::Hold, HotkeyMode::Auto, HotkeyMode::DoubleClick] {
+    for mode in [
+        HotkeyMode::Toggle,
+        HotkeyMode::Hold,
+        HotkeyMode::Auto,
+        HotkeyMode::DoubleClick,
+    ] {
         let (_dir, backend, runtime, engine) = fixture();
         enable(&backend, mode);
         backend.start().await.unwrap();
-        assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::Paused);
+        assert_eq!(
+            backend.latest_voice_activation_state().unwrap().phase,
+            VoiceActivationPhase::Paused
+        );
         assert_eq!(runtime.configured.load(Ordering::SeqCst), 0);
         click(&backend, 1).await;
-        assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::ListeningForWake);
+        assert_eq!(
+            backend.latest_voice_activation_state().unwrap().phase,
+            VoiceActivationPhase::ListeningForWake
+        );
         assert!(!runtime.paused.lock().unwrap().1);
         click(&backend, 2).await;
-        assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::Paused);
+        assert_eq!(
+            backend.latest_voice_activation_state().unwrap().phase,
+            VoiceActivationPhase::Paused
+        );
         assert!(runtime.paused.lock().unwrap().1);
         let mut prefs = backend.get_preferences();
         prefs.low_latency_dictation_enabled = true;
@@ -203,20 +278,34 @@ async fn pause_invalidates_inflight_start_without_waiting_for_the_model() {
     backend.start().await.unwrap();
     let delay = Arc::new(Semaphore::new(0));
     *runtime.delay.lock().unwrap() = Some(delay.clone());
-    for edge in edges(1) { backend.accept_voice_activation_hotkey_edge(edge); }
+    for edge in edges(1) {
+        backend.accept_voice_activation_hotkey_edge(edge);
+    }
     let start = {
         let backend = backend.clone();
         tokio::spawn(async move { backend.reconcile_voice_activation_hotkey().await })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while runtime.configured.load(Ordering::SeqCst) == 0 { tokio::task::yield_now().await; }
-    }).await.unwrap();
-    for edge in edges(2) { backend.accept_voice_activation_hotkey_edge(edge); }
+        while runtime.configured.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for edge in edges(2) {
+        backend.accept_voice_activation_hotkey_edge(edge);
+    }
     assert!(runtime.paused.lock().unwrap().1);
     delay.add_permits(1);
-    let _ = tokio::time::timeout(Duration::from_secs(5), start).await.unwrap().unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), start)
+        .await
+        .unwrap()
+        .unwrap();
     backend.reconcile_voice_activation_hotkey().await.unwrap();
-    assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::Paused);
+    assert_eq!(
+        backend.latest_voice_activation_state().unwrap().phase,
+        VoiceActivationPhase::Paused
+    );
     assert_eq!(runtime.stopped.load(Ordering::SeqCst), 1);
     backend.shutdown().await.unwrap();
 }
@@ -230,7 +319,10 @@ async fn failed_start_stays_paused_and_the_next_click_retries() {
     backend.accept_voice_activation_hotkey_edge(edges(1)[0]);
     backend.accept_voice_activation_hotkey_edge(edges(1)[1]);
     assert!(backend.reconcile_voice_activation_hotkey().await.is_err());
-    assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::Failed);
+    assert_eq!(
+        backend.latest_voice_activation_state().unwrap().phase,
+        VoiceActivationPhase::Failed
+    );
     assert!(runtime.paused.lock().unwrap().1);
     runtime.fail.store(false, Ordering::SeqCst);
     click(&backend, 2).await;
@@ -249,7 +341,10 @@ async fn pausing_listener_does_not_stop_an_unrelated_explicit_recording() {
     click(&backend, 1).await;
     click(&backend, 2).await;
     assert_eq!(backend.snapshot().dictation.session_id, Some(id));
-    assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Recording);
+    assert_eq!(
+        backend.snapshot().dictation.phase,
+        DictationPhase::Recording
+    );
     assert_eq!(engine.actions().len(), 1);
     backend.stop_dictation().await.unwrap();
     backend.shutdown().await.unwrap();
@@ -261,7 +356,10 @@ async fn pause_finalizes_voice_started_body_without_cancelling_or_rearming() {
     enable(&backend, HotkeyMode::Toggle);
     backend.start().await.unwrap();
     click(&backend, 1).await;
-    let generation = backend.latest_voice_activation_state().unwrap().activation_generation;
+    let generation = backend
+        .latest_voice_activation_state()
+        .unwrap()
+        .activation_generation;
     backend.handle_voice_activation_signal(VoiceActivationSignal::WakeDetected {
         activation_generation: generation,
     });
@@ -269,21 +367,32 @@ async fn pause_finalizes_voice_started_body_without_cancelling_or_rearming() {
         while backend.snapshot().dictation.phase != DictationPhase::Recording {
             tokio::task::yield_now().await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     click(&backend, 2).await;
-    assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::Paused);
+    assert_eq!(
+        backend.latest_voice_activation_state().unwrap().phase,
+        VoiceActivationPhase::Paused
+    );
     assert_eq!(backend.list_history().unwrap()[0].final_text, "body");
     assert!(runtime.paused.lock().unwrap().1);
     assert_eq!(runtime.configured.load(Ordering::SeqCst), 1);
-    assert!(!engine.actions().iter().any(|action|
-        matches!(action, openless_core::testing::FixtureEngineAction::Cancel(_))));
+    assert!(!engine.actions().iter().any(|action| matches!(
+        action,
+        openless_core::testing::FixtureEngineAction::Cancel(_)
+    )));
     backend.shutdown().await.unwrap();
 }
 
 async fn wait_for_phase(backend: &OpenLessBackend, phase: DictationPhase) {
     tokio::time::timeout(Duration::from_secs(5), async {
-        while backend.snapshot().dictation.phase != phase { tokio::task::yield_now().await; }
-    }).await.unwrap();
+        while backend.snapshot().dictation.phase != phase {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -294,32 +403,54 @@ async fn pause_then_resume_during_voice_start_preserves_and_finishes_the_body() 
     click(&backend, 1).await;
     let delay = Arc::new(Semaphore::new(0));
     *runtime.engine_start_delay.lock().unwrap() = Some(delay.clone());
-    let generation = backend.latest_voice_activation_state().unwrap().activation_generation;
+    let generation = backend
+        .latest_voice_activation_state()
+        .unwrap()
+        .activation_generation;
     backend.handle_voice_activation_signal(VoiceActivationSignal::WakeDetected {
         activation_generation: generation,
     });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while engine.actions().is_empty() { tokio::task::yield_now().await; }
-    }).await.unwrap();
+        while engine.actions().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Starting);
-    for edge in edges(2) { backend.accept_voice_activation_hotkey_edge(edge); }
+    for edge in edges(2) {
+        backend.accept_voice_activation_hotkey_edge(edge);
+    }
     assert!(runtime.paused.lock().unwrap().1);
-    for edge in edges(3) { backend.accept_voice_activation_hotkey_edge(edge); }
+    for edge in edges(3) {
+        backend.accept_voice_activation_hotkey_edge(edge);
+    }
     assert!(!runtime.paused.lock().unwrap().1);
     let reconciliation = {
         let backend = backend.clone();
         tokio::spawn(async move { backend.reconcile_voice_activation_hotkey().await })
     };
     delay.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(5), reconciliation).await.unwrap().unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reconciliation)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while backend.list_history().unwrap().is_empty()
-            || backend.latest_voice_activation_state().unwrap().phase != VoiceActivationPhase::ListeningForWake
-        { tokio::task::yield_now().await; }
-    }).await.unwrap();
+            || backend.latest_voice_activation_state().unwrap().phase
+                != VoiceActivationPhase::ListeningForWake
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(backend.list_history().unwrap()[0].final_text, "body");
-    assert!(!engine.actions().iter().any(|action|
-        matches!(action, openless_core::testing::FixtureEngineAction::Cancel(_))));
+    assert!(!engine.actions().iter().any(|action| matches!(
+        action,
+        openless_core::testing::FixtureEngineAction::Cancel(_)
+    )));
     backend.shutdown().await.unwrap();
 }
 
@@ -329,7 +460,10 @@ async fn pausing_an_already_finalizing_voice_body_restores_durable_paused_status
     enable(&backend, HotkeyMode::Toggle);
     backend.start().await.unwrap();
     click(&backend, 1).await;
-    let generation = backend.latest_voice_activation_state().unwrap().activation_generation;
+    let generation = backend
+        .latest_voice_activation_state()
+        .unwrap()
+        .activation_generation;
     backend.handle_voice_activation_signal(VoiceActivationSignal::WakeDetected {
         activation_generation: generation,
     });
@@ -343,8 +477,15 @@ async fn pausing_an_already_finalizing_voice_body_restores_durable_paused_status
     wait_for_phase(&backend, DictationPhase::Transcribing).await;
     click(&backend, 2).await;
     delay.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(5), finish).await.unwrap().unwrap().unwrap();
-    assert_eq!(backend.latest_voice_activation_state().unwrap().phase, VoiceActivationPhase::Paused);
+    tokio::time::timeout(Duration::from_secs(5), finish)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        backend.latest_voice_activation_state().unwrap().phase,
+        VoiceActivationPhase::Paused
+    );
     assert_eq!(backend.list_history().unwrap()[0].final_text, "body");
     assert!(runtime.paused.lock().unwrap().1);
     backend.shutdown().await.unwrap();
@@ -358,13 +499,20 @@ async fn pause_preserves_a_staged_body_before_handoff_has_a_formal_session() {
     click(&backend, 1).await;
     let delay = Arc::new(Semaphore::new(0));
     *runtime.handoff_delay.lock().unwrap() = Some(delay.clone());
-    let generation = backend.latest_voice_activation_state().unwrap().activation_generation;
+    let generation = backend
+        .latest_voice_activation_state()
+        .unwrap()
+        .activation_generation;
     backend.handle_voice_activation_signal(VoiceActivationSignal::WakeDetected {
         activation_generation: generation,
     });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !runtime.handoff_started.load(Ordering::SeqCst) { tokio::task::yield_now().await; }
-    }).await.unwrap();
+        while !runtime.handoff_started.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(backend.snapshot().dictation.session_id.is_none());
     click(&backend, 2).await;
     assert!(runtime.paused.lock().unwrap().1);
@@ -373,12 +521,19 @@ async fn pause_preserves_a_staged_body_before_handoff_has_a_formal_session() {
     delay.add_permits(1);
     tokio::time::timeout(Duration::from_secs(5), async {
         while backend.list_history().unwrap().is_empty()
-            || backend.latest_voice_activation_state().unwrap().phase != VoiceActivationPhase::Paused
-        { tokio::task::yield_now().await; }
-    }).await.unwrap();
+            || backend.latest_voice_activation_state().unwrap().phase
+                != VoiceActivationPhase::Paused
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(backend.list_history().unwrap()[0].final_text, "body");
-    assert!(!engine.actions().iter().any(|action|
-        matches!(action, openless_core::testing::FixtureEngineAction::Cancel(_))));
+    assert!(!engine.actions().iter().any(|action| matches!(
+        action,
+        openless_core::testing::FixtureEngineAction::Cancel(_)
+    )));
     assert_eq!(runtime.configured.load(Ordering::SeqCst), 1);
     backend.shutdown().await.unwrap();
 }

@@ -72,8 +72,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
             std::fs::write(&path, &wav).unwrap();
         }
         let result =
-            retranscribe_recording_with_path(&backend, id.clone(), |_| Ok(path.clone()))
-                .await;
+            retranscribe_recording_with_path(&backend, id.clone(), |_| Ok(path.clone())).await;
         match outcome {
             "success" => {
                 let result = result.unwrap();
@@ -120,14 +119,16 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     // Pure digital zeros (no input signal entered the pipeline) short-circuit
     // before ASR and report `historyRetranscribeCaptureFiltered`.
     let zero_dir = root.join("all_zeros");
-    let zero_transcription = Arc::new(FixtureTranscriptionEngine::successful("should not run", 100));
+    let zero_transcription = Arc::new(FixtureTranscriptionEngine::successful(
+        "should not run",
+        100,
+    ));
     let zero_polisher = Arc::new(FixtureTextPolisher::successful("must not polish"));
     let mut zero_deps = BackendDependencies::unsupported();
     zero_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
-    zero_deps.services.configure_auxiliary_runtime(
-        zero_polisher.clone(),
-        zero_transcription.clone(),
-    );
+    zero_deps
+        .services
+        .configure_auxiliary_runtime(zero_polisher.clone(), zero_transcription.clone());
     let zero_backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: zero_dir.clone(),
@@ -144,17 +145,15 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
         "asrProvider": "volcengine", "pipelineMode": "traditional"
     }))
     .unwrap();
-    zero_backend.append_history(zero_entry.clone(), 0, None).unwrap();
+    zero_backend
+        .append_history(zero_entry.clone(), 0, None)
+        .unwrap();
     let zero_pcm = vec![0u8; 3200];
     let zero_wav = openless_core::audio::encode_dictation_wav(&zero_pcm).unwrap();
     let zero_path = zero_dir.join("zeros.wav");
     std::fs::write(&zero_path, &zero_wav).unwrap();
-    let zero_result = retranscribe_recording_with_path(
-        &zero_backend,
-        zero_id,
-        |_| Ok(zero_path.clone()),
-    )
-    .await;
+    let zero_result =
+        retranscribe_recording_with_path(&zero_backend, zero_id, |_| Ok(zero_path.clone())).await;
     assert_eq!(
         zero_result.err().unwrap(),
         "historyRetranscribeCaptureFiltered"
@@ -169,10 +168,9 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let gated_transcription = Arc::new(FixtureTranscriptionEngine::successful("", 100));
     let mut gated_deps = BackendDependencies::unsupported();
     gated_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
-    gated_deps.services.configure_auxiliary_runtime(
-        zero_polisher.clone(),
-        gated_transcription.clone(),
-    );
+    gated_deps
+        .services
+        .configure_auxiliary_runtime(zero_polisher.clone(), gated_transcription.clone());
     let gated_backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: gated_dir.clone(),
@@ -189,18 +187,17 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
         "asrProvider": "volcengine", "pipelineMode": "traditional"
     }))
     .unwrap();
-    gated_backend.append_history(gated_entry.clone(), 0, None).unwrap();
+    gated_backend
+        .append_history(gated_entry.clone(), 0, None)
+        .unwrap();
     let mut gated_pcm = vec![0u8; 3200];
     gated_pcm[0..2].copy_from_slice(&500i16.to_le_bytes());
     let gated_wav = openless_core::audio::encode_dictation_wav(&gated_pcm).unwrap();
     let gated_path = gated_dir.join("gated.wav");
     std::fs::write(&gated_path, &gated_wav).unwrap();
-    let gated_result = retranscribe_recording_with_path(
-        &gated_backend,
-        gated_id,
-        |_| Ok(gated_path.clone()),
-    )
-    .await;
+    let gated_result =
+        retranscribe_recording_with_path(&gated_backend, gated_id, |_| Ok(gated_path.clone()))
+            .await;
     assert_eq!(
         gated_result.err().unwrap(),
         "historyRetranscribeCaptureFiltered"
@@ -210,13 +207,15 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     // Long attenuated speech bursts (>=250ms, >=5% non-zero, low peak) receive
     // bounded adaptive gain on ASR retry while preserving the WAV file on disk.
     let boosted_dir = root.join("boosted");
-    let boosted_transcription = Arc::new(FixtureTranscriptionEngine::successful("restored speech", 100));
+    let boosted_transcription = Arc::new(FixtureTranscriptionEngine::successful(
+        "restored speech",
+        100,
+    ));
     let mut boosted_deps = BackendDependencies::unsupported();
     boosted_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
-    boosted_deps.services.configure_auxiliary_runtime(
-        zero_polisher.clone(),
-        boosted_transcription.clone(),
-    );
+    boosted_deps
+        .services
+        .configure_auxiliary_runtime(zero_polisher.clone(), boosted_transcription.clone());
     let boosted_backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: boosted_dir.clone(),
@@ -233,7 +232,9 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
         "asrProvider": "volcengine", "pipelineMode": "traditional"
     }))
     .unwrap();
-    boosted_backend.append_history(boosted_entry, 0, None).unwrap();
+    boosted_backend
+        .append_history(boosted_entry, 0, None)
+        .unwrap();
     let mut boosted_pcm = vec![0u8; 8_000];
     for i in 0..400 {
         boosted_pcm[i * 2..i * 2 + 2].copy_from_slice(&500i16.to_le_bytes());
@@ -241,13 +242,14 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let boosted_wav = openless_core::audio::encode_dictation_wav(&boosted_pcm).unwrap();
     let boosted_path = boosted_dir.join("boosted.wav");
     std::fs::write(&boosted_path, &boosted_wav).unwrap();
-    let boosted_result = retranscribe_recording_with_path(
-        &boosted_backend,
-        boosted_id,
-        |_| Ok(boosted_path.clone()),
-    )
-    .await
-    .unwrap();
+    let boosted_result =
+        retranscribe_recording_with_path(
+            &boosted_backend,
+            boosted_id,
+            |_| Ok(boosted_path.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(boosted_result.text, "restored speech");
     let sent_samples: Vec<i16> = boosted_transcription
         .pcm()

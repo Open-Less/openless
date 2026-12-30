@@ -134,7 +134,11 @@ pub struct SessionState {
 }
 impl SessionState {
     pub fn pending(desktop: bool) -> Self {
-        Self { lost: true, desktop, ..Self::default() }
+        Self {
+            lost: true,
+            desktop,
+            ..Self::default()
+        }
     }
     pub fn blocked(self) -> bool {
         self.sleeping || self.locked || self.inactive || self.lost
@@ -153,7 +157,9 @@ impl SessionState {
                 self.bound = true;
             }
             SessionEvent::Unavailable => {
-                if !self.desktop && !self.bound { self.lost = false; }
+                if !self.desktop && !self.bound {
+                    self.lost = false;
+                }
             }
             SessionEvent::Snapshot {
                 sleeping,
@@ -238,17 +244,31 @@ fn watch_once(
     let timeout = Duration::from_secs(2);
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
     let owner_result: Result<(String,), dbus::Error> = bus.method_call(
-        "org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",),
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        ("org.freedesktop.login1",),
     );
     let (owner,) = match owner_result {
         Ok(owner) => owner,
         Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
-            let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())?;
-            if names.iter().any(|name| name == "org.freedesktop.login1") { return Err(error); }
-            let current: Result<(String,), dbus::Error> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",));
+            let (names,): (Vec<String>,) =
+                bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())?;
+            if names.iter().any(|name| name == "org.freedesktop.login1") {
+                return Err(error);
+            }
+            let current: Result<(String,), dbus::Error> = bus.method_call(
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                ("org.freedesktop.login1",),
+            );
             match current {
                 Ok(owner) => owner,
-                Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => return Err(dbus::Error::new_custom(LOGIN_ABSENT, "login1 is neither running nor activatable")),
+                Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
+                    return Err(dbus::Error::new_custom(
+                        LOGIN_ABSENT,
+                        "login1 is neither running nor activatable",
+                    ))
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -400,32 +420,71 @@ mod tests {
     #[test]
     fn unlock_request_cannot_release_a_still_locked_session() {
         let mut state = SessionState::default();
-        state.apply(SessionEvent::Rebound { sleeping: false, locked: true, active: true });
+        state.apply(SessionEvent::Rebound {
+            sleeping: false,
+            locked: true,
+            active: true,
+        });
         for _ in 0..3 {
-            if let Some(event) = lock_request("Unlock") { state.apply(event); }
+            if let Some(event) = lock_request("Unlock") {
+                state.apply(event);
+            }
             assert!(state.blocked());
-            state.apply(SessionEvent::Snapshot { sleeping: false, locked: true, active: true });
+            state.apply(SessionEvent::Snapshot {
+                sleeping: false,
+                locked: true,
+                active: true,
+            });
             assert!(state.blocked());
         }
-        state.apply(SessionEvent::Snapshot { sleeping: false, locked: false, active: true });
+        state.apply(SessionEvent::Snapshot {
+            sleeping: false,
+            locked: false,
+            active: true,
+        });
         state.apply(lock_request("Lock").unwrap());
         assert!(state.blocked());
-        state.apply(SessionEvent::Snapshot { sleeping: false, locked: false, active: true });
+        state.apply(SessionEvent::Snapshot {
+            sleeping: false,
+            locked: false,
+            active: true,
+        });
         assert!(!state.blocked());
     }
     #[test]
     fn desktop_startup_requires_rebound_not_unavailable_or_safe_snapshots() {
         let mut state = SessionState::pending(true);
         assert!(state.blocked());
-        for event in [SessionEvent::Unavailable, SessionEvent::Lock(false), SessionEvent::Active(true), SessionEvent::Sleep(false), SessionEvent::Snapshot { sleeping: false, locked: false, active: true }] {
+        for event in [
+            SessionEvent::Unavailable,
+            SessionEvent::Lock(false),
+            SessionEvent::Active(true),
+            SessionEvent::Sleep(false),
+            SessionEvent::Snapshot {
+                sleeping: false,
+                locked: false,
+                active: true,
+            },
+        ] {
             assert!(state.apply(event));
         }
-        assert!(!state.apply(SessionEvent::Rebound { sleeping: false, locked: false, active: true }));
+        assert!(!state.apply(SessionEvent::Rebound {
+            sleeping: false,
+            locked: false,
+            active: true
+        }));
         let mut headless = SessionState::pending(false);
         assert!(!headless.apply(SessionEvent::Unavailable));
-        headless.apply(SessionEvent::Rebound { sleeping: false, locked: false, active: true });
+        headless.apply(SessionEvent::Rebound {
+            sleeping: false,
+            locked: false,
+            active: true,
+        });
         assert!(headless.apply(SessionEvent::Lost));
-        assert!(headless.apply(SessionEvent::Unavailable), "headless degradation is startup-only, not owner-loss recovery");
+        assert!(
+            headless.apply(SessionEvent::Unavailable),
+            "headless degradation is startup-only, not owner-loss recovery"
+        );
     }
     #[test]
     fn resume_cannot_clear_another_safety_reason() {

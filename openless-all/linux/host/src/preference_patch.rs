@@ -22,8 +22,8 @@ impl crate::LinuxHost {
         update_fields_with_profile(
             edits,
             || {
-                let (preferences,revision)=self.backend().settings_snapshot();
-                (revision,preferences)
+                let (preferences, revision) = self.backend().settings_snapshot();
+                (revision, preferences)
             },
             |draft, revision| self.update_settings_strict(draft, revision),
             self.backend().platform_profile(),
@@ -34,9 +34,9 @@ impl crate::LinuxHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use openless_core::preference_patch::revision_conflict;
     use openless_core::BackendErrorCode;
+    use std::sync::Arc;
 
     #[test]
     fn patches_preserve_other_fields_and_reject_unknown_or_invalid_values() {
@@ -63,17 +63,48 @@ mod tests {
     }
 
     #[test]
-    fn consistent_settings_snapshot_blocks_old_draft_from_overwriting_concurrent_fields(){
-        let directory=tempfile::tempdir().unwrap();
-        let backend=Arc::new(openless_core::OpenLessBackend::new(openless_core::BackendConfig{data_dir:directory.path().to_owned(),..Default::default()},openless_core::BackendDependencies::unsupported()).unwrap());
-        let (mut stale,revision)=backend.settings_snapshot();
-        let worker=backend.clone();std::thread::spawn(move||{
-            let (mut draft,revision)=worker.settings_snapshot();draft.show_capsule = !draft.show_capsule;
-            worker.update_settings(draft,openless_core::SettingsUpdateOptions{expected_preferences_revision:Some(revision),..openless_core::SettingsUpdateOptions::STRICT},&crate::LinuxSettingsRuntime::hotkeys_only()).unwrap();
-        }).join().unwrap();
+    fn consistent_settings_snapshot_blocks_old_draft_from_overwriting_concurrent_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(
+            openless_core::OpenLessBackend::new(
+                openless_core::BackendConfig {
+                    data_dir: directory.path().to_owned(),
+                    ..Default::default()
+                },
+                openless_core::BackendDependencies::unsupported(),
+            )
+            .unwrap(),
+        );
+        let (mut stale, revision) = backend.settings_snapshot();
+        let worker = backend.clone();
+        std::thread::spawn(move || {
+            let (mut draft, revision) = worker.settings_snapshot();
+            draft.show_capsule = !draft.show_capsule;
+            worker
+                .update_settings(
+                    draft,
+                    openless_core::SettingsUpdateOptions {
+                        expected_preferences_revision: Some(revision),
+                        ..openless_core::SettingsUpdateOptions::STRICT
+                    },
+                    &crate::LinuxSettingsRuntime::hotkeys_only(),
+                )
+                .unwrap();
+        })
+        .join()
+        .unwrap();
         stale.launch_at_login = !stale.launch_at_login;
-        let result=backend.update_settings(stale,openless_core::SettingsUpdateOptions{expected_preferences_revision:Some(revision),..openless_core::SettingsUpdateOptions::STRICT},&crate::LinuxSettingsRuntime::hotkeys_only());
-        assert!(result.is_err());let (_,next)=backend.settings_snapshot();assert!(next>revision);
+        let result = backend.update_settings(
+            stale,
+            openless_core::SettingsUpdateOptions {
+                expected_preferences_revision: Some(revision),
+                ..openless_core::SettingsUpdateOptions::STRICT
+            },
+            &crate::LinuxSettingsRuntime::hotkeys_only(),
+        );
+        assert!(result.is_err());
+        let (_, next) = backend.settings_snapshot();
+        assert!(next > revision);
     }
     #[test]
     fn only_revision_conflicts_are_retried() {
@@ -140,7 +171,13 @@ mod tests {
         }];
         let initial = serde_json::to_value(initial).unwrap();
         let changed = serde_json::to_value(changed).unwrap();
-        let expected = |key: &str, value: &Value| if key == "selectionPolishOutputMode" { Value::String("directReplace".into()) } else { value.clone() };
+        let expected = |key: &str, value: &Value| {
+            if key == "selectionPolishOutputMode" {
+                Value::String("directReplace".into())
+            } else {
+                value.clone()
+            }
+        };
         for (key, value) in changed.as_object().unwrap() {
             if initial[key] == *value {
                 continue;
@@ -150,8 +187,8 @@ mod tests {
             update_fields_with_profile(
                 &patch,
                 || {
-                    let (preferences,revision)=backend.settings_snapshot();
-                    (revision,preferences)
+                    let (preferences, revision) = backend.settings_snapshot();
+                    (revision, preferences)
                 },
                 |draft, revision| {
                     attempts += 1;

@@ -58,6 +58,18 @@ cargo run --release --manifest-path openless-all/app/Cargo.toml -p micyou-dsp --
 
 These measurements do not establish speech quality or recognition accuracy.
 
+## PR #1544 upstream audit
+
+Upstream HEAD was checked with `git ls-remote` and imported at
+`1d7df165d4720345ef344bb890a196d223307f4a`, advancing the prior manifest pin
+`692ecbb9cee1ac45da590cadb59b645f23c1ea65`. The only imported upstream changes
+are plugin-node occurrence indices (including their tests) and the standard
+`LOG2_E` inference constant. There are no newer model/weight or denoising
+algorithm changes in these imported paths; both MIT model blobs are unchanged.
+The adapter was three-way rebased (one formatting-only hook-call conflict),
+retaining OpenLess resampling/buffer/AGC adaptations. The existing ops comment
+cleanup had stale checksums; the reviewed patch and manifest now reproduce it.
+
 ## Following upstream fixes
 
 The authoritative current revision and source/model SHA-256 values live in

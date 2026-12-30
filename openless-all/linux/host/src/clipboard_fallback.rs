@@ -364,8 +364,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
         let error = run_clipboard_tool_with_budget(
-            "/bin/sh", &["-c", "cat >/dev/null; exit 1"], "copied but not confirmed", Duration::from_secs(1),
-        ).unwrap_err();
+            "/bin/sh",
+            &["-c", "cat >/dev/null; exit 1"],
+            "copied but not confirmed",
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
         assert!(read_tool_stdout("/bin/sh", &["-c", "exit 1"])
             .unwrap()

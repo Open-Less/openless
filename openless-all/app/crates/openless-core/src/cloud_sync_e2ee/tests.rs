@@ -236,7 +236,9 @@ impl SyncServiceData for Data {
             Ok(ExportedDocuments {
                 generation: Revision::new(self.generation.load(Ordering::Acquire)),
                 documents,
-                materialized_preferences: self.materialized_next_export.swap(false, Ordering::AcqRel),
+                materialized_preferences: self
+                    .materialized_next_export
+                    .swap(false, Ordering::AcqRel),
             })
         })
     }
@@ -435,7 +437,8 @@ impl Server {
                     socket.write_all(&body).await.unwrap();
                     continue;
                 }
-                let rejected = if method == "PUT" || (method == "DELETE" && path == "/v1/me/vault") {
+                let rejected = if method == "PUT" || (method == "DELETE" && path == "/v1/me/vault")
+                {
                     let mut state = shared.lock().unwrap();
                     if method == "PUT" {
                         state.put_attempts += 1;
@@ -496,7 +499,7 @@ impl Server {
                         ("GET", "/v1/me/vault/snapshot") => {
                             remote.snapshot_reads += 1;
                             remote.snapshot.clone().unwrap()
-                        },
+                        }
                         ("PUT", "/v1/me/vault/snapshot") => {
                             let value: Value = serde_json::from_slice(body).unwrap();
                             assert_eq!(
@@ -517,7 +520,10 @@ impl Server {
                             let value: Value = serde_json::from_slice(body).unwrap();
                             assert_eq!(headers["idempotency-key"], value["operationId"]);
                             assert_eq!(value["baseRevision"], remote.revision.to_string());
-                            assert_eq!(value["expectedVaultId"], remote.snapshot.as_ref().unwrap()["vaultId"]);
+                            assert_eq!(
+                                value["expectedVaultId"],
+                                remote.snapshot.as_ref().unwrap()["vaultId"]
+                            );
                             remote.revision += 1;
                             remote.deletes += 1;
                             remote.snapshot = None;
@@ -2431,7 +2437,8 @@ async fn outdated_consent_blocks_startup_manual_and_review_pending_replay_until_
 }
 
 async fn mark_consent_outdated(local: &LocalStorage) {
-    let mut settings: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
+    let mut settings: local::ClientSettings =
+        local.read("device", "client").await.unwrap().unwrap();
     settings.consent_version = Some("encrypted-full-snapshot-v1".into());
     local.write("device", "client", settings).await.unwrap();
 }
@@ -2455,33 +2462,57 @@ async fn confirmed_delete_does_not_require_upgraded_consent_and_reconciles_its_o
     assert_eq!(reviewed.remote_revision.as_deref(), Some("1"));
     assert_eq!(reviewed.has_cloud_snapshot, Some(true));
     assert_eq!(reviewed.key_state, KeyState::Locked);
-    assert_eq!(reviewed.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        reviewed.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     assert_eq!(server.state.lock().unwrap().snapshot_reads, reads);
     assert_eq!(server.state.lock().unwrap().put_attempts, 1);
     assert_eq!(fixture.data.generation().unwrap(), generation);
     let stored: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
-    assert_eq!(stored.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        stored.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     let vault = reviewed.vault_id.unwrap();
     assert_eq!(
-        reopened.delete_remote(vault.clone(), "1".into(), false).await.unwrap_err().message,
+        reopened
+            .delete_remote(vault.clone(), "1".into(), false)
+            .await
+            .unwrap_err()
+            .message,
         "delete_confirmation_required"
     );
     assert_eq!(server.state.lock().unwrap().deletes, 0);
     assert_eq!(
-        reopened.delete_remote(vault.clone(), "0".into(), true).await.unwrap_err().message,
+        reopened
+            .delete_remote(vault.clone(), "0".into(), true)
+            .await
+            .unwrap_err()
+            .message,
         "revision_conflict"
     );
     assert_eq!(server.state.lock().unwrap().deletes, 0);
     let generation = fixture.data.generation().unwrap();
     server.state.lock().unwrap().drop_response = true;
     assert_eq!(
-        reopened.delete_remote(vault.clone(), "1".into(), true).await.unwrap_err().message,
+        reopened
+            .delete_remote(vault.clone(), "1".into(), true)
+            .await
+            .unwrap_err()
+            .message,
         "outcome_unknown"
     );
-    let removed = reopened.delete_remote(vault, "1".into(), true).await.unwrap();
+    let removed = reopened
+        .delete_remote(vault, "1".into(), true)
+        .await
+        .unwrap();
     assert!(!removed.enabled);
     assert_eq!(removed.has_cloud_snapshot, Some(false));
-    assert_eq!(removed.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        removed.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     assert!(removed.pending_operation_id.is_none());
     assert_eq!(fixture.data.generation().unwrap(), generation);
     let remote = server.state.lock().unwrap();
@@ -2505,8 +2536,14 @@ async fn disabled_old_consent_can_review_and_delete_backup_after_restart() {
     let disabled: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
     assert!(!disabled.enabled);
     assert_eq!(disabled.owner_id.as_deref(), Some(OWNER));
-    assert_eq!(disabled.service_origin.as_deref(), Some(server.origin.as_str()));
-    assert_eq!(disabled.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        disabled.service_origin.as_deref(),
+        Some(server.origin.as_str())
+    );
+    assert_eq!(
+        disabled.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     let reopened = fixture.reopen(&server);
     let reads = server.state.lock().unwrap().snapshot_reads;
     let generation = fixture.data.generation().unwrap();
@@ -2515,10 +2552,16 @@ async fn disabled_old_consent_can_review_and_delete_backup_after_restart() {
     assert_eq!(reviewed.key_state, KeyState::Locked);
     assert_eq!(reviewed.vault_id.as_deref(), Some(expected_vault.as_str()));
     assert_eq!(reviewed.remote_revision.as_deref(), Some("1"));
-    assert_eq!(reviewed.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        reviewed.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     let stored: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
     assert!(!stored.enabled);
-    assert_eq!(stored.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        stored.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     assert_eq!(fixture.data.generation().unwrap(), generation);
     {
         let remote = server.state.lock().unwrap();
@@ -2526,9 +2569,15 @@ async fn disabled_old_consent_can_review_and_delete_backup_after_restart() {
         assert_eq!(remote.put_attempts, 1);
         assert_eq!(remote.deletes, 0);
     }
-    let removed = reopened.delete_remote(expected_vault, "1".into(), true).await.unwrap();
+    let removed = reopened
+        .delete_remote(expected_vault, "1".into(), true)
+        .await
+        .unwrap();
     assert!(!removed.enabled);
-    assert_eq!(removed.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        removed.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     assert_eq!(server.state.lock().unwrap().deletes, 1);
 }
 
@@ -2536,7 +2585,15 @@ async fn disabled_old_consent_can_review_and_delete_backup_after_restart() {
 async fn backup_metadata_requires_a_persisted_old_consent() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
-    assert_eq!(fixture.service.refresh_backup_metadata().await.unwrap_err().message, "consent_required");
+    assert_eq!(
+        fixture
+            .service
+            .refresh_backup_metadata()
+            .await
+            .unwrap_err()
+            .message,
+        "consent_required"
+    );
     fixture.service.shutdown().await;
     let local = fixture.local(&server);
     let settings = local::ClientSettings {
@@ -2545,7 +2602,10 @@ async fn backup_metadata_requires_a_persisted_old_consent() {
     };
     local.write("device", "client", settings).await.unwrap();
     let unbound = fixture.reopen(&server);
-    assert_eq!(unbound.refresh_backup_metadata().await.unwrap_err().message, "sign_in_required");
+    assert_eq!(
+        unbound.refresh_backup_metadata().await.unwrap_err().message,
+        "sign_in_required"
+    );
     assert_eq!(server.state.lock().unwrap().requests, 0);
 }
 
@@ -2563,11 +2623,21 @@ async fn backup_metadata_rejects_a_changed_account_before_mutating_settings() {
     declining.shutdown().await;
     server.state.lock().unwrap().owner = "118527".into();
     let reopened = fixture.reopen(&server);
-    assert_eq!(reopened.refresh_backup_metadata().await.unwrap_err().message, "account_changed");
+    assert_eq!(
+        reopened
+            .refresh_backup_metadata()
+            .await
+            .unwrap_err()
+            .message,
+        "account_changed"
+    );
     let settings: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
     assert!(!settings.enabled);
     assert_eq!(settings.owner_id.as_deref(), Some(OWNER));
-    assert_eq!(settings.consent_version.as_deref(), Some("encrypted-full-snapshot-v1"));
+    assert_eq!(
+        settings.consent_version.as_deref(),
+        Some("encrypted-full-snapshot-v1")
+    );
     let remote = server.state.lock().unwrap();
     assert_eq!(remote.put_attempts, 1);
     assert_eq!(remote.deletes, 0);
@@ -2582,7 +2652,10 @@ async fn confirmed_delete_preserves_an_unresolved_upload_without_resubmitting_it
     let vault = created.vault_id.unwrap();
     fixture.data.edit("pending private change");
     server.state.lock().unwrap().drop_upload_without_commit = true;
-    assert_eq!(fixture.service.sync_now().await.unwrap_err().message, "outcome_unknown");
+    assert_eq!(
+        fixture.service.sync_now().await.unwrap_err().message,
+        "outcome_unknown"
+    );
     fixture.service.shutdown().await;
     let local = fixture.local(&server);
     mark_consent_outdated(&local).await;
@@ -2591,20 +2664,36 @@ async fn confirmed_delete_preserves_an_unresolved_upload_without_resubmitting_it
     server.state.lock().unwrap().hide_receipts = true;
     let reopened = fixture.reopen(&server);
     assert_eq!(
-        reopened.delete_remote(vault.clone(), "1".into(), true).await.unwrap_err().message,
+        reopened
+            .delete_remote(vault.clone(), "1".into(), true)
+            .await
+            .unwrap_err()
+            .message,
         "delete_pending_operation"
     );
-    assert_eq!(local.read::<Value>(&namespace, "pending").await.unwrap(), Some(pending.clone()));
+    assert_eq!(
+        local.read::<Value>(&namespace, "pending").await.unwrap(),
+        Some(pending.clone())
+    );
     {
         let mut remote = server.state.lock().unwrap();
         assert_eq!(remote.put_attempts, 2);
         assert_eq!(remote.deletes, 0);
         remote.revision += 1;
     }
-    let removed = reopened.delete_remote(vault, "2".into(), true).await.unwrap();
+    let removed = reopened
+        .delete_remote(vault, "2".into(), true)
+        .await
+        .unwrap();
     assert_eq!(removed.has_cloud_snapshot, Some(false));
-    let key = format!("reviewed-uncertain:{}", pending["operationId"].as_str().unwrap());
-    assert_eq!(local.read::<Value>(&namespace, &key).await.unwrap(), Some(pending));
+    let key = format!(
+        "reviewed-uncertain:{}",
+        pending["operationId"].as_str().unwrap()
+    );
+    assert_eq!(
+        local.read::<Value>(&namespace, &key).await.unwrap(),
+        Some(pending)
+    );
     let remote = server.state.lock().unwrap();
     assert_eq!(remote.put_attempts, 2);
     assert_eq!(remote.deletes, 1);

@@ -150,9 +150,17 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                                     let _ = backend.cancel_dictation(Some(id)).await;
                                 }
                                 if current.load(Ordering::Acquire) == generation {
-                                    if let Ok(snapshot) = backend.services().selection_voice.snapshot().await {
-                                        if let Some(id) = snapshot.session_id.filter(|_| current.load(Ordering::Acquire) == generation) {
-                                            let _ = backend.services().selection_voice.cancel(Some(id)).await;
+                                    if let Ok(snapshot) =
+                                        backend.services().selection_voice.snapshot().await
+                                    {
+                                        if let Some(id) = snapshot.session_id.filter(|_| {
+                                            current.load(Ordering::Acquire) == generation
+                                        }) {
+                                            let _ = backend
+                                                .services()
+                                                .selection_voice
+                                                .cancel(Some(id))
+                                                .await;
                                         }
                                     }
                                     if let Ok(snapshot) = backend.services().qa.snapshot().await {

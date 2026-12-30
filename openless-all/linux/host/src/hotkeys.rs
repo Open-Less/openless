@@ -195,7 +195,12 @@ fn run_listener(
                     .dictation
                     .swap(0, std::sync::atomic::Ordering::AcqRel);
                 if press_id != 0 {
-                    let _=owner_events.send(LinuxHotkeyEvent::DictationCombined{symbol:0,states:0,press_id,at:std::time::Instant::now()});
+                    let _ = owner_events.send(LinuxHotkeyEvent::DictationCombined {
+                        symbol: 0,
+                        states: 0,
+                        press_id,
+                        at: std::time::Instant::now(),
+                    });
                     let _ = owner_events.send(LinuxHotkeyEvent::DictationReleased {
                         symbol: 0,
                         states: 0,
@@ -203,7 +208,11 @@ fn run_listener(
                         at: std::time::Instant::now(),
                     });
                 }
-                let _=owner_events.send(LinuxHotkeyEvent::TranslationPressed{symbol:0,states:0,pressed:false});
+                let _ = owner_events.send(LinuxHotkeyEvent::TranslationPressed {
+                    symbol: 0,
+                    states: 0,
+                    pressed: false,
+                });
                 if let Some(thread) = owner_waker
                     .lock()
                     .expect("hotkey waker lock poisoned")
@@ -438,15 +447,23 @@ mod tests {
             panic!("expected trusted press")
         };
         owner.release_name(crate::fcitx5::DESTINATION).unwrap();
-        assert!(matches!(next(),LinuxHotkeyEvent::DictationCombined{press_id,..} if press_id==first));
+        assert!(
+            matches!(next(),LinuxHotkeyEvent::DictationCombined{press_id,..} if press_id==first)
+        );
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationReleased { press_id, .. } if press_id==first)
         );
-        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
+        assert!(matches!(
+            next(),
+            LinuxHotkeyEvent::TranslationPressed { pressed: false, .. }
+        ));
         other
             .request_name(crate::fcitx5::DESTINATION, false, true, false)
             .unwrap();
-        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
+        assert!(matches!(
+            next(),
+            LinuxHotkeyEvent::TranslationPressed { pressed: false, .. }
+        ));
         emit(&other, crate::fcitx5::OBJECT_PATH, true);
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationPressed { press_id, .. } if press_id!=0 && press_id!=first)

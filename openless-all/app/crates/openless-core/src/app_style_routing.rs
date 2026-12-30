@@ -153,7 +153,10 @@ pub(crate) fn input_scene_prefix(
     if let Some(name) = clean(app.map(|a| a.name.as_str()), 60) {
         parts.push(format!("应用：{name}"));
     }
-    if let Some(cat) = clean(category.or_else(|| recognized.map(|r| r.category.label())), 30) {
+    if let Some(cat) = clean(
+        category.or_else(|| recognized.map(|r| r.category.label())),
+        30,
+    ) {
         parts.push(format!("分类：{cat}"));
     }
     if let Some(purp) = clean(
@@ -210,9 +213,7 @@ impl AppStyleStore {
         let state = doc.load_object::<RoutingState>();
         Self {
             catalog: Arc::new(AppCatalogStore::open_with_enricher(
-                data_dir,
-                base_url,
-                enricher,
+                data_dir, base_url, enricher,
             )),
             state: Mutex::new(state),
             doc,
@@ -228,7 +229,9 @@ impl AppStyleStore {
         Self::in_memory_with_enricher(profile.app_catalog_enricher.clone())
     }
 
-    fn in_memory_with_enricher(enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>) -> Self {
+    fn in_memory_with_enricher(
+        enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>,
+    ) -> Self {
         Self {
             catalog: Arc::new(AppCatalogStore::in_memory_with_enricher(enricher)),
             doc: DocHandle::memory("app-style-routing.json"),
@@ -525,8 +528,8 @@ impl RoutingState {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
 
     #[test]
     fn platform_ids_preserve_wire_prefixes_and_macos_compatibility() {
@@ -594,7 +597,10 @@ mod tests {
     #[test]
     fn scene_unknowns_emit_empty_metadata_without_noise() {
         let unknown = input_scene_prefix(None, None, None, None, None);
-        assert!(unknown.is_empty(), "unknown app must emit zero noise, got: {unknown}");
+        assert!(
+            unknown.is_empty(),
+            "unknown app must emit zero noise, got: {unknown}"
+        );
         let app = InputApp::macos("org.example.unknown", Some("Search Chat IDE")).unwrap();
         let prefix = input_scene_prefix(Some(&app), Some("编程"), Some(""), None, Some(""));
         assert!(prefix.contains("应用：Search Chat IDE"));

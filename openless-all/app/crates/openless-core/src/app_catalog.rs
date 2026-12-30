@@ -150,7 +150,9 @@ impl AppCatalogStore {
 
     pub(crate) fn snapshot(&self) -> AppCatalog {
         let mut catalog = self.current.read().unwrap().clone();
-        if let Some(enricher) = &self.enricher { enricher.enrich(&mut catalog); }
+        if let Some(enricher) = &self.enricher {
+            enricher.enrich(&mut catalog);
+        }
         catalog
     }
 
@@ -277,7 +279,11 @@ mod tests {
             socket.write_all(reply.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
         });
-        let store = AppCatalogStore::open_with_enricher(&directory, Some(base), Some(Arc::new(TestEnricher)));
+        let store = AppCatalogStore::open_with_enricher(
+            &directory,
+            Some(base),
+            Some(Arc::new(TestEnricher)),
+        );
         let app = InputApp::macos("com.microsoft.VSCode", Some("Any display name")).unwrap();
         assert_eq!(
             store.snapshot().client_for(&app).unwrap().category,
@@ -285,7 +291,11 @@ mod tests {
         );
         let refreshed = store.refresh().await.unwrap();
         assert!(refreshed.reviewed_at.ends_with("-host"));
-        let cached: AppCatalog = serde_json::from_slice(&crate::store::debug_document_bytes(&directory, "input-app-catalog-cache.json").unwrap()).unwrap();
+        let cached: AppCatalog = serde_json::from_slice(
+            &crate::store::debug_document_bytes(&directory, "input-app-catalog-cache.json")
+                .unwrap(),
+        )
+        .unwrap();
         assert!(!cached.reviewed_at.ends_with("-host"));
         server.await.unwrap();
         assert_eq!(
@@ -294,8 +304,12 @@ mod tests {
         );
         assert!(store.refresh().await.is_err());
         let reopened = AppCatalogStore::open(&directory, None);
-        let supplemented = AppCatalogStore::open_with_enricher(&directory, None, Some(Arc::new(TestEnricher)));
-        assert_eq!(supplemented.snapshot().reviewed_at, format!("{}-host", reopened.snapshot().reviewed_at));
+        let supplemented =
+            AppCatalogStore::open_with_enricher(&directory, None, Some(Arc::new(TestEnricher)));
+        assert_eq!(
+            supplemented.snapshot().reviewed_at,
+            format!("{}-host", reopened.snapshot().reviewed_at)
+        );
         assert_eq!(
             reopened.snapshot().client_for(&app).unwrap().category,
             "office"

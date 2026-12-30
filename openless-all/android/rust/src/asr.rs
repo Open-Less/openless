@@ -78,6 +78,28 @@ pub fn build(
         model_store: Arc::clone(&model_store),
         spawner: spawner.clone(),
     });
+    let bundle = openless_core::ime_offline_asr::bundled_source_dir(&data_dir);
+    if bundle.is_dir() {
+        let store = Arc::clone(&model_store);
+        let runtime = Arc::clone(&native.runtime);
+        spawner.spawn(Box::pin(async move {
+            let model_id = openless_core::ime_offline_asr::DEFAULT_MODEL_ID;
+            match tokio::task::spawn_blocking(move || store.seed_bundled_model(model_id, &bundle))
+                .await
+            {
+                Ok(Ok(directory)) if runtime.is_available() => {
+                    if let Err(error) = runtime.ensure_loaded(model_id, &directory).await {
+                        log::warn!("[native-sherpa] bundled recognizer warmup failed: {error}");
+                    }
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    log::warn!("[native-sherpa] bundled model registration failed: {error}")
+                }
+                Err(error) => log::warn!("[native-sherpa] bundled model worker failed: {error}"),
+            }
+        }));
+    }
     let router = Arc::new(TranscriptionRouter::default());
     let cloud: Arc<dyn TranscriptionEngine> =
         Arc::new(SharedCloudTranscriptionEngine::with_task_spawner(

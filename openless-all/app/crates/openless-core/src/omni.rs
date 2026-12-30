@@ -850,10 +850,9 @@ mod tests {
                     let read = stream.read(&mut buffer).await.unwrap();
                     assert_ne!(read, 0, "request ended before body");
                     request.extend_from_slice(&buffer[..read]);
-                    if let Some(index) =
-                        request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
-                    {
-                        let header = String::from_utf8_lossy(&request[..index]).to_ascii_lowercase();
+                    if let Some(index) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                        let header =
+                            String::from_utf8_lossy(&request[..index]).to_ascii_lowercase();
                         let length: usize = header
                             .lines()
                             .find_map(|line| line.strip_prefix("content-length:"))

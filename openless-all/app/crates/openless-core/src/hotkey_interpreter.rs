@@ -289,8 +289,8 @@ impl HotkeyInterpreter {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
 
     #[test]
     fn hold_release_while_idle_cancels_only_unreserved_start() {

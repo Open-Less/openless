@@ -145,7 +145,11 @@ internal class RimePinyinController(context: Context) {
                 } else result
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
-                    val displayed = if (predictionContext == contextForPrediction) ranked else result
+                    // Final Chinese menu is strictly long-to-short. Only
+                    // the displayed copy is reordered; `candidates` keeps
+                    // native order so indexOf-based selection is exact.
+                    val displayed = ImeChineseCandidateOrder.byLengthDesc(
+                        if (predictionContext == contextForPrediction) ranked else result)
                     statusHint = null
                     // Keep the native order for selection indices; only reorder the visible list.
                     encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
@@ -259,7 +263,9 @@ internal class RimePinyinController(context: Context) {
                 main.post {
                     if (!cloudEnabled() || epoch != generation || revision != requestId || encoding != input) return@post
                     cloudChoices = rows.toSet()
-                    update(local.take(1) + rows + local.drop(1))
+                    // Cloud rows append at the tail, then re-sort
+                    // long-to-short (never spliced after the first row).
+                    update(ImeChineseCandidateOrder.byLengthDesc(local + rows))
                 }
             }
         }, 180)

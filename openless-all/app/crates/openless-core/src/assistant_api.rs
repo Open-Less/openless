@@ -30,7 +30,9 @@ pub struct AssistantMessage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AssistantReference {
-    TurnReference { data: serde_json::Value },
+    TurnReference {
+        data: serde_json::Value,
+    },
     Selection {
         text: String,
     },
@@ -93,8 +95,11 @@ pub enum AssistantContextResult {
 
 pub trait AssistantContextProvider: Send + Sync {
     /// Optional one-turn quotation, never persisted as conversation history.
-    fn turn_reference(&self, _key: AskTurnKey, _cancellation: AskCancellation)
-        -> BoxFuture<'_, Result<Option<AssistantContextResult>, BackendError>> {
+    fn turn_reference(
+        &self,
+        _key: AskTurnKey,
+        _cancellation: AskCancellation,
+    ) -> BoxFuture<'_, Result<Option<AssistantContextResult>, BackendError>> {
         Box::pin(async { Ok(None) })
     }
 

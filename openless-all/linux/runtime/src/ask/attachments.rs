@@ -1,11 +1,13 @@
 use super::*;
 use base64::Engine;
-use openless_ask_host::attachments::{attachment_error, kind, metadata};
-use openless_core::ask_attachment::{self as attachment, AttachmentContent, AttachmentError, FileKind};
 #[cfg(test)]
 use openless_ask_host::attachments::AttachmentPort;
+use openless_ask_host::attachments::{attachment_error, kind, metadata};
 #[cfg(test)]
 use openless_core::ask_attachment::AttachmentRegistry;
+use openless_core::ask_attachment::{
+    self as attachment, AttachmentContent, AttachmentError, FileKind,
+};
 use std::io::Read;
 
 fn dropped(name: &str, encoded: &str) -> Result<(FileKind, Vec<u8>), AttachmentError> {

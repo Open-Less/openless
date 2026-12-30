@@ -158,7 +158,10 @@ impl DictationSession {
             || (self.error_code.as_deref() == Some("polishFailed")
                 && self.raw_transcript.trim().is_empty()
                 && self.final_text.trim().is_empty()
-                && self.asr_transcript.as_deref().is_none_or(|text| text.trim().is_empty()))
+                && self
+                    .asr_transcript
+                    .as_deref()
+                    .is_none_or(|text| text.trim().is_empty()))
     }
 }
 
@@ -332,7 +335,10 @@ pub struct TranscriptAccumulator {
 
 impl TranscriptAccumulator {
     pub(crate) fn from_text(text: String) -> Self {
-        Self { chars: text.chars().count(), text }
+        Self {
+            chars: text.chars().count(),
+            text,
+        }
     }
 
     pub fn text(&self) -> &str {

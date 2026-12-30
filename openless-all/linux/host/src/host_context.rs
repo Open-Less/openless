@@ -41,9 +41,10 @@ const SENSITIVE_PROGRAMS: &[&str] = &[
 
 pub fn is_sensitive_program(program: &str) -> bool {
     let lowered = program.to_lowercase();
-    lowered.rsplit('/').next() == Some("st") || SENSITIVE_PROGRAMS
-        .iter()
-        .any(|blocked| lowered.contains(blocked))
+    lowered.rsplit('/').next() == Some("st")
+        || SENSITIVE_PROGRAMS
+            .iter()
+            .any(|blocked| lowered.contains(blocked))
 }
 
 pub trait SurroundingReader: Send + Sync {
@@ -90,10 +91,16 @@ impl Default for LinuxHostContextAdapter {
 impl LinuxHostContextAdapter {
     #[allow(dead_code)]
     pub fn new(reader: Arc<dyn SurroundingReader>) -> Self {
-        Self { reader, input_app: None }
+        Self {
+            reader,
+            input_app: None,
+        }
     }
 
-    pub(crate) fn for_target(reader: Arc<dyn SurroundingReader>, input_app: Option<openless_core::app_style_routing::InputApp>) -> Self {
+    pub(crate) fn for_target(
+        reader: Arc<dyn SurroundingReader>,
+        input_app: Option<openless_core::app_style_routing::InputApp>,
+    ) -> Self {
         Self { reader, input_app }
     }
 }
@@ -113,12 +120,21 @@ impl HostContextAdapter for LinuxHostContextAdapter {
             if !include_cursor {
                 #[cfg(target_os = "linux")]
                 let front_app = front_app.or_else(crate::active_window::detect_active_program);
-                return Ok(openless_core::HostContextCapture { front_app, cursor_context: None });
+                return Ok(openless_core::HostContextCapture {
+                    front_app,
+                    cursor_context: None,
+                });
             }
             #[cfg(target_os = "linux")]
             let front_app = front_app.or_else(crate::active_window::detect_active_program);
-            if !cursor_read_allowed(front_app.as_deref(), input_app.as_ref().map(|app| app.id.as_str())) {
-                return Ok(openless_core::HostContextCapture { front_app, cursor_context: None });
+            if !cursor_read_allowed(
+                front_app.as_deref(),
+                input_app.as_ref().map(|app| app.id.as_str()),
+            ) {
+                return Ok(openless_core::HostContextCapture {
+                    front_app,
+                    cursor_context: None,
+                });
             }
             let surrounding = tokio::task::spawn_blocking(move || reader.read())
                 .await
@@ -287,12 +303,21 @@ mod tests {
     async fn frozen_app_identity_does_not_require_document_access() {
         struct ForbiddenReader;
         impl super::SurroundingReader for ForbiddenReader {
-            fn read(&self) -> Result<Option<crate::fcitx5::SurroundingText>, openless_core::BackendError> {
+            fn read(
+                &self,
+            ) -> Result<Option<crate::fcitx5::SurroundingText>, openless_core::BackendError>
+            {
                 panic!("metadata-only capture must never read the document");
             }
         }
-        let app = openless_core::app_style_routing::InputApp { id: "linux:google-chrome".into(), name: "google-chrome".into() };
-        let adapter = super::LinuxHostContextAdapter::for_target(std::sync::Arc::new(ForbiddenReader), Some(app.clone()));
+        let app = openless_core::app_style_routing::InputApp {
+            id: "linux:google-chrome".into(),
+            name: "google-chrome".into(),
+        };
+        let adapter = super::LinuxHostContextAdapter::for_target(
+            std::sync::Arc::new(ForbiddenReader),
+            Some(app.clone()),
+        );
         use openless_core::ports::HostContextAdapter;
         assert_eq!(adapter.input_app(), Some(app));
         let capture = adapter.capture(false).await.unwrap();
@@ -327,7 +352,8 @@ mod tests {
             ("", ""),
         ] {
             let app = openless_core::app_style_routing::InputApp {
-                name: name.into(), id: id.into(),
+                name: name.into(),
+                id: id.into(),
             };
             let adapter = LinuxHostContextAdapter::for_target(Arc::new(ForbiddenReader), Some(app));
             let capture = adapter.capture(true).await.unwrap();

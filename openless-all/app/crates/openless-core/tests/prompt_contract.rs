@@ -195,7 +195,11 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
     assert!(!prompts::omni_audio_kernel().contains("raw_transcript"));
     assert!(!prompts::omni_audio_kernel().contains("<speech>"));
 
-    for mode in [PolishMode::Light, PolishMode::Structured, PolishMode::Formal] {
+    for mode in [
+        PolishMode::Light,
+        PolishMode::Structured,
+        PolishMode::Formal,
+    ] {
         let prompt = prompts::system_prompt(mode);
         assert!(
             !prompt.contains("raw_transcript"),
@@ -220,7 +224,10 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
 
     ctx.polish.document_context = None;
     let (empty_sys, empty_user) = ctx.effective_polish_prompts("继续补充的话");
-    assert_eq!(mid_sys, empty_sys, "system prompt must remain byte-identical");
+    assert_eq!(
+        mid_sys, empty_sys,
+        "system prompt must remain byte-identical"
+    );
     assert!(empty_user.contains("<recent>\n旧输出。\n</recent>"));
     assert!(!empty_user.contains("<document>"));
 
@@ -246,7 +253,9 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
     assert!(!sel.user.contains("<scene>"));
     assert!(!sel.user.contains("<glossary>"));
     assert!(!sel.user.contains("<recent>"));
-    assert!(sel.user.contains("<selected_text>\n保留原有的罗盘隐喻。\n</selected_text>"));
+    assert!(sel
+        .user
+        .contains("<selected_text>\n保留原有的罗盘隐喻。\n</selected_text>"));
 
     // Fuzzy hotword selection prioritizes typo matches first while keeping compact fallback.
     let matched = select_relevant_hotwords(

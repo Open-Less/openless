@@ -1,7 +1,7 @@
 //! Resource-bounded parser for the untrusted style-pack ZIP format.
 
-use std::collections::HashSet;
 use crate::fs_ops as fs;
+use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 

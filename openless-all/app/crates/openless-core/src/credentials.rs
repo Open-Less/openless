@@ -587,9 +587,9 @@ impl CredentialMetadata {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
         let retiring_active = is_retired_asr_provider(&active, retired_types)
-            || channels
-                .iter()
-                .any(|c| c.id == active && is_retired_asr_provider(&c.provider_type, retired_types));
+            || channels.iter().any(|c| {
+                c.id == active && is_retired_asr_provider(&c.provider_type, retired_types)
+            });
         let mut changed = false;
         for channel in channels
             .iter_mut()

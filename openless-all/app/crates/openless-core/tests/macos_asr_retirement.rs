@@ -224,7 +224,9 @@ fn cleanup_removes_only_known_legacy_paths_and_is_repeatable() {
 
 #[test]
 fn cleanup_never_follows_model_or_parent_symlinks() {
-    if !native::supports_symlinks() { return; }
+    if !native::supports_symlinks() {
+        return;
+    }
     use native::symlink;
     let temp = Temp::new();
     let root = temp.0.join("models");
@@ -244,7 +246,9 @@ fn cleanup_never_follows_model_or_parent_symlinks() {
 
 #[test]
 fn cleanup_never_follows_a_symlinked_models_root() {
-    if !native::supports_symlinks() { return; }
+    if !native::supports_symlinks() {
+        return;
+    }
     use native::symlink;
     let temp = Temp::new();
     let outside = temp.0.join("other-app");

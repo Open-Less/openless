@@ -96,7 +96,10 @@ impl SelectionRuntimeAdapter for RecordingSelectionRuntime {
         let path = self.history_path.lock().unwrap().clone().unwrap();
         let gate = self.protection_gate.clone();
         Box::pin(async move {
-            let data_dir = path.parent().unwrap_or(std::path::Path::new("")).to_path_buf();
+            let data_dir = path
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .to_path_buf();
             let history = openless_core::HistoryStore::at_data_dir(data_dir).list()?;
             assert!(
                 history.iter().any(|row| row.raw_transcript == text),
@@ -1001,7 +1004,10 @@ async fn every_selection_length_preserves_original_and_reaches_the_model() {
             .await
             .unwrap();
         assert_eq!(polisher.call_count(), 1);
-        assert_eq!(runtime.protected.lock().unwrap().as_slice(), std::slice::from_ref(&original));
+        assert_eq!(
+            runtime.protected.lock().unwrap().as_slice(),
+            std::slice::from_ref(&original)
+        );
         assert_eq!(runtime.applied()[0].1, original);
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
@@ -1187,41 +1193,77 @@ async fn normal_selection_entry_serializes_full_input_and_rejects_incomplete_str
 
 #[tokio::test]
 async fn uncertain_native_write_preserves_both_texts_and_cannot_return_to_retryable_preview() {
-    let runtime = RecordingSelectionRuntime::new(" \toriginal\n ").with_apply_error(
-        BackendError::new(BackendErrorCode::OutcomeUnknown, "selectionPolishWriteUnconfirmed"),
-    );
+    let runtime =
+        RecordingSelectionRuntime::new(" \toriginal\n ").with_apply_error(BackendError::new(
+            BackendErrorCode::OutcomeUnknown,
+            "selectionPolishWriteUnconfirmed",
+        ));
     let (backend, directory) = backend_with_selection(runtime);
     let mut preferences = backend.get_preferences();
     preferences.selection_polish_output_mode = SelectionPolishOutputMode::PreviewConfirm;
     write_preferences(&backend, preferences);
     backend.start().await.unwrap();
-    let id = backend.services().selection.begin_polish(SelectionPolishRequest {
-        selected_text: None, mode: PolishMode::Formal, instruction: None,
-    }).await.unwrap();
-    let error = backend.services().selection.confirm(id, None).await.unwrap_err();
+    let id = backend
+        .services()
+        .selection
+        .begin_polish(SelectionPolishRequest {
+            selected_text: None,
+            mode: PolishMode::Formal,
+            instruction: None,
+        })
+        .await
+        .unwrap();
+    let error = backend
+        .services()
+        .selection
+        .confirm(id, None)
+        .await
+        .unwrap_err();
     assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
-    assert_eq!(backend.services().selection.snapshot().await.unwrap().phase, SelectionPhase::Failed);
+    assert_eq!(
+        backend.services().selection.snapshot().await.unwrap().phase,
+        SelectionPhase::Failed
+    );
     let history = backend.list_history().unwrap();
     assert_eq!(history[0].raw_transcript, " \toriginal\n ");
     assert_eq!(history[0].final_text, "polished preview");
-    assert_eq!(history[0].error_code.as_deref(), Some("selectionPolishWriteUnconfirmed"));
-    assert!(backend.services().selection.confirm(id, None).await.is_err());
+    assert_eq!(
+        history[0].error_code.as_deref(),
+        Some("selectionPolishWriteUnconfirmed")
+    );
+    assert!(backend
+        .services()
+        .selection
+        .confirm(id, None)
+        .await
+        .is_err());
     backend.shutdown().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test]
 async fn cancelling_a_preview_preserves_one_original_and_the_existing_result() {
-    let original = format!(" \t{} CANCEL_MIDDLE {}\n ", "字".repeat(9000), "尾".repeat(9000));
+    let original = format!(
+        " \t{} CANCEL_MIDDLE {}\n ",
+        "字".repeat(9000),
+        "尾".repeat(9000)
+    );
     let runtime = RecordingSelectionRuntime::new(&original);
     let (backend, directory) = backend_with_selection(runtime.clone());
     let mut preferences = backend.get_preferences();
     preferences.selection_polish_output_mode = SelectionPolishOutputMode::PreviewConfirm;
     write_preferences(&backend, preferences);
     backend.start().await.unwrap();
-    let id = backend.services().selection.begin_polish(SelectionPolishRequest {
-        selected_text: None, mode: PolishMode::Formal, instruction: None,
-    }).await.unwrap();
+    let id = backend
+        .services()
+        .selection
+        .begin_polish(SelectionPolishRequest {
+            selected_text: None,
+            mode: PolishMode::Formal,
+            instruction: None,
+        })
+        .await
+        .unwrap();
     backend.services().selection.cancel(Some(id)).await.unwrap();
     backend.services().selection.cancel(Some(id)).await.unwrap();
     let history = backend.list_history().unwrap();
@@ -1229,7 +1271,10 @@ async fn cancelling_a_preview_preserves_one_original_and_the_existing_result() {
     assert_eq!(history[0].raw_transcript, original);
     assert_eq!(history[0].final_text, "polished preview");
     assert_eq!(history[0].error_code.as_deref(), Some("selectionCancelled"));
-    assert_eq!(runtime.protected.lock().unwrap().as_slice(), std::slice::from_ref(&original));
+    assert_eq!(
+        runtime.protected.lock().unwrap().as_slice(),
+        std::slice::from_ref(&original)
+    );
     assert!(runtime.applied().is_empty());
     backend.shutdown().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();
@@ -1239,7 +1284,11 @@ async fn cancelling_a_preview_preserves_one_original_and_the_existing_result() {
 async fn multimodal_selection_sends_the_complete_text_and_rejects_capacity_failures() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     for rejected in [false, true] {
-        let original = format!(" \t{} OMNI_MIDDLE_完整选区 {}\n ", "字".repeat(12000), "尾".repeat(12000));
+        let original = format!(
+            " \t{} OMNI_MIDDLE_完整选区 {}\n ",
+            "字".repeat(12000),
+            "尾".repeat(12000)
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -1249,7 +1298,9 @@ async fn multimodal_selection_sends_the_complete_text_and_rejects_capacity_failu
             loop {
                 let mut line = String::new();
                 assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" { break; }
+                if line == "\r\n" {
+                    break;
+                }
                 if let Some((name, value)) = line.split_once(':') {
                     if name.eq_ignore_ascii_case("content-length") {
                         length = value.trim().parse().unwrap();
@@ -1259,9 +1310,15 @@ async fn multimodal_selection_sends_the_complete_text_and_rejects_capacity_failu
             let mut bytes = vec![0; length];
             socket.read_exact(&mut bytes).await.unwrap();
             let (status, response) = if rejected {
-                ("400 Bad Request", serde_json::json!({"error":{"code":"context_length_exceeded"}}))
+                (
+                    "400 Bad Request",
+                    serde_json::json!({"error":{"code":"context_length_exceeded"}}),
+                )
             } else {
-                ("200 OK", serde_json::json!({"choices":[{"message":{"content":"complete omni result"},"finish_reason":"stop"}]}))
+                (
+                    "200 OK",
+                    serde_json::json!({"choices":[{"message":{"content":"complete omni result"},"finish_reason":"stop"}]}),
+                )
             };
             let response = response.to_string();
             socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
@@ -1276,16 +1333,23 @@ async fn multimodal_selection_sends_the_complete_text_and_rejects_capacity_failu
             credentials,
         );
         let channel = "dashscope-omni".to_string();
-        backend.set_active_provider(ProviderSlot::Omni, channel.clone()).await.unwrap();
+        backend
+            .set_active_provider(ProviderSlot::Omni, channel.clone())
+            .await
+            .unwrap();
         for (account, value) in [
             ("omni.api_key", "fixture-key"),
             ("omni.endpoint", endpoint.as_str()),
             ("omni.model", "fixture-text-model"),
         ] {
-            backend.set_credential(
-                CredentialKey::new(CredentialNamespace::Omni, Some(channel.clone()), account).unwrap(),
-                SecretValue::new(value),
-            ).await.unwrap();
+            backend
+                .set_credential(
+                    CredentialKey::new(CredentialNamespace::Omni, Some(channel.clone()), account)
+                        .unwrap(),
+                    SecretValue::new(value),
+                )
+                .await
+                .unwrap();
         }
         let mut preferences = backend.get_preferences();
         preferences.multimodal_pipeline_enabled = true;
@@ -1293,19 +1357,36 @@ async fn multimodal_selection_sends_the_complete_text_and_rejects_capacity_failu
         preferences.selection_polish_output_mode = SelectionPolishOutputMode::DirectReplace;
         write_preferences(&backend, preferences);
         backend.start().await.unwrap();
-        let result = backend.services().selection.begin_polish(SelectionPolishRequest {
-            selected_text: None, mode: PolishMode::Formal, instruction: None,
-        }).await;
+        let result = backend
+            .services()
+            .selection
+            .begin_polish(SelectionPolishRequest {
+                selected_text: None,
+                mode: PolishMode::Formal,
+                instruction: None,
+            })
+            .await;
         let request = tokio::time::timeout(std::time::Duration::from_secs(5), server)
-            .await.unwrap().unwrap();
-        assert_eq!(request["messages"][1]["content"], openless_core::prompts::selection_user_prompt(&original));
-        assert_eq!(runtime.protected.lock().unwrap().as_slice(), std::slice::from_ref(&original));
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            request["messages"][1]["content"],
+            openless_core::prompts::selection_user_prompt(&original)
+        );
+        assert_eq!(
+            runtime.protected.lock().unwrap().as_slice(),
+            std::slice::from_ref(&original)
+        );
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].raw_transcript, original);
         if rejected {
             assert_eq!(result.unwrap_err().message, "selectionInputTooLarge");
-            assert_eq!(history[0].error_code.as_deref(), Some("selectionInputTooLarge"));
+            assert_eq!(
+                history[0].error_code.as_deref(),
+                Some("selectionInputTooLarge")
+            );
             assert!(history[0].final_text.is_empty());
             assert!(runtime.applied().is_empty());
         } else {
@@ -1425,42 +1506,73 @@ async fn selection_freezes_the_active_llm_channel_model_and_capture_context() {
 
 #[tokio::test]
 async fn selection_uses_its_imported_style_despite_live_dictation_style_switches() {
-    use openless_core::{DictationStartOptions, DictationStyleSelection, StylePack};
     use openless_core::app_style_routing::AppStyleAssignment;
+    use openless_core::{DictationStartOptions, DictationStyleSelection, StylePack};
     for selection_prompt in ["", "SELECTION SLOT"] {
         let mut runtime = RecordingSelectionRuntime::new("selection source");
         runtime.capture.source_app = Some("VS Code".into());
         let polisher = RecordingContextPolisher::default();
         let (backend, directory) = backend_with_selection_parts(
-            runtime.clone(), Arc::new(polisher.clone()), Arc::new(UnsupportedCredentialStore),
+            runtime.clone(),
+            Arc::new(polisher.clone()),
+            Arc::new(UnsupportedCredentialStore),
         );
-        let pack = backend.create_style_pack(StylePack {
-            name: "User imported style".into(), prompt: "IMPORTED STYLE".into(),
-            selection_prompt: selection_prompt.into(), ..Default::default()
-        }).unwrap();
+        let pack = backend
+            .create_style_pack(StylePack {
+                name: "User imported style".into(),
+                prompt: "IMPORTED STYLE".into(),
+                selection_prompt: selection_prompt.into(),
+                ..Default::default()
+            })
+            .unwrap();
         backend.activate_style_pack("builtin.formal").unwrap();
-        backend.set_app_style_assignment(AppStyleAssignment::Category {
-            category: "coding".into(), style_pack_id: Some("builtin.structured".into()),
-        }).unwrap();
+        backend
+            .set_app_style_assignment(AppStyleAssignment::Category {
+                category: "coding".into(),
+                style_pack_id: Some("builtin.structured".into()),
+            })
+            .unwrap();
         let mut preferences = backend.get_preferences();
         preferences.selection_polish_style_pack_id = pack.id.clone();
         preferences.selection_polish_output_mode = SelectionPolishOutputMode::DirectReplace;
         write_preferences(&backend, preferences);
         backend.start().await.unwrap();
-        let recording = backend.start_dictation_with_options(DictationStartOptions {
-            style_pack_id: Some("builtin.structured".into()), ..Default::default()
-        }).await.unwrap();
-        for choice in [DictationStyleSelection::SkipAuto, DictationStyleSelection::StylePack {
-            style_pack_id: "builtin.raw".into(),
-        }] {
+        let recording = backend
+            .start_dictation_with_options(DictationStartOptions {
+                style_pack_id: Some("builtin.structured".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        for choice in [
+            DictationStyleSelection::SkipAuto,
+            DictationStyleSelection::StylePack {
+                style_pack_id: "builtin.raw".into(),
+            },
+        ] {
             backend.update_dictation_style(recording, choice).unwrap();
-            backend.services().selection.begin_polish(SelectionPolishRequest {
-                selected_text: None, mode: PolishMode::Raw, instruction: None,
-            }).await.unwrap();
+            backend
+                .services()
+                .selection
+                .begin_polish(SelectionPolishRequest {
+                    selected_text: None,
+                    mode: PolishMode::Raw,
+                    instruction: None,
+                })
+                .await
+                .unwrap();
         }
-        let expected = if selection_prompt.is_empty() { "IMPORTED STYLE" } else { selection_prompt };
+        let expected = if selection_prompt.is_empty() {
+            "IMPORTED STYLE"
+        } else {
+            selection_prompt
+        };
         let contexts = polisher.contexts();
-        assert_eq!(contexts.len(), 2, "legacy imported prompt must invoke the LLM even with the Raw hotkey request");
+        assert_eq!(
+            contexts.len(),
+            2,
+            "legacy imported prompt must invoke the LLM even with the Raw hotkey request"
+        );
         for context in contexts {
             assert_eq!(context.polish.style_pack_id, pack.id);
             assert_eq!(context.polish.style_system_prompt, expected);
@@ -1483,15 +1595,27 @@ async fn empty_selection_fails_before_protection_provider_or_history() {
     let runtime = RecordingSelectionRuntime::new(" \n\t");
     let polisher = RecordingContextPolisher::default();
     let (backend, directory) = backend_with_selection_parts(
-        runtime.clone(), Arc::new(polisher.clone()), Arc::new(UnsupportedCredentialStore),
+        runtime.clone(),
+        Arc::new(polisher.clone()),
+        Arc::new(UnsupportedCredentialStore),
     );
     backend.start().await.unwrap();
-    let error = backend.services().selection.begin_polish(SelectionPolishRequest {
-        selected_text: None, mode: PolishMode::Raw, instruction: None,
-    }).await.unwrap_err();
+    let error = backend
+        .services()
+        .selection
+        .begin_polish(SelectionPolishRequest {
+            selected_text: None,
+            mode: PolishMode::Raw,
+            instruction: None,
+        })
+        .await
+        .unwrap_err();
     assert_eq!(error.code, BackendErrorCode::InvalidArgument);
     assert_eq!(error.message, "selected text must not be empty");
-    assert_eq!(backend.services().selection.snapshot().await.unwrap().phase, SelectionPhase::Failed);
+    assert_eq!(
+        backend.services().selection.snapshot().await.unwrap().phase,
+        SelectionPhase::Failed
+    );
     assert!(runtime.protected.lock().unwrap().is_empty());
     assert!(runtime.applied().is_empty());
     assert!(polisher.contexts().is_empty());
@@ -1502,51 +1626,84 @@ async fn empty_selection_fails_before_protection_provider_or_history() {
 
 #[tokio::test]
 async fn selection_history_freezes_style_before_protection_and_keeps_it_for_all_outcomes() {
-    for outcome in ["inserted", "copied", "cancelled", "provider_failed", "write_unknown"] {
+    for outcome in [
+        "inserted",
+        "copied",
+        "cancelled",
+        "provider_failed",
+        "write_unknown",
+    ] {
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let mut runtime = RecordingSelectionRuntime::new(" \tcomplete original😀\n ");
         runtime.protection_gate = Some((entered.clone(), release.clone()));
-        if outcome == "copied" { runtime.apply_outcome = InsertOutcome::CopiedFallback; }
+        if outcome == "copied" {
+            runtime.apply_outcome = InsertOutcome::CopiedFallback;
+        }
         if outcome == "write_unknown" {
             runtime = runtime.with_apply_error(BackendError::new(
-                BackendErrorCode::OutcomeUnknown, "selectionPolishWriteUnconfirmed",
+                BackendErrorCode::OutcomeUnknown,
+                "selectionPolishWriteUnconfirmed",
             ));
         }
         let polisher = RecordingContextPolisher::default();
         let worker: Arc<dyn TextPolisher> = if outcome == "provider_failed" {
-            Arc::new(openless_core::testing::FixtureTextPolisher::failing(BackendError::new(
-                BackendErrorCode::Provider, "fixture provider failure",
-            )))
-        } else { Arc::new(polisher.clone()) };
+            Arc::new(openless_core::testing::FixtureTextPolisher::failing(
+                BackendError::new(BackendErrorCode::Provider, "fixture provider failure"),
+            ))
+        } else {
+            Arc::new(polisher.clone())
+        };
         let (backend, directory) = backend_with_selection_parts(
-            runtime.clone(), worker, Arc::new(UnsupportedCredentialStore),
+            runtime.clone(),
+            worker,
+            Arc::new(UnsupportedCredentialStore),
         );
-        let mut pack = backend.create_style_pack(openless_core::StylePack {
-            name: "Frozen authored style".into(), prompt: "ORIGINAL AUTHORED STYLE".into(),
-            base_mode: PolishMode::Formal, ..Default::default()
-        }).unwrap();
+        let mut pack = backend
+            .create_style_pack(openless_core::StylePack {
+                name: "Frozen authored style".into(),
+                prompt: "ORIGINAL AUTHORED STYLE".into(),
+                base_mode: PolishMode::Formal,
+                ..Default::default()
+            })
+            .unwrap();
         let mut preferences = backend.get_preferences();
         preferences.selection_polish_style_pack_id = pack.id.clone();
         preferences.selection_polish_output_mode = if outcome == "cancelled" {
             SelectionPolishOutputMode::PreviewConfirm
-        } else { SelectionPolishOutputMode::DirectReplace };
+        } else {
+            SelectionPolishOutputMode::DirectReplace
+        };
         write_preferences(&backend, preferences);
         backend.start().await.unwrap();
         let operation = tokio::spawn({
             let selection = backend.services().selection.clone();
-            async move { selection.begin_polish(SelectionPolishRequest {
-                selected_text: None, mode: PolishMode::Raw, instruction: None,
-            }).await }
+            async move {
+                selection
+                    .begin_polish(SelectionPolishRequest {
+                        selected_text: None,
+                        mode: PolishMode::Raw,
+                        instruction: None,
+                    })
+                    .await
+            }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
         let provisional = backend.list_history().unwrap().remove(0);
         assert_eq!(provisional.raw_transcript, runtime.capture.text);
         assert_eq!(provisional.mode, PolishMode::Formal);
         assert_eq!(provisional.style_pack_id.as_deref(), Some(pack.id.as_str()));
-        assert_eq!(provisional.error_code.as_deref(), Some("selectionProcessing"));
+        assert_eq!(
+            provisional.error_code.as_deref(),
+            Some("selectionProcessing")
+        );
         assert!(provisional.final_text.is_empty());
-        assert!(polisher.contexts().is_empty(), "style metadata is durable before provider dispatch");
+        assert!(
+            polisher.contexts().is_empty(),
+            "style metadata is durable before provider dispatch"
+        );
         let mut changed = backend.get_preferences();
         changed.selection_polish_style_pack_id = "builtin.raw".into();
         write_preferences(&backend, changed);
@@ -1554,17 +1711,32 @@ async fn selection_history_freezes_style_before_protection_and_keeps_it_for_all_
         pack.base_mode = PolishMode::Light;
         backend.update_style_pack(pack.clone()).unwrap();
         release.notify_one();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), operation).await.unwrap().unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), operation)
+            .await
+            .unwrap()
+            .unwrap();
         match outcome {
             "provider_failed" => assert_eq!(result.unwrap_err().code, BackendErrorCode::Provider),
-            "write_unknown" => assert_eq!(result.unwrap_err().code, BackendErrorCode::OutcomeUnknown),
-            "cancelled" => backend.services().selection.cancel(Some(result.unwrap())).await.unwrap(),
-            _ => { result.unwrap(); }
+            "write_unknown" => {
+                assert_eq!(result.unwrap_err().code, BackendErrorCode::OutcomeUnknown)
+            }
+            "cancelled" => backend
+                .services()
+                .selection
+                .cancel(Some(result.unwrap()))
+                .await
+                .unwrap(),
+            _ => {
+                result.unwrap();
+            }
         }
         for context in polisher.contexts() {
             assert_eq!(context.polish.mode, PolishMode::Formal);
             assert_eq!(context.polish.style_pack_id, pack.id);
-            assert_eq!(context.polish.style_system_prompt, "ORIGINAL AUTHORED STYLE");
+            assert_eq!(
+                context.polish.style_system_prompt,
+                "ORIGINAL AUTHORED STYLE"
+            );
         }
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
@@ -1575,7 +1747,14 @@ async fn selection_history_freezes_style_before_protection_and_keeps_it_for_all_
         assert_eq!(row.mode, PolishMode::Formal);
         assert_eq!(row.style_pack_id.as_deref(), Some(pack.id.as_str()));
         assert_eq!(runtime.protected.lock().unwrap().len(), 1);
-        assert_eq!(row.final_text, if outcome == "provider_failed" { "" } else { "context output" });
+        assert_eq!(
+            row.final_text,
+            if outcome == "provider_failed" {
+                ""
+            } else {
+                "context output"
+            }
+        );
         let expected_error = match outcome {
             "provider_failed" => Some("selectionFailed"),
             "write_unknown" => Some("selectionPolishWriteUnconfirmed"),
@@ -1590,24 +1769,41 @@ async fn selection_history_freezes_style_before_protection_and_keeps_it_for_all_
 
 #[tokio::test]
 async fn builtin_selection_styles_use_their_authored_selection_slot_and_history_mode() {
-    for pack_id in ["builtin.light", "builtin.structured", "builtin.formal", openless_core::BUILTIN_INTENT_ID] {
+    for pack_id in [
+        "builtin.light",
+        "builtin.structured",
+        "builtin.formal",
+        openless_core::BUILTIN_INTENT_ID,
+    ] {
         let runtime = RecordingSelectionRuntime::new("builtin selection");
         let polisher = RecordingContextPolisher::default();
         let (backend, directory) = backend_with_selection_parts(
-            runtime, Arc::new(polisher.clone()), Arc::new(UnsupportedCredentialStore),
+            runtime,
+            Arc::new(polisher.clone()),
+            Arc::new(UnsupportedCredentialStore),
         );
         let pack = backend.get_style_pack(pack_id).unwrap();
         let mut preferences = backend.get_preferences();
         preferences.selection_polish_style_pack_id = pack.id.clone();
         write_preferences(&backend, preferences);
         backend.start().await.unwrap();
-        backend.services().selection.begin_polish(SelectionPolishRequest {
-            selected_text: None, mode: PolishMode::Raw, instruction: None,
-        }).await.unwrap();
+        backend
+            .services()
+            .selection
+            .begin_polish(SelectionPolishRequest {
+                selected_text: None,
+                mode: PolishMode::Raw,
+                instruction: None,
+            })
+            .await
+            .unwrap();
         let contexts = polisher.contexts();
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].polish.style_pack_id, pack.id);
-        assert_eq!(contexts[0].polish.style_system_prompt, pack.selection_prompt);
+        assert_eq!(
+            contexts[0].polish.style_system_prompt,
+            pack.selection_prompt
+        );
         assert_eq!(contexts[0].polish.mode, pack.base_mode);
         let row = backend.list_history().unwrap().remove(0);
         assert_eq!(row.style_pack_id.as_deref(), Some(pack_id));
@@ -1756,7 +1952,9 @@ async fn cancellation_discards_late_provider_output_and_preserves_busy_ownership
     assert_eq!(late_error.code, BackendErrorCode::Cancelled);
     assert!(runtime.applied().is_empty());
     assert_eq!(polisher.cancel_count(), 1);
-    let history = backend.list_history().expect("cancelled original stays recoverable");
+    let history = backend
+        .list_history()
+        .expect("cancelled original stays recoverable");
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].raw_transcript, "late source");
     assert!(history[0].final_text.is_empty());

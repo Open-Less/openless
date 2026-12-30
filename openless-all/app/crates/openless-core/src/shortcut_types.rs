@@ -185,9 +185,20 @@ pub fn bindings_overlap_with_rules(
     }
     let left_legacy = legacy_modifier_trigger(left);
     let right_legacy = legacy_modifier_trigger(right);
-    let shift = |binding: &ShortcutBinding| binding.modifiers.is_empty() && binding.primary.eq_ignore_ascii_case("shift");
-    if (shift(left) && matches!(right_legacy, Some(HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift)))
-        || (shift(right) && matches!(left_legacy, Some(HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift))) {
+    let shift = |binding: &ShortcutBinding| {
+        binding.modifiers.is_empty() && binding.primary.eq_ignore_ascii_case("shift")
+    };
+    if (shift(left)
+        && matches!(
+            right_legacy,
+            Some(HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift)
+        ))
+        || (shift(right)
+            && matches!(
+                left_legacy,
+                Some(HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift)
+            ))
+    {
         return true;
     }
     match (left_legacy, right_legacy) {
@@ -249,9 +260,7 @@ pub fn validate_shortcut_binding_with_rules(
     binding: &ShortcutBinding,
     rules: &dyn ShortcutPlatformRules,
 ) -> Result<(), ShortcutBindingError> {
-    if rules.supports_trigger(&binding.primary)
-        && binding.modifiers.is_empty()
-    {
+    if rules.supports_trigger(&binding.primary) && binding.modifiers.is_empty() {
         return Ok(());
     }
     if legacy_modifier_trigger(binding).is_some() {
@@ -692,7 +701,9 @@ pub fn reject_selection_polish_hotkey_collisions_with_rules(
             rules,
         )?;
     }
-    if let Some(binding) = less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules) {
+    if let Some(binding) =
+        less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules)
+    {
         reject_overlap_with_rules(
             selection_polish,
             binding,
@@ -860,8 +871,10 @@ pub fn reconcile_hotkey_collisions_with_rules(
                         preferences.translation_hotkey = value;
                     }
                 }
-                Self::SkipAutoStyle => preferences.skip_auto_style_hotkey =
-                    value.unwrap_or_else(ShortcutBinding::unassigned),
+                Self::SkipAutoStyle => {
+                    preferences.skip_auto_style_hotkey =
+                        value.unwrap_or_else(ShortcutBinding::unassigned)
+                }
                 Self::Qa => preferences.qa_hotkey = value,
                 Self::SwitchStyle => preferences.switch_style_hotkey = value,
                 Self::OpenApp => preferences.open_app_hotkey = value,
@@ -1004,13 +1017,17 @@ pub fn reject_hotkey_collisions_with_rules(
         less_computer_binding_with_rules(&preferences.coding_agent_quick_hotkey, rules),
         preferences.quick_note_hotkey.as_ref(),
         preferences.selection_polish_hotkey.as_ref(),
-    ].into_iter().flatten() {
+    ]
+    .into_iter()
+    .flatten()
+    {
         reject_overlap_with_rules(skip, other, "跳过自动风格快捷键不能和其他快捷键相同", rules)?;
     }
     reject_non_dictation_side_specific_shortcuts_with_rules(preferences, rules)?;
     let switch_style = preferences.switch_style_hotkey.as_ref();
     let open_app = preferences.open_app_hotkey.as_ref();
-    let less_computer = less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules);
+    let less_computer =
+        less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules);
     let quick_note = preferences.quick_note_hotkey.as_ref();
     if let Some(binding) = quick_note {
         reject_overlap_with_rules(
@@ -1167,7 +1184,10 @@ pub fn validate_skip_auto_style_hotkey_with_rules(
     if binding.modifiers.is_empty() && legacy_modifier_trigger(binding).is_none() {
         return Err("跳过自动风格快捷键需要单个修饰键或组合键".into());
     }
-    if matches!(legacy_modifier_trigger(binding), Some(HotkeyTrigger::Fn | HotkeyTrigger::MediaPlayPause)) {
+    if matches!(
+        legacy_modifier_trigger(binding),
+        Some(HotkeyTrigger::Fn | HotkeyTrigger::MediaPlayPause)
+    ) {
         return Err("跳过自动风格快捷键不支持 Fn 或媒体键".into());
     }
     Ok(())
@@ -1175,8 +1195,8 @@ pub fn validate_skip_auto_style_hotkey_with_rules(
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
 
     #[test]
     fn legacy_bindings_conflicts_and_labels_use_the_selected_platform() {
@@ -1271,7 +1291,10 @@ mod tests {
         let rules = retired.shortcut_rules.as_ref();
         assert_eq!(reject_hotkey_collisions_with_rules(&prefs, rules), Ok(()));
         let previous = prefs.clone();
-        assert_eq!(reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules), 0);
+        assert_eq!(
+            reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules),
+            0
+        );
         assert_eq!(prefs.coding_agent_voice_hotkey, Some(left_control));
 
         prefs.dictation_hotkey = combo("F8", &[]);

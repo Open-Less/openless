@@ -6,6 +6,7 @@ members = [
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/openless-capsule",
+    "crates/openless-ime-engine",
     "../linux/host",
     "../harmony/rust",
     "../linux/runtime",

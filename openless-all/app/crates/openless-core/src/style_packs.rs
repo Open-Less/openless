@@ -446,15 +446,18 @@ pub fn builtin_style_pack_for_mode(mode: PolishMode) -> StylePack {
 pub const BUILTIN_INTENT_ID: &str = "openless.intent-reconstruction";
 
 pub(crate) fn original_intent_pack() -> StylePack {
-    serde_json::from_str(include_str!("builtin_styles/releases/intent-reconstruction-1.0.0.json"))
-        .expect("bundled upstream style pack")
+    serde_json::from_str(include_str!(
+        "builtin_styles/releases/intent-reconstruction-1.0.0.json"
+    ))
+    .expect("bundled upstream style pack")
 }
 
 pub(crate) fn released_intent_v1_2_pack() -> StylePack {
     let mut pack = original_intent_pack();
     pack.kind = StylePackKind::Builtin;
     pack.version = "1.2.0".into();
-    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.prompt
+        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack.selection_prompt
         .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack
@@ -488,11 +491,15 @@ pub fn builtin_intent_pack() -> StylePack {
 }
 
 pub(crate) fn released_intent_v1_5_pack() -> StylePack {
-    let mut pack: StylePack = serde_json::from_str(include_str!("builtin_styles/releases/intent-reconstruction-1.5.0.json"))
-        .expect("bundled shipped 1.5 style pack");
+    let mut pack: StylePack = serde_json::from_str(include_str!(
+        "builtin_styles/releases/intent-reconstruction-1.5.0.json"
+    ))
+    .expect("bundled shipped 1.5 style pack");
     pack.kind = StylePackKind::Builtin;
-    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
-    pack.selection_prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.prompt
+        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.selection_prompt
+        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack
 }
 
@@ -502,7 +509,8 @@ pub(crate) fn released_intent_v1_6_pack() -> StylePack {
     ))
     .expect("bundled shipped 1.6 style pack");
     pack.kind = StylePackKind::Builtin;
-    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.prompt
+        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack.selection_prompt
         .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack
@@ -514,7 +522,8 @@ pub(crate) fn released_intent_v1_7_pack() -> StylePack {
     ))
     .expect("bundled shipped 1.7 style pack");
     pack.kind = StylePackKind::Builtin;
-    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.prompt
+        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack.selection_prompt
         .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack
@@ -638,11 +647,17 @@ pub(crate) fn released_dictation_version(pack: &StylePack) -> Option<&'static st
                 Some("3.1.0")
             } else if pack.prompt == legacy_dictation::LEGACY_LIGHT_V3_0_PROMPT {
                 Some("3.0.0")
-            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_3_PROMPT) {
+            } else if pack.prompt
+                == role_card_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_3_PROMPT)
+            {
                 Some("2.3.0")
-            } else if pack.prompt == enhanced_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_2_PROMPT) {
+            } else if pack.prompt
+                == enhanced_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_2_PROMPT)
+            {
                 Some("2.2.0")
-            } else if pack.prompt == enhanced_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_0_PROMPT) {
+            } else if pack.prompt
+                == enhanced_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_0_PROMPT)
+            {
                 Some("2.1.0")
             } else if pack.prompt == legacy_dictation::LEGACY_LIGHT_V2_0_PROMPT {
                 Some("2.0.0")
@@ -655,11 +670,17 @@ pub(crate) fn released_dictation_version(pack: &StylePack) -> Option<&'static st
                 Some("5.1.0")
             } else if pack.prompt == legacy_dictation::LEGACY_STRUCTURED_V5_0_PROMPT {
                 Some("5.0.0")
-            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_1_PROMPT) {
+            } else if pack.prompt
+                == role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_1_PROMPT)
+            {
                 Some("4.1.0")
-            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_0_PROMPT) {
+            } else if pack.prompt
+                == role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_0_PROMPT)
+            {
                 Some("4.0.0")
-            } else if pack.prompt == enhanced_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V3_0_PROMPT) {
+            } else if pack.prompt
+                == enhanced_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V3_0_PROMPT)
+            {
                 Some("3.1.0")
             } else if pack.prompt == legacy_dictation::LEGACY_STRUCTURED_V3_0_PROMPT {
                 Some("3.0.0")
@@ -672,11 +693,17 @@ pub(crate) fn released_dictation_version(pack: &StylePack) -> Option<&'static st
                 Some("4.1.0")
             } else if pack.prompt == legacy_dictation::LEGACY_FORMAL_V4_0_PROMPT {
                 Some("4.0.0")
-            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_1_PROMPT) {
+            } else if pack.prompt
+                == role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_1_PROMPT)
+            {
                 Some("3.1.0")
-            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_0_PROMPT) {
+            } else if pack.prompt
+                == role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_0_PROMPT)
+            {
                 Some("3.0.0")
-            } else if pack.prompt == enhanced_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V2_0_PROMPT) {
+            } else if pack.prompt
+                == enhanced_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V2_0_PROMPT)
+            {
                 Some("2.1.0")
             } else if pack.prompt == legacy_dictation::LEGACY_FORMAL_V2_0_PROMPT {
                 Some("2.0.0")
@@ -711,10 +738,12 @@ pub(crate) fn upgrade_shipped_builtin_metadata(local: &mut StylePack, builtin: &
     }
 
     let is_legacy_tags = local.id == BUILTIN_STYLE_PACK_STRUCTURED_ID
-        && legacy_dictation::LEGACY_STRUCTURED_TAG_SETS.iter().any(|set| {
-            local.tags.len() == set.len()
-                && local.tags.iter().zip(set.iter()).all(|(a, b)| a == b)
-        });
+        && legacy_dictation::LEGACY_STRUCTURED_TAG_SETS
+            .iter()
+            .any(|set| {
+                local.tags.len() == set.len()
+                    && local.tags.iter().zip(set.iter()).all(|(a, b)| a == b)
+            });
     if local.tags.is_empty() || is_legacy_tags {
         local.tags = builtin.tags.clone();
     }
@@ -1017,18 +1046,33 @@ mod tests {
         let mut pack: StylePack = serde_json::from_value(serde_json::json!({
             "name": "Legacy imported", "kind": "imported", "prompt": "AUTHORED STYLE",
             "baseMode": "light"
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(pack.selection_prompt.is_empty());
-        assert_eq!(style_pack_prompt(&pack, StylePromptKind::Selection), "AUTHORED STYLE");
+        assert_eq!(
+            style_pack_prompt(&pack, StylePromptKind::Selection),
+            "AUTHORED STYLE"
+        );
         pack.selection_prompt = "SELECTION ONLY".into();
-        assert_eq!(style_pack_prompt(&pack, StylePromptKind::Selection), "SELECTION ONLY");
-        assert_eq!(style_pack_prompt(&pack, StylePromptKind::DictationAsr), "AUTHORED STYLE");
+        assert_eq!(
+            style_pack_prompt(&pack, StylePromptKind::Selection),
+            "SELECTION ONLY"
+        );
+        assert_eq!(
+            style_pack_prompt(&pack, StylePromptKind::DictationAsr),
+            "AUTHORED STYLE"
+        );
         pack.selection_prompt = " \n ".into();
         pack.prompt.clear();
-        assert_eq!(style_pack_prompt(&pack, StylePromptKind::Selection),
-            default_selection_polish_style_prompt_for_mode(PolishMode::Light));
+        assert_eq!(
+            style_pack_prompt(&pack, StylePromptKind::Selection),
+            default_selection_polish_style_prompt_for_mode(PolishMode::Light)
+        );
         pack.kind = StylePackKind::Builtin;
         pack.prompt = "DICTATION ONLY".into();
-        assert_eq!(style_pack_prompt(&pack, StylePromptKind::Selection), "DICTATION ONLY");
+        assert_eq!(
+            style_pack_prompt(&pack, StylePromptKind::Selection),
+            "DICTATION ONLY"
+        );
     }
 }

@@ -4,10 +4,7 @@ use uuid::Uuid;
 
 use super::context::DesktopContext;
 
-pub fn new_persistent_conversation(
-    service: &StandaloneQaService,
-    fence: &AskSessionFence,
-) -> Uuid {
+pub fn new_persistent_conversation(service: &StandaloneQaService, fence: &AskSessionFence) -> Uuid {
     fence.revoke();
     service.cancel_active_turns();
     service.new_conversation()

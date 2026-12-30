@@ -99,20 +99,56 @@ mod tests {
         state.configure(true);
         let now = Instant::now();
         assert!(!state.requested);
-        assert!(!state.edge(DictationHotkeyEdge::Released { press_id: 1, at: now }));
-        assert!(!state.edge(DictationHotkeyEdge::Pressed { press_id: 1, at: now }));
-        assert!(!state.edge(DictationHotkeyEdge::Pressed { press_id: 1, at: now }));
-        assert!(state.edge(DictationHotkeyEdge::Released { press_id: 1, at: now }));
+        assert!(!state.edge(DictationHotkeyEdge::Released {
+            press_id: 1,
+            at: now
+        }));
+        assert!(!state.edge(DictationHotkeyEdge::Pressed {
+            press_id: 1,
+            at: now
+        }));
+        assert!(!state.edge(DictationHotkeyEdge::Pressed {
+            press_id: 1,
+            at: now
+        }));
+        assert!(state.edge(DictationHotkeyEdge::Released {
+            press_id: 1,
+            at: now
+        }));
         assert!(state.requested);
-        assert!(!state.edge(DictationHotkeyEdge::Released { press_id: 1, at: now }));
-        state.edge(DictationHotkeyEdge::Pressed { press_id: 2, at: now });
-        assert!(!state.edge(DictationHotkeyEdge::Released { press_id: 2, at: now }));
+        assert!(!state.edge(DictationHotkeyEdge::Released {
+            press_id: 1,
+            at: now
+        }));
+        state.edge(DictationHotkeyEdge::Pressed {
+            press_id: 2,
+            at: now,
+        });
+        assert!(!state.edge(DictationHotkeyEdge::Released {
+            press_id: 2,
+            at: now
+        }));
         let later = now + Duration::from_secs(1);
-        state.edge(DictationHotkeyEdge::Combined { press_id: 3, at: later });
-        state.edge(DictationHotkeyEdge::Pressed { press_id: 3, at: later });
-        assert!(!state.edge(DictationHotkeyEdge::Released { press_id: 3, at: later }));
-        state.edge(DictationHotkeyEdge::Pressed { press_id: 4, at: later });
-        assert!(state.edge(DictationHotkeyEdge::Released { press_id: 4, at: later }));
+        state.edge(DictationHotkeyEdge::Combined {
+            press_id: 3,
+            at: later,
+        });
+        state.edge(DictationHotkeyEdge::Pressed {
+            press_id: 3,
+            at: later,
+        });
+        assert!(!state.edge(DictationHotkeyEdge::Released {
+            press_id: 3,
+            at: later
+        }));
+        state.edge(DictationHotkeyEdge::Pressed {
+            press_id: 4,
+            at: later,
+        });
+        assert!(state.edge(DictationHotkeyEdge::Released {
+            press_id: 4,
+            at: later
+        }));
         assert!(!state.requested);
         state.configure(false);
         state.configure(true);

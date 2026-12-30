@@ -83,15 +83,14 @@ fn default_processing_order() -> [AudioDspStage; 7] {
     AudioDspConfig::default().processing_order
 }
 
-fn deserialize_processing_order<'de, D>(
-    deserializer: D,
-) -> Result<[AudioDspStage; 7], D::Error>
+fn deserialize_processing_order<'de, D>(deserializer: D) -> Result<[AudioDspStage; 7], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let stored = Vec::<AudioDspStage>::deserialize(deserializer)?;
     let defaults = default_processing_order();
-    if stored.len() == defaults.len() - 1 && !stored.contains(&AudioDspStage::AcousticEchoCancellation)
+    if stored.len() == defaults.len() - 1
+        && !stored.contains(&AudioDspStage::AcousticEchoCancellation)
     {
         let mut order = [AudioDspStage::AcousticEchoCancellation; 7];
         for (slot, stage) in stored.into_iter().enumerate() {
@@ -158,8 +157,46 @@ impl Default for AudioDspConfig {
     }
 }
 
+/// Single owner of capture noise suppression (model AEC owns its residual NS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoiseSuppressionOwner {
+    SystemHardwareNs,
+    NeuralDenoise,
+    ModelAec,
+    SpectralDenoise,
+    RawOff,
+}
+
 impl AudioDspConfig {
+    pub fn noise_suppression_owner(self) -> NoiseSuppressionOwner {
+        let c = self.normalized();
+        if c.android_noise_suppression_enabled {
+            NoiseSuppressionOwner::SystemHardwareNs
+        } else if matches!(c.aec_mode, AecMode::Model) {
+            NoiseSuppressionOwner::ModelAec
+        } else if c.noise_strength == 0 || c.noise_reduction == NoiseReduction::Off {
+            NoiseSuppressionOwner::RawOff
+        } else if c.noise_reduction == NoiseReduction::Spectral {
+            NoiseSuppressionOwner::SpectralDenoise
+        } else {
+            NoiseSuppressionOwner::NeuralDenoise
+        }
+    }
     pub fn normalized(mut self) -> Self {
+        // One owner per effect. Model AEC includes residual noise suppression,
+        // so it also owns the noise slot. Platform effects win explicit requests.
+        if self.android_aec_enabled {
+            self.aec_mode = AecMode::Off;
+        }
+        if self.android_noise_suppression_enabled {
+            self.aec_mode = AecMode::Off;
+            self.noise_reduction = NoiseReduction::Off;
+        } else if matches!(self.aec_mode, AecMode::Model) {
+            self.noise_reduction = NoiseReduction::Off;
+        }
+        if self.android_agc_enabled {
+            self.agc_enabled = false;
+        }
         self.noise_strength = self.noise_strength.min(100);
         self.gain_db = self.gain_db.clamp(-50, 50);
         self.agc_target = self.agc_target.min(100);
@@ -181,9 +218,10 @@ impl AudioDspConfig {
     }
 
     pub(crate) fn model_delay(self) -> usize {
-        if self.noise_strength > 0
+        let normalized = self.normalized();
+        if normalized.noise_strength > 0
             && matches!(
-                self.noise_reduction,
+                normalized.noise_reduction,
                 NoiseReduction::Rnnoise | NoiseReduction::Purevox
             )
         {

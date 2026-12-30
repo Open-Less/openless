@@ -411,7 +411,7 @@ impl VolcengineStreamingASR {
                         this.fallback_to_partial_or_error(VolcengineASRError::NoFinalResult);
                         break;
                     }
-                    Ok(_) => {  }
+                    Ok(_) => {}
                     Err(e) => {
                         log::error!("[asr] receive loop error: {}", e);
                         this.fallback_to_partial_or_error(VolcengineASRError::ConnectionFailed(
@@ -1848,7 +1848,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_finished_before_final_frame_confirmation_preserves_sender_and_settles_on_confirm() {
+    async fn session_finished_before_final_frame_confirmation_preserves_sender_and_settles_on_confirm(
+    ) {
         let asr = VolcengineStreamingASR::new(
             VolcengineCredentials {
                 service: VolcengineService::Standard,

@@ -230,10 +230,13 @@ impl TextAccess {
     pub fn capture_selection(&self) -> Result<EditableSelection, BackendError> {
         EditableSelection::capture(Arc::new(self.focused_target()?))
     }
-    pub(crate) fn capture_keyboard(&self) -> Result<KeyboardTarget,BackendError> {
-        let target=self.focused_target()?;let before=target.keyboard_snapshot()?;
-        if before.position.selection.is_some(){return Err(unavailable());}
-        Ok(KeyboardTarget{target,before})
+    pub(crate) fn capture_keyboard(&self) -> Result<KeyboardTarget, BackendError> {
+        let target = self.focused_target()?;
+        let before = target.keyboard_snapshot()?;
+        if before.position.selection.is_some() {
+            return Err(unavailable());
+        }
+        Ok(KeyboardTarget { target, before })
     }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
         let target = self.focused_target()?;
@@ -392,8 +395,14 @@ impl NativeTarget {
     fn validate(&self) -> Result<(), BackendError> {
         self.validate_mode(true)
     }
-    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> { self.validate_interfaces(require_focus,true) }
-    fn validate_interfaces(&self, require_focus: bool, require_editable: bool) -> Result<(), BackendError> {
+    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> {
+        self.validate_interfaces(require_focus, true)
+    }
+    fn validate_interfaces(
+        &self,
+        require_focus: bool,
+        require_editable: bool,
+    ) -> Result<(), BackendError> {
         self.ensure_live()?;
         if crate::host_context::is_sensitive_program(&self.program) {
             return Err(unavailable());
@@ -428,10 +437,15 @@ impl NativeTarget {
         }
         self.ensure_live()
     }
-    fn keyboard_snapshot(&self)->Result<Document,BackendError>{
-        self.validate_interfaces(true,false)?;let position=self.position()?;let text=self.read_text(position.count)?;
-        if self.position()?!=position||self.read_text(position.count)?!=text{return Err(changed());}
-        self.validate_focus()?;Ok(Document{text,position})
+    fn keyboard_snapshot(&self) -> Result<Document, BackendError> {
+        self.validate_interfaces(true, false)?;
+        let position = self.position()?;
+        let text = self.read_text(position.count)?;
+        if self.position()? != position || self.read_text(position.count)? != text {
+            return Err(changed());
+        }
+        self.validate_focus()?;
+        Ok(Document { text, position })
     }
     fn position(&self) -> Result<Position, BackendError> {
         let proxy = self.proxy();
@@ -622,16 +636,39 @@ fn ask_range(position: Position, replace: bool) -> Result<(i32, i32), BackendErr
     }
 }
 
-pub(crate) struct KeyboardTarget { target:NativeTarget,before:Document }
+pub(crate) struct KeyboardTarget {
+    target: NativeTarget,
+    before: Document,
+}
 impl KeyboardTarget {
-    pub(crate) fn validate(&self,text:&str)->Result<(),BackendError>{
-        if self.before.text.chars().count().saturating_add(text.chars().count())>MAX_CHARS as usize || self.target.keyboard_snapshot()?!=self.before{return Err(changed());}Ok(())
+    pub(crate) fn validate(&self, text: &str) -> Result<(), BackendError> {
+        if self
+            .before
+            .text
+            .chars()
+            .count()
+            .saturating_add(text.chars().count())
+            > MAX_CHARS as usize
+            || self.target.keyboard_snapshot()? != self.before
+        {
+            return Err(changed());
+        }
+        Ok(())
     }
-    pub(crate) fn focused(&self)->bool{self.target.validate_interfaces(true,false).is_ok()}
-    pub(crate) fn verifies(&self,text:&str)->bool{
-        let Some(offset)=byte_offset(&self.before.text,self.before.position.caret) else{return false;};
-        let mut expected=self.before.text.clone();expected.insert_str(offset,text);
-        self.target.keyboard_snapshot().is_ok_and(|after|after.text==expected&&after.position.selection.is_none()&&after.position.caret==self.before.position.caret+text.chars().count() as i32)
+    pub(crate) fn focused(&self) -> bool {
+        self.target.validate_interfaces(true, false).is_ok()
+    }
+    pub(crate) fn verifies(&self, text: &str) -> bool {
+        let Some(offset) = byte_offset(&self.before.text, self.before.position.caret) else {
+            return false;
+        };
+        let mut expected = self.before.text.clone();
+        expected.insert_str(offset, text);
+        self.target.keyboard_snapshot().is_ok_and(|after| {
+            after.text == expected
+                && after.position.selection.is_none()
+                && after.position.caret == self.before.position.caret + text.chars().count() as i32
+        })
     }
 }
 
@@ -724,9 +761,14 @@ impl EditableField {
         &self.original.text
     }
     pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
-        self.replace_guarded(expected,replacement,Arc::new(||true))
+        self.replace_guarded(expected, replacement, Arc::new(|| true))
     }
-    pub fn replace_guarded(&self, expected:&str,replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
+    pub fn replace_guarded(
+        &self,
+        expected: &str,
+        replacement: &str,
+        claim: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), BackendError> {
         let mut completion = self.completion.lock().unwrap();
         if let Some(result) = completion.as_ref() {
             return result
@@ -742,7 +784,9 @@ impl EditableField {
             return Err(unavailable());
         }
         self.target.check_focus()?;
-        if !claim(){return Err(changed());}
+        if !claim() {
+            return Err(changed());
+        }
         let result = match self.target.set_text(replacement) {
             Ok(true) => verify_write(self.target.as_ref(), replacement).map(|after| {
                 *self.postimage.lock().unwrap() = Some(after);
@@ -760,9 +804,13 @@ impl EditableField {
         result
     }
     pub fn revert(&self, expected_replacement: &str) -> Result<(), BackendError> {
-        self.revert_guarded(expected_replacement,Arc::new(||true))
+        self.revert_guarded(expected_replacement, Arc::new(|| true))
     }
-    pub fn revert_guarded(&self,expected_replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
+    pub fn revert_guarded(
+        &self,
+        expected_replacement: &str,
+        claim: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), BackendError> {
         let mut completion = self.completion.lock().unwrap();
         match completion.as_ref() {
             Some(Ok(())) => {}
@@ -775,7 +823,9 @@ impl EditableField {
             return Err(changed());
         }
         self.target.check_focus()?;
-        if !claim(){return Err(changed());}
+        if !claim() {
+            return Err(changed());
+        }
         let result = match self.target.set_text(&self.original.text) {
             Ok(true) => verify_write(self.target.as_ref(), &self.original.text).map(|_| ()),
             Ok(false) => Err(unavailable()),
@@ -1092,14 +1142,18 @@ mod tests {
     }
 
     #[test]
-    fn revoked_commit_claim_is_checked_after_validation_before_native_dispatch(){
-        let target=Fixture::new();let field=EditableField::capture(target.clone()).unwrap();
-        assert!(field.replace_guarded("aね🙂z","changed",Arc::new(||false)).is_err());
+    fn revoked_commit_claim_is_checked_after_validation_before_native_dispatch() {
+        let target = Fixture::new();
+        let field = EditableField::capture(target.clone()).unwrap();
+        assert!(field
+            .replace_guarded("aね🙂z", "changed", Arc::new(|| false))
+            .is_err());
         assert!(target.0.lock().unwrap().writes.is_empty());
-        field.replace("aね🙂z","changed").unwrap();
-        assert!(field.revert_guarded("changed",Arc::new(||false)).is_err());
-        assert_eq!(target.0.lock().unwrap().writes.len(),1);
-        field.revert("changed").unwrap();assert_eq!(target.0.lock().unwrap().writes.len(),2);
+        field.replace("aね🙂z", "changed").unwrap();
+        assert!(field.revert_guarded("changed", Arc::new(|| false)).is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(), 1);
+        field.revert("changed").unwrap();
+        assert_eq!(target.0.lock().unwrap().writes.len(), 2);
     }
     #[test]
     fn full_field_undo_is_unicode_safe_single_use_and_compares_postimage() {

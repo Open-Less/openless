@@ -621,10 +621,7 @@ mod tests {
             spec.level_for("openless_core::asr"),
             log::LevelFilter::Debug
         );
-        assert_eq!(
-            spec.level_for("openless_linux_UI"),
-            log::LevelFilter::Info
-        );
+        assert_eq!(spec.level_for("openless_linux_UI"), log::LevelFilter::Info);
 
         let spec = FilterSpec::parse("openless_core=debug,openless_core::asr=warn").unwrap();
         assert_eq!(

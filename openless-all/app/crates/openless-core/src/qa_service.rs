@@ -295,7 +295,10 @@ impl QaService {
             let mut state = self.state.lock().expect("QA state lock poisoned");
             ensure_current_phase(&state.snapshot, session_id, QaPhase::Recording)?;
             state.snapshot.phase = QaPhase::Thinking;
-            state.snapshot.activity = Some(crate::domains::QaActivity { kind: crate::domains::QaActivityKind::Thinking, tool_name: None });
+            state.snapshot.activity = Some(crate::domains::QaActivity {
+                kind: crate::domains::QaActivityKind::Thinking,
+                tool_name: None,
+            });
             self.runtime_work.existing_work()
         };
         drop(startup);
@@ -393,7 +396,10 @@ impl QaService {
                 let conversation_id = state.snapshot.conversation_id.unwrap_or(session_id);
                 state.snapshot.panel_open = true;
                 state.snapshot.phase = QaPhase::Thinking;
-            state.snapshot.activity = Some(crate::domains::QaActivity { kind: crate::domains::QaActivityKind::Thinking, tool_name: None });
+                state.snapshot.activity = Some(crate::domains::QaActivity {
+                    kind: crate::domains::QaActivityKind::Thinking,
+                    tool_name: None,
+                });
                 state.snapshot.session_id = Some(session_id);
                 state.snapshot.conversation_id = Some(conversation_id);
                 state.snapshot.pending_approval_token = None;
@@ -1310,7 +1316,13 @@ impl QaProgressSink for QaServiceProgress {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
                 ensure_current_phase(&state.snapshot, session_id, QaPhase::Thinking)?;
                 state.snapshot.activity = Some(activity);
-                publish_qa_snapshot(&self.events, &state.snapshot, QaStateKind::Activity, None, None);
+                publish_qa_snapshot(
+                    &self.events,
+                    &state.snapshot,
+                    QaStateKind::Activity,
+                    None,
+                    None,
+                );
             }
             QaProgress::RecordingLevel(level) => {
                 let state = self.state.lock().expect("QA state lock poisoned");

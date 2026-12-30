@@ -351,8 +351,8 @@ impl CoreSyncStore {
                     let mut pack: crate::style_packs::StylePack = typed(record.pack.expose())?;
                     let was_imported = pack.kind == crate::style_packs::StylePackKind::Imported;
                     crate::style_packs::normalize_synced_builtin_pack(&mut pack);
-                    let recognized_projection = was_imported
-                        && pack.kind == crate::style_packs::StylePackKind::Builtin;
+                    let recognized_projection =
+                        was_imported && pack.kind == crate::style_packs::StylePackKind::Builtin;
                     let known_builtin = crate::style_packs::builtin_style_packs()
                         .iter()
                         .any(|builtin| builtin.id == pack.id);

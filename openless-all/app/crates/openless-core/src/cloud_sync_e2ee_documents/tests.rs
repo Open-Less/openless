@@ -124,74 +124,172 @@ fn all_current_preference_fields_have_an_explicit_registration() {
 #[test]
 fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_keys() {
     use registry::PreferenceClass::{DeviceProfile, Excluded, Portable};
-    assert_eq!(registry::preference_field("macosCompositionInput").unwrap().class, Excluded);
-    assert_eq!(registry::preference_field("windowsCompositionInput").unwrap().class, Portable);
+    assert_eq!(
+        registry::preference_field("macosCompositionInput")
+            .unwrap()
+            .class,
+        Excluded
+    );
+    assert_eq!(
+        registry::preference_field("windowsCompositionInput")
+            .unwrap()
+            .class,
+        Portable
+    );
     // Copied from the v1 registry at 79a0d54b; no profile/target-dependent list.
     let expected: std::collections::BTreeSet<_> = [
-        "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy", "insertAtCurrentCursor",
-        "restoreClipboardAfterPaste", "pasteShortcut", "allowNonTsfInsertionFallback",
-        "windowsInsertionMode", "windowsSendInputNewlineMode", "macosNewlineMode",
-        "windowsSendInputInsertionOnly", "windowsShowOpenlessInKeyboardList",
-        concat!("qa", "Hotkey"), "qaCompanionKey", "dictationReferencesEnabled",
-        "qaShortcutBehavior", "quickNoteHotkey", "selectionPolishHotkey", "customComboHotkey",
-        "translationHotkey", "skipAutoStyleHotkey", "switchStyleHotkey", "openAppHotkey",
-        "stylePackHotkeys", "codingAgentProvider", "codingAgentModel", "codingAgentPermissionMode",
-        "codingAgentWorkdir", "codingAgentExe", "codingAgentVoiceHotkey", "codingAgentPanelHotkey",
-        "codingAgentQuickHotkey", "remoteInputPort", "remoteInputDefaultMode", "localAsrActiveModel",
-        "localWhisperActiveModel", "localAsrMirror", "localAsrKeepLoadedSecs", "localAsrModelsBaseDir",
-        "foundryLocalAsrModel", "foundryLocalRuntimeSource", "foundryLocalAsrLanguageHint",
-        "foundryLocalAsrKeepLoadedSecs", "sherpaOnnxModel", "sherpaOnnxLanguageHint",
-        "sherpaOnnxKeepLoadedSecs", "localAsrFallbackEnabled", "quickNoteExportDirectory",
-        "marketplaceBaseUrl", "androidInsertStrategy", "androidOverlayTrigger",
-        "androidOverlayActivationMode", "androidOverlayLeftSwipeAction",
-        "androidOverlayCancelSwipeDirection", "androidOverlayGestureActions", "androidOverlaySizeDp",
-    ].into_iter().collect();
-    let actual: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS.iter()
-        .filter(|field| field.class == DeviceProfile).map(|field| field.key).collect();
+        "hotkey",
+        "dictationHotkey",
+        "microphoneDeviceName",
+        "useSystemProxy",
+        "insertAtCurrentCursor",
+        "restoreClipboardAfterPaste",
+        "pasteShortcut",
+        "allowNonTsfInsertionFallback",
+        "windowsInsertionMode",
+        "windowsSendInputNewlineMode",
+        "macosNewlineMode",
+        "windowsSendInputInsertionOnly",
+        "windowsShowOpenlessInKeyboardList",
+        concat!("qa", "Hotkey"),
+        "qaCompanionKey",
+        "dictationReferencesEnabled",
+        "qaShortcutBehavior",
+        "quickNoteHotkey",
+        "selectionPolishHotkey",
+        "customComboHotkey",
+        "translationHotkey",
+        "skipAutoStyleHotkey",
+        "switchStyleHotkey",
+        "openAppHotkey",
+        "stylePackHotkeys",
+        "codingAgentProvider",
+        "codingAgentModel",
+        "codingAgentPermissionMode",
+        "codingAgentWorkdir",
+        "codingAgentExe",
+        "codingAgentVoiceHotkey",
+        "codingAgentPanelHotkey",
+        "codingAgentQuickHotkey",
+        "remoteInputPort",
+        "remoteInputDefaultMode",
+        "localAsrActiveModel",
+        "localWhisperActiveModel",
+        "localAsrMirror",
+        "localAsrKeepLoadedSecs",
+        "localAsrModelsBaseDir",
+        "foundryLocalAsrModel",
+        "foundryLocalRuntimeSource",
+        "foundryLocalAsrLanguageHint",
+        "foundryLocalAsrKeepLoadedSecs",
+        "sherpaOnnxModel",
+        "sherpaOnnxLanguageHint",
+        "sherpaOnnxKeepLoadedSecs",
+        "localAsrFallbackEnabled",
+        "quickNoteExportDirectory",
+        "marketplaceBaseUrl",
+        "androidInsertStrategy",
+        "androidOverlayTrigger",
+        "androidOverlayActivationMode",
+        "androidOverlayLeftSwipeAction",
+        "androidOverlayCancelSwipeDirection",
+        "androidOverlayGestureActions",
+        "androidOverlaySizeDp",
+    ]
+    .into_iter()
+    .collect();
+    let actual: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS
+        .iter()
+        .filter(|field| field.class == DeviceProfile)
+        .map(|field| field.key)
+        .collect();
     assert_eq!(actual, expected);
 }
 
 #[test]
 fn frozen_v1_composition_fields_export_only_the_portable_windows_setting() {
     let mut data = snapshot();
-    data.preferences = SecretJson::new(json!({"macosCompositionInput":true,"windowsCompositionInput":true}));
+    data.preferences =
+        SecretJson::new(json!({"macosCompositionInput":true,"windowsCompositionInput":true}));
     let exported = export_snapshot(data).unwrap();
-    assert!(exported.documents.documents().documents.iter().any(|doc|
-        doc.kind == DocumentKind::Preferences && doc.id == "windowsCompositionInput" && doc.value == true));
-    assert!(!serde_json::to_string(exported.documents.documents()).unwrap().contains("macosCompositionInput"));
+    assert!(exported
+        .documents
+        .documents()
+        .documents
+        .iter()
+        .any(|doc| doc.kind == DocumentKind::Preferences
+            && doc.id == "windowsCompositionInput"
+            && doc.value == true));
+    assert!(!serde_json::to_string(exported.documents.documents())
+        .unwrap()
+        .contains("macosCompositionInput"));
     let mut invalid = exported.documents.documents().clone();
-    invalid.documents.push(LogicalDocument {id:"macosCompositionInput".into(),
-        kind:DocumentKind::Preferences,schema_version:1,value:json!(true)});
-    assert_eq!(validate_sync_documents(invalid, Revision::new(3)).unwrap_err(), DocumentError::ExcludedField);
+    invalid.documents.push(LogicalDocument {
+        id: "macosCompositionInput".into(),
+        kind: DocumentKind::Preferences,
+        schema_version: 1,
+        value: json!(true),
+    });
+    assert_eq!(
+        validate_sync_documents(invalid, Revision::new(3)).unwrap_err(),
+        DocumentError::ExcludedField
+    );
 }
 
 #[test]
 fn references_legacy_encrypted_profile_ignores_retired_screenshot_key() {
     let mut exported = sample().documents().clone();
-    let profile = exported.documents.iter_mut().find(|doc| doc.kind == DocumentKind::DeviceProfile).unwrap();
+    let profile = exported
+        .documents
+        .iter_mut()
+        .find(|doc| doc.kind == DocumentKind::DeviceProfile)
+        .unwrap();
     profile.value["preferences"]["dictationReferenceKey"] = json!({"obsolete": true});
     profile.value["preferences"]["dictationReferencesEnabled"] = json!(true);
-    let prefs: crate::shared_types::UserPreferences = serde_json::from_value(profile.value["preferences"].clone()).unwrap();
+    let prefs: crate::shared_types::UserPreferences =
+        serde_json::from_value(profile.value["preferences"].clone()).unwrap();
     assert!(prefs.dictation_references_enabled);
-    assert!(serde_json::to_value(prefs).unwrap().get("dictationReferenceKey").is_none());
+    assert!(serde_json::to_value(prefs)
+        .unwrap()
+        .get("dictationReferenceKey")
+        .is_none());
     validate_sync_documents(exported, Revision::new(3)).unwrap();
 }
 
 #[test]
 fn skip_auto_style_e2ee_device_profile_accepts_legacy_and_new_fields() {
     let mut old = sample().documents().clone();
-    let profile = old.documents.iter_mut().find(|doc| doc.kind == DocumentKind::DeviceProfile).unwrap();
-    profile.value["preferences"].as_object_mut().unwrap().remove("skipAutoStyleHotkey");
-    profile.value["preferences"].as_object_mut().unwrap().remove("skipAutoStylePickerEnabled");
+    let profile = old
+        .documents
+        .iter_mut()
+        .find(|doc| doc.kind == DocumentKind::DeviceProfile)
+        .unwrap();
+    profile.value["preferences"]
+        .as_object_mut()
+        .unwrap()
+        .remove("skipAutoStyleHotkey");
+    profile.value["preferences"]
+        .as_object_mut()
+        .unwrap()
+        .remove("skipAutoStylePickerEnabled");
     validate_sync_documents(old, Revision::new(3)).unwrap();
     let mut data = snapshot();
     data.preferences.expose_mut()["skipAutoStyleHotkey"] = json!({"primary":"","modifiers":[]});
     data.preferences.expose_mut()["skipAutoStylePickerEnabled"] = json!(true);
     let exported = export_snapshot(data).unwrap();
     let documents = &exported.documents.documents().documents;
-    let profile = documents.iter().find(|doc| doc.kind == DocumentKind::DeviceProfile).unwrap();
-    assert_eq!(profile.value["preferences"]["skipAutoStyleHotkey"]["primary"], "");
-    let picker = documents.iter().find(|doc| doc.kind == DocumentKind::Preferences && doc.id == "skipAutoStylePickerEnabled").unwrap();
+    let profile = documents
+        .iter()
+        .find(|doc| doc.kind == DocumentKind::DeviceProfile)
+        .unwrap();
+    assert_eq!(
+        profile.value["preferences"]["skipAutoStyleHotkey"]["primary"],
+        ""
+    );
+    let picker = documents
+        .iter()
+        .find(|doc| doc.kind == DocumentKind::Preferences && doc.id == "skipAutoStylePickerEnabled")
+        .unwrap();
     assert_eq!(picker.value, true);
 }
 

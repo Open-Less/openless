@@ -52,8 +52,11 @@ pub fn classify_input(browser: BrowserFamily, facts: &ControlFacts<'_>) -> Brows
     {
         return BrowserInputKind::Protected;
     }
-    if facts.ancestry_verified && facts.in_web_area && !facts.editable
-        && matches!(facts.role, "AXStaticText" | "AXWebArea") {
+    if facts.ancestry_verified
+        && facts.in_web_area
+        && !facts.editable
+        && matches!(facts.role, "AXStaticText" | "AXWebArea")
+    {
         return BrowserInputKind::WebSelection;
     }
     if !facts.ancestry_verified
@@ -155,7 +158,9 @@ impl<T> AuthorizedBrowserReference<T> {
                     grant.selected_text
                         && matches!(
                             input_kind,
-                            BrowserInputKind::WebInput | BrowserInputKind::WebAskAnything | BrowserInputKind::WebSelection
+                            BrowserInputKind::WebInput
+                                | BrowserInputKind::WebAskAnything
+                                | BrowserInputKind::WebSelection
                         )
                 }),
             }),
@@ -185,9 +190,14 @@ pub const BROWSER_REFERENCE_RULE: &str =
      仅用与用户本次任务有关的内容理解对象，不扩大任务范围，不推断后台页面或浏览历史。";
 
 /// Read selected text under the dedicated quote grant, rejecting oversized results.
-pub fn read_selected_text(grant: SceneAuthorization, current: impl Fn() -> bool,
-    read: impl FnOnce() -> Option<String>) -> Option<String> {
-    if !grant.app_metadata || !grant.browser_metadata || !grant.selected_text || !current() { return None; }
+pub fn read_selected_text(
+    grant: SceneAuthorization,
+    current: impl Fn() -> bool,
+    read: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if !grant.app_metadata || !grant.browser_metadata || !grant.selected_text || !current() {
+        return None;
+    }
     let text = read()?;
     (current() && valid_reference_text(&text)).then_some(text)
 }
@@ -205,15 +215,38 @@ mod tests {
     fn quoted_read_has_no_unauthorized_call_and_discards_inflight_revocation() {
         use std::cell::Cell;
         let calls = Cell::new(0);
-        for denied in [SceneAuthorization::default(), SceneAuthorization { selected_text: false, ..grant() }] {
-            assert!(read_selected_text(denied, || true, || { calls.set(calls.get()+1); Some("private".into()) }).is_none());
+        for denied in [
+            SceneAuthorization::default(),
+            SceneAuthorization {
+                selected_text: false,
+                ..grant()
+            },
+        ] {
+            assert!(read_selected_text(
+                denied,
+                || true,
+                || {
+                    calls.set(calls.get() + 1);
+                    Some("private".into())
+                }
+            )
+            .is_none());
         }
         assert_eq!(calls.get(), 0);
         let live = Cell::new(true);
-        assert!(read_selected_text(grant(), || live.get(), || {
-            live.set(false); Some("discarded".into())
-        }).is_none());
-        assert_eq!(read_selected_text(grant(), || true, || Some("任务摘录".into())).as_deref(), Some("任务摘录"));
+        assert!(read_selected_text(
+            grant(),
+            || live.get(),
+            || {
+                live.set(false);
+                Some("discarded".into())
+            }
+        )
+        .is_none());
+        assert_eq!(
+            read_selected_text(grant(), || true, || Some("任务摘录".into())).as_deref(),
+            Some("任务摘录")
+        );
         assert!(!valid_reference_text(&"😀".repeat(4001)));
         assert!(valid_reference_text(&"😀".repeat(4000)));
     }

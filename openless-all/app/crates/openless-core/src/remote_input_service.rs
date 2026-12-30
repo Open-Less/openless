@@ -148,6 +148,7 @@ struct RemoteInputState {
     recoverable_sessions: VecDeque<(SessionId, SecretValue, std::time::Instant)>,
     pin_fails: HashMap<String, (u32, Option<std::time::Instant>)>,
     global_pin_fails: (u32, std::time::Instant),
+    native_pairing_attempts: VecDeque<(String, std::time::Instant)>,
     /// Wrong PINs since the current code was issued or last used successfully.
     total_pin_fails: u32,
 }
@@ -197,6 +198,7 @@ impl RemoteInputService {
                 recoverable_sessions: VecDeque::new(),
                 pin_fails: HashMap::new(),
                 global_pin_fails: (0, std::time::Instant::now()),
+                native_pairing_attempts: VecDeque::new(),
                 total_pin_fails: 0,
             })),
         })
@@ -379,6 +381,35 @@ impl RemoteInputService {
             self.stop_server_and_sessions().await?;
             self.start_server(port).await?;
         }
+        Ok(())
+    }
+
+    fn begin_native_pairing_inner(&self, peer: String) -> Result<(), BackendError> {
+        let mut state = self.state.lock().expect("remote input state lock poisoned");
+        if !state.running {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidState,
+                "remote input is not running",
+            ));
+        }
+        let now = std::time::Instant::now();
+        state
+            .native_pairing_attempts
+            .retain(|(_, at)| now.duration_since(*at).as_secs() < PIN_GLOBAL_WINDOW_SECS);
+        if state.native_pairing_attempts.len() >= PIN_GLOBAL_MAX_FAILS as usize
+            || state
+                .native_pairing_attempts
+                .iter()
+                .filter(|(ip, _)| ip == &peer)
+                .count()
+                >= PIN_MAX_FAILS as usize
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidState,
+                "native pairing rate limited",
+            ));
+        }
+        state.native_pairing_attempts.push_back((peer, now));
         Ok(())
     }
 
@@ -704,6 +735,11 @@ impl RemoteInputApi for RemoteInputService {
     fn configure(&self, config: RemoteInputConfig) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
         Box::pin(async move { service.configure_inner(config).await })
+    }
+
+    fn begin_native_pairing(&self, peer: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        let result = self.begin_native_pairing_inner(peer);
+        Box::pin(async move { result })
     }
 
     fn authenticate(

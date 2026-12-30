@@ -152,11 +152,7 @@ mod tests {
         let old_raw = format!("{A}.raw.wav");
         let new = format!("{B}.wav");
         let doomed = expired_recordings(
-            [
-                at(&old, 3 * 86_400),
-                at(&old_raw, 3 * 86_400),
-                at(&new, 60),
-            ],
+            [at(&old, 3 * 86_400), at(&old_raw, 3 * 86_400), at(&new, 60)],
             1,
             200,
             now_at(),

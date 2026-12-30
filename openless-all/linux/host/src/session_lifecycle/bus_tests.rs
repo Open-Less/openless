@@ -6,7 +6,7 @@ use dbus::{
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
-    sync::{mpsc, atomic::AtomicUsize},
+    sync::{atomic::AtomicUsize, mpsc},
 };
 const NAME: &str = "org.freedesktop.login1";
 const SESSION: &str = "/org/freedesktop/login1/session/test";
@@ -63,7 +63,11 @@ fn fake_fault(
     address: &str,
     locked: Arc<AtomicBool>,
     fault: Arc<AtomicUsize>,
-) -> (Arc<SyncConnection>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+) -> (
+    Arc<SyncConnection>,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
     let connection = Arc::new(SyncConnection::new_address(address).unwrap());
     connection.request_name(NAME, false, false, true).unwrap();
     connection.start_receive(
@@ -71,13 +75,20 @@ fn fake_fault(
         Box::new(move |message, connection| {
             let member = message.member().unwrap().to_string();
             let mode = fault.load(Ordering::Acquire);
-            let failed = || message.error(
-                &dbus::strings::ErrorName::new("org.freedesktop.DBus.Error.Failed").unwrap(),
-                &std::ffi::CString::new("injected validation failure").unwrap(),
-            );
+            let failed = || {
+                message.error(
+                    &dbus::strings::ErrorName::new("org.freedesktop.DBus.Error.Failed").unwrap(),
+                    &std::ffi::CString::new("injected validation failure").unwrap(),
+                )
+            };
             if matches!(member.as_str(), "GetSessionByPID" | "GetSession") {
-                if mode == 1 { return true; }
-                if mode == 2 { connection.send(failed()).unwrap(); return true; }
+                if mode == 1 {
+                    return true;
+                }
+                if mode == 2 {
+                    connection.send(failed()).unwrap();
+                    return true;
+                }
             }
             let reply = match member.as_str() {
                 "GetSessionByPID" | "GetSession" => message
@@ -87,12 +98,18 @@ fn fake_fault(
                     let (_, property): (String, String) = message.read2().unwrap();
                     match property.as_str() {
                         "User" => message.method_return().append1(dbus::arg::Variant((
-                            if mode == 3 { unsafe { libc::geteuid() }.wrapping_add(1) } else { unsafe { libc::geteuid() } },
+                            if mode == 3 {
+                                unsafe { libc::geteuid() }.wrapping_add(1)
+                            } else {
+                                unsafe { libc::geteuid() }
+                            },
                             dbus::Path::new("/org/freedesktop/login1/user/test").unwrap(),
                         ))),
                         "Active" if mode == 4 => failed(),
                         "Active" => message.method_return().append1(dbus::arg::Variant(true)),
-                        "InhibitDelayMaxUSec" => message.method_return().append1(dbus::arg::Variant(500_000u64)),
+                        "InhibitDelayMaxUSec" => message
+                            .method_return()
+                            .append1(dbus::arg::Variant(500_000u64)),
                         "LockedHint" => message
                             .method_return()
                             .append1(dbus::arg::Variant(locked.load(Ordering::Acquire))),
@@ -123,21 +140,40 @@ fn fake_fault(
 fn initial_validation_failures_remain_fenced_until_verified_rebound() {
     for case in 1..=6 {
         let mut command = Command::new("dbus-run-session");
-        command.arg("--").arg(std::env::current_exe().unwrap()).args([
-            "--exact", "session_lifecycle::bus_tests::initial_validation_child", "--nocapture",
-        ]).env("OPENLESS_LOGIN_STARTUP_CASE", case.to_string()).env_remove("XDG_SESSION_ID");
-        let result = crate::active_window::bounded_probe_output(&mut command, Duration::from_secs(14), 65536).expect("startup validation child timed out");
-        assert!(result.status.success(), "case {case}: {}", String::from_utf8_lossy(&result.stdout));
+        command
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_lifecycle::bus_tests::initial_validation_child",
+                "--nocapture",
+            ])
+            .env("OPENLESS_LOGIN_STARTUP_CASE", case.to_string())
+            .env_remove("XDG_SESSION_ID");
+        let result = crate::active_window::bounded_probe_output(
+            &mut command,
+            Duration::from_secs(14),
+            65536,
+        )
+        .expect("startup validation child timed out");
+        assert!(
+            result.status.success(),
+            "case {case}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
     }
 }
 #[test]
 fn initial_validation_child() {
-    let Ok(case) = std::env::var("OPENLESS_LOGIN_STARTUP_CASE") else { return; };
+    let Ok(case) = std::env::var("OPENLESS_LOGIN_STARTUP_CASE") else {
+        return;
+    };
     let case: usize = case.parse().unwrap();
     let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
     std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &address);
     let fault = Arc::new(AtomicUsize::new(case));
-    let fixture = (case <= 4).then(|| fake_fault(&address, Arc::new(AtomicBool::new(false)), fault.clone()));
+    let fixture =
+        (case <= 4).then(|| fake_fault(&address, Arc::new(AtomicBool::new(false)), fault.clone()));
     let desktop = case != 6;
     fence_capture(true);
     let stop = Arc::new(AtomicBool::new(false));
@@ -145,23 +181,42 @@ fn initial_validation_child() {
     let (tx, rx) = mpsc::channel();
     let watcher = std::thread::spawn(move || {
         let mut state = SessionState::pending(desktop);
-        watch_with_sleep_delay(|event| {
-            fence_capture(state.apply(event));
-            tx.send(event).unwrap();
-        }, watch_stop, desktop).unwrap();
+        watch_with_sleep_delay(
+            |event| {
+                fence_capture(state.apply(event));
+                tx.send(event).unwrap();
+            },
+            watch_stop,
+            desktop,
+        )
+        .unwrap();
     });
     let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     if case == 6 {
         assert_eq!(event, SessionEvent::Unavailable);
-        assert!(!capture_blocked(), "proven absent headless service may degrade");
+        assert!(
+            !capture_blocked(),
+            "proven absent headless service may degrade"
+        );
     } else {
-        assert_eq!(event, SessionEvent::Lost, "initial failures are not proof of absence");
+        assert_eq!(
+            event,
+            SessionEvent::Lost,
+            "initial failures are not proof of absence"
+        );
         assert!(capture_blocked());
         assert!(admit_capture(&Arc::new(AtomicBool::new(false))).is_err());
         if case <= 4 {
             fault.store(0, Ordering::Release);
             let rebound = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert!(matches!(rebound, SessionEvent::Rebound { active: true, locked: false, .. }));
+            assert!(matches!(
+                rebound,
+                SessionEvent::Rebound {
+                    active: true,
+                    locked: false,
+                    ..
+                }
+            ));
             assert!(!capture_blocked());
         }
     }
@@ -203,7 +258,7 @@ fn isolated_owner_rebind_child() {
     ));
     assert!(!state.apply(initial));
     let old_capture = Arc::new(AtomicBool::new(false));
-    let _old_native=admit_capture(&old_capture).unwrap();
+    let _old_native = admit_capture(&old_capture).unwrap();
     first
         .send(
             dbus::Message::new_method_call(
@@ -250,7 +305,7 @@ fn isolated_owner_rebind_child() {
     assert!(!capture_blocked());
     assert!(old_capture.load(Ordering::Acquire));
     let new_capture = Arc::new(AtomicBool::new(false));
-    let _new_native=admit_capture(&new_capture).unwrap();
+    let _new_native = admit_capture(&new_capture).unwrap();
     assert!(!new_capture.load(Ordering::Acquire));
     stop.store(true, Ordering::Release);
     watcher.join().unwrap();

@@ -296,9 +296,7 @@ impl Graph {
             }
             let mut numel: usize = 1;
             for &d in &shape {
-                numel = numel
-                    .checked_mul(d as usize)
-                    .ok_or(InferError::Truncated)?;
+                numel = numel.checked_mul(d as usize).ok_or(InferError::Truncated)?;
             }
             slots.push(Slot {
                 kind,
@@ -440,7 +438,9 @@ impl Graph {
                 let s = &self.slots[sid as usize];
                 // `exec()` writes directly to `arena.add(slots[o].off)`, so op outputs must be concrete ARENA slots.
                 if s.kind != SLOT_ARENA {
-                    return Err(InferError::BadOperand("op output must be a concrete ARENA slot"));
+                    return Err(InferError::BadOperand(
+                        "op output must be a concrete ARENA slot",
+                    ));
                 }
                 let Some(end) = (s.off as usize).checked_add(s.numel) else {
                     return Err(InferError::LayoutOverlap { op: oi });

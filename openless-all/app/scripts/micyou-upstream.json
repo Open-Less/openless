@@ -1,19 +1,19 @@
 {
   "repository": "MicYou-Dev/MicYou",
-  "revision": "692ecbb9cee1ac45da590cadb59b645f23c1ea65",
-  "patchSha256": "bcfc649206b2dda9e6737f0368f13d5ec214e5b288848032cdaeb957c6f57c8b",
+  "revision": "1d7df165d4720345ef344bb890a196d223307f4a",
+  "patchSha256": "7b4483d92505add955bb9ffee0ec45248549fe1f6efa70add27d929c38ec16c0",
   "files": {
     "crates/micyou-dsp/src/lib.rs": {
-      "upstreamSha256": "5595c3078f9e66072711384c9d1376ec27503bafba27d26939f11e608dd37992",
-      "localSha256": "e3ea10b97a6210cd743f5ea3ca5272b1ee083d200e18ebe9d6e84bd65fd751f1"
+      "upstreamSha256": "eaf6192172877443ad31a8c7c064b5f6a9be7fd35275c4cec96a371fb556a518",
+      "localSha256": "4cb544ba05777fa9a23de292a41ce8eefa59a183c7f37b7dea045f0d4a5477a2"
     },
     "crates/micyou-infer/src/lib.rs": {
       "upstreamSha256": "a2d412f007ee15148e9a3684db8f59559e1057f62109f6ed5a1ca5fe951f5883",
       "localSha256": "c2d23342fb5e5a6916e1cd5214231d131b0d879f0a7b8e952276692f2bd91058"
     },
     "crates/micyou-infer/src/ops.rs": {
-      "upstreamSha256": "718c52a97d87a18043822f55f876ee03231429d5989361938f7e5b8d6dd459e9",
-      "localSha256": "3963fbf11d5bce52ca042d56e64402d7ff0dfe2631e88eae7dce13fb8523263c"
+      "upstreamSha256": "17a78f4f7606d88033c866c36e285ea34c293bfa413f0320af0617247e2a010e",
+      "localSha256": "bdaa36b4cb001fc1d83ec59656e858fd5dd1be1fce788e46328989bea8dded77"
     },
     "crates/micyou-dsp/src/assets/purevox6.mcy": {
       "upstreamSha256": "88fe0a1f44b93942770c97c576eab84ff193370b96cb311671900c07ef213147",

@@ -39,13 +39,22 @@ impl Sandbox {
             .filter(|(ticket, _)| ticket.current())
             .ok_or_else(denied)
     }
-    fn publish(&self, ticket: &Ticket, vault: oo7::file::Keyring, cancelled: &AtomicBool) -> Result<(), BackendError> {
-        self.gate.commit(ticket, || {
-            let _publication = crate::linux_access::UNLOCK_PUBLICATION.lock().unwrap();
-            if cancelled.load(Ordering::Acquire) { return Err(denied()); }
-            self.state.lock().unwrap().vault = Some((ticket.clone(), Arc::new(vault)));
-            Ok(())
-        }).map_err(|_| denied())?
+    fn publish(
+        &self,
+        ticket: &Ticket,
+        vault: oo7::file::Keyring,
+        cancelled: &AtomicBool,
+    ) -> Result<(), BackendError> {
+        self.gate
+            .commit(ticket, || {
+                let _publication = crate::linux_access::UNLOCK_PUBLICATION.lock().unwrap();
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(denied());
+                }
+                self.state.lock().unwrap().vault = Some((ticket.clone(), Arc::new(vault)));
+                Ok(())
+            })
+            .map_err(|_| denied())?
     }
     fn begin_lock(&self) {
         let mut state = self.state.lock().unwrap();
@@ -322,9 +331,14 @@ mod tests {
             assert!(store.snapshot().is_err());
         }
         let directory = tempfile::tempdir().unwrap();
-        let vault = Arc::new(runtime().block_on(oo7::file::Keyring::load(
-            &directory.path().join("cache.keyring"), oo7::Secret::blob([42u8; 64]),
-        )).unwrap());
+        let vault = Arc::new(
+            runtime()
+                .block_on(oo7::file::Keyring::load(
+                    &directory.path().join("cache.keyring"),
+                    oo7::Secret::blob([42u8; 64]),
+                ))
+                .unwrap(),
+        );
         let ticket = store.gate.ticket();
         store.state.lock().unwrap().vault = Some((ticket, vault.clone()));
         for _ in 0..1000 {
@@ -348,27 +362,62 @@ mod tests {
             let key = oo7::Secret::blob([42u8; 64]);
             let attrs = vec![("service", "test"), ("username", "A")];
             let store = Sandbox::new();
-            let vault = runtime().block_on(oo7::file::Keyring::load(&path, key.clone())).unwrap();
-            runtime().block_on(vault.create_item("A", &attrs, oo7::Secret::text("original"), true)).unwrap();
-            store.publish(&store.gate.ticket(), vault, &AtomicBool::new(false)).unwrap();
+            let vault = runtime()
+                .block_on(oo7::file::Keyring::load(&path, key.clone()))
+                .unwrap();
+            runtime()
+                .block_on(vault.create_item("A", &attrs, oo7::Secret::text("original"), true))
+                .unwrap();
+            store
+                .publish(&store.gate.ticket(), vault, &AtomicBool::new(false))
+                .unwrap();
             let (ticket, vault) = store.snapshot().unwrap();
             let queued = ticket.clone();
             std::fs::rename(&live, &saved).unwrap();
             std::fs::write(&live, b"fault injection").unwrap();
-            assert!(store.mutate(&ticket, || runtime().block_on(async {
-                if delete { vault.delete(&attrs).await.map_err(|_| storage_error()) }
-                else { vault.create_item("A", &attrs, oo7::Secret::text("failed replacement"), true).await.map(|_| ()).map_err(|_| storage_error()) }
-            })).is_err());
+            assert!(store
+                .mutate(&ticket, || runtime().block_on(async {
+                    if delete {
+                        vault.delete(&attrs).await.map_err(|_| storage_error())
+                    } else {
+                        vault
+                            .create_item("A", &attrs, oo7::Secret::text("failed replacement"), true)
+                            .await
+                            .map(|_| ())
+                            .map_err(|_| storage_error())
+                    }
+                }))
+                .is_err());
             assert!(!store.ready());
             assert!(store.snapshot().is_err());
-            assert!(store.mutate::<()>(&queued, || panic!("stale cache must not write")).is_err());
+            assert!(store
+                .mutate::<()>(&queued, || panic!("stale cache must not write"))
+                .is_err());
             std::fs::remove_file(&live).unwrap();
             std::fs::rename(&saved, &live).unwrap();
-            let reloaded = runtime().block_on(oo7::file::Keyring::load(&path, key.clone())).unwrap();
-            store.publish(&store.gate.ticket(), reloaded, &AtomicBool::new(false)).unwrap();
+            let reloaded = runtime()
+                .block_on(oo7::file::Keyring::load(&path, key.clone()))
+                .unwrap();
+            store
+                .publish(&store.gate.ticket(), reloaded, &AtomicBool::new(false))
+                .unwrap();
             let (ticket, vault) = store.snapshot().unwrap();
-            store.mutate(&ticket, || runtime().block_on(vault.create_item("B", &vec![("service", "test"), ("username", "B")], oo7::Secret::text("unrelated"), true)).map(|_| ()).map_err(|_| storage_error())).unwrap();
-            let reopened = runtime().block_on(oo7::file::Keyring::load(&path, key)).unwrap();
+            store
+                .mutate(&ticket, || {
+                    runtime()
+                        .block_on(vault.create_item(
+                            "B",
+                            &vec![("service", "test"), ("username", "B")],
+                            oo7::Secret::text("unrelated"),
+                            true,
+                        ))
+                        .map(|_| ())
+                        .map_err(|_| storage_error())
+                })
+                .unwrap();
+            let reopened = runtime()
+                .block_on(oo7::file::Keyring::load(&path, key))
+                .unwrap();
             let items = runtime().block_on(reopened.search_items(&attrs)).unwrap();
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].secret().as_bytes(), b"original");
@@ -378,7 +427,12 @@ mod tests {
     fn dropping_async_unlock_rejects_late_portal_success() {
         let store = Arc::new(Sandbox::new());
         let directory = tempfile::tempdir().unwrap();
-        let vault = runtime().block_on(oo7::file::Keyring::load(&directory.path().join("vault"), oo7::Secret::blob([42u8; 64]))).unwrap();
+        let vault = runtime()
+            .block_on(oo7::file::Keyring::load(
+                &directory.path().join("vault"),
+                oo7::Secret::blob([42u8; 64]),
+            ))
+            .unwrap();
         let (entered, pending) = mpsc::channel();
         let (release, late) = mpsc::channel();
         let (finished, done) = mpsc::channel();
@@ -393,7 +447,9 @@ mod tests {
                     late.recv().unwrap();
                     let result = worker_store.publish(&ticket, vault, &flag);
                     finished.send(result.is_err()).unwrap();
-                }).await.unwrap();
+                })
+                .await
+                .unwrap();
             });
             assert!(futures_util::poll!(&mut request).is_pending());
             pending.recv_timeout(Duration::from_secs(2)).unwrap();

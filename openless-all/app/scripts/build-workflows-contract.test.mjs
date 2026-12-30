@@ -13,7 +13,7 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'release.yml'],
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ime-hotwords-pack.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'release.yml'],
   'Workflow topology must include the dedicated iOS development delivery entry point',
 );
 
@@ -34,6 +34,13 @@ for (const wfName of workflowFiles) {
     'read',
     `${wfName} must default to top-level permissions.contents = read`,
   );
+
+  if (wfName === 'ime-hotwords-pack.yml') {
+    assert.equal(doc.on, 'workflow_dispatch');
+    assert.deepEqual(Object.keys(doc.jobs), ['pack']);
+    assert.equal(doc.jobs.pack.steps[0].with['persist-credentials'], false);
+    assert.match(raw, /sha256sum hotwords\.olx > SHA256SUMS/);
+  }
 
   if (wfName === 'ios-dev-ipa.yml') {
     assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']);

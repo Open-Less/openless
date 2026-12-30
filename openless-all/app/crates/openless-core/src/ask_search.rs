@@ -40,7 +40,8 @@ impl SearchTurn {
             if query.is_empty() {
                 return Err(PublicQueryError::Empty);
             }
-            if query.chars().count() > MAX_PUBLIC_QUERY_CHARS || query.chars().any(char::is_control) {
+            if query.chars().count() > MAX_PUBLIC_QUERY_CHARS || query.chars().any(char::is_control)
+            {
                 return Err(PublicQueryError::TooLong);
             }
             Some(query.to_owned())
@@ -338,11 +339,19 @@ impl SearchRun<'_> {
             return Ok(SearchStatus::NoResults);
         }
         join_all(pages.into_iter().map(|(index, url)| self.read(index, url))).await;
-        Ok(if self.state.lock().evidence.iter().any(|entry| usable_evidence(entry, self.attempt.public_query())) {
-            SearchStatus::Done
-        } else {
-            SearchStatus::NoResults
-        })
+        Ok(
+            if self
+                .state
+                .lock()
+                .evidence
+                .iter()
+                .any(|entry| usable_evidence(entry, self.attempt.public_query()))
+            {
+                SearchStatus::Done
+            } else {
+                SearchStatus::NoResults
+            },
+        )
     }
 
     async fn read(&self, index: usize, url: String) {
@@ -365,8 +374,10 @@ impl SearchRun<'_> {
             Ok(excerpt) => {
                 let relevant = {
                     let state = self.state.lock();
-                    relevant_title(&state.evidence[index].source.title, self.attempt.public_query())
-                        && !excerpt.trim().is_empty()
+                    relevant_title(
+                        &state.evidence[index].source.title,
+                        self.attempt.public_query(),
+                    ) && !excerpt.trim().is_empty()
                 };
                 if relevant {
                     self.update_read(index, ReadStatus::Read, Some(excerpt));
@@ -520,17 +531,25 @@ impl crate::ask::SearchTool for WebSearchTool {
             };
             match outcome.status {
                 SearchStatus::Idle => Ok(AskSearchResult::Disabled),
-                SearchStatus::NoResults => Ok(if outcome.sources.iter().any(|source| source.snippet.is_some()) {
-                    AskSearchResult::SnippetOnly
-                } else {
-                    AskSearchResult::NoResults
-                }),
+                SearchStatus::NoResults => Ok(
+                    if outcome
+                        .sources
+                        .iter()
+                        .any(|source| source.snippet.is_some())
+                    {
+                        AskSearchResult::SnippetOnly
+                    } else {
+                        AskSearchResult::NoResults
+                    },
+                ),
                 SearchStatus::Cancelled => Err(BackendError::new(
                     BackendErrorCode::Cancelled,
                     "Search cancelled",
                 )),
                 SearchStatus::Done => {
-                    let evidence = outcome.evidence.into_iter()
+                    let evidence = outcome
+                        .evidence
+                        .into_iter()
                         .filter(|entry| usable_evidence(entry, &request.public_query))
                         .collect();
                     let evidence = budgeted_evidence(evidence, request.evidence_token_budget);
@@ -553,7 +572,10 @@ impl crate::ask::SearchTool for WebSearchTool {
 
 fn usable_evidence(entry: &SearchEvidence, query: &str) -> bool {
     if entry.source.read_status != ReadStatus::Read
-        || entry.excerpt.as_ref().is_none_or(|excerpt| excerpt.trim().is_empty())
+        || entry
+            .excerpt
+            .as_ref()
+            .is_none_or(|excerpt| excerpt.trim().is_empty())
     {
         return false;
     }
@@ -563,7 +585,13 @@ fn usable_evidence(entry: &SearchEvidence, query: &str) -> bool {
 fn relevant_title(title: &str, query: &str) -> bool {
     let title = title.to_lowercase();
     let query = query.to_lowercase();
-    let about_tools = ["web search settings", "enable web search", "怎么开启搜索", "如何启用搜索", "如何开通搜索"];
+    let about_tools = [
+        "web search settings",
+        "enable web search",
+        "怎么开启搜索",
+        "如何启用搜索",
+        "如何开通搜索",
+    ];
     !about_tools.iter().any(|cue| title.contains(cue))
         || about_tools.iter().any(|cue| query.contains(cue))
 }

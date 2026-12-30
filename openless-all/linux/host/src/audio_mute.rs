@@ -147,8 +147,12 @@ mod platform {
                 .trim()
                 .to_string());
         }
-        let target = std::str::from_utf8(&output.stdout).unwrap_or_default().trim();
-        (!target.is_empty()).then(|| target.to_string()).ok_or_else(|| "pactl returned an empty default sink".to_string())
+        let target = std::str::from_utf8(&output.stdout)
+            .unwrap_or_default()
+            .trim();
+        (!target.is_empty())
+            .then(|| target.to_string())
+            .ok_or_else(|| "pactl returned an empty default sink".to_string())
     }
 
     fn pactl_muted(target: &str) -> Result<bool, String> {
@@ -222,7 +226,10 @@ mod tests {
             super::parse_wpctl_object_id("object.id = 42\nnode.name = \\\"speaker\\\""),
             Some("42".into())
         );
-        assert_eq!(super::parse_wpctl_object_id("object.id = @DEFAULT_AUDIO_SINK@"), None);
+        assert_eq!(
+            super::parse_wpctl_object_id("object.id = @DEFAULT_AUDIO_SINK@"),
+            None
+        );
         assert_eq!(super::parse_wpctl_object_id("object.id = 42x"), None);
     }
 

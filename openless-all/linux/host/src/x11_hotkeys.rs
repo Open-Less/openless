@@ -55,9 +55,10 @@ type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XPendingFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XNextEventFn = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
 type XPeekEventFn = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
-type XSetErrorHandlerFn = unsafe extern "C" fn(
-    Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>,
-) -> Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>;
+type XSetErrorHandlerFn =
+    unsafe extern "C" fn(
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>,
+    ) -> Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>;
 
 unsafe extern "C" fn ignore_x11_error(_display: *mut c_void, _error: *mut c_void) -> c_int {
     0
@@ -194,7 +195,8 @@ pub fn should_enable_x11_fallback(
 
 fn collect_grab_specs(target: &HotkeyRuntimeTarget) -> Vec<RawGrabSpec> {
     let mut specs = Vec::new();
-    let mut push_binding = |binding: &openless_core::shared_types::ShortcutBinding, action: X11Action| {
+    let mut push_binding = |binding: &openless_core::shared_types::ShortcutBinding,
+                            action: X11Action| {
         if binding.primary.is_empty() || crate::settings::is_bare_modifier_binding(binding) {
             return;
         }
@@ -250,10 +252,7 @@ pub struct X11HotkeyListener {
 }
 
 impl X11HotkeyListener {
-    pub fn start_if_applicable(
-        preferences: &UserPreferences,
-        fcitx5_ready: bool,
-    ) -> Option<Self> {
+    pub fn start_if_applicable(preferences: &UserPreferences, fcitx5_ready: bool) -> Option<Self> {
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         let x11 = std::env::var("DISPLAY").ok();
         if !should_enable_x11_fallback(wayland.as_deref(), x11.as_deref(), fcitx5_ready) {
@@ -332,7 +331,9 @@ impl X11HotkeyListener {
 impl Drop for X11HotkeyListener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -443,13 +444,12 @@ fn run_x11_loop(
                         wake_thread(&waker);
                     }
                 } else if kind == KEY_RELEASE {
-                    let key_entry = held
-                        .keys()
-                        .find(|(code, _)| *code == keycode)
-                        .copied();
+                    let key_entry = held.keys().find(|(code, _)| *code == keycode).copied();
                     if let Some(entry_key) = key_entry {
                         if let Some((press_id, spec)) = held.remove(&entry_key) {
-                            if let Some(ev) = spec.action.release(press_id, spec.symbol, spec.states) {
+                            if let Some(ev) =
+                                spec.action.release(press_id, spec.symbol, spec.states)
+                            {
                                 queue.lock().unwrap().push_back(ev);
                                 wake_thread(&waker);
                             }
@@ -486,7 +486,11 @@ mod tests {
     fn x11_fallback_enables_only_for_pure_x11_without_fcitx5() {
         assert!(should_enable_x11_fallback(None, Some(":0"), false));
         assert!(should_enable_x11_fallback(Some("  "), Some(":1"), false));
-        assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), false));
+        assert!(!should_enable_x11_fallback(
+            Some("wayland-0"),
+            Some(":0"),
+            false
+        ));
         assert!(!should_enable_x11_fallback(None, Some(":0"), true));
         assert!(!should_enable_x11_fallback(None, None, false));
     }

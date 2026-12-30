@@ -130,7 +130,9 @@ impl QaRuntimeAdapter for FixtureQaRuntime {
         let selection = self.selection.lock().unwrap().clone();
         let gate = self.record_start_gate.lock().unwrap().clone();
         Box::pin(async move {
-            if let Some(gate) = gate { gate.acquire().await.unwrap().forget(); }
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
             progress.publish(session_id, QaProgress::SelectionCaptured(selection))?;
             progress.publish(session_id, QaProgress::RecordingLevel(1.5))?;
             Ok(())
@@ -197,9 +199,13 @@ impl QaRuntimeAdapter for FixtureQaRuntime {
         let gate = Arc::clone(&self.answer_gate);
         Box::pin(async move {
             if emit_web_activity {
-                progress.publish(request.session_id, QaProgress::Activity(openless_core::QaActivity {
-                    kind: openless_core::QaActivityKind::SearchingWeb, tool_name: Some("web_search".into())
-                }))?;
+                progress.publish(
+                    request.session_id,
+                    QaProgress::Activity(openless_core::QaActivity {
+                        kind: openless_core::QaActivityKind::SearchingWeb,
+                        tool_name: Some("web_search".into()),
+                    }),
+                )?;
             }
             answer_entered.store(true, Ordering::Release);
             started.notify_waiters();
@@ -431,7 +437,13 @@ async fn dismiss_cleanup_cannot_hide_a_panel_reopened_without_a_turn() {
     dismiss.await.unwrap();
 
     assert_eq!(host.actions(), reopened_actions);
-    assert_eq!(qa.snapshot().await.unwrap(), QaSnapshot { panel_open: true, ..Default::default() });
+    assert_eq!(
+        qa.snapshot().await.unwrap(),
+        QaSnapshot {
+            panel_open: true,
+            ..Default::default()
+        }
+    );
     let _ = std::fs::remove_dir_all(data_dir);
 }
 
@@ -727,7 +739,10 @@ async fn showing_qa_is_a_host_action_without_starting_a_turn() {
     assert_eq!(host.actions(), vec![HostAction::ShowQa]);
     assert_eq!(
         backend.services().qa.snapshot().await.unwrap(),
-        QaSnapshot { panel_open: true, ..Default::default() }
+        QaSnapshot {
+            panel_open: true,
+            ..Default::default()
+        }
     );
     backend.services().qa.dismiss().await.unwrap();
     assert_eq!(host.actions(), vec![HostAction::ShowQa, HostAction::HideQa]);
@@ -767,8 +782,20 @@ async fn a_failed_show_action_does_not_claim_a_turn_or_start_the_runtime() {
         QaSnapshot::default()
     );
     assert!(runtime.prepared_sessions.lock().unwrap().is_empty());
-    assert_eq!(backend.services().qa.start_question().await.unwrap_err().code, BackendErrorCode::Platform);
-    assert_eq!(backend.services().qa.snapshot().await.unwrap(), QaSnapshot::default());
+    assert_eq!(
+        backend
+            .services()
+            .qa
+            .start_question()
+            .await
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Platform
+    );
+    assert_eq!(
+        backend.services().qa.snapshot().await.unwrap(),
+        QaSnapshot::default()
+    );
     assert!(runtime.recording_sessions.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(data_dir);
 }
@@ -1469,11 +1496,24 @@ async fn real_web_tool_activity_is_in_the_snapshot_and_clears_on_completion() {
     let answering = tokio::spawn(async move { qa.submit_text("question".into()).await });
     runtime.wait_for_answer().await;
     let snapshot = backend.services().qa.snapshot().await.unwrap();
-    assert_eq!(snapshot.activity.as_ref().unwrap().kind, openless_core::QaActivityKind::SearchingWeb);
+    assert_eq!(
+        snapshot.activity.as_ref().unwrap().kind,
+        openless_core::QaActivityKind::SearchingWeb
+    );
     let event = QaStateEvent::from_snapshot(&snapshot);
-    assert_eq!(event.activity.unwrap().tool_name.as_deref(), Some("web_search"));
+    assert_eq!(
+        event.activity.unwrap().tool_name.as_deref(),
+        Some("web_search")
+    );
     runtime.answer_gate.add_permits(1);
     answering.await.unwrap().unwrap();
-    assert!(backend.services().qa.snapshot().await.unwrap().activity.is_none());
+    assert!(backend
+        .services()
+        .qa
+        .snapshot()
+        .await
+        .unwrap()
+        .activity
+        .is_none());
     let _ = std::fs::remove_dir_all(data_dir);
 }

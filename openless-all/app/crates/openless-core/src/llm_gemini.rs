@@ -961,9 +961,7 @@ mod tests {
                 || !bodies.lock().unwrap().is_empty(),
             )
             .await;
-        assert!(
-            matches!(result, Err(LLMError::Network(ref message)) if message == "cancelled")
-        );
+        assert!(matches!(result, Err(LLMError::Network(ref message)) if message == "cancelled"));
         assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
@@ -997,9 +995,7 @@ mod tests {
         )
         .await
         .expect("cancellation must not wait for the probe response");
-        assert!(
-            matches!(result, Err(LLMError::Network(ref message)) if message == "cancelled")
-        );
+        assert!(matches!(result, Err(LLMError::Network(ref message)) if message == "cancelled"));
         assert_eq!(bodies.lock().unwrap().len(), 2);
     }
 

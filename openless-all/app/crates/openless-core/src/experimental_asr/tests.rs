@@ -342,7 +342,10 @@ async fn register_is_idempotent_append_only_and_keeps_existing_routes() {
         .model_dir(&Model::SenseVoice.target())
         .unwrap()
         .exists());
-    assert_eq!(crate::fs_ops::read(&legacy).unwrap(), b"existing legacy model");
+    assert_eq!(
+        crate::fs_ops::read(&legacy).unwrap(),
+        b"existing legacy model"
+    );
     assert_eq!(
         f.runtime.prepares.load(Ordering::SeqCst),
         0,

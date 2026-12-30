@@ -53,15 +53,24 @@ impl PersonalAssistant {
         };
         check_cancelled(&cancellation)?;
         let key = request.key;
-        if let Some(reference) = self.deps.context.turn_reference(key, cancellation.clone()).await? {
+        if let Some(reference) = self
+            .deps
+            .context
+            .turn_reference(key, cancellation.clone())
+            .await?
+        {
             check_cancelled(&cancellation)?;
-            request.messages.push(crate::assistant_api::AssistantMessage {
-                role: crate::assistant_api::AssistantRole::User,
-                text: String::new(),
-                references: vec![crate::assistant_api::AssistantReference::TurnReference {
-                    data: serde_json::to_value(reference).map_err(|_| error(BackendErrorCode::InvalidState, "askReferenceUnavailable"))?,
-                }],
-            });
+            request
+                .messages
+                .push(crate::assistant_api::AssistantMessage {
+                    role: crate::assistant_api::AssistantRole::User,
+                    text: String::new(),
+                    references: vec![crate::assistant_api::AssistantReference::TurnReference {
+                        data: serde_json::to_value(reference).map_err(|_| {
+                            error(BackendErrorCode::InvalidState, "askReferenceUnavailable")
+                        })?,
+                    }],
+                });
         }
         let mut plan = budget::Plan::new(request, model.capabilities(), model.supports_tools())?;
         let mut answer = String::new();

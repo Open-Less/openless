@@ -99,8 +99,10 @@ pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, Po
     let mut options: PropMap = PropMap::new();
     options.insert("handle_token".into(), Variant(Box::new(handle)));
     options.insert("modal".into(), Variant(Box::new(true)));
-    let parent=crate::portal_context::parent();
-    if let Some(token)=crate::portal_context::activation(){options.insert("activation_token".into(),Variant(Box::new(token)));}
+    let parent = crate::portal_context::parent();
+    if let Some(token) = crate::portal_context::activation() {
+        options.insert("activation_token".into(), Variant(Box::new(token)));
+    }
 
     let call_result: Result<(dbus::Path<'static>,), dbus::Error> = match mode {
         PortalPickerMode::Directory { title } => {
