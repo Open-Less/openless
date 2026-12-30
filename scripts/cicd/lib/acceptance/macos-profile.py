@@ -191,7 +191,7 @@ def process_sample(pid):
 
 def launch(executable, log, database, verify_credentials):
     assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
-    env = dict(os.environ, RUST_LOG="warn,openless_ui::startup=debug,openless::persistence::credentials=info")
+    env = dict(os.environ, RUST_LOG="warn,openless_core::startup=debug,openless::persistence::credentials=info")
     started = time.monotonic()
     with log.open("wb") as stderr:
         process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL, stderr=stderr)
