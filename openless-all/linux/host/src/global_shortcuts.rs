@@ -85,6 +85,15 @@ fn trigger(binding: &openless_core::shared_types::ShortcutBinding) -> Option<Str
     keys.push(&key);
     Some(keys.join("+"))
 }
+/// Portals cannot bind a lone modifier such as the default Right Alt, so desktops
+/// list dictation as disabled. Suggest a key there; the user can still change it.
+const DICTATION_SUGGESTION: &str = "CTRL+ALT+space";
+fn suggest_dictation(bindings: &mut [Binding]) {
+    if bindings.iter().any(|binding| binding.trigger.as_deref() == Some(DICTATION_SUGGESTION)) { return; }
+    if let Some(dictation) = bindings.iter_mut().find(|binding| matches!(binding.action, Action::Dictation)) {
+        dictation.trigger.get_or_insert_with(|| DICTATION_SUGGESTION.into());
+    }
+}
 fn bindings(target: &HotkeyRuntimeTarget) -> Result<Vec<Binding>, BackendError> {
     let mut result = Vec::new();
     for (id, description, binding, action) in [
@@ -105,6 +114,7 @@ fn bindings(target: &HotkeyRuntimeTarget) -> Result<Vec<Binding>, BackendError> 
         let (symbol,states) = crate::shortcut_to_raw(&pack.binding)?;
         if symbol != 0 { result.push(Binding { id: format!("pack:{}", pack.pack_id), description: format!("Output style {}", pack.pack_id), trigger:trigger(&pack.binding), action:Action::Pack(symbol,states) }); }
     }
+    suggest_dictation(&mut result);
     Ok(result)
 }
 #[derive(Default)]
@@ -391,6 +401,26 @@ mod tests {
         assert!(portal_owner_lost(DEST,":1.4","",":1.4"));
         assert!(!portal_owner_lost("other.service",":1.4","",":1.4"));
         assert!(!portal_owner_lost(DEST,":1.6","",":1.4"));
+    }
+    #[test]
+    fn desktop_is_offered_a_dictation_key_only_when_the_chosen_one_cannot_be_bound() {
+        let offered = |edit: fn(&mut UserPreferences)| {
+            let mut preferences = UserPreferences::default();
+            edit(&mut preferences);
+            bindings(&HotkeyRuntimeTarget::from_preferences(&preferences, &crate::default_linux_platform_profile())).unwrap()
+                .into_iter().find(|binding| binding.id == "dictation").unwrap().trigger
+        };
+        let key = |primary: &str, modifiers: &[&str]| openless_core::shared_types::ShortcutBinding { primary: primary.into(), modifiers: modifiers.iter().map(|tag| tag.to_string()).collect() };
+        assert!(crate::settings::is_bare_modifier_binding(&UserPreferences::default().dictation_hotkey));
+        assert_eq!(offered(|_| {}).as_deref(), Some("CTRL+ALT+space"));
+        assert_eq!(offered(|p| p.dictation_hotkey = openless_core::shared_types::ShortcutBinding { primary: "F9".into(), modifiers: vec![] }).as_deref(), Some("F9"));
+        // Never offer a key that another OpenLess action already asks for.
+        let mut taken = vec![
+            Binding { id: "dictation".into(), description: String::new(), trigger: None, action: Action::Dictation },
+            Binding { id: "qa".into(), description: String::new(), trigger: trigger(&key("Space", &["ctrl", "alt"])), action: Action::Qa },
+        ];
+        suggest_dictation(&mut taken);
+        assert!(taken[0].trigger.is_none());
     }
     #[test]
     fn portal_shortcuts_keep_ids_separate_from_desktop_owned_triggers() {
