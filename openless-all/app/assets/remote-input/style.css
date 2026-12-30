@@ -270,6 +270,15 @@ body {
 .btn-primary:active {
   background: var(--accent-solid-bg-hover);
 }
+.btn-secondary {
+  margin-top: 10px;
+  background: var(--surface);
+  color: var(--blue);
+  border: 1px solid var(--blue);
+}
+.btn-secondary:active {
+  background: var(--blue-soft);
+}
 
 .hint-error {
   color: var(--danger);

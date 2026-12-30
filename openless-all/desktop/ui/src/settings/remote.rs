@@ -6,12 +6,21 @@ use crate::{
 use gpui::{prelude::*, *};
 use openless_core::{RemoteInputConfig, credentials::SecretValue};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PairingCodeAction {
+    Load,
+    Sync,
+    Rotate,
+    Revoke,
+}
+
 #[derive(Default)]
 pub(super) struct Remote {
     config: Option<(bool, u16, &'static str)>,
     applying: bool,
     pin: Option<SecretValue>,
-    pending: bool,
+    pending: Option<PairingCodeAction>,
+    sync_requested: bool,
     generation: u64,
     pub(super) error: Option<String>,
     pin_error: Option<SharedString>,
@@ -20,8 +29,49 @@ impl Remote {
     pub(super) fn leave(&mut self) {
         self.pin = None;
         self.pin_error = None;
-        self.pending = false;
+        self.pending = None;
+        self.sync_requested = false;
         self.generation += 1;
+    }
+
+    fn begin_pairing_code_action(&mut self, action: PairingCodeAction) -> Option<u64> {
+        use PairingCodeAction::*;
+        // Only reads may wait for the current operation. Dispatch a user command
+        // before the page can disappear, and fence off older PIN replies.
+        match (self.pending, action) {
+            (Some(_), Sync) => {
+                self.sync_requested = true;
+                return None;
+            }
+            (Some(_), Load) | (Some(Revoke), _) | (Some(Rotate), Rotate) => return None,
+            (None, Load) if self.pin.is_some() => return None,
+            _ => {}
+        }
+        self.generation += 1;
+        self.pending = Some(action);
+        self.sync_requested = false;
+        Some(self.generation)
+    }
+
+    fn finish_pairing_code_action(
+        &mut self,
+        generation: u64,
+        result: Result<SecretValue, SharedString>,
+    ) -> Option<PairingCodeAction> {
+        if self.generation != generation {
+            return None;
+        }
+        self.pending = None;
+        match result {
+            Ok(pin) => {
+                self.pin = Some(pin);
+                self.pin_error = None;
+            }
+            Err(error) => {
+                self.pin_error = Some(error);
+            }
+        }
+        std::mem::take(&mut self.sync_requested).then_some(PairingCodeAction::Sync)
     }
 }
 
@@ -69,11 +119,11 @@ impl Workspace {
                     s.settings.remote.error = Some(e.to_string())
                 }
                 s.update_remote(cx);
-                s.load_pairing_code(false, cx);
+                s.pairing_code(PairingCodeAction::Load, cx);
             },
         );
     }
-    pub(super) fn load_pairing_code(&mut self, renew: bool, cx: &mut Context<Self>) {
+    pub(super) fn pairing_code(&mut self, action: PairingCodeAction, cx: &mut Context<Self>) {
         if self.page != Page::Settings
             || self.settings.sub != "phone"
             || !self.prefs.remote_input_enabled
@@ -89,37 +139,28 @@ impl Workspace {
         {
             return;
         }
-        let state = &mut self.settings.remote;
-        if state.pending || (!renew && state.pin.is_some()) {
+        let Some(generation) = self.settings.remote.begin_pairing_code_action(action) else {
             return;
-        }
-        state.pending = true;
-        let generation = state.generation;
+        };
         self.work(
             cx,
             async move {
                 let api = &core.services().remote_input;
-                if renew {
-                    api.regenerate_pairing_pin().await?
+                match action {
+                    PairingCodeAction::Load | PairingCodeAction::Sync => {}
+                    PairingCodeAction::Rotate => api.rotate_pairing_pin().await?,
+                    PairingCodeAction::Revoke => api.regenerate_pairing_pin().await?,
                 }
                 Ok(api.read_pairing_pin().await?)
             },
             move |s, result, cx| {
-                let state = &mut s.settings.remote;
-                if state.generation != generation {
-                    return;
+                if let Some(next) = s
+                    .settings
+                    .remote
+                    .finish_pairing_code_action(generation, result.map_err(|e| e.to_string().into()))
+                {
+                    s.pairing_code(next, cx);
                 }
-                state.pending = false;
-                match result {
-                    Ok(pin) => {
-                        state.pin = Some(pin);
-                        state.pin_error = None;
-                    }
-                    Err(error) => {
-                        state.pin_error = Some(error.to_string().into());
-                    }
-                }
-                let _ = cx;
             },
         );
     }
@@ -335,7 +376,8 @@ impl Workspace {
                                 "settings.remoteInput.pinLabel",
                                 "",
                                 row()
-                                    .gap(dp(12.))
+                                    .gap(dp(8.))
+                                    .flex_wrap()
                                     .child(
                                         p.numeric(pin, 18., p.ink)
                                             .min_w(dp(72.))
@@ -345,11 +387,22 @@ impl Workspace {
                                     )
                                     .child(
                                         p.button(
-                                            "renew",
-                                            self.t("settings.remoteInput.regeneratePin"),
+                                            "refresh-pin",
+                                            self.t("settings.remoteInput.refreshPin"),
                                         )
                                         .on_press(self.click(cx, |s, _, cx| {
-                                            s.load_pairing_code(true, cx)
+                                            s.pairing_code(PairingCodeAction::Rotate, cx)
+                                        })),
+                                    )
+                                    .child(
+                                        p.button(
+                                            "revoke-pairings",
+                                            self.t("settings.remoteInput.revokePairings"),
+                                        )
+                                        .text_color(p.red)
+                                        .hover_label(self.t("settings.remoteInput.revokeHint"))
+                                        .on_press(self.click(cx, |s, _, cx| {
+                                            s.pairing_code(PairingCodeAction::Revoke, cx)
                                         })),
                                     ),
                             ),
@@ -365,11 +418,16 @@ impl Workspace {
                                     .child(
                                         p.button("retry-pin", self.t("emptyStates.tryAgain"))
                                             .on_press(self.click(cx, |s, _, cx| {
-                                                s.load_pairing_code(false, cx)
+                                                s.pairing_code(PairingCodeAction::Sync, cx)
                                             })),
                                     )
                             }),
                         })
+                        .child(paragraph(
+                            self.t("settings.remoteInput.pinRotationHint"),
+                            12.5,
+                            p.muted,
+                        ))
                         .child(paragraph(
                             self.t("settings.remoteInput.securityHint"),
                             13.,
@@ -387,5 +445,74 @@ impl Workspace {
             id: "remote-status-body".into(),
             body: Some(body),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn revoke_dispatches_immediately_even_when_leaving_during_another_operation() {
+        use PairingCodeAction::*;
+        for action in [Load, Sync, Rotate] {
+            let mut remote = Remote::default();
+            let prior = remote.begin_pairing_code_action(action).unwrap();
+            let revoke = remote.begin_pairing_code_action(Revoke).expect("dispatch now");
+            assert!(remote.begin_pairing_code_action(Rotate).is_none());
+            assert!(remote.begin_pairing_code_action(Revoke).is_none());
+            remote.finish_pairing_code_action(prior, Ok(SecretValue::new("111111")));
+            assert_eq!(remote.pending, Some(Revoke));
+            assert!(remote.pin.is_none());
+            remote.leave();
+            remote.finish_pairing_code_action(revoke, Ok(SecretValue::new("222222")));
+            assert!(remote.pin.is_none());
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn rotate_supersedes_old_read_and_coalesces_later_syncs() {
+        use PairingCodeAction::*;
+        let mut remote = Remote::default();
+        let read = remote.begin_pairing_code_action(Sync).unwrap();
+        let rotate = remote.begin_pairing_code_action(Rotate).unwrap();
+        assert!(remote.begin_pairing_code_action(Sync).is_none());
+        assert!(remote.begin_pairing_code_action(Sync).is_none());
+        assert_eq!(
+            remote.finish_pairing_code_action(rotate, Ok(SecretValue::new("222222"))),
+            Some(Sync)
+        );
+        remote.finish_pairing_code_action(read, Ok(SecretValue::new("111111")));
+        assert_eq!(remote.pin.unwrap().expose_secret(), "222222");
+    }
+
+    #[::core::prelude::v1::test]
+    fn load_is_skipped_when_pin_present_or_pending_and_leave_cancels_in_flight() {
+        let mut remote = Remote::default();
+        let gen1 = remote
+            .begin_pairing_code_action(PairingCodeAction::Load)
+            .expect("first Load starts");
+        assert!(remote.begin_pairing_code_action(PairingCodeAction::Load).is_none());
+        assert_eq!(
+            remote.finish_pairing_code_action(gen1, Ok(SecretValue::new("333333"))),
+            None
+        );
+        // Already loaded: Load is a no-op, while explicit Sync still runs.
+        assert!(remote.begin_pairing_code_action(PairingCodeAction::Load).is_none());
+
+        let gen2 = remote
+            .begin_pairing_code_action(PairingCodeAction::Sync)
+            .expect("Sync starts");
+        assert!(remote.begin_pairing_code_action(PairingCodeAction::Sync).is_none());
+        remote.leave();
+        assert!(remote.pending.is_none());
+        assert!(!remote.sync_requested);
+        assert!(remote.pin.is_none());
+        // Stale completion from before leave() is ignored and does not dispatch queued action.
+        assert_eq!(
+            remote.finish_pairing_code_action(gen2, Ok(SecretValue::new("444444"))),
+            None
+        );
+        assert!(remote.pin.is_none());
     }
 }

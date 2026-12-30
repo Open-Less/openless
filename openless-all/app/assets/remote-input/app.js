@@ -45,7 +45,8 @@
       connLost: '连接已断开',
       errPinFormat: '请输入 6\u00A0位数字配对码。',
       errPinWrong: '配对码错误，请重试。',
-      errPinLocked: '配对已锁定，请在电脑上重新生成配对码。',
+      errPinLocked: '配对已锁定，请在电脑上刷新配对码。',
+      errPairingFull: '已达配对上限，请在电脑上撤销所有配对后重试。',
       errConnFail: '连接失败。多半是手机未信任电脑证书，请先信任证书后重试。',
       errConnCreate: '无法建立连接，请检查网络。',
       errConnTimeout: '连接超时。多半是手机未信任电脑证书，请按下方说明信任后重试。',
@@ -116,7 +117,8 @@
       connLost: '連線已中斷',
       errPinFormat: '請輸入 6\u00A0位數字配對碼。',
       errPinWrong: '配對碼錯誤，請重試。',
-      errPinLocked: '配對已鎖定，請在電腦上重新產生配對碼。',
+      errPinLocked: '配對已鎖定，請在電腦上重新整理配對碼。',
+      errPairingFull: '已達配對上限，請在電腦上撤銷所有配對後重試。',
       errConnFail: '連線失敗。多半是手機未信任電腦憑證，請先信任憑證後重試。',
       errConnCreate: '無法建立連線，請檢查網路。',
       errConnTimeout: '連線逾時。多半是手機未信任電腦憑證，請依下方說明信任後重試。',
@@ -191,7 +193,9 @@
       connLost: 'Connection lost',
       errPinFormat: 'Please enter the 6-digit pairing code.',
       errPinWrong: 'Wrong pairing code, please try again.',
-      errPinLocked: 'Pairing locked. Please regenerate the code on your computer.',
+      errPinLocked: 'Pairing locked. Please refresh the code on your computer.',
+      errPairingFull:
+        'Pairing limit reached. Please revoke all pairings on your computer and try again.',
       errConnFail:
         'Connection failed —\u00A0usually the phone does not trust the computer certificate. Trust it, then retry.',
       errConnCreate: 'Could not connect. Please check your network.',
@@ -254,7 +258,9 @@
       connLost: 'Conexión perdida',
       errPinFormat: 'Introduce el código de emparejamiento de 6 dígitos.',
       errPinWrong: 'El código no es correcto. Inténtalo de nuevo.',
-      errPinLocked: 'El emparejamiento está bloqueado. Genera otro código en el ordenador.',
+      errPinLocked: 'El emparejamiento está bloqueado. Actualiza el código en el ordenador.',
+      errPairingFull:
+        'Se alcanzó el límite de vinculaciones. Revoca las vinculaciones en el ordenador e inténtalo de nuevo.',
       errConnFail:
         'No se pudo conectar. Comprueba que el móvil confía en el certificado del ordenador e inténtalo de nuevo.',
       errConnCreate: 'No se pudo establecer la conexión. Comprueba la red.',
@@ -333,7 +339,9 @@
       connLost: 'Connexion perdue',
       errPinFormat: 'Saisissez le code de jumelage à 6 chiffres.',
       errPinWrong: 'Code incorrect. Réessayez.',
-      errPinLocked: 'Jumelage verrouillé. Générez un nouveau code sur votre ordinateur.',
+      errPinLocked: 'Jumelage verrouillé. Actualisez le code sur votre ordinateur.',
+      errPairingFull:
+        'Limite d’associations atteinte. Révoquez les associations sur votre ordinateur puis réessayez.',
       errConnFail:
         'Connexion impossible. Vérifiez que le téléphone accepte le certificat de votre ordinateur, puis réessayez.',
       errConnCreate: 'Impossible de se connecter. Vérifiez votre réseau.',
@@ -412,7 +420,9 @@
       connLost: 'Verbindung getrennt',
       errPinFormat: 'Gib den 6-stelligen Kopplungscode ein.',
       errPinWrong: 'Der Code ist falsch. Versuche es erneut.',
-      errPinLocked: 'Die Kopplung ist gesperrt. Erstelle am Computer einen neuen Code.',
+      errPinLocked: 'Die Kopplung ist gesperrt. Erneuere den Code am Computer.',
+      errPairingFull:
+        'Kopplungslimit erreicht. Hebe alle Kopplungen am Computer auf und versuche es erneut.',
       errConnFail:
         'Die Verbindung ist fehlgeschlagen. Prüfe, ob das Smartphone dem Zertifikat des Computers vertraut, und versuche es erneut.',
       errConnCreate: 'Die Verbindung konnte nicht hergestellt werden. Prüfe dein Netzwerk.',
@@ -502,7 +512,9 @@
       connLost: '接続が切断されました',
       errPinFormat: '6桁の数字のペアリングコードを入力してください。',
       errPinWrong: 'ペアリングコードが違います。もう一度お試しください。',
-      errPinLocked: 'ペアリングがロックされました。パソコンでコードを再生成してください。',
+      errPinLocked: 'ペアリングがロックされました。パソコンでコードを更新してください。',
+      errPairingFull:
+        'ペアリング上限に達しました。パソコンですべてのペアリングを解除してから再試行してください。',
       errConnFail:
         '接続に失敗しました。多くはスマホがパソコンの証明書を信頼していないためです。証明書を信頼してから再試行してください。',
       errConnCreate: '接続できません。ネットワークを確認してください。',
@@ -578,7 +590,9 @@
       connLost: '연결이 끊겼습니다',
       errPinFormat: '6자리 숫자 페어링 코드를 입력하세요.',
       errPinWrong: '페어링 코드가 잘못되었습니다. 다시 시도하세요.',
-      errPinLocked: '페어링이 잠겼습니다. 컴퓨터에서 코드를 다시 생성하세요.',
+      errPinLocked: '페어링이 잠겼습니다. 컴퓨터에서 코드를 새로 고침하세요.',
+      errPairingFull:
+        '페어링 한도에 도달했습니다. 컴퓨터에서 모든 페어링을 해제한 뒤 다시 시도하세요.',
       errConnFail:
         '연결에 실패했습니다. 대개 휴대폰이 컴퓨터 인증서를 신뢰하지 않기 때문입니다. 인증서를 신뢰한 후 다시 시도하세요.',
       errConnCreate: '연결할 수 없습니다. 네트워크를 확인하세요.',
@@ -760,7 +774,8 @@
 
   var TARGET_SR = 16000;
   var MODE_KEY = 'ol_remote_mode';
-  var PIN_KEY = 'ol_remote_pin';
+  var PIN_KEY = 'ol_remote_pin'; // legacy PIN storage, removed after pairing
+  var RECONNECT_TOKEN_KEY = 'ol_remote_reconnect_token';
   var INSERT_KEY = 'ol_remote_insert';
   var WAKE_LOCK_KEY = 'ol_remote_wake_lock';
   var RECOVERY_KEY = 'ol_remote_recovery_session';
@@ -777,6 +792,7 @@
   var pinInput = $('pin-input');
   var pinError = $('pin-error');
   var btnConnect = $('btn-connect');
+  var btnRetryReconnect = $('btn-retry-reconnect');
 
   var recordBtn = $('btn-record');
   var recordLabel = $('record-label');
@@ -804,7 +820,7 @@
   var startSent = false;
   var busy = false;
   var mode = readMode();
-  var lastPin = '';
+  var reconnectToken = readReconnectToken();
   var remoteSessionId = '';
   var remoteSequence = 0;
   var finishAfterStarted = ''; // released/cancelled before ACK: 'stop' | 'cancel' | ''
@@ -830,24 +846,42 @@
   var audioGen = 0;
   var resampleState = { phase: 0, last: 0, hasLast: false };
 
-  function readPin() {
+  // Reconnection uses a per-phone credential; never save or replay a consumed PIN.
+  function readReconnectToken() {
     try {
-      var p = localStorage.getItem(PIN_KEY);
-      return /^\d{6}$/.test(p || '') ? p : '';
+      var token = localStorage.getItem(RECONNECT_TOKEN_KEY);
+      return /^[a-f0-9]{64}$/.test(token || '') ? token : '';
     } catch (e) {
       return '';
     }
   }
-  function writePin(p) {
+  function rememberReconnectToken(token) {
+    if (!/^[a-f0-9]{64}$/.test(token || '')) return;
+    reconnectToken = token; // still reconnect within this page if storage is unavailable
     try {
-      if (/^\d{6}$/.test(p)) localStorage.setItem(PIN_KEY, p);
-    } catch (e) {}
-  }
-  function clearPin() {
-    try {
+      localStorage.setItem(RECONNECT_TOKEN_KEY, token);
       localStorage.removeItem(PIN_KEY);
     } catch (e) {}
+  }
+  function clearReconnectToken() {
+    reconnectToken = '';
     saveRecoverySession('');
+    try {
+      localStorage.removeItem(RECONNECT_TOKEN_KEY);
+      localStorage.removeItem(PIN_KEY);
+    } catch (e) {}
+  }
+  function reconnectPhone() {
+    var token = reconnectToken || readReconnectToken();
+    if (token) connect('', token);
+    else {
+      if (ws || authed) {
+        authed = false;
+        closeWS();
+      }
+      showScreen('pin');
+      resetConnectBtn();
+    }
   }
 
   function readRecoverySession() {
@@ -888,8 +922,7 @@
     recoveryTimer = setTimeout(function () {
       recoveryTimer = null;
       if (!recording && authed && !document.hidden) {
-        var pin = readPin();
-        if (pin) connect(pin);
+        reconnectPhone();
       }
     }, 8000);
   }
@@ -1151,8 +1184,7 @@
     }
   }
 
-  function connect(pin) {
-    lastPin = pin;
+  function connect(pin, token) {
     closeWS();
     authed = false;
     busy = false;
@@ -1170,7 +1202,10 @@
     armConnectTimeout();
 
     ws.onopen = function () {
-      wsSendJSON({ type: 'hello', pin: pin, prefer: mode });
+      var hello = { type: 'hello', prefer: mode };
+      if (token) hello.reconnectToken = token;
+      else hello.pin = pin;
+      wsSendJSON(hello);
     };
 
     ws.onmessage = function (ev) {
@@ -1247,13 +1282,20 @@
           authed = true;
           busy = false;
           clearConnectTimeout();
-          writePin(lastPin);
+          if (msg.reconnectToken) rememberReconnectToken(msg.reconnectToken);
+          pinInput.value = '';
           enterRecScreen();
           requestRecovery();
         } else {
           authed = false;
-          clearPin();
-          var reason = msg.reason === 'locked' ? L.errPinLocked : L.errPinWrong;
+          // Rate limiting is temporary; do not discard a valid reconnect credential.
+          if (msg.reason === 'bad-token') clearReconnectToken();
+          var reason =
+            msg.reason === 'locked'
+              ? L.errPinLocked
+              : msg.reason === 'busy'
+                ? L.errPairingFull || fmt(L.busy, { reason: L.busyDefault })
+                : L.errPinWrong;
           closeWS();
           showScreen('pin');
           showPinError(reason);
@@ -1394,7 +1436,18 @@
     showPinError('');
     btnConnect.disabled = true;
     btnConnect.textContent = L.btnConnecting;
+    if (btnRetryReconnect) btnRetryReconnect.disabled = true;
     connect(pin);
+  }
+
+  function retryReconnect() {
+    showPinError('');
+    btnConnect.disabled = true;
+    if (btnRetryReconnect) {
+      btnRetryReconnect.disabled = true;
+      btnRetryReconnect.textContent = L.btnConnecting;
+    }
+    reconnectPhone();
   }
 
   function showPinError(text) {
@@ -1409,17 +1462,22 @@
   function resetConnectBtn() {
     btnConnect.disabled = false;
     btnConnect.textContent = L.btnConnect;
+    if (btnRetryReconnect) {
+      btnRetryReconnect.disabled = false;
+      btnRetryReconnect.textContent = L.btnReconnect;
+      btnRetryReconnect.hidden = !(reconnectToken || readReconnectToken());
+    }
+  }
+
+  if (btnRetryReconnect) {
+    btnRetryReconnect.addEventListener('click', retryReconnect);
   }
 
   btnReconnect.addEventListener('click', function () {
     showScreen('pin');
     showPinError('');
     resetConnectBtn();
-    var p = lastPin || readPin();
-    if (p) {
-      pinInput.value = p;
-      doConnect();
-    }
+    retryReconnect();
   });
 
   function fallbackCopyText(text, cb) {
@@ -2118,8 +2176,7 @@
       if (recording) acquireWakeLock();
       if (authed) requestRecovery();
       else if (!ws || ws.readyState > 1) {
-        var pin = readPin();
-        if (pin) connect(pin);
+        reconnectPhone();
       }
     }
   });
@@ -2153,10 +2210,9 @@
     initWakeLockSwitch();
     showScreen('pin');
     showPinError('');
-    var saved = readPin();
-    if (saved) {
-      pinInput.value = saved;
-      doConnect();
+    // A saved credential survives page refreshes; an old PIN never grants reconnection.
+    if (reconnectToken) {
+      reconnectPhone();
     } else {
       setTimeout(function () {
         try {
