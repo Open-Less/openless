@@ -63,6 +63,7 @@ pub struct Overlay {
     pub(crate) selection_inflight: u32,
     selection_pending: Option<SessionId>,
     windows: Vec<WindowHandle<Panel>>,
+    open_failed: bool,
     owner: Option<SessionId>,
     pub(crate) audio: Option<SessionId>,
     frame: Option<Rc<Frame>>,
@@ -201,8 +202,15 @@ impl Overlay {
                     platform::prepare(window, display, size(width, px(height)), None, cx);
                     cx.new(|_| Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone()))
                 }) {
-                    Ok(handle) => self.windows.push(handle),
-                    Err(err) => log::warn!("Capsule window: {err}"),
+                    Ok(handle) => {
+                        self.open_failed = false;
+                        self.windows.push(handle)
+                    }
+                    // Every state and level update retries; report the reason once.
+                    Err(err) if !std::mem::replace(&mut self.open_failed, true) => {
+                        log::warn!("Capsule window: {err}")
+                    }
+                    Err(_) => {}
                 }
             }
         } else {
