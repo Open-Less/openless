@@ -20,6 +20,8 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/Open-Less/openless/releases/latest"><strong>下载</strong></a>
   &nbsp;·&nbsp;
+  <a href="USAGE.zh.md"><strong>使用指南</strong></a>
+  &nbsp;·&nbsp;
   <a href="docs/architecture.md"><strong>架构与平台文档</strong></a>
   &nbsp;·&nbsp;
   <a href="README.md">English</a>
@@ -48,7 +50,7 @@
 </p>
 
 <p align="center">
-  QQ 一群&nbsp; <strong>1078960553</strong>（已满员） &nbsp;·&nbsp; QQ 二群&nbsp; <strong>1095794054</strong>
+  QQ 一群&nbsp; <strong>1078960553</strong> &nbsp;·&nbsp; QQ 二群&nbsp; <strong>1095794054</strong>
 </p>
 
 ---
@@ -219,7 +221,9 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 
 1. **下载安装**：前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 或 [官网安装指南](https://openless.top/zh/docs/installation/) 获取对应系统的安装包（macOS 也支持 Homebrew）。
 2. **配置语音与模型服务**：打开应用，填入你常用的语音识别与大模型 API Key（或者直接选用本地离线模型），具体配置步骤见 [官网配置文档](https://openless.top/zh/docs/setup/)。
-3. **设置快捷键，开始说**：授予麦克风和输入权限，设一个顺手的全局快捷键，把光标点进任何输入框，按住就能开始说话。
+3. **试说一句**。授予麦克风和输入权限，在空白文档里试用听写快捷键。选择「按住说话」时，按住快捷键说话，松开结束。选择「切换式」时，按一次开始，再按一次结束。确认文字出现在光标处。
+
+**用 Windows 平板，没接键盘？** 可以另装 [OpenLess Dock](https://github.com/Open-Less/openless-dock/blob/main/README.zh-CN.md)，直接点悬浮条听写、退格或回车。参见[触屏听写指南](USAGE.zh.md#windows-触屏听写)。
 
 ### 常用文档入口
 

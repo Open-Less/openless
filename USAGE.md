@@ -30,6 +30,8 @@ Separately distributed dev builds may use ad-hoc signing.
 2. Run the installer and follow the prompts.
 3. Launch OpenLess from the Start menu.
 
+Using a tablet or 2-in-1? After [first-time setup](#first-time-setup), you can add [OpenLess Dock for touch input](#windows-touchscreen-dictation).
+
 ### Linux
 
 Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Use the CLI edition for a headless installation. Both editions use the same profile.
@@ -95,6 +97,16 @@ See also <https://openless.top/en/docs/voice-input/> for live examples and polis
 - **Cancel**: Press `Esc` at any time (recording, polishing, or insertion) to discard the current segment cleanly.
 - **Safe insertion**: Text inserts straight into the focused input field; if an app blocks direct insertion, OpenLess automatically copies the result to your clipboard so nothing is lost.
 
+### Windows Touchscreen Dictation
+
+**OpenLess Dock** is an optional floating toolbar for Windows 10 and 11. OpenLess records, transcribes, and inserts your speech. Dock adds touch controls. Keyboard shortcuts work without Dock.
+
+1. Complete [first-time setup](#first-time-setup) and leave OpenLess running. Follow the [Dock installation instructions](https://github.com/Open-Less/openless-dock).
+2. Open Notepad and tap a blank line. Tap the microphone on the dock, say “Meet at ten tomorrow,” then tap again to stop. Wait for the text to appear at the cursor.
+3. Tap **Backspace** to delete a character or **Enter** to start a new line. Try this in Notepad first because Enter may send a message in a chat app.
+
+For push-to-talk, tap `···` on the dock and choose **Voice Trigger → Hold to Talk**. Hold the microphone while speaking and release it to transcribe.
+
 ### Output Modes, Style Packs & Marketplace
 
 Switch modes in the main window, capsule, or Settings:
@@ -158,5 +170,5 @@ No. Linux is updated via rebuilt source or manually installed packages; iOS is r
 
 ## Community
 
-- **QQ Group 1**: `1078960553` (full)
+- **QQ Group 1**: `1078960553`
 - **QQ Group 2**: `1095794054`
