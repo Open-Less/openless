@@ -101,7 +101,7 @@ See also <https://openless.top/en/docs/voice-input/> for live examples and polis
 
 **OpenLess Dock** is an optional floating toolbar for Windows 10 and 11. OpenLess records, transcribes, and inserts your speech. Dock adds touch controls. Keyboard shortcuts work without Dock.
 
-1. Complete [first-time setup](#first-time-setup) and leave OpenLess running. Follow the [Dock installation instructions](https://github.com/Open-Less/openless-dock). If GitHub returns a 404, check that you are signed in with an account that has access to the repository.
+1. Complete [first-time setup](#first-time-setup) and leave OpenLess running. Follow the [Dock installation instructions](https://github.com/Open-Less/openless-dock).
 2. Open Notepad and tap a blank line. Tap the microphone on the dock, say “Meet at ten tomorrow,” then tap again to stop. Wait for the text to appear at the cursor.
 3. Tap **Backspace** to delete a character or **Enter** to start a new line. Try this in Notepad first because Enter may send a message in a chat app.
 

@@ -223,7 +223,7 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 2. **配置语音与模型服务**：打开应用，填入你常用的语音识别与大模型 API Key（或者直接选用本地离线模型），具体配置步骤见 [官网配置文档](https://openless.top/zh/docs/setup/)。
 3. **试说一句**。授予麦克风和输入权限，在空白文档里试用听写快捷键。选择「按住说话」时，按住快捷键说话，松开结束。选择「切换式」时，按一次开始，再按一次结束。确认文字出现在光标处。
 
-**用 Windows 平板，没接键盘？** 可以另装 [OpenLess Dock](https://github.com/Open-Less/openless-dock/blob/main/README.zh-CN.md)，直接点悬浮条听写、退格或回车。参见[触屏听写指南](USAGE.zh.md#windows-触屏听写)（访问 Dock 仓库可能需要权限）。
+**用 Windows 平板，没接键盘？** 可以另装 [OpenLess Dock](https://github.com/Open-Less/openless-dock/blob/main/README.zh-CN.md)，直接点悬浮条听写、退格或回车。参见[触屏听写指南](USAGE.zh.md#windows-触屏听写)。
 
 ### 常用文档入口
 

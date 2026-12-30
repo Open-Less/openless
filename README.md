@@ -223,7 +223,7 @@ Get running in three steps:
 2. **Choose Speech & Model Services**: Enter your preferred ASR/LLM API key or pick a local offline engine — see the [Online Setup Guide](https://openless.top/en/docs/setup/).
 3. **Dictate a sentence.** Grant microphone and input permissions, then place the cursor in a blank document. Hold the hotkey while speaking and release it to finish, or press it once to start and again to stop in toggle mode. Check that the text appears at the cursor.
 
-**Using a Windows tablet without a keyboard?** [OpenLess Dock](https://github.com/Open-Less/openless-dock) adds floating buttons for dictation, Backspace, and Enter. Follow the [touchscreen guide](USAGE.md#windows-touchscreen-dictation). Access to the Dock repository may be required.
+**Using a Windows tablet without a keyboard?** [OpenLess Dock](https://github.com/Open-Less/openless-dock) adds floating buttons for dictation, Backspace, and Enter. Follow the [touchscreen guide](USAGE.md#windows-touchscreen-dictation).
 
 ### Useful Docs
 

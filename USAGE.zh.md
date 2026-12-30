@@ -99,7 +99,7 @@ brew update && brew upgrade openless
 
 **OpenLess Dock** 是单独安装的 Windows 10/11 触屏悬浮条。OpenLess 负责录音、转写和插入文字，Dock 提供触屏按键。使用键盘快捷键时无需安装 Dock。
 
-1. 完成 [OpenLess 首次配置](#首次配置)，保持 OpenLess 运行。按照 [Dock 中文说明](https://github.com/Open-Less/openless-dock/blob/main/README.zh-CN.md)安装悬浮条。如果 GitHub 显示 404，请确认登录的账号有权访问该仓库。
+1. 完成 [OpenLess 首次配置](#首次配置)，保持 OpenLess 运行。按照 [Dock 中文说明](https://github.com/Open-Less/openless-dock/blob/main/README.zh-CN.md)安装悬浮条。
 2. 打开记事本，点一下空白处。轻点悬浮条上的麦克风，说「明天上午十点开会」，再点一次结束。等文字出现在光标处。
 3. 点「退格」删除光标前的字，点「回车」换行。聊天软件可能会直接发送消息，建议先在记事本试用。
 
