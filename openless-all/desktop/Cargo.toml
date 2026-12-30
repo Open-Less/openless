@@ -22,6 +22,10 @@ test = false
 name = "apple_speech"
 path = "../macos/host/tests/apple_speech.rs"
 
+[[test]]
+name = "selection_rules"
+path = "../macos/host/tests/selection_rules.rs"
+
 [features]
 issue-1266-diagnostics = []
 perf-bench = ["openless-ui/perf-bench"]

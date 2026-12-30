@@ -453,12 +453,23 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
                     return Err(Failure::TargetChanged);
                 }
             }
-            let owner_window =
-                copy_element_attr(element, b"AXWindow\0").ok_or(Failure::Unavailable)?;
-            let same_window = CFEqual(owner_window.cast(), window.cast()) != 0;
-            CFRelease(owner_window.cast());
-            if !same_window {
-                return Err(Failure::TargetChanged);
+            match copy_element_attr(element, b"AXWindow\0") {
+                Some(owner_window) => {
+                    let same_window = CFEqual(owner_window.cast(), window.cast()) != 0;
+                    CFRelease(owner_window.cast());
+                    if !same_window {
+                        return Err(Failure::TargetChanged);
+                    }
+                }
+                // Qt and QML editors (LINE's message box is one) answer the
+                // element-level AXWindow read with "attribute unsupported". Only
+                // when the captured target had to anchor on the app-level
+                // AXFocusedWindow may that one membership read be skipped; the
+                // frozen control and window identity, owning process, focus,
+                // range, text and the gates below are all still verified, and a
+                // timeout or any other answer still fails closed.
+                None if !self.lease.element_exposes_ax_window() => {}
+                None => return Err(Failure::Unavailable),
             }
             let bundle_id = crate::selection::bundle_id_for_pid(self.lease.process_id())
                 .ok_or(Failure::Unavailable)?;

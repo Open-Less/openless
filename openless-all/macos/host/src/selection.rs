@@ -2,6 +2,9 @@ pub(crate) use openless_desktop_host::selection::bound_native;
 use openless_desktop_host::selection::{direct_delivery, target_position};
 use std::time::Duration;
 
+mod selection_rules;
+use selection_rules::{clipboard_copy_is_blocked_by_empty_caret, element_window_membership_holds};
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SelectionInsertionTarget {
     pub(crate) cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -35,6 +38,12 @@ struct MacosSelectionTarget {
     dictation_window: Option<u32>,
     dictation_element: Option<std::sync::Arc<macos_ax::FocusedElement>>,
     dictation_ax_window: Option<std::sync::Arc<macos_ax::FocusedElement>>,
+    /// False only when the focused editor answered the ``AXWindow`` read with
+    /// "attribute unsupported / not implemented" (Qt and QML editors such as
+    /// LINE). Then the anchor is the app-level ``AXFocusedWindow`` and just the
+    /// "element belongs to that window" read is skipped; every other check
+    /// stays in force.
+    element_exposes_ax_window: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +80,13 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                 newly_enabled_ax = macos_ax::ensure_app_accessibility(pid);
             }
         }
-        let mut element = macos_ax::capture_focused_element();
+        // Query the foreground app's own AX tree first. A system-wide
+        // ``AXFocusedUIElement`` read intermittently fails with
+        // ``kAXErrorCannotComplete`` / ``kAXErrorNoValue`` on Qt editors such as
+        // LINE even though the app itself keeps returning the same focused
+        // ``AXTextArea``; that used to abort the capture before the selection
+        // was ever read.
+        let mut element = front_app_pid.and_then(macos_ax::capture_focused_element_for_pid);
         if newly_enabled_ax
             && (element.is_none()
                 || element
@@ -79,10 +94,29 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                     .is_some_and(|el| el.role().as_deref() == Some("AXWindow")))
         {
             std::thread::sleep(Duration::from_millis(40));
-            element = macos_ax::capture_focused_element();
+            element = front_app_pid.and_then(macos_ax::capture_focused_element_for_pid);
         }
-        let ax_window = element.as_ref().and_then(|element| element.window());
-        let (_is_password, read_only_target) = macos_ax::focused_is_password_or_readonly();
+        let (ax_window, element_exposes_ax_window) = match element.as_ref() {
+            Some(element) => match element.window_anchor() {
+                macos_ax::WindowAnchor::Present(window) => (Some(window), true),
+                macos_ax::WindowAnchor::Unsupported => (
+                    front_app_pid.and_then(macos_ax::capture_focused_window_for_pid),
+                    false,
+                ),
+                // Timeouts and malformed answers keep failing closed.
+                macos_ax::WindowAnchor::Unavailable => (None, true),
+            },
+            None => (None, true),
+        };
+        if !element_exposes_ax_window {
+            log::debug!(
+                "[selection] focused editor exposes no AXWindow ({}); anchored on the app focused window: {}",
+                front_app.as_deref().unwrap_or("-"),
+                if ax_window.is_some() { "yes" } else { "no" }
+            );
+        }
+        let (_is_password, read_only_target) =
+            macos_ax::focused_is_password_or_readonly(front_app_pid);
         SelectionInsertionTarget {
             dictation_position: crate::host_document::focused_input_position(),
             macos: Some(MacosSelectionTarget {
@@ -93,6 +127,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                 dictation_window: front_app_pid.and_then(macos_front_window_id),
                 dictation_element: element,
                 dictation_ax_window: ax_window,
+                element_exposes_ax_window,
             }),
             read_only_target,
             ..Default::default()
@@ -115,7 +150,8 @@ pub(crate) fn capture_selection_text(
             "selectionPolishSecureInputBlocked",
         ));
     }
-    let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly();
+    let (is_password, is_read_only) =
+        macos_ax::focused_is_password_or_readonly(current_front_app_pid());
     target.read_only_target = is_read_only;
     if is_password {
         return Err(openless_core::BackendError::new(
@@ -130,9 +166,14 @@ pub(crate) fn capture_selection_text(
         }
     }
 
-    // If AX explicitly reported a 0-length caret, do not send Cmd+C
-    // (editors like VS Code copy the whole current line when nothing is selected).
-    if target.dictation_position.is_some_and(|(_, len)| len == 0) {
+    // A 0-length caret from an editable text control really means "nothing is
+    // selected", and sending Cmd+C there makes editors like VS Code copy the
+    // whole current line, which the replacement would then swallow. Every other
+    // focused element (a web area, a list, a Qt view that does not vend
+    // ``AXSelectedText`` at all) is not proof of an empty selection, so keep
+    // going and let the clipboard copy read what the user actually selected.
+    if caret_reports_empty(target) {
+        log::debug!("[selection] focused text control reports an empty selection");
         return Ok(None);
     }
 
@@ -148,12 +189,31 @@ pub(crate) fn capture_selection_text(
             target.captured_via_clipboard = true;
             Ok(Some(text))
         }
-        Ok(_) => Ok(None),
+        Ok(_) => {
+            log::debug!(
+                "[selection] no accessibility selection and the clipboard copy captured nothing (front_app={})",
+                current_front_app().as_deref().unwrap_or("-")
+            );
+            Ok(None)
+        }
         Err(error) => {
             log::warn!("[selection] macOS clipboard selection capture failed: {error}");
             Ok(None)
         }
     }
+}
+
+fn caret_reports_empty(target: &SelectionInsertionTarget) -> bool {
+    let Some((_, length)) = target.dictation_position else {
+        return false;
+    };
+    target.macos.as_ref().is_some_and(|captured| {
+        captured
+            .dictation_element
+            .as_ref()
+            .and_then(|element| element.role())
+            .is_some_and(|role| clipboard_copy_is_blocked_by_empty_caret(Some(&role), length))
+    })
 }
 
 pub(crate) fn protect_selection_original(
@@ -406,7 +466,10 @@ fn macos_target_is_current(target: &MacosSelectionTarget, pid: i32) -> bool {
                 && target.dictation_element.as_ref().is_some_and(|element| {
                     element.is_current()
                         && target.dictation_ax_window.as_ref().is_some_and(|window| {
-                            element.belongs_to_window(window) && window.is_focused_window(pid)
+                            element_window_membership_holds(
+                                target.element_exposes_ax_window,
+                                || element.belongs_to_window(window),
+                            ) && window.is_focused_window(pid)
                         })
                 })
         })
@@ -441,6 +504,12 @@ impl FrozenMacosTarget<'_> {
     }
     pub(crate) fn is_current(&self) -> bool {
         native_input_target_is_current(self.owner)
+    }
+    pub(crate) fn element_exposes_ax_window(&self) -> bool {
+        self.owner
+            .macos
+            .as_ref()
+            .is_some_and(|captured| captured.element_exposes_ax_window)
     }
 }
 
@@ -653,7 +722,9 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
             return false;
         }
         if let Some(window) = captured.dictation_ax_window.as_ref() {
-            if !element.belongs_to_window(window) {
+            if !element_window_membership_holds(captured.element_exposes_ax_window, || {
+                element.belongs_to_window(window)
+            }) {
                 return false;
             }
         }
@@ -666,7 +737,7 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     {
         return false;
     }
-    let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly();
+    let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly(Some(pid));
     !is_password && !is_read_only
 }
 
@@ -724,9 +795,22 @@ pub(crate) fn validate_selection_insertion_target(
 }
 
 pub(crate) fn read_selection_for_validation() -> Option<String> {
-    macos_ax::read_selected_text()
+    // Read through the foreground app's own AX tree: the system-wide query is
+    // the one that intermittently fails on Qt editors, and a failed read is what
+    // the user sees as "could not read a selection".
+    let pid = current_front_app_pid();
+    let text = macos_ax::read_selected_text(pid)
         .filter(|text| !text.trim().is_empty())
-        .or_else(macos_ax::read_explicit_qa_text)
+        .or_else(|| macos_ax::read_explicit_qa_text(pid));
+    if text.is_some() {
+        return text;
+    }
+    // Last resort, only on the way to "no selection": the system-wide element,
+    // which is also the one read that is not limited by ``read_explicit_text``'s
+    // length cap, so a very long selection still gets read.
+    macos_ax::read_selected_text(None)
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| macos_ax::read_explicit_qa_text(None))
 }
 
 pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionTarget) -> bool {
@@ -791,7 +875,7 @@ pub(crate) fn capture_explicit_qa_selection() -> Option<openless_core::Selection
     if current_front_app_pid().is_none_or(|pid| pid as u32 == std::process::id()) {
         return None;
     }
-    let text = macos_ax::read_explicit_qa_text();
+    let text = macos_ax::read_explicit_qa_text(current_front_app_pid());
 
     text.filter(|text| !text.trim().is_empty())
         .map(|text| openless_core::SelectionCapture {
@@ -814,6 +898,9 @@ mod macos_ax {
     type CFAllocatorRef = *const c_void;
 
     const AX_ERROR_SUCCESS: AxError = 0;
+    const AX_ERROR_ERROR: AxError = -25200;
+    const AX_ERROR_ATTRIBUTE_UNSUPPORTED: AxError = -25205;
+    const AX_ERROR_NOT_IMPLEMENTED: AxError = -25208;
 
     #[repr(C)]
     struct CfRange {
@@ -840,6 +927,20 @@ mod macos_ax {
     }
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    /// Where the owning window for a focused editor came from.
+    pub(super) enum WindowAnchor {
+        /// The editor (or one of its ancestors) vended a real window.
+        Present(std::sync::Arc<FocusedElement>),
+        /// The editor answered ``AXWindow`` with "attribute unsupported" or
+        /// "not implemented" — the Qt and QML answer. The caller may fall back
+        /// to the application-level ``AXFocusedWindow`` and skip that one
+        /// membership read.
+        Unsupported,
+        /// Timed out, no value, or a value of the wrong type: keep failing
+        /// closed.
+        Unavailable,
+    }
 
     #[derive(Debug)]
     pub(super) struct FocusedElement(usize);
@@ -904,11 +1005,17 @@ mod macos_ax {
         result == AX_ERROR_SUCCESS && settable != 0
     }
 
-    pub(super) fn focused_is_password_or_readonly() -> (bool, bool) {
+    pub(super) fn focused_is_password_or_readonly(pid: Option<i32>) -> (bool, bool) {
         if crate::unicode_keystroke::is_secure_input_enabled() {
             return (true, false);
         }
-        let Some(focused) = capture_focused_element() else {
+        // Inspect the same element the selection read will use, otherwise the
+        // gate and the read can land on two different controls.
+        let focused = match pid {
+            Some(pid) => capture_focused_element_for_pid(pid),
+            None => capture_focused_element(),
+        };
+        let Some(focused) = focused else {
             return (false, false);
         };
         unsafe {
@@ -941,11 +1048,50 @@ mod macos_ax {
         pub(super) fn role(&self) -> Option<String> {
             unsafe { string_attribute(self.0 as AxUiElementRef, b"AXRole\0") }
         }
-        pub(super) fn window(&self) -> Option<std::sync::Arc<Self>> {
+        pub(super) fn window_anchor(&self) -> WindowAnchor {
             unsafe {
-                if let Some(value) = element_attribute(self.0 as AxUiElementRef, b"AXWindow\0") {
-                    return Some(std::sync::Arc::new(Self(value as usize)));
+                let raw = self.0 as AxUiElementRef;
+                let mut explicitly_unsupported = false;
+                match attribute_error(raw, b"AXWindow\0") {
+                    Err(error) => {
+                        explicitly_unsupported = matches!(
+                            error,
+                            AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NOT_IMPLEMENTED
+                        );
+                    }
+                    Ok(Some(value)) => {
+                        if CFGetTypeID(value) != AXUIElementGetTypeID() {
+                            CFRelease(value);
+                            return WindowAnchor::Unavailable;
+                        }
+                        AXUIElementSetMessagingTimeout(value as AxUiElementRef, 0.2);
+                        return WindowAnchor::Present(std::sync::Arc::new(Self(value as usize)));
+                    }
+                    Ok(None) => {}
                 }
+                // No usable value: a window further up the tree is just as good,
+                // including on apps that answer ``AXWindow`` with an error but
+                // still expose ``AXParent``.
+                if let Some(window) = self.window_via_self_or_ancestors() {
+                    return WindowAnchor::Present(window);
+                }
+                if explicitly_unsupported {
+                    WindowAnchor::Unsupported
+                } else {
+                    WindowAnchor::Unavailable
+                }
+            }
+        }
+
+        pub(super) fn window(&self) -> Option<std::sync::Arc<Self>> {
+            match self.window_anchor() {
+                WindowAnchor::Present(window) => Some(window),
+                WindowAnchor::Unsupported | WindowAnchor::Unavailable => None,
+            }
+        }
+
+        fn window_via_self_or_ancestors(&self) -> Option<std::sync::Arc<Self>> {
+            unsafe {
                 if string_attribute(self.0 as AxUiElementRef, b"AXRole\0").as_deref()
                     == Some("AXWindow")
                 {
@@ -1005,9 +1151,21 @@ mod macos_ax {
             unsafe { CFEqual(self.0 as CFTypeRef, other.0 as CFTypeRef) != 0 }
         }
         pub(super) fn is_current(&self) -> bool {
-            capture_focused_element().is_some_and(|current| unsafe {
-                CFEqual(self.0 as CFTypeRef, current.0 as CFTypeRef) != 0
-            })
+            // Compare against the focused element of the app that owns this
+            // element. The system-wide read is the flaky one: a spurious miss
+            // there used to abort the capture with "target unavailable" and
+            // made the write-back guard bail out.
+            unsafe {
+                let mut pid = 0;
+                if AXUIElementGetPid(self.0 as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
+                    || pid <= 0
+                {
+                    return false;
+                }
+                capture_focused_element_for_pid(pid).is_some_and(|current| {
+                    CFEqual(self.0 as CFTypeRef, current.0 as CFTypeRef) != 0
+                })
+            }
         }
     }
     pub(super) fn raise_app_and_window(pid: i32, window: Option<&FocusedElement>) {
@@ -1048,83 +1206,89 @@ mod macos_ax {
         }
     }
 
-    pub fn read_selected_text() -> Option<String> {
+    /// Focused element of one specific app. The app's own tree answers first:
+    /// the system-wide read intermittently fails with ``kAXErrorCannotComplete``
+    /// or ``kAXErrorNoValue`` on Qt and QML editors such as LINE, while the app
+    /// itself keeps returning the same focused text area. The system-wide
+    /// fallback is only accepted when the element belongs to the same process,
+    /// so a focus switch cannot smuggle in another app's editor.
+    pub(super) fn capture_focused_element_for_pid(
+        pid: i32,
+    ) -> Option<std::sync::Arc<FocusedElement>> {
+        unsafe {
+            let application = AXUIElementCreateApplication(pid);
+            if !application.is_null() {
+                AXUIElementSetMessagingTimeout(application, 0.2);
+                let element = element_attribute(application, b"AXFocusedUIElement\0");
+                CFRelease(application as CFTypeRef);
+                if let Some(element) = element {
+                    return Some(std::sync::Arc::new(FocusedElement(element as usize)));
+                }
+            }
+        }
+        let current = capture_focused_element()?;
+        let mut owner = 0i32;
+        unsafe {
+            if AXUIElementGetPid(current.0 as AxUiElementRef, &mut owner) == AX_ERROR_SUCCESS
+                && owner == pid
+            {
+                Some(current)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Application-level ``AXFocusedWindow``. Used as the window anchor only
+    /// when the focused editor itself does not implement ``AXWindow``.
+    pub(super) fn capture_focused_window_for_pid(
+        pid: i32,
+    ) -> Option<std::sync::Arc<FocusedElement>> {
+        unsafe {
+            let application = AXUIElementCreateApplication(pid);
+            if application.is_null() {
+                return None;
+            }
+            AXUIElementSetMessagingTimeout(application, 0.2);
+            let window = element_attribute(application, b"AXFocusedWindow\0");
+            CFRelease(application as CFTypeRef);
+            window.map(|window| std::sync::Arc::new(FocusedElement(window as usize)))
+        }
+    }
+
+    /// Read the focused editor's ``AXSelectedText``, falling back to
+    /// ``AXSelectedTextRange`` and ``AXValue`` when the editor does not vend the
+    /// selected string directly. ``pid`` selects which app's tree answers first;
+    /// see [`capture_focused_element_for_pid`].
+    pub fn read_selected_text(pid: Option<i32>) -> Option<String> {
         if crate::unicode_keystroke::is_secure_input_enabled() {
             return None;
         }
+        let focused = match pid {
+            Some(pid) => capture_focused_element_for_pid(pid),
+            None => capture_focused_element(),
+        }?;
         unsafe {
-            let system = AXUIElementCreateSystemWide();
-            if system.is_null() {
-                return None;
-            }
-            AXUIElementSetMessagingTimeout(system, 0.2);
-            let focused_attr =
-                cfstring_from_static(b"AXFocusedUIElement\0").unwrap_or(std::ptr::null());
-            let selected_attr =
-                cfstring_from_static(b"AXSelectedText\0").unwrap_or(std::ptr::null());
-            if focused_attr.is_null() || selected_attr.is_null() {
-                if !system.is_null() {
-                    CFRelease(system as CFTypeRef);
-                }
-                if !focused_attr.is_null() {
-                    CFRelease(focused_attr);
-                }
-                if !selected_attr.is_null() {
-                    CFRelease(selected_attr);
-                }
-                return None;
-            }
-
-            let mut focused: CFTypeRef = std::ptr::null();
-            let err = AXUIElementCopyAttributeValue(system, focused_attr, &mut focused);
-            CFRelease(system as CFTypeRef);
-            CFRelease(focused_attr);
-            if err != AX_ERROR_SUCCESS
-                || focused.is_null()
-                || CFGetTypeID(focused) != AXUIElementGetTypeID()
-            {
-                if !focused.is_null() {
-                    CFRelease(focused);
-                }
-                CFRelease(selected_attr);
-                return None;
-            }
-            AXUIElementSetMessagingTimeout(focused as AxUiElementRef, 0.2);
+            let raw = focused.raw() as AxUiElementRef;
+            AXUIElementSetMessagingTimeout(raw, 0.2);
             if [b"AXRole\0".as_slice(), b"AXSubrole\0".as_slice()]
                 .iter()
-                .any(|name| {
-                    string_attribute(focused as AxUiElementRef, name).as_deref()
-                        == Some("AXSecureTextField")
-                })
+                .any(|name| string_attribute(raw, name).as_deref() == Some("AXSecureTextField"))
             {
-                CFRelease(focused);
-                CFRelease(selected_attr);
                 return None;
             }
-
-            let mut selected: CFTypeRef = std::ptr::null();
-            let err2 = AXUIElementCopyAttributeValue(
-                focused as AxUiElementRef,
-                selected_attr,
-                &mut selected,
-            );
-            CFRelease(selected_attr);
-            if err2 == AX_ERROR_SUCCESS && !selected.is_null() {
-                let result = if CFGetTypeID(selected) == CFStringGetTypeID() {
+            if let Some(selected) = attribute(raw, b"AXSelectedText\0") {
+                let text = if CFGetTypeID(selected) == CFStringGetTypeID() {
                     cfstring_to_rust(selected)
                 } else {
                     None
                 };
                 CFRelease(selected);
-                if result.as_deref().is_some_and(|text| !text.is_empty()) {
-                    CFRelease(focused);
-                    return result;
+                if text.as_deref().is_some_and(|text| !text.is_empty()) {
+                    return text;
                 }
             }
-
-            let range_result = read_selected_text_via_range(focused as AxUiElementRef);
-            CFRelease(focused);
-            range_result
+            read_selected_text_via_range(raw)
         }
     }
 
@@ -1203,6 +1367,31 @@ mod macos_ax {
             None
         }
     }
+    /// Attribute read that keeps the ``AXError`` so an explicit "this attribute
+    /// is not supported" answer can be told apart from a timeout or a missing
+    /// value. On success returns the value, if any.
+    unsafe fn attribute_error(
+        element: AxUiElementRef,
+        name: &'static [u8],
+    ) -> Result<Option<CFTypeRef>, AxError> {
+        let Some(key) = cfstring_from_static(name) else {
+            return Err(AX_ERROR_ERROR);
+        };
+        let mut value: CFTypeRef = std::ptr::null();
+        let result = AXUIElementCopyAttributeValue(element, key, &mut value);
+        CFRelease(key);
+        if result != AX_ERROR_SUCCESS {
+            if !value.is_null() {
+                CFRelease(value);
+            }
+            return Err(result);
+        }
+        if value.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(value))
+        }
+    }
     unsafe fn string_attribute(element: AxUiElementRef, name: &'static [u8]) -> Option<String> {
         let value = attribute(element, name)?;
         let text = if CFGetTypeID(value) == CFStringGetTypeID() {
@@ -1213,8 +1402,8 @@ mod macos_ax {
         CFRelease(value);
         text
     }
-    pub fn read_explicit_qa_text() -> Option<String> {
-        read_explicit_text(None).ok().flatten()
+    pub fn read_explicit_qa_text(pid: Option<i32>) -> Option<String> {
+        read_explicit_text(pid).ok().flatten()
     }
 
     unsafe fn selected_string(value: CFTypeRef, bounded: bool) -> Result<Option<String>, ()> {
