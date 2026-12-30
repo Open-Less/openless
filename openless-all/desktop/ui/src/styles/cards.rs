@@ -9,7 +9,7 @@ fn card_id(pack: &StylePack, action: &'static str) -> ElementId {
 
 impl Workspace {
     fn import_pack(&self, cx: &mut Context<Self>) {
-        self.choose_file(self.t("style.pack.importZip"), cx, |s, path, cx| {
+        self.choose_zip_file(self.t("style.pack.importZip"), cx, |s, path, cx| {
             if s.packs.importing {
                 return;
             }
@@ -317,13 +317,20 @@ impl Workspace {
         )
     }
 
-    fn style_icon(&self, pack: &StylePack, cx: &Context<Self>) -> Div {
+    pub(super) fn style_artwork(&self, pack: &StylePack) -> AnyElement {
+        if let Some(image) = self.packs.icons.get(&pack.id) {
+            return img(image.clone()).size(dp(24.)).into_any_element();
+        }
         let glyph = match pack.base_mode {
             PolishMode::Raw => "mic",
             PolishMode::Light => "feather",
             PolishMode::Structured => "layout",
             PolishMode::Formal => "doc",
         };
+        icon(glyph, 21., self.p.ink).into_any_element()
+    }
+
+    fn style_icon(&self, pack: &StylePack, cx: &Context<Self>) -> Div {
         let p = self.p;
         let key = pack.id.clone();
         let reset = key.clone();
@@ -331,7 +338,6 @@ impl Workspace {
             "style.pack.uploadIcon",
             &[("name", self.style_label(pack).to_string())],
         );
-        let img_url = self.packs.icons.get(&key);
         let button = p
             .control(card_id(pack, "icon"))
             .named(upload.clone())
@@ -341,11 +347,7 @@ impl Workspace {
             .border_color(p.line_strong())
             .bg(p.surface)
             .relative()
-            .when_else(
-                img_url.is_some(),
-                |d| d.child(img(img_url.unwrap().clone()).size(dp(24.))),
-                |d| d.child(icon(glyph, 21., p.ink)),
-            )
+            .child(self.style_artwork(pack))
             .child(
                 row()
                     .absolute()
@@ -726,12 +728,16 @@ impl Workspace {
             });
         col()
             .w_full()
-            .h_full()
             .p(dp(12.))
             .rounded(radius::inner(radius::CARD, 8.))
             .min_h(dp(236.))
             .justify_between()
             .bg(if active { p.subtle } else { p.bg })
+            // No `h_full`: the grid still stretches every card to the tallest
+            // row, but the card must size itself from its own content too. With
+            // a percentage height the expanded description only overflowed the
+            // box (the row height came from other cards), which pushed the
+            // activate/export/edit/delete row below the card and out of view.
             .child(col().w_full().min_w_0().child(header).child(tags))
             .child(crate::motion::Disclosure {
                 id: card_id(pack, "actions-slot"),

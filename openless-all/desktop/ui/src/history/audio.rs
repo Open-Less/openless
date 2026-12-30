@@ -412,6 +412,7 @@ impl Workspace {
             directories: true,
             multiple: false,
             prompt: Some(self.t("history.chooseSaveDirectory")),
+            file_extensions: Vec::new(),
         });
         cx.spawn(async move |view, cx| {
             if let Ok(Ok(Some(paths))) = pick.await

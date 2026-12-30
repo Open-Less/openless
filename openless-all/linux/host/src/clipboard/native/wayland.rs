@@ -41,12 +41,18 @@ impl Clipboard {
         if self.queue.dispatch_pending(&mut self.state).is_err() || self.connection.flush().is_err() { self.state.finished = true; }
         !self.state.finished
     }
-    pub fn read(&mut self) -> Option<Snapshot> {
+    pub fn read(&mut self) -> Option<Snapshot> { self.read_mode(None) }
+    // Outer None: local collector. Some(None): no payload, establish selection baseline.
+    pub(super) fn read_mode(&mut self, remote: Option<Option<u64>>) -> Option<Snapshot> {
         self.queue.roundtrip(&mut self.state).ok()?;
         if self.state.finished { return None; }
         let revision = self.state.revision;
+        if super::remote_metadata_only(remote, revision) {
+            return Some(Snapshot { revision, own: false, content: None });
+        }
         let Some(offer) = self.state.selected.clone() else { return Some(Snapshot { revision, own: false, content: None }); };
         let mimes = self.state.mimes.get(&offer.id())?;
+        if remote.is_some() && !mimes.iter().all(|m| super::remote_format(m)) { return None; }
         if mimes.iter().any(|m| m == OWN) { return Some(Snapshot { revision, own: true, content: None }); }
         let mime = ["text/uri-list", "image/png", "image/jpeg", "image/tiff", TEXT, "text/plain"].into_iter().find(|mime| mimes.iter().any(|m| m == mime));
         let Some(mime) = mime else { return Some(Snapshot { revision, own: false, content: None }); };

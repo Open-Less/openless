@@ -122,6 +122,7 @@ pub(crate) fn catalog_entries() -> Vec<ModelCatalogEntry> {
             .map(String::from)
             .collect(),
             selector: ModelFileSelector::Pinned(model.files()),
+            known_files: Vec::new(),
         })
         .collect()
 }

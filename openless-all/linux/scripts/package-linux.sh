@@ -3,10 +3,14 @@
 set -euo pipefail
 
 APP_ROOT=$(cd "$(dirname "$0")/../../app" && pwd)
+ALL_ROOT=$(cd -P -- "$APP_ROOT/.." && pwd)
+LINUX_ROOT=$(cd -P -- "$ALL_ROOT/linux" && pwd)
+DESKTOP_LINUX_ROOT=$(cd -P -- "$ALL_ROOT/desktop/linux" && pwd)
 cd "$APP_ROOT"
 
 EDITION=ui
 FORMATS=all
+local_revision=
 while (($#)); do
   case "$1" in
     --edition)
@@ -17,8 +21,12 @@ while (($#)); do
       [ "$#" -ge 2 ] || { echo '--formats requires deb, rpm, or all' >&2; exit 2; }
       FORMATS=$2; shift 2 ;;
     --formats=*) FORMATS=${1#*=}; shift ;;
+    --local-revision)
+      [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo '--local-revision requires a positive integer' >&2; exit 2; }
+      local_revision=$2; shift 2 ;;
     --help|-h)
-      echo 'Usage: package-linux.sh [--edition cli|ui|all] [--formats deb|rpm|all] (defaults: ui, all)'
+      echo 'Usage: package-linux.sh [--edition cli|ui|all] [--formats deb|rpm|all] [--local-revision N] (defaults: ui, all)'
+      echo 'For local builds only: use root VERSION with revision N instead of setting OPENLESS_LINUX_VERSION.'
       echo 'Existing OPENLESS_* build, binary, version and output overrides remain supported.'
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -34,15 +42,24 @@ if ! command -v rpmbuild >/dev/null; then
     FORMATS=deb
   fi
 fi
-VERSION=${OPENLESS_LINUX_VERSION:?set OPENLESS_LINUX_VERSION (e.g. 2.0.2-Beta.3-172)}
+if [[ -n $local_revision ]]; then
+  if [[ -n ${OPENLESS_LINUX_VERSION:-} || ${OPENLESS_LINUX_CI:-0} == 1 || ${CI:-} =~ ^(true|1)$ ]]; then
+    echo '--local-revision cannot be used in CI or with OPENLESS_LINUX_VERSION' >&2
+    exit 2
+  fi
+  VERSION=$(<"$ALL_ROOT/../VERSION")
+  VERSION="${VERSION:?empty root VERSION}-$local_revision"
+else
+  VERSION=${OPENLESS_LINUX_VERSION:?set OPENLESS_LINUX_VERSION or use --local-revision N}
+  REVISION=$(<"$LINUX_ROOT/host/package-revision")
+  EXPECTED_VERSION="${VERSION%-*}-${REVISION}"
+  if [ "$VERSION" != "$EXPECTED_VERSION" ]; then
+    echo "OPENLESS_LINUX_VERSION ($VERSION) does not match $LINUX_ROOT/host/package-revision ($REVISION)" >&2
+    exit 1
+  fi
+fi
 FAST_PACKAGE=0
 [ "${OPENLESS_LINUX_FAST:-0}" = 1 ] && FAST_PACKAGE=1
-REVISION=$(cat "$APP_ROOT/../linux/host/package-revision")
-EXPECTED_VERSION="${VERSION%-*}-${REVISION}"
-if [ "$VERSION" != "$EXPECTED_VERSION" ]; then
-  echo "OPENLESS_LINUX_VERSION ($VERSION) does not match ../linux/host/package-revision ($REVISION)" >&2
-  exit 1
-fi
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$APP_ROOT/target}
 TARGET_DIR=$CARGO_TARGET_DIR/release
@@ -52,11 +69,11 @@ if [[ $EDITION != ui && -z ${OPENLESS_HOST_BINARY:-} ]]; then
   cargo build --locked --release -p openless-linux-runtime --bin openless-cli
 fi
 if [[ $EDITION != cli && -z ${OPENLESS_DESKTOP_BINARY:-} ]]; then
-  cargo build --locked --release --manifest-path "$APP_ROOT/../desktop/linux/Cargo.toml" --bin openless
+  cargo build --locked --release --manifest-path "$DESKTOP_LINUX_ROOT/Cargo.toml" --bin openless
 fi
-PLUGIN_ROOT=${OPENLESS_FCITX5_PLUGIN_ROOT:-"$APP_ROOT/../linux/fcitx5-plugin/build"}
-PACKAGING="$APP_ROOT/../linux/host/packaging"
-ICON_DIR="$APP_ROOT/../linux/host/packaging/icons"
+PLUGIN_ROOT=${OPENLESS_FCITX5_PLUGIN_ROOT:-"$LINUX_ROOT/fcitx5-plugin/build"}
+PACKAGING="$LINUX_ROOT/host/packaging"
+ICON_DIR="$LINUX_ROOT/host/packaging/icons"
 OUTPUT=${OPENLESS_PACKAGE_OUTPUT:-${CARGO_TARGET_DIR:-$APP_ROOT/target}/linux-host-packages}
 
 require_file() {
@@ -70,7 +87,7 @@ if [ "$EDITION" != cli ]; then
 
   if [ "${OPENLESS_SKIP_FCITX5_PLUGIN:-0}" != "1" ]; then
     echo "building the fcitx5 plugin into $PLUGIN_ROOT"
-    cmake -S "$APP_ROOT/../linux/fcitx5-plugin" -B "$PLUGIN_ROOT" -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake -S "$LINUX_ROOT/fcitx5-plugin" -B "$PLUGIN_ROOT" -DCMAKE_BUILD_TYPE=Release >/dev/null
     cmake --build "$PLUGIN_ROOT" -j"$(nproc)" >/dev/null
     ctest --test-dir "$PLUGIN_ROOT" --output-on-failure
   fi
@@ -92,7 +109,7 @@ chmod 0755 "$POST_INSTALL"
 
 stage_common() {
   local root=$1
-  install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
+  install -Dm755 "$LINUX_ROOT/scripts/openless" "$root/usr/bin/openless"
   install -d "$root/usr/share/openless"
   printf 'OpenLess %s\n' "$VERSION" > "$root/usr/share/openless/version"
   printf '%s\n' "$edition" > "$root/usr/share/openless/edition"
@@ -101,12 +118,28 @@ stage_common() {
     return
   fi
   install -Dm755 "$DESKTOP_BIN" "$root/usr/lib/openless/openless"
+  # Bundle the pinned Sherpa-ONNX runtime when staged (offline first run).
+  # OPENLESS_SHERPA_RUNTIME_DIR points at a dir containing the exact pinned
+  # libs (libonnxruntime.so, libsherpa-onnx-c-api.so for v1.13.8); the app
+  # verifies their SHA-256s before loading, so a mismatch is ignored.
+  if [ -n "${OPENLESS_SHERPA_RUNTIME_DIR:-}" ]; then
+    for f in libsherpa-onnx-c-api.so libonnxruntime.so; do
+      require_file "$OPENLESS_SHERPA_RUNTIME_DIR/$f"
+    done
+    install -d "$root/usr/lib/openless/sherpa-onnx/v1.13.8"
+    install -Dm644 "$OPENLESS_SHERPA_RUNTIME_DIR/libsherpa-onnx-c-api.so" \
+      "$root/usr/lib/openless/sherpa-onnx/v1.13.8/libsherpa-onnx-c-api.so"
+    install -Dm644 "$OPENLESS_SHERPA_RUNTIME_DIR/libonnxruntime.so" \
+      "$root/usr/lib/openless/sherpa-onnx/v1.13.8/libonnxruntime.so"
+  else
+    echo "note: OPENLESS_SHERPA_RUNTIME_DIR unset; package ships without bundled Sherpa runtime (first run downloads it)" >&2
+  fi
   local notices="$root/usr/share/doc/openless"
   if [ -n "${OPENLESS_NOTICES_DIR:-}" ]; then
     install -Dm644 "$OPENLESS_NOTICES_DIR/THIRD-PARTY.txt" "$notices/THIRD-PARTY.txt"
     install -Dm644 "$OPENLESS_NOTICES_DIR/LICENSE" "$notices/LICENSE"
   else
-    node "$APP_ROOT/../desktop/scripts/notices.mjs" "$notices" x86_64-unknown-linux-gnu
+    node "$ALL_ROOT/desktop/scripts/notices.mjs" "$notices" x86_64-unknown-linux-gnu
   fi
   install -Dm644 "$PACKAGING/openless.desktop" "$root/usr/share/applications/openless.desktop"
   [ -f "$PACKAGING/top.openless.OpenLess.metainfo.xml" ] && \
@@ -166,9 +199,9 @@ Homepage: https://github.com/Open-Less/openless
 EOF
 if [ "$edition" = ui ]; then
   install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postinst"
-  cp "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
+  install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
 fi
-bash "$APP_ROOT/../linux/scripts/check-system-libs.sh" "$DEB_ROOT"
+bash "$LINUX_ROOT/scripts/check-system-libs.sh" "$DEB_ROOT"
 if [ "$FORMATS" != rpm ]; then
   deb_build=(--build --root-owner-group)
   if [ "$FAST_PACKAGE" = 1 ]; then deb_build=(-Zzstd -z1 "${deb_build[@]}"); fi
@@ -182,7 +215,7 @@ if [ "$FORMATS" != deb ]; then
   rm -rf "$RPM_ROOT"
   cp -a "$DEB_ROOT" "$RPM_ROOT"
   rm -rf "$RPM_ROOT/DEBIAN"
-  bash "$APP_ROOT/../linux/scripts/check-system-libs.sh" "$RPM_ROOT"
+  bash "$LINUX_ROOT/scripts/check-system-libs.sh" "$RPM_ROOT"
   if [ "$edition" = ui ]; then
   mkdir -p "$RPM_ROOT/usr/lib64/fcitx5"
   mv "$RPM_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so" \

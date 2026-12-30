@@ -109,6 +109,10 @@ impl SurfaceRole {
 pub struct WaylandWindowState {
     role: SurfaceRole,
     acknowledged_first_configure: bool,
+    // One-shot diagnostic flags (first configure/draw only, never per-frame).
+    logged_first_configure: bool,
+    logged_first_draw: bool,
+    logged_draw_gated: bool,
     pub surface: wl_surface::WlSurface,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
@@ -182,6 +186,9 @@ impl WaylandWindowState {
         Ok(Self {
             role,
             acknowledged_first_configure: false,
+            logged_first_configure: false,
+            logged_first_draw: false,
+            logged_draw_gated: false,
             surface,
             decoration,
             app_id: None,
@@ -309,8 +316,11 @@ impl WaylandWindow {
         output: Option<Output>,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let surface = globals.compositor.create_surface(&globals.qh, ());
-        let overlay = params.kind == WindowKind::PopUp && !params.focus;
-        let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| overlay) {
+        use super::super::overlay::Overlay;
+        let overlay = Overlay::for_window(params.kind, params.focus);
+        let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| {
+            overlay.is_some() && crate::WAYLAND_USE_LAYER_SHELL.get().is_none_or(|policy| policy())
+        }) {
             let layer = manager.get_layer_surface(
                 &surface,
                 output.as_ref().map(|output| &output.proxy),
@@ -326,25 +336,55 @@ impl WaylandWindow {
             );
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_exclusive_zone(0);
-            // Match the screen-relative origin requested by the shared renderer.
-            let mut anchor = Anchor::Bottom;
-            if let Some(output) = output {
-                let screen = output.bounds.to_pixels(output.scale.max(1) as f32);
-                let right = (screen.right() - bounds.right()).0.max(0.).round() as i32;
-                let bottom = (screen.bottom() - bounds.bottom()).0.max(0.).round() as i32;
-                if (screen.center().x - bounds.center().x).0.abs() > 1. {
-                    anchor |= Anchor::Right;
-                    layer.set_margin(0, right, bottom, 0);
-                } else {
-                    layer.set_margin(0, 0, bottom, 0);
+            // Floating previews use the centered default and full input region.
+            if overlay == Some(Overlay::Notification) {
+                // Match the screen-relative origin requested by the shared renderer.
+                let mut anchor = Anchor::Bottom;
+                if let Some(output) = output.as_ref() {
+                    let screen = output.bounds.to_pixels(output.scale.max(1) as f32);
+                    let right = (screen.right() - bounds.right()).0.max(0.).round() as i32;
+                    let bottom = (screen.bottom() - bounds.bottom()).0.max(0.).round() as i32;
+                    if (screen.center().x - bounds.center().x).0.abs() > 1. {
+                        anchor |= Anchor::Right;
+                        layer.set_margin(0, right, bottom, 0);
+                    } else {
+                        layer.set_margin(0, 0, bottom, 0);
+                    }
                 }
+                layer.set_anchor(anchor);
+                let empty = globals.compositor.create_region(&globals.qh, ());
+                surface.set_input_region(Some(&empty));
+                empty.destroy();
             }
-            layer.set_anchor(anchor);
-            let empty = globals.compositor.create_region(&globals.qh, ());
-            surface.set_input_region(Some(&empty));
-            empty.destroy();
+            log::info!(
+                "[capsule-wayland] layer-shell surface created kind={:?} focus={} size={}x{} output_bound={}",
+                params.kind,
+                params.focus,
+                bounds.size.width.0.ceil() as u32,
+                bounds.size.height.0.ceil() as u32,
+                output.is_some()
+            );
             SurfaceRole::Overlay(layer)
         } else {
+            if overlay.is_some() {
+                // GNOME/Mutter (and any compositor without
+                // `zwlr_layer_shell_v1`): fall back to a native
+                // `xdg_toplevel`. Client decorations are requested below
+                // and the window is never focused (`focus: false` popups),
+                // so Mutter keeps it borderless and visible instead of
+                // the surface disappearing for lack of layer-shell. This
+                // path must never require layer-shell or XWayland.
+                log::info!(
+                    "[capsule-wayland] xdg-toplevel fallback kind={:?} focus={}",
+                    params.kind,
+                    params.focus
+                );
+                if overlay == Some(Overlay::Notification) {
+                    let empty = globals.compositor.create_region(&globals.qh, ());
+                    surface.set_input_region(Some(&empty));
+                    empty.destroy();
+                }
+            }
             let shell = globals
                 .wm_base
                 .get_xdg_surface(&surface, &globals.qh, surface.id());
@@ -390,7 +430,11 @@ impl WaylandWindow {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
         });
 
-        // Kick things off
+        // Kick things off with the initial (empty) commit. For a
+        // layer-shell overlay the compositor answers it with a
+        // configure; `configure_overlay` acks it and only then requests
+        // a frame (`draw()` stays gated until then). No frame callback
+        // is requested before that first configure completes.
         surface.commit();
 
         Ok((this, surface.id()))
@@ -414,6 +458,10 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
         let first = !state.acknowledged_first_configure;
         state.acknowledged_first_configure = true;
+        let log_first = first && !state.logged_first_configure;
+        if log_first {
+            state.logged_first_configure = true;
+        }
         let mut next = state.bounds.size;
         if width > 0 {
             next.width = px(width as f32);
@@ -423,6 +471,15 @@ impl WaylandWindowStatePtr {
         }
         let resized = state.bounds.size != next;
         drop(state);
+        if log_first {
+            // Numbers only: proves KWin answered the initial commit and
+            // the ack landed (the gate `draw()` waits on).
+            log::info!(
+                "[capsule-wayland] layer configure acked width={} height={}",
+                width,
+                height
+            );
+        }
         if resized {
             self.resize(next);
         }
@@ -667,48 +724,54 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    // Leave and GlobalRemove may arrive in either order. A repeated removal
+    // must not rescale the window or retain a detached primary display.
+    pub(super) fn set_surface_output(&self, id: ObjectId, output: Option<Output>) {
+        let mut state = self.state.borrow_mut();
+        if state.outputs.get(&id) == output.as_ref() {
+            return;
+        }
+        if state
+            .display
+            .as_ref()
+            .is_some_and(|(current, _)| *current == id)
+        {
+            state.display = None;
+        }
+        if let Some(output) = output {
+            state.outputs.insert(id, output);
+        } else {
+            state.outputs.remove(&id);
+        }
+        let scale = state.primary_output_scale();
+        // The client can still hold a destroyed window until deferred drop_window.
+        if state.surface.is_alive()
+            && state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE
+        {
+            state.surface.set_buffer_scale(scale);
+            drop(state);
+            self.rescale(scale as f32);
+        }
+    }
+
     #[allow(clippy::mutable_key_type)]
     pub fn handle_surface_event(
         &self,
         event: wl_surface::Event,
         outputs: HashMap<ObjectId, Output>,
     ) {
-        let mut state = self.state.borrow_mut();
-
         match event {
             wl_surface::Event::Enter { output } => {
                 let id = output.id();
-
-                let Some(output) = outputs.get(&id) else {
-                    return;
-                };
-
-                state.outputs.insert(id, output.clone());
-
-                let scale = state.primary_output_scale();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
+                if let Some(output) = outputs.get(&id) {
+                    self.set_surface_output(id, Some(output.clone()));
                 }
             }
-            wl_surface::Event::Leave { output } => {
-                state.outputs.remove(&output.id());
-
-                let scale = state.primary_output_scale();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
-                }
-            }
+            wl_surface::Event::Leave { output } => self.set_surface_output(output.id(), None),
             wl_surface::Event::PreferredBufferScale { factor } => {
+                let state = self.state.borrow();
                 // We use `WpFractionalScale` instead to set the scale if it's available
-                if state.globals.fractional_scale_manager.is_none() {
+                if state.surface.is_alive() && state.globals.fractional_scale_manager.is_none() {
                     state.surface.set_buffer_scale(factor);
                     drop(state);
                     self.rescale(factor as f32);
@@ -1144,7 +1207,27 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         if matches!(state.role, SurfaceRole::Overlay(_)) && !state.acknowledged_first_configure {
+            // One-shot: distinguishes "draw gated, configure never acked"
+            // from "first frame painted" in the field log.
+            if !state.logged_draw_gated {
+                state.logged_draw_gated = true;
+                log::info!(
+                    "[capsule-wayland] draw gated awaiting first layer configure bounds={}x{}",
+                    state.bounds.size.width.0.round() as i32,
+                    state.bounds.size.height.0.round() as i32
+                );
+            }
             return;
+        }
+        // First-draw diagnostics are overlay-only: normal toplevels must
+        // not emit a layer "first draw" line.
+        if matches!(state.role, SurfaceRole::Overlay(_)) && !state.logged_first_draw {
+            state.logged_first_draw = true;
+            log::info!(
+                "[capsule-wayland] overlay first draw bounds={}x{}",
+                state.bounds.size.width.0.round() as i32,
+                state.bounds.size.height.0.round() as i32
+            );
         }
         state.renderer.draw(scene);
     }

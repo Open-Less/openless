@@ -8,8 +8,10 @@ while [[ -L "$launcher" ]]; do
   [[ "$launcher" == /* ]] || launcher="$directory/$launcher"
 done
 bin_dir=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
-share="$bin_dir/../share/openless"
-lib="$bin_dir/../lib/openless"
+# Lexically normalize the prefix so no parent-hop spelling reaches paths/log output.
+prefix_dir=$(cd -P -- "$bin_dir/.." && pwd)
+share="$prefix_dir/share/openless"
+lib="$prefix_dir/lib/openless"
 export OPENLESS_LAUNCHER="$bin_dir/openless"
 app="$lib/openless"
 if [[ "$(<"$share/edition")" == cli ]]; then

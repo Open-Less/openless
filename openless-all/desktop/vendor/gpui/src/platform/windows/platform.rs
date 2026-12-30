@@ -917,6 +917,12 @@ fn file_open_dialog(
     unsafe {
         folder_dialog.SetOptions(dialog_options)?;
 
+        // OpenLess: file_extensions is enforced on Linux (portal filter)
+        // and by post-selection validation in callers on Windows/macOS;
+        // COMDLG_FILTERSPEC needs static wide strings, so no dynamic
+        // filter is installed here.
+        let _ = &options.file_extensions;
+
         if let Some(prompt) = options.prompt {
             let prompt: &str = &prompt;
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;

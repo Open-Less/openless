@@ -375,6 +375,28 @@ pub fn disable() -> Result<(), BackendError> {
     retire(protocol().revoke(true));
     protocol().finish_forget(crate::credentials::remove_remote_grant)
 }
+/// Startup restore: reuse a previously granted keyboard session without
+/// showing a permission dialog. The user must have authorized once already;
+/// otherwise this reports `Unsupported` and the UI keeps the explicit button.
+pub fn restore() -> Result<Value, BackendError> {
+    if state()
+        .lock()
+        .unwrap()
+        .live
+        .as_ref()
+        .is_some_and(|live| live.alive.load(Ordering::Acquire))
+    {
+        return Ok(status());
+    }
+    let granted = crate::credentials::read_remote_grant()
+        .ok()
+        .flatten()
+        .is_some_and(|token| valid_token(token.expose_secret()));
+    if !granted {
+        return Err(failure(BackendErrorCode::Unsupported));
+    }
+    enable()
+}
 fn symbols(text: &str) -> Result<Vec<i32>, BackendError> {
     if text.chars().count() > 4096 || text.chars().any(char::is_control) {
         return Err(failure(BackendErrorCode::Unsupported));
@@ -408,13 +430,16 @@ fn notify(live: &Live, symbol: i32, pressed: bool) -> Result<(), BackendError> {
         );
     result.map_err(|_| failure(BackendErrorCode::OutcomeUnknown))
 }
-pub(crate) fn capture(access: &crate::TextAccess) -> Option<CapturedTextTarget> {
-    let live = state()
+fn live_session() -> Option<Arc<Live>> {
+    state()
         .lock()
         .unwrap()
         .live
         .clone()
-        .filter(|live| live.alive.load(Ordering::Acquire))?;
+        .filter(|live| live.alive.load(Ordering::Acquire))
+}
+pub(crate) fn capture(access: &crate::TextAccess) -> Option<CapturedTextTarget> {
+    let live = live_session()?;
     let target = access.capture_keyboard().ok()?;
     Some(CapturedTextTarget {
         inserter: Arc::new(Frozen {
@@ -424,6 +449,123 @@ pub(crate) fn capture(access: &crate::TextAccess) -> Option<CapturedTextTarget> 
         host_context: Arc::new(NoopHostContextAdapter),
     })
 }
+
+/// Last-resort synthetic Ctrl+V route: write the text to the system
+/// clipboard, then dispatch Ctrl+V keysyms through the authorized
+/// RemoteDesktop keyboard session. Requires a live portal session; the
+/// keysyms themselves are inert without one, so this never injects when
+/// the portal is unauthorized. Clipboard is snapshotted and restored when
+/// the session context asks for it (handled by caller via finish outcome).
+pub(crate) fn capture_synthetic_paste(access: &crate::TextAccess) -> Option<CapturedTextTarget> {
+    let live = live_session()?;
+    // Portal authorization alone cannot prove the destination or selection.
+    let keyboard = access.capture_keyboard().ok()?;
+    Some(CapturedTextTarget {
+        inserter: Arc::new(PasteFrozen {
+            live,
+            target: Arc::new(keyboard),
+        }),
+        host_context: Arc::new(NoopHostContextAdapter),
+    })
+}
+struct PasteFrozen {
+    live: Arc<Live>,
+    target: Arc<crate::text_access::KeyboardTarget>,
+}
+const KEYSYM_CTRL_L: i32 = 0xffe3;
+const KEYSYM_V: i32 = 0x76;
+fn paste_keysyms() -> [(i32, bool); 4] {
+    [
+        (KEYSYM_CTRL_L, true),
+        (KEYSYM_V, true),
+        (KEYSYM_V, false),
+        (KEYSYM_CTRL_L, false),
+    ]
+}
+impl TextInserter for PasteFrozen {
+    fn begin(
+        &self,
+        _: SessionId,
+        context: Arc<DictationContext>,
+    ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+        let session = PasteSession {
+            follow_cursor: context.insertion.insert_at_current_cursor,
+            live: self.live.clone(),
+            target: self.target.clone(),
+            done: Arc::default(),
+            cancelled: Arc::default(),
+        };
+        Box::pin(async move { Ok(Arc::new(session) as Arc<dyn TextInsertionSession>) })
+    }
+}
+struct PasteSession {
+    follow_cursor: bool,
+    live: Arc<Live>,
+    target: Arc<crate::text_access::KeyboardTarget>,
+    done: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
+impl TextInsertionSession for PasteSession {
+    fn supports_streaming(&self) -> bool { false }
+    fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+        Box::pin(async { Ok(InsertWriteResult { written_chars: 0 }) })
+    }
+    fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::copy_to_system_clipboard(&text))
+                .await
+                .map_err(|_| failure(BackendErrorCode::OutcomeUnknown))??;
+            Ok(())
+        })
+    }
+    fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+        let live = self.live.clone();
+        let target = self.target.clone();
+        let done = self.done.clone();
+        let cancelled = self.cancelled.clone();
+        let follow = self.follow_cursor;
+        Box::pin(async move {
+            if done.swap(true, Ordering::AcqRel) { return Err(failure(BackendErrorCode::InvalidState)); }
+            tokio::task::spawn_blocking(move || {
+                let target = target.prepare(&text, follow)?;
+                // Clipboard first: a lost clipboard write is a definite
+                // non-write (Unsupported) so the router does not duplicate.
+                crate::clipboard_fallback::copy_to_system_clipboard(&text)
+                    .map_err(|_| failure(BackendErrorCode::Unsupported))?;
+                let mut dispatched = false;
+                for (symbol, pressed) in paste_keysyms() {
+                    if pressed && target.validate(&text).is_err() {
+                        if dispatched {
+                            let _ = notify(&live, KEYSYM_CTRL_L, false);
+                            return Err(failure(BackendErrorCode::OutcomeUnknown));
+                        }
+                        return Err(failure(BackendErrorCode::InvalidState));
+                    }
+                    if cancelled.load(Ordering::Acquire) || !live.alive.load(Ordering::Acquire)
+                        || crate::session_lifecycle::capture_blocked()
+                        || owner(&live.connection).as_deref() != Some(&live.owner) {
+                        return Err(failure(if dispatched { BackendErrorCode::OutcomeUnknown } else { BackendErrorCode::InvalidState }));
+                    }
+                    let r = notify(&live, symbol, pressed);
+                    dispatched = true;
+                    r?;
+                }
+                let deadline = Instant::now() + Duration::from_millis(300);
+                loop {
+                    if target.verifies(&text) { break; }
+                    if Instant::now() >= deadline { return Err(failure(BackendErrorCode::OutcomeUnknown)); }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(InsertOutcome::PasteSent)
+            }).await.map_err(|_| failure(BackendErrorCode::OutcomeUnknown))?
+        })
+    }
+    fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.cancelled.store(true, Ordering::Release);
+        self.done.store(true, Ordering::Release);
+        Box::pin(async { Ok(()) })
+    }
+}
 struct Frozen {
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
@@ -432,9 +574,10 @@ impl TextInserter for Frozen {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = KeyboardSession {
+            follow_cursor: context.insertion.insert_at_current_cursor,
             live: self.live.clone(),
             target: self.target.clone(),
             done: Arc::default(),
@@ -444,6 +587,7 @@ impl TextInserter for Frozen {
     }
 }
 struct KeyboardSession {
+    follow_cursor: bool,
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
     done: Arc<AtomicBool>,
@@ -469,13 +613,14 @@ impl TextInsertionSession for KeyboardSession {
         let target = self.target.clone();
         let done = self.done.clone();
         let cancelled = self.cancelled.clone();
+        let follow = self.follow_cursor;
         Box::pin(async move {
             if done.swap(true, Ordering::AcqRel) {
                 return Err(failure(BackendErrorCode::InvalidState));
             }
             let symbols = symbols(&text)?;
             tokio::task::spawn_blocking(move || {
-                target.validate(&text)?;
+                let target = target.prepare(&text, follow)?;
                 let mut dispatched = false;
                 let effect_deadline = Instant::now() + Duration::from_secs(5);
                 for symbol in symbols {
@@ -656,6 +801,10 @@ mod tests {
             assert!(symbols(value).is_err());
         }
         assert!(symbols(&"x".repeat(4097)).is_err());
+    }
+    #[test]
+    fn synthetic_paste_keysyms_are_ctrl_v_press_release() {
+        assert_eq!(paste_keysyms(), [(0xffe3, true), (0x76, true), (0x76, false), (0xffe3, false)]);
     }
     #[test]
     fn tokens_are_bounded_and_status_never_authorizes() {

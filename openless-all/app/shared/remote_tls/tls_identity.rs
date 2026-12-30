@@ -243,7 +243,8 @@ fn load_at(directory: &Path, sans: &[String], now: OffsetDateTime) -> Result<Tls
     .map_err(|error| error.to_string())?
     .with_no_client_auth()
     .with_single_cert(
-        vec![CertificateDer::from(identity.leaf_cert)],
+        // Native clients verify the issuing CA against the out-of-band QR pin.
+        vec![CertificateDer::from(identity.leaf_cert), CertificateDer::from(identity.ca_cert.clone())],
         key_der(identity.leaf_key),
     )
     .map_err(|error| format!("remote TLS config: {error}"))?;
@@ -395,6 +396,9 @@ mod tests {
                 return false;
             }
             if !client.is_handshaking() && !server.is_handshaking() {
+                let chain = client.peer_certificates().expect("server certificate chain");
+                assert_eq!(chain.len(), 2);
+                assert_eq!(fingerprint_sha256(chain[1].as_ref()), identity.ca_fingerprint_sha256);
                 return true;
             }
         }

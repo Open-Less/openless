@@ -371,16 +371,29 @@ impl Transport {
         }
         let mut endpoint = origin.clone();
         endpoint.set_path("/v1/capabilities");
-        let response = send_idempotent_get(|| {
+        let (response, retries) = send_idempotent_get(|| {
             client
                 .get(endpoint.clone())
                 .header(ACCEPT, "application/json")
         })
         .await?;
-        let capabilities: Capabilities = success_json(response, CONTROL_BODY_LIMIT).await?;
-        if capabilities.github_client_id != expected_github_client_id {
-            return Err(Error::InvalidResponse("OAuth application mismatch"));
+        let capabilities = success_json::<Capabilities>(response, CONTROL_BODY_LIMIT)
+            .await
+            .and_then(|caps| {
+                if caps.github_client_id != expected_github_client_id {
+                    return Err(Error::InvalidResponse("OAuth application mismatch"));
+                }
+                Ok(caps)
+            });
+        // Receiving headers alone does not mean the capability check recovered.
+        if retries > 0 {
+            if capabilities.is_ok() {
+                log::info!("[e2ee-transport] capabilities GET recovered retries={retries}");
+            } else {
+                log::warn!("[e2ee-transport] capabilities GET response failed retries={retries}");
+            }
         }
+        let capabilities = capabilities?;
         Ok(Self {
             origin,
             client,
@@ -821,35 +834,47 @@ fn bearer_header(token: &str) -> Result<HeaderValue> {
     Ok(header)
 }
 
-async fn send_idempotent_get(mut make_request: impl FnMut() -> RequestBuilder) -> Result<Response> {
-    let delays: &[u64] = if cfg!(test) { &[] } else { &[300, 800] };
+fn capability_retry_delay(retries: usize, connect: bool, timeout: bool) -> Option<u64> {
+    if connect || timeout {
+        [300, 800].get(retries).copied()
+    } else {
+        None
+    }
+}
+
+async fn send_idempotent_get(
+    mut make_request: impl FnMut() -> RequestBuilder,
+) -> Result<(Response, usize)> {
     let mut attempt = 0usize;
     loop {
         match make_request().send().await {
             Ok(response) => {
-                if response.status().is_redirection() && response.status() != StatusCode::NOT_MODIFIED
+                if response.status().is_redirection()
+                    && response.status() != StatusCode::NOT_MODIFIED
                 {
+                    log::warn!(
+                        "[e2ee-transport] capabilities GET redirect refused retries={attempt}"
+                    );
                     return Err(Error::InvalidResponse("redirect refused"));
                 }
-                return Ok(response);
+                return Ok((response, attempt));
             }
             Err(err) => {
-                let transient = err.is_connect() || err.is_timeout();
-                log::warn!(
-                    "[e2ee-transport] GET attempt={} connect={} timeout={} status={:?} err={}",
-                    attempt + 1,
-                    err.is_connect(),
-                    err.is_timeout(),
-                    err.status(),
-                    err.without_url()
-                );
-                if transient {
-                    if let Some(&delay_ms) = delays.get(attempt) {
-                        attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                        continue;
-                    }
+                let connect = err.is_connect();
+                let timeout = err.is_timeout();
+                if let Some(delay_ms) =
+                    capability_retry_delay(attempt, connect, timeout).filter(|_| !cfg!(test))
+                {
+                    attempt += 1;
+                    log::warn!(
+                        "[e2ee-transport] capabilities GET retry={attempt} delay_ms={delay_ms} connect={connect} timeout={timeout}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
                 }
+                log::warn!(
+                    "[e2ee-transport] capabilities GET failed retries={attempt} connect={connect} timeout={timeout}"
+                );
                 return Err(Error::Transport);
             }
         }
@@ -1063,6 +1088,16 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn capability_retries_are_transient_and_bounded() {
+        for (connect, timeout) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(capability_retry_delay(0, connect, timeout), Some(300));
+            assert_eq!(capability_retry_delay(1, connect, timeout), Some(800));
+            assert_eq!(capability_retry_delay(2, connect, timeout), None);
+        }
+        assert_eq!(capability_retry_delay(0, false, false), None);
+    }
 
     const CLIENT_ID: &str = "test-openless-oauth-app";
     const OWNER: &str = "12345";

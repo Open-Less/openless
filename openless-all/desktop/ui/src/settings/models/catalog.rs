@@ -57,13 +57,23 @@ impl Workspace {
         let lock = if matches!(action, Operation::Cancel) {
             format!("cancel-{key}")
         } else {
-            key
+            key.clone()
         };
         self.model_op(
             lock,
             async move {
                 match action {
-                    Operation::Fetch => api.start_download(target, mirror).await?,
+                    Operation::Fetch => {
+                        api.start_download(target.clone(), mirror).await?;
+                        // Select the model the user actually downloaded
+                        // (this exact target id), inside the same async
+                        // operation so it completes *before* model_op's
+                        // fetch_models/refresh. Previously nothing set
+                        // the active model on download completion, so
+                        // the preference stayed at the default (first
+                        // catalog entry) and only that row showed active.
+                        api.set_active_model(target).await?;
+                    }
                     Operation::Cancel => api.cancel_download(target).await?,
                     Operation::Prepare => {
                         api.prepare(target).await?;
@@ -231,6 +241,7 @@ impl Workspace {
             directories: true,
             multiple: false,
             prompt: Some(self.t("localAsr.storageChooseTitle")),
+            file_extensions: Vec::new(),
         });
         cx.spawn_in(w, async move |view, cx| match request.await {
             Ok(Ok(Some(files))) if !files.is_empty() => {
@@ -296,12 +307,7 @@ impl Workspace {
         let p = self.p;
         let settings = &engine.settings;
         let runtime = settings.runtime;
-        let title = match runtime {
-            Runtime::Foundry => "localAsr.foundryTitle",
-            Runtime::SherpaOnnx => "localAsr.sherpaTitle",
-            Runtime::Generic => "localAsr.qwenTitle",
-        };
-        let mut body = self.group_card(title);
+        let mut body = self.group_card(engine_title(runtime));
         if let Some(status) = &engine.status {
             let name = if status.loaded {
                 self.lang.fmt(
@@ -409,7 +415,8 @@ impl Workspace {
                 )
             }),
         ));
-        if runtime != Runtime::Generic {
+        // Linux's native recognizer uses automatic language detection.
+        if runtime != Runtime::Generic && !cfg!(target_os = "linux") {
             let mut choices = vec![
                 ("", "foundryLanguageAuto"),
                 ("zh", "foundryLanguageZh"),
@@ -504,8 +511,15 @@ impl Workspace {
         let key = target.model_id();
         let active = engine.settings.active_model == key;
         let downloading = m.download.get(key);
+        let detail_total = m
+            .detail
+            .as_ref()
+            .filter(|d| d.target == *target)
+            .and_then(|d| d.info.as_ref().map(|info| info.total_bytes))
+            .filter(|total| *total > 0);
         let unit = model
             .size_bytes
+            .or(detail_total)
             .map(bytes)
             .unwrap_or_else(|| self.t("localAsr.sizeUnknown").to_string());
         let info = format!(
@@ -579,12 +593,17 @@ impl Workspace {
             div().pt(dp(9.)).child(metadata)
         });
         let test_body = m.test.as_ref().filter(|t| t.target == *target).map(|test| {
+            // `testStats` templates already carry the `s` suffix
+            // (`音频时长 {{audio}}s · 加载 {{load}}s · …`), so the params
+            // must be seconds — raw milliseconds here rendered as e.g.
+            // "加载 1200s" (1000+ 秒). Mirror the Tauri UI, which divides
+            // by 1000 before interpolating.
             let timing = self.lang.fmt(
                 "localAsr.testStats",
                 &[
-                    ("audio", test.audio_ms.to_string()),
-                    ("load", test.load_ms.to_string()),
-                    ("transcribe", test.transcribe_ms.to_string()),
+                    ("audio", format_duration_s(test.audio_ms)),
+                    ("load", format_duration_s(test.load_ms)),
+                    ("transcribe", format_duration_s(test.transcribe_ms)),
                     ("backend", test.backend.clone()),
                 ],
             );
@@ -931,10 +950,38 @@ impl Workspace {
         content
     }
     fn provider_label_for_models(&self, runtime: Runtime) -> SharedString {
-        self.t(match runtime {
-            Runtime::Foundry => "localAsr.foundryTitle",
-            Runtime::SherpaOnnx => "localAsr.sherpaTitle",
-            Runtime::Generic => "localAsr.qwenTitle",
-        })
+        self.t(engine_title(runtime))
+    }
+}
+
+/// Milliseconds → seconds for `{{audio}}s`-style templates: one decimal place,
+/// trailing `.0` dropped (`3642ms → "3.6"`, `1200ms → "1.2"`, `40ms → "0"`).
+fn format_duration_s(ms: u64) -> String {
+    let text = format!("{:.1}", ms as f64 / 1000.0);
+    text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
+}
+
+#[cfg(test)]
+mod duration_format_tests {
+    use super::format_duration_s;
+
+    #[test]
+    fn milliseconds_render_as_seconds_not_thousands_of_seconds() {
+        assert_eq!(format_duration_s(3_642), "3.6");
+        assert_eq!(format_duration_s(1_200), "1.2");
+        assert_eq!(format_duration_s(1_000), "1");
+        assert_eq!(format_duration_s(40), "0");
+        assert_eq!(format_duration_s(0), "0");
+    }
+}
+
+fn engine_title(runtime: Runtime) -> &'static str {
+    match runtime {
+        Runtime::Foundry => "localAsr.foundryTitle",
+        Runtime::SherpaOnnx if cfg!(target_os = "linux") => {
+            "settings.providers.presets.asrSherpaOnnxLocal"
+        }
+        Runtime::SherpaOnnx => "localAsr.sherpaTitle",
+        Runtime::Generic => "localAsr.qwenTitle",
     }
 }

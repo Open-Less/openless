@@ -66,26 +66,12 @@ pub const COMMANDS: &[&str] = &[
     "sherpa_onnx_asr_download_model",
     "sherpa_onnx_asr_cancel_download",
     "sherpa_onnx_asr_set_model",
-    "sherpa_onnx_asr_set_language_hint",
     "sherpa_onnx_asr_prepare",
     "sherpa_onnx_asr_cancel_prepare",
     "sherpa_onnx_asr_release",
     "sherpa_onnx_asr_model_dir",
     "sherpa_onnx_asr_delete_model",
     "sherpa_onnx_asr_reveal_model_dir",
-    "foundry_local_asr_status",
-    "foundry_local_asr_catalog",
-    "foundry_local_asr_set_model",
-    "foundry_local_asr_set_language_hint",
-    "foundry_local_asr_set_runtime_source",
-    "foundry_local_asr_set_keep_loaded_secs",
-    "foundry_local_asr_download",
-    "foundry_local_asr_prepare",
-    "foundry_local_asr_cancel_prepare",
-    "foundry_local_asr_release",
-    "foundry_local_asr_model_dir",
-    "foundry_local_asr_delete_model",
-    "foundry_local_asr_reveal_model_dir",
 ];
 pub fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value>> {
     if !COMMANDS.contains(&command) {
@@ -118,17 +104,21 @@ pub fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value
                 return Ok(json!(status));
             }
             let sherpa = command.starts_with("sherpa_");
-            let foundry = command.starts_with("foundry_");
-            let runtime = if sherpa { Runtime::SherpaOnnx } else if foundry { Runtime::Foundry } else { Runtime::Generic };
-            let operation = command.strip_prefix("sherpa_onnx_asr_").or_else(|| command.strip_prefix("foundry_local_asr_"))
+            // Both command families use the same Linux engine and model directory.
+            // Only their argument names and response shapes differ.
+            let runtime = Runtime::SherpaOnnx;
+            let operation = command.strip_prefix("sherpa_onnx_asr_")
                 .or_else(|| command.strip_prefix("local_asr_")).unwrap();
-            let target = || LocalAsrTarget::parse(runtime, arg(args, if sherpa || foundry { "modelAlias" } else { "modelId" })?)
+            let target = || LocalAsrTarget::parse(runtime, arg(args, if sherpa { "modelAlias" } else { "modelId" })?)
                 .map_err(|e| e.to_string());
             let mirror = args.get("mirror").and_then(Value::as_str).map(LocalAsrMirror::from_legacy);
             macro_rules! call { ($e:expr) => { $e.await.map_err(|e| e.to_string())? }; }
             match operation {
                 "activate" => {
-                    let request = serde_json::from_value(args.get("request").cloned().ok_or("Missing request")?).map_err(|e| e.to_string())?;
+                    let request: openless_core::LocalAsrActivationRequest = serde_json::from_value(args.get("request").cloned().ok_or("Missing request")?).map_err(|e| e.to_string())?;
+                    if request.target.runtime != runtime {
+                        return Err("Linux local recognition requires Sherpa-ONNX".into());
+                    }
                     Ok(json!(call!(backend.activate_local_asr(request))))
                 }
                 "get_settings" => {
@@ -143,16 +133,9 @@ pub fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value
                 }
                 "set_active_model" | "set_model" => { call!(api.set_active_model(target()?)); Ok(Value::Null) }
                 "set_mirror" => { call!(api.set_mirror(LocalAsrMirror::from_legacy(&arg(args,"mirror")?))); Ok(Value::Null) }
-                "set_language_hint" => { call!(api.set_language_hint(runtime,arg(args,"languageHint")?)); Ok(Value::Null) }
-                "set_runtime_source" => {
-                    let source = openless_core::FoundryRuntimeSource::from_legacy(&arg(args,"source")?);
-                    call!(api.set_foundry_runtime_source(source)); Ok(Value::Null)
-                }
                 "list_models" | "catalog" => {
                     let models = call!(api.list_models(runtime));
-                    Ok(Value::Array(models.into_iter().map(|m| if foundry {
-                        json!({"alias":m.target.model_id(),"displayName":m.display_name,"cached":m.installed,"fileSizeMb":m.size_bytes.map(|n|n/(1024*1024))})
-                    } else { model(m,sherpa) }).collect()))
+                    Ok(Value::Array(models.into_iter().map(|m| model(m, sherpa)).collect()))
                 }
                 "fetch_remote_info" => {
                     let info = call!(api.remote_info(target()?,mirror));
@@ -183,9 +166,6 @@ pub fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value
                     let s = call!(api.runtime_status(runtime));
                     if sherpa { Ok(json!({"providerId":s.provider_id,"available":s.available,"runtimeReady":s.loaded,"activeModel":s.active_model,
                         "loadedModelId":s.model_id,"error":s.error,"lastPrepareMs":s.last_prepare_ms,"lastTranscribeMs":s.last_transcribe_ms,"lastAudioMs":s.last_audio_ms,"lastError":s.last_error})) }
-                    else if foundry { Ok(json!({"providerId":s.provider_id,"available":s.available,"runtimeReady":s.loaded,
-                        "restartRequired":s.restart_required,"runtimeSource":s.runtime_source.unwrap_or_default().as_str(),
-                        "activeModel":s.active_model,"loadedModelId":s.model_id,"keepLoadedSecs":s.keep_loaded_secs,"endpoint":s.endpoint,"error":s.error})) }
                     else { Ok(json!({"loaded":s.loaded,"modelId":s.model_id,"keepLoadedSecs":s.keep_loaded_secs})) }
                 }
                 "release_engine" | "release" => { call!(api.release(runtime)); Ok(Value::Null) }
@@ -205,6 +185,13 @@ pub fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn command_inventory_only_advertises_linux_engines() {
+        assert!(COMMANDS.contains(&"local_asr_list_models"));
+        assert!(COMMANDS.contains(&"sherpa_onnx_asr_catalog"));
+        assert!(!COMMANDS.iter().any(|name| name.starts_with("foundry_") || name.ends_with("set_language_hint")));
+    }
+
     #[test]
     fn missing_arguments_are_errors_not_default_model_mutations() {
         assert!(arg(&json!({}), "modelId").is_err());

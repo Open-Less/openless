@@ -7,7 +7,6 @@ use std::{
 pub enum Notice {
     DeviceLost,
     AuthorizationFailed,
-    CopiedOnly,
     WriteUnknown,
 }
 fn system_locale_zh() -> Option<bool> {
@@ -50,18 +49,6 @@ impl Notice {
                 "Desktop access unavailable",
                 "Open OpenLess settings to review access and authorize it again.",
             ),
-            (Self::CopiedOnly, Some(false)) => (
-                "结果已复制到剪贴板",
-                "当前无法直接写入，请手动粘贴到目标应用。",
-            ),
-            (Self::CopiedOnly, Some(true)) => (
-                "結果已複製到剪貼簿",
-                "目前無法直接寫入，請手動貼上至目標應用。",
-            ),
-            (Self::CopiedOnly, None) => (
-                "Result copied to clipboard",
-                "Direct insertion was unavailable. Paste the result into the intended application.",
-            ),
             (Self::WriteUnknown, Some(false)) => (
                 "无法确认是否已写入",
                 "重试前请先核对原输入框，系统未自动重复发送。",
@@ -79,11 +66,7 @@ impl Notice {
 }
 pub fn from_backend_event(event: &openless_core::BackendEvent) -> Option<Notice> {
     match &event.kind {
-        openless_core::BackendEventKind::DictationCompleted(result)
-            if result.inserted == openless_core::types::InsertStatus::CopiedFallback =>
-        {
-            Some(Notice::CopiedOnly)
-        }
+        openless_core::BackendEventKind::DictationCompleted(_) => None,
         openless_core::BackendEventKind::DictationStateChanged(state)
             if state.phase == openless_core::DictationPhase::Failed =>
         {
@@ -170,7 +153,7 @@ mod tests {
                 },
             ),
         };
-        assert_eq!(from_backend_event(&event), Some(Notice::CopiedOnly));
+        assert_eq!(from_backend_event(&event), None);
         for (message, expected) in [
             ("PermissionDenied", Some(Notice::AuthorizationFailed)),
             ("OutcomeUnknown", Some(Notice::WriteUnknown)),
@@ -189,7 +172,6 @@ mod tests {
         for topic in [
             Notice::DeviceLost,
             Notice::AuthorizationFailed,
-            Notice::CopiedOnly,
             Notice::WriteUnknown,
         ] {
             let (summary, body) = topic.text();
@@ -200,11 +182,7 @@ mod tests {
         let now = Instant::now();
         assert!(due(&mut last, Notice::DeviceLost, now));
         assert!(!due(&mut last, Notice::DeviceLost, now));
-        assert!(due(&mut last, Notice::CopiedOnly, now));
-        assert!(due(
-            &mut last,
-            Notice::DeviceLost,
-            now + Duration::from_secs(3)
-        ));
+        assert!(due(&mut last, Notice::AuthorizationFailed, now));
+        assert!(due(&mut last, Notice::DeviceLost, now + Duration::from_secs(3)));
     }
 }

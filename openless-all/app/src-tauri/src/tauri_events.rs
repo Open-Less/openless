@@ -1646,6 +1646,9 @@ mod tests {
                 locale: "zh-CN".into(),
                 connection_count: 1,
                 active_session_id: None,
+                mdns_service_type: None,
+                mdns_advertised: false,
+                local_ips: vec![],
             }),
         );
 

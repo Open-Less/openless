@@ -582,6 +582,7 @@ impl Workspace {
             directories: false,
             multiple: false,
             prompt: Some(self.t("vocabGroups.file")),
+            file_extensions: Vec::new(),
         });
         let serial = self.modal_id();
         self.vocabulary.batch.generation += 1;

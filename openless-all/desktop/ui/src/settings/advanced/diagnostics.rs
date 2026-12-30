@@ -258,6 +258,27 @@ impl Workspace {
                 1,
                 200,
                 cx,
+            ))
+            .child(self.setting(
+                "settings.debug.asrRetryCountLabel",
+                "settings.debug.asrRetryCountDesc",
+                self.select_number(
+                    "/asrRetryCount",
+                    u32::from(v.asr_retry_count.min(5)),
+                    (0..=5u32)
+                        .map(|n| {
+                            (
+                                n.into(),
+                                if n == 0 {
+                                    self.t("desktop.asrRetryOff")
+                                } else {
+                                    self.lang.count("desktop.asrRetryTimes", n)
+                                },
+                            )
+                        })
+                        .collect(),
+                    cx,
+                ),
             ));
         let countdown = debug
             .seconds

@@ -42,6 +42,37 @@ fn signal(size: usize) -> Vec<f32> {
 }
 
 #[test]
+fn quiet_input_gain_is_applied_once_without_delaying_the_first_chunk() {
+    for rate in [16_000, 44_100, 48_000] {
+        let block = rate as usize / 100;
+        let input: Vec<f32> = signal(block * 20).into_iter().map(|s| s * 0.1).collect();
+        let mut baseline = 0.0;
+        let mut first_block = None;
+        for gain in [0, 6, -6] {
+            let mut settings = config(NoiseReduction::Off);
+            settings.dsp.gain_db = gain;
+            let mut processor = AudioProcessor::new(settings);
+            let first = input
+                .chunks_exact(block)
+                .position(|chunk| processor.process(chunk, 1, rate).is_some())
+                .expect("live capture must emit before finish");
+            assert_eq!(first, *first_block.get_or_insert(first));
+            assert!(first < 3, "first output took more than 30 ms of samples");
+            let samples = decode(&render(&input, rate, 1, block, settings));
+            let power = samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+            if gain == 0 {
+                baseline = power;
+            }
+            let measured = 10.0 * (power / baseline).log10();
+            assert!(
+                (measured - f64::from(gain)).abs() < 0.1,
+                "rate={rate}, requested={gain} dB, measured={measured} dB"
+            );
+        }
+    }
+}
+
+#[test]
 fn enhanced_output_is_independent_of_callback_boundaries() {
     for algorithm in [
         NoiseReduction::Off,

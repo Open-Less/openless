@@ -309,15 +309,33 @@ impl<P: LinuxClient + 'static> Platform for P {
                     "Open File"
                 };
 
-                let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+                let request_builder = ashpd::desktop::file_chooser::OpenFileRequest::default()
                     .identifier(identifier.await)
                     .modal(true)
                     .title(title)
                     .accept_label(options.prompt.as_ref().map(crate::SharedString::as_str))
                     .multiple(options.multiple)
-                    .directory(options.directories)
-                    .send()
-                    .await
+                    .directory(options.directories);
+                // OpenLess: apply the requested extension filter (portal
+                // FileFilter globs); without it the picker offers all files.
+                let request_builder = if options.file_extensions.is_empty() {
+                    request_builder
+                } else {
+                    let label = options
+                        .file_extensions
+                        .iter()
+                        .map(|ext| format!(".{}", ext.trim_start_matches('.')))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let mut filter =
+                        ashpd::desktop::file_chooser::FileFilter::new(&label);
+                    for ext in &options.file_extensions {
+                        let ext = ext.trim_start_matches('.');
+                        filter = filter.glob(&format!("*.{ext}"));
+                    }
+                    request_builder.filter(filter)
+                };
+                let request = match request_builder.send().await
                 {
                     Ok(request) => request,
                     Err(err) => {

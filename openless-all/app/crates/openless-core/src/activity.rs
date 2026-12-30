@@ -69,6 +69,141 @@ pub(crate) fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
             total
         })
 }
+/// Canonical display name for one activity row.
+///
+/// Generic Linux `.desktop` index first: every spelling of one
+/// application (desktop stem, `StartupWMClass`, `Exec` basename,
+/// English `Name`, localized `Name[zh_CN]`) resolves to the same
+/// canonical entry and displays its `Name[zh_CN]`-preferred name, so
+/// one application is one row for *all* Linux apps — no per-app
+/// hard-coded special cases. (The former Chrome-only mapping remains
+/// as a fallback for environments where the `.desktop` index is
+/// unavailable, e.g. non-Linux platforms and unit tests with no
+/// applications installed; it only fires when the generic index has
+/// no entry for the name.)
+fn legacy_localized_activity_display(key: &str) -> Option<&'static str> {
+    match key {
+        "googlechrome" | "comgooglechrome" => Some("谷歌浏览器"),
+        _ => None,
+    }
+}
+
+pub fn canonical_activity_app_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(app) = crate::desktop_apps::DesktopAppIndex::load_default().resolve(trimmed) {
+        if let Some(display) = crate::desktop_apps::normalize_app_key(&app.app_id)
+            .as_deref()
+            .and_then(legacy_localized_activity_display)
+        {
+            return Some(display.to_string());
+        }
+        return Some(app.display_name.clone());
+    }
+    normalized_activity_key(trimmed).map(|key| match key.as_str() {
+        "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
+        _ => trimmed.to_string(),
+    })
+}
+
+fn normalized_activity_key(name: &str) -> Option<String> {
+    crate::desktop_apps::normalize_app_key(name).map(|key| {
+        if key == "谷歌浏览器" {
+            "googlechrome".to_string()
+        } else {
+            key
+        }
+    })
+}
+
+/// Grouping key for aggregation: the generic `.desktop` canonical key
+/// when known, otherwise the normalized spelling key. `谷歌浏览器`
+/// (the legacy Chrome display name) folds into `googlechrome` so
+/// historical rows merge with the canonical Chrome cluster even when
+/// the index is unavailable.
+fn activity_group_key(
+    name: &str,
+    index: Option<&crate::desktop_apps::DesktopAppIndex>,
+) -> Option<String> {
+    let Some(index) = index else {
+        return Some(name.to_owned());
+    };
+    if let Some(key) = index.canonical_key(name.trim()) {
+        return Some(key);
+    }
+    normalized_activity_key(name)
+}
+
+fn canonical_activity_display(
+    key: &str,
+    fallback: &str,
+    index: Option<&crate::desktop_apps::DesktopAppIndex>,
+) -> String {
+    let Some(index) = index else {
+        return fallback.to_owned();
+    };
+    if let Some(display) = legacy_localized_activity_display(key) {
+        return display.to_string();
+    }
+    if let Some(app) = index
+        .apps()
+        .iter()
+        .find(|app| {
+            crate::desktop_apps::normalize_app_key(&app.app_id).as_deref() == Some(key)
+        })
+    {
+        return app.display_name.clone();
+    }
+    fallback.trim().to_string()
+}
+
+fn activity_display_score(name: &str) -> i32 {
+    let trimmed = name.trim();
+    let mut score = 0;
+    if trimmed.chars().any(|c| c.is_alphabetic()) {
+        score += 4;
+    }
+    if trimmed.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        score += 2;
+    }
+    if trimmed.contains(' ') {
+        score += 1;
+    }
+    if trimmed.contains('-') || trimmed.contains('_') {
+        score -= 1;
+    }
+    score
+}
+
+pub(crate) fn merge_activity_app_counts<'a>(
+    days: impl Iterator<Item = (&'a String, &'a BTreeMap<String, u32>)>,
+    index: Option<&crate::desktop_apps::DesktopAppIndex>,
+) -> Vec<(String, u32)> {
+    let mut groups = BTreeMap::<String, (String, u32)>::new();
+    for (_, apps) in days {
+        for (name, count) in apps {
+            let Some(key) = activity_group_key(name, index) else {
+                continue;
+            };
+            let entry = groups.entry(key.clone()).or_insert_with(|| {
+                (canonical_activity_display(&key, name, index), 0)
+            });
+            if activity_display_score(name) > activity_display_score(&entry.0) {
+                entry.0 = canonical_activity_display(&key, name, index);
+            }
+            entry.1 = entry.1.saturating_add(*count);
+        }
+    }
+    let mut result: Vec<_> = groups
+        .into_values()
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    result
+}
+
 struct ActivityState {
     days: BTreeMap<String, DayBucket>,
     local_source: Option<String>,
@@ -77,6 +212,7 @@ pub struct ActivityStore {
     doc: Option<DocHandle>,
     apps_doc: Option<DocHandle>,
     apps_file: String,
+    resolve_desktop_entries: bool,
     cache: Mutex<ActivityState>,
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
@@ -85,7 +221,11 @@ impl ActivityStore {
         data_dir: impl AsRef<Path>,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        Self::at_data_dir_with_apps_file(data_dir, profile.activity_apps_file.clone())
+        Self::open_scope(
+            Scope::data_dir(data_dir.as_ref().to_path_buf()),
+            profile.activity_apps_file.clone(),
+            profile.resolve_activity_desktop_entries,
+        )
     }
     pub fn at_data_dir_with_apps_file(
         data_dir: impl AsRef<Path>,
@@ -94,19 +234,28 @@ impl ActivityStore {
         Self::open_scope(
             Scope::data_dir(data_dir.as_ref().to_path_buf()),
             apps_file.into(),
+            false,
         )
     }
     pub fn at_path(path: PathBuf, profile: &crate::PlatformProfile) -> Result<Self, BackendError> {
-        Self::at_path_with_apps_file(path, profile.activity_apps_file.clone())
+        Self::open_scope(
+            Scope::file(path),
+            profile.activity_apps_file.clone(),
+            profile.resolve_activity_desktop_entries,
+        )
     }
     pub fn at_path_with_apps_file(
         path: PathBuf,
         apps_file: impl Into<String>,
     ) -> Result<Self, BackendError> {
-        Self::open_scope(Scope::file(path), apps_file.into())
+        Self::open_scope(Scope::file(path), apps_file.into(), false)
     }
 
-    fn open_scope(scope: Scope, apps_file: String) -> Result<Self, BackendError> {
+    fn open_scope(
+        scope: Scope,
+        apps_file: String,
+        resolve_desktop_entries: bool,
+    ) -> Result<Self, BackendError> {
         validate_apps_file(&apps_file)?;
         let doc = DocHandle::open(&scope, "activity.json");
         let apps_doc = DocHandle::open_sibling(&scope, &apps_file);
@@ -116,6 +265,7 @@ impl ActivityStore {
             doc: Some(doc),
             apps_doc: Some(apps_doc),
             apps_file,
+            resolve_desktop_entries,
             apps: Mutex::new(apps),
             cache: Mutex::new(ActivityState {
                 days,
@@ -129,6 +279,7 @@ impl ActivityStore {
             doc: None,
             apps_doc: None,
             apps_file: profile.activity_apps_file.clone(),
+            resolve_desktop_entries: profile.resolve_activity_desktop_entries,
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -139,7 +290,12 @@ impl ActivityStore {
 
     /// Application aggregates are local and independent of history retention and sync documents.
     pub fn bump_app(&self, date: &str, name: Option<&str>) -> Result<(), BackendError> {
-        let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+        let name = if self.resolve_desktop_entries {
+            name.and_then(canonical_activity_app_name)
+        } else {
+            name.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        };
+        let Some(name) = name else {
             return Ok(());
         };
         if !valid_date(date) {
@@ -167,7 +323,7 @@ impl ActivityStore {
         if let Some(doc) = &self.apps_doc {
             let apps_file = self.apps_file.clone();
             next = doc.store(|tx| {
-                crate::store::activity_rows::bump_app(tx, &apps_file, date, name)?;
+                crate::store::activity_rows::bump_app(tx, &apps_file, date, &name)?;
                 crate::store::activity_rows::load_apps(tx, &apps_file)
             })?;
         }
@@ -183,19 +339,14 @@ impl ActivityStore {
         if let Some(doc) = &self.apps_doc {
             *state = Some(doc.load_apps()?);
         }
-        let mut totals = BTreeMap::<String, u32>::new();
         let days = state
             .as_ref()
             .ok_or_else(|| persistence_error("application activity unavailable"))?;
-        for (_, apps) in days.iter().filter(|(date, _)| date.starts_with(year)) {
-            for (name, count) in apps {
-                let total = totals.entry(name.clone()).or_default();
-                *total = total.saturating_add(*count);
-            }
-        }
-        let mut result: Vec<_> = totals.into_iter().collect();
-        result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(result)
+        Ok(merge_activity_app_counts(
+            days.iter().filter(|(date, _)| date.starts_with(year)),
+            self.resolve_desktop_entries
+                .then(crate::desktop_apps::DesktopAppIndex::load_default),
+        ))
     }
 
     /// Memory-only Host identity attachment; it never attributes imported totals to this device.
@@ -559,6 +710,43 @@ mod tests {
         assert_eq!(store.snapshot().unwrap()[1].count, 4);
         drop(store);
         let _ = crate::fs_ops::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chrome_activity_variants_merge_into_one_row() {
+        let mut profile = crate::PlatformProfile::portable();
+        profile.resolve_activity_desktop_entries = true;
+        let store = ActivityStore::in_memory(&profile);
+        for name in [
+            "google-chrome",
+            "Google-chrome",
+            "Google Chrome",
+            "谷歌浏览器",
+            "linux:google-chrome",
+            "com.google.Chrome",
+        ] {
+            store.bump_app("2026-01-01", Some(name)).unwrap();
+        }
+        store.bump_app("2026-01-02", Some("Chromium")).unwrap();
+        assert_eq!(
+            store.app_counts("2026-").unwrap(),
+            vec![("谷歌浏览器".into(), 6), ("Chromium".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn legacy_chrome_rows_merge_on_read_and_unknown_case_variants_merge() {
+        let mut day = BTreeMap::new();
+        day.insert("google-chrome".to_string(), 2);
+        day.insert("Google Chrome".to_string(), 3);
+        day.insert("谷歌浏览器".to_string(), 4);
+        day.insert("My Editor".to_string(), 1);
+        day.insert("my-editor".to_string(), 2);
+        let days = BTreeMap::from([("2026-01-01".to_string(), day)]);
+        assert_eq!(
+            merge_activity_app_counts(days.iter(), Some(&crate::desktop_apps::DesktopAppIndex::default())),
+            vec![("谷歌浏览器".into(), 9), ("My Editor".into(), 3)]
+        );
     }
 
     #[test]

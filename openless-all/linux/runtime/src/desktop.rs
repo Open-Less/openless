@@ -8,6 +8,7 @@ pub enum DesktopEvent {
     Action(openless_core::HostAction),
     Command(openless_core::CliIntent),
     UsageChanged,
+    TrayUnavailable,
     Refresh,
     VoiceEdit,
     SelectionPressed(std::time::Instant),
@@ -105,16 +106,22 @@ impl DesktopSession {
             };
             crate::dispatch(&self.host, command, &serde_json::Value::Null)?;
         }
-        self.host
-            .global_shortcuts
-            .check_preferences(&self.core.get_preferences());
-        Ok(serde_json::json!({
-            "global":self.host.global_shortcuts.status(),
-            "text":self.host.text_access.status(),
-            "fcitx":openless_linux_host::plugin_diagnostics(),
-            "portal":openless_linux_host::remote_desktop::status(),
-            "ibus":openless_linux_host::ibus::status(),
-        }))
+        let prefs = self.core.get_preferences();
+        self.host.global_shortcuts.check_preferences(&prefs);
+        let mut status = openless_linux_host::input_status(
+            &self.host.text_access,
+            &self.host.global_shortcuts,
+            &prefs.linux_insertion_backend_priority,
+        );
+        status["x11"] = serde_json::json!({
+            "enabled": self.host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
+        });
+        status["capabilities"] = openless_linux_host::capability_matrix(
+            &self.host.text_access,
+            &self.host.global_shortcuts,
+            &prefs.linux_insertion_backend_priority,
+        );
+        Ok(status)
     }
     pub fn monitor(
         &self,

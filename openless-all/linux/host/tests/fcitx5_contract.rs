@@ -20,6 +20,9 @@ fn fcitx5_dbus_methods_and_listener_have_stable_platform_semantics() {
         ("DictationKeyEvent", false),
         ("DictationKeyCombined", true),
         ("TranslationModifierEvent", true),
+        ("LessComputerEvent", true),
+        ("LessComputerPanelEvent", true),
+        ("LessComputerQuickEvent", true),
     ] {
         let status = std::process::Command::new("dbus-send")
             .args([
@@ -37,7 +40,7 @@ fn fcitx5_dbus_methods_and_listener_have_stable_platform_semantics() {
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
     let mut events = Vec::new();
-    assert_eq!(listener.drain(|event| events.push(event)), 4);
+    assert_eq!(listener.drain(|event| events.push(event)), 7);
     assert!(matches!(
         events[0],
         openless_linux_host::LinuxHotkeyEvent::DictationPressed { .. }
@@ -53,6 +56,18 @@ fn fcitx5_dbus_methods_and_listener_have_stable_platform_semantics() {
     assert!(matches!(
         events[3],
         openless_linux_host::LinuxHotkeyEvent::TranslationPressed { .. }
+    ));
+    assert!(matches!(
+        events[4],
+        openless_linux_host::LinuxHotkeyEvent::LessComputerPressed { .. }
+    ));
+    assert!(matches!(
+        events[5],
+        openless_linux_host::LinuxHotkeyEvent::LessComputerPanelPressed
+    ));
+    assert!(matches!(
+        events[6],
+        openless_linux_host::LinuxHotkeyEvent::LessComputerQuickPressed
     ));
     drop(listener);
 

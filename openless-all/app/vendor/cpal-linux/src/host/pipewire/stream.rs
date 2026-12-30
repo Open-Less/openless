@@ -552,6 +552,19 @@ pub struct ConnectParams {
     pub is_default_device: bool,
 }
 
+fn output_frames(requested: usize, capacity: usize) -> usize {
+    // pw_buffer.requested == 0 means no suggestion, not a request for silence.
+    if requested == 0 { capacity } else { requested.min(capacity) }
+}
+
+#[test]
+fn output_without_a_frame_hint_still_consumes_pcm() {
+    assert_eq!(output_frames(0, 512), 512);
+    assert_eq!(output_frames(128, 512), 128);
+    assert_eq!(output_frames(1024, 512), 512);
+    assert_eq!(output_frames(0, 0), 0);
+}
+
 pub fn connect_output<D, E>(
     params: ConnectParams,
     data_callback: D,
@@ -623,7 +636,7 @@ where
     let rate = config.sample_rate as _;
     let stream = StreamRc::new(
         core.clone(),
-        &format!("cpal-playback-{}", std::process::id()),
+        "OpenLess playback",
         properties,
     )?;
 
@@ -743,10 +756,10 @@ where
                 // frames = samples / channels or frames = data_len / stride
                 // Honor the frame count PipeWire requests this cycle, capped by the
                 // mapped buffer capacity to guard against any mismatch.
-                let frames = requested.min(buf_data.as_raw().maxsize as usize / stride);
                 let Some(samples) = buf_data.data() else {
                     return;
                 };
+                let frames = output_frames(requested, samples.len() / stride);
 
                 // samples = frames * channels or samples = data_len / sample_size
                 let n_samples = frames * n_channels as usize;
@@ -884,7 +897,7 @@ where
     let rate = config.sample_rate as _;
     let stream = StreamRc::new(
         core.clone(),
-        &format!("cpal-capture-{}", std::process::id()),
+        "OpenLess microphone",
         properties,
     )?;
     let listener = stream

@@ -79,12 +79,17 @@ impl Clipboard {
         }
         !self.state.finished
     }
-    pub fn read(&mut self) -> Option<Snapshot> {
+    pub fn read(&mut self) -> Option<Snapshot> { self.read_mode(None) }
+    // Outer None: local collector. Some(None): no payload, establish selection baseline.
+    pub(super) fn read_mode(&mut self, remote: Option<Option<u64>>) -> Option<Snapshot> {
         self.queue.roundtrip(&mut self.state).ok()?;
         if self.state.finished {
             return None;
         }
         let revision = self.state.revision;
+        if super::remote_metadata_only(remote, revision) {
+            return Some(Snapshot { revision, own: false, content: None });
+        }
         let Some(offer) = self.state.selected.clone() else {
             return Some(Snapshot {
                 revision,
@@ -93,6 +98,7 @@ impl Clipboard {
             });
         };
         let mimes = self.state.mimes.get(&offer.id())?;
+        if remote.is_some() && !mimes.iter().all(|m| super::remote_format(m)) { return None; }
         if mimes.iter().any(|m| m == OWN) {
             return Some(Snapshot {
                 revision,

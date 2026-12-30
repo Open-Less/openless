@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "입력 방법 요약",
+      "desc": "전문 어휘집을 둘러보고 전체를 가져오고, 입력 습관에서 자동 수집된 단어를 확인하세요.",
+      "library": "전문 어휘집",
+      "libraryHint": "openless-core 프리셋 카탈로그. 현재 사전으로 전체를 가져오거나 가져온 어휘집을 제거할 수 있습니다.",
+      "importLibrary": "전체 가져오기",
+      "removeLibrary": "어휘집 제거",
+      "builtin": "내장",
+      "custom": "사용자 지정",
+      "words": "{{count}}개 단어",
+      "habits": "입력 습관 (자동 수집)",
+      "habitsHint": "수정 내용에서 자동 수집된 고빈도 단어. 비활성화해도 목록에 남아 있지만 사용되지 않습니다.",
+      "disable": "비활성화",
+      "enable": "활성화",
+      "delete": "삭제",
+      "searchPlaceholder": "어휘집과 수집된 단어 검색…",
+      "emptyHabits": "아직 수집된 단어가 없습니다. 확인한 어휘가 여기에 표시됩니다.",
+      "emptySearch": "일치 항목이 없습니다.",
+      "habitsCount": "수집된 단어 {{count}}개"
+    }
   },
   "style": {
     "kicker": "스타일",
@@ -1388,6 +1408,7 @@
       "discardSwitchConfirm": "저장하지 않은 변경 사항을 버리고 \"{{name}}\"(으)로 전환할까요?",
       "derivativeBadge": "@{{login}}에서 파생",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
+      "notZip": "ZIP 압축 파일을 선택하세요.",
       "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
     }
   },
@@ -1888,7 +1909,8 @@
       "marketplaceDevLoginDesc": "업로더를 식별합니다. 빈칸 시 업로드 및 좋아요 비활성화.",
       "startupAtBoot": "부팅 시 자동 시작",
       "startupAtBootDesc": "로그인 시 OpenLess 자동 시작.",
-      "startupAtBootError": "자동 시작 전환 실패: {{message}}"
+      "startupAtBootError": "자동 시작 전환 실패: {{message}}",
+      "voiceActivationLinuxDesc": "Linux 로컬 음성 명령 받아쓰기: 시작 구절로 시작하고 종료 구절로 끝냅니다. 대기 오디오는 메모리에서만 처리되며 업로드하거나 저장하지 않습니다. 로컬 Zipformer 모델이 필요합니다. 전력 소비가 늘고 마이크 표시등이 켜져 있습니다."
     },
     "channels": {
       "backToList": "채널 목록으로 돌아가기",
@@ -2013,6 +2035,7 @@
       "pipelineIsolationNotice": "세 파이프라인은 설정을 각각 저장합니다. 설정이나 창을 닫고 앱을 다시 시작해도 선택은 유지되며, 다시 전환하면 기존 설정을 사용합니다.",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "ark": "ARK (Volcengine Ark)",
         "deepseek": "DeepSeek",
         "siliconflow": "SiliconFlow",
@@ -2541,7 +2564,26 @@
       "certSetupLink": "iPhone 인증서 링크 복사",
       "waitingStart": "서비스가 아직 시작되지 않았습니다. 스위치를 끈 다음 다시 켜세요. 앱을 다시 시작하지 마세요.",
       "starting": "원격 입력 서비스를 시작하는 중입니다…",
-      "urlsStale": "이 주소는 이전 실행에서 가져온 것으로 최신이 아닐 수 있습니다."
+      "urlsStale": "이 주소는 이전 실행에서 가져온 것으로 최신이 아닐 수 있습니다.",
+      "qrTitle": "Pair QR code",
+      "qrHint": "openless-remote 지원 앱으로 스캔하세요. 브라우저에서는 아래 URL을 사용하세요. QR에 페어링 코드가 포함되어 있으니 공유하지 마세요.",
+      "listenStateLabel": "Listening",
+      "listenRunning": "Listening on port {{port}} ({{count}} device(s) connected)",
+      "mdnsLabel": "mDNS discovery",
+      "mdnsOn": "Broadcasting {{service}} — phones on the same LAN can discover this computer",
+      "mdnsOff": "Not broadcasting (port 5353 unavailable) — connect via the IP addresses or QR code below",
+      "lanIpsLabel": "LAN addresses (all NICs)",
+      "noLanIp": "No LAN address detected — check your network connection",
+      "devicesTitle": "Paired devices (one-to-one)",
+      "deviceConnected": "Connected",
+      "deviceOffline": "Offline",
+      "clipboardSyncLabel": "Clipboard sync",
+      "clipboardSyncDesc": "When on, clipboard text syncs between this device and this computer (off by default)",
+      "revokeDevice": "Revoke",
+      "revokeDeviceConfirm": "“{{name}}”의 IP에서 연결된 모든 세션을 종료할까요? 코드를 갱신하거나 앱을 다시 시작할 때까지 이 IP에서 다시 연결할 수 없습니다.",
+      "deviceRevoked": "Revoked access for “{{name}}”",
+      "noDevices": "No paired devices yet. Scan the QR code above with your phone to pair for the first time.",
+      "refreshQr": "Refresh pairing code"
     },
     "about": {
       "tagline": "자연스럽게 말하고, 정확하게 작성하세요",

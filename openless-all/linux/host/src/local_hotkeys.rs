@@ -17,6 +17,9 @@ pub enum LocalHotkey {
     SkipAutoStyle,
     SelectionPolish,
     OpenApp,
+    LessComputer,
+    LessComputerPanel,
+    LessComputerQuick,
     StylePack(String),
 }
 
@@ -56,7 +59,7 @@ pub fn match_hotkey(
     if pressed_raw.is_none() && bare_modifier_category(&pressed.primary).is_none() {
         return None;
     }
-    let candidates: [(Option<&ShortcutBinding>, LocalHotkey); 8] = [
+    let mut candidates: Vec<(Option<&ShortcutBinding>, LocalHotkey)> = vec![
         (Some(&target.dictation), LocalHotkey::Dictation),
         (target.qa.as_ref(), LocalHotkey::Qa),
         (target.quick_note.as_ref(), LocalHotkey::QuickNote),
@@ -69,6 +72,11 @@ pub fn match_hotkey(
         (Some(&target.skip_auto_style), LocalHotkey::SkipAutoStyle),
         (target.open_app.as_ref(), LocalHotkey::OpenApp),
     ];
+    if target.coding_agent_enabled {
+        candidates.push((target.coding_agent_voice.as_ref(), LocalHotkey::LessComputer));
+        candidates.push((target.coding_agent_panel.as_ref(), LocalHotkey::LessComputerPanel));
+        candidates.push((target.coding_agent_quick.as_ref(), LocalHotkey::LessComputerQuick));
+    }
     for (binding, hotkey) in candidates {
         let Some(binding) = binding else { continue };
         if binding_matches(binding, pressed, pressed_raw) {
@@ -146,6 +154,11 @@ pub fn plugin_event_hotkey(
         LinuxHotkeyEvent::SwitchStylePressed => LocalHotkey::SwitchStyle,
         LinuxHotkeyEvent::SkipAutoStylePressed => LocalHotkey::SkipAutoStyle,
         LinuxHotkeyEvent::OpenAppPressed => LocalHotkey::OpenApp,
+        LinuxHotkeyEvent::LessComputerPressed { .. }
+        | LinuxHotkeyEvent::LessComputerReleased { .. }
+        | LinuxHotkeyEvent::LessComputerCombined { .. } => LocalHotkey::LessComputer,
+        LinuxHotkeyEvent::LessComputerPanelPressed => LocalHotkey::LessComputerPanel,
+        LinuxHotkeyEvent::LessComputerQuickPressed => LocalHotkey::LessComputerQuick,
         LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
             let raw = (*symbol, *states);
             target

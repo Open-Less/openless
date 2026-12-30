@@ -15,6 +15,51 @@ impl<T: Render> ToolWindow<T> {
         create: impl FnOnce(&mut Window, &mut Context<T>) -> T + 'static,
         close: fn(&mut T, &mut Window, &mut Context<T>) -> bool,
     ) -> anyhow::Result<Self> {
+        // Generic entry point: window background stays opaque (the
+        // previous `WindowOptions` default), unchanged for other callers.
+        Self::open_with_background(
+            title,
+            initial,
+            minimum,
+            WindowBackgroundAppearance::Opaque,
+            cx,
+            create,
+            close,
+        )
+    }
+
+    /// Draft selection-preview-only entry point: transparent window
+    /// background so the rounded, clipped root in the view cuts the
+    /// window corners instead of showing opaque square corners.
+    /// The generic `open` above is unaffected.
+    pub(crate) fn open_transparent(
+        title: SharedString,
+        initial: [f32; 2],
+        minimum: [f32; 2],
+        cx: &mut App,
+        create: impl FnOnce(&mut Window, &mut Context<T>) -> T + 'static,
+        close: fn(&mut T, &mut Window, &mut Context<T>) -> bool,
+    ) -> anyhow::Result<Self> {
+        Self::open_with_background(
+            title,
+            initial,
+            minimum,
+            WindowBackgroundAppearance::Transparent,
+            cx,
+            create,
+            close,
+        )
+    }
+
+    fn open_with_background(
+        title: SharedString,
+        initial: [f32; 2],
+        minimum: [f32; 2],
+        window_background: WindowBackgroundAppearance,
+        cx: &mut App,
+        create: impl FnOnce(&mut Window, &mut Context<T>) -> T + 'static,
+        close: fn(&mut T, &mut Window, &mut Context<T>) -> bool,
+    ) -> anyhow::Result<Self> {
         let area = crate::capsule::platform::targets(
             openless_core::CapsuleDisplayMode::ForegroundWindowScreen,
             cx,
@@ -31,9 +76,18 @@ impl<T: Render> ToolWindow<T> {
         let options = WindowOptions {
             kind: WindowKind::Floating,
             show: !cfg!(windows),
-            focus: !cfg!(windows),
+            focus: !cfg!(any(windows, target_os = "linux")),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
+            #[cfg(target_os = "linux")]
+            titlebar: None,
+            #[cfg(not(target_os = "linux"))]
             titlebar: Some(TitlebarOptions {
-                title: Some(title),
+                title: Some(title.clone()),
+                // Only the transparent (Draft preview) path reveals the
+                // system titlebar area; the generic opaque path keeps
+                // the previous `appears_transparent: false`.
+                appears_transparent: window_background == WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -44,10 +98,13 @@ impl<T: Render> ToolWindow<T> {
                 dimensions.height.min(px(minimum[1])),
             )),
             display_id,
-            app_id: Some("OpenLess".into()),
+            app_id: Some(crate::WINDOW_APP_ID.into()),
+            window_background,
             ..Default::default()
         };
         let handle = cx.open_window(options, |w, cx| {
+            #[cfg(target_os = "linux")]
+            w.set_window_title(&title);
             crate::access::attach(w, cx);
             let view = cx.new(|cx| {
                 cx.observe_window_activation(w, |_, w, cx| crate::access::activation(w, cx))

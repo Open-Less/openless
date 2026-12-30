@@ -541,8 +541,10 @@ pub(super) fn aurora_gradient_halves(dark: bool, half_w: f32) -> Div {
     row()
         .absolute()
         .inset_0()
-        .child(div().w(px(half_w)).h_full().bg(left_grad))
-        .child(div().flex_1().h_full().bg(right_grad))
+        // GPUI clips descendants to the rectangular content mask, not the
+        // parent's radius. Round the painted ends and leave the seam square.
+        .child(div().w(px(half_w)).h_full().rounded_l_full().bg(left_grad))
+        .child(div().flex_1().h_full().rounded_r_full().bg(right_grad))
 }
 
 fn aurora_shadows(dark: bool) -> Vec<BoxShadow> {
@@ -896,7 +898,7 @@ impl Rail {
                     .border_color(white().opacity(border_alpha))
                     .justify_center()
                     .child(aurora_gradient_halves(p.dark, half_w))
-                    .child(div().absolute().inset_0().bg(top_sheen))
+                    .child(div().absolute().inset_0().rounded_full().bg(top_sheen))
                     .children(sheen)
                     .when_some(caption, |el, caption| {
                         el.child(

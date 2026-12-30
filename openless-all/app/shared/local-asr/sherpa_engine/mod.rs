@@ -32,7 +32,10 @@ impl SherpaLibrary for Library {
                 return Ok(());
             }
             let asset = assets::current().map_err(platform_error)?;
-            let valid = tokio::task::spawn_blocking(move || verify_libraries(&dir, asset).is_ok())
+            let valid = tokio::task::spawn_blocking(move || {
+                verify_libraries(&dir, asset).is_ok()
+                    || verified_bundled(asset)
+            })
                 .await
                 .map_err(platform_error)?;
             let snapshot = {
@@ -71,6 +74,17 @@ impl SherpaLibrary for Library {
                 .map_err(platform_error)?
                 .map_err(platform_error)
         })
+    }
+}
+
+fn verified_bundled(_asset: &Asset) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        verified_bundled_dir(_asset).is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
     }
 }
 
@@ -292,22 +306,136 @@ fn digest(path: &Path) -> Result<String> {
         .collect())
 }
 fn verify_libraries(dir: &Path, asset: &Asset) -> Result<()> {
+    verify_libraries_inner(dir, asset, true)
+}
+
+/// Bundled (package-shipped) libraries may sit next to extra provider/shared
+/// libraries, so only the pinned names+digests are checked there.
+#[cfg(target_os = "linux")]
+fn verify_libraries_lenient(dir: &Path, asset: &Asset) -> Result<()> {
+    verify_libraries_inner(dir, asset, false)
+}
+
+fn verify_libraries_inner(dir: &Path, asset: &Asset, exact_contents: bool) -> Result<()> {
     ensure!(
         fs::symlink_metadata(dir)?.is_dir(),
         "Invalid Sherpa installation directory"
     );
-    ensure!(
-        fs::read_dir(dir)?.count() == asset.libraries.len(),
-        "Unexpected Sherpa installation contents"
-    );
+    if exact_contents {
+        ensure!(
+            fs::read_dir(dir)?.count() == asset.libraries.len(),
+            "Unexpected Sherpa installation contents"
+        );
+    }
     for &(name, hash) in asset.libraries {
         let file = dir.join(name);
+        // Only packaged libraries may be symlinks. Downloaded installs must
+        // contain the pinned regular files themselves on every platform.
+        let metadata = if exact_contents {
+            fs::symlink_metadata(&file)?
+        } else {
+            fs::metadata(&file)?
+        };
         ensure!(
-            fs::symlink_metadata(&file)?.is_file() && digest(&file)? == hash,
+            metadata.is_file() && digest(&file)? == hash,
             "Sherpa library verification failed for {name}"
         );
     }
     Ok(())
+}
+
+/// Directories a packaged Linux build may ship the pinned Sherpa libraries in,
+/// in priority order. `OPENLESS_SHERPA_RUNTIME_DIR` wins (explicit override),
+/// then locations relative to the executable (`.deb` layout:
+/// `/usr/lib/openless/openless` -> `/usr/lib/openless/sherpa-onnx/<ver>/`),
+/// then the fixed FHS install path.
+#[cfg(target_os = "linux")]
+fn bundled_runtime_candidates() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var("OPENLESS_SHERPA_RUNTIME_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            out.push(PathBuf::from(dir));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("sherpa-onnx").join(VERSION));
+            out.push(dir.join("sherpa-onnx"));
+            out.push(dir.join("lib").join("sherpa-onnx").join(VERSION));
+            out.push(dir.join("resources").join("sherpa-onnx").join(VERSION));
+            // exe in <prefix>/bin -> <prefix>/lib/openless/sherpa-onnx/<ver>
+            if let Some(prefix) = dir.parent() {
+                out.push(prefix.join("lib").join("openless").join("sherpa-onnx").join(VERSION));
+            }
+        }
+    }
+    out.push(Path::new("/usr/lib/openless/sherpa-onnx").join(VERSION));
+    out
+}
+
+/// Fold `bin/../lib`-style hops out of a path for display/logging:
+/// canonicalize when it exists, else lexical normalization (`.` dropped,
+/// `name/..` folded; a `..` at the root of an absolute path is dropped,
+/// a leading `..` in a relative path is kept).
+#[cfg(target_os = "linux")]
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    use std::path::Component;
+    let mut prefix: Option<std::ffi::OsString> = None;
+    let mut rooted = false;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(p) => prefix = Some(p.as_os_str().to_os_string()),
+            Component::RootDir => rooted = true,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.last().is_some_and(|part| part != "..") {
+                    parts.pop();
+                } else if !rooted && prefix.is_none() {
+                    parts.push(component.as_os_str().to_os_string());
+                }
+            }
+            Component::Normal(part) => parts.push(part.to_os_string()),
+        }
+    }
+    let mut out = PathBuf::new();
+    if let Some(prefix) = prefix {
+        out.push(prefix);
+    }
+    if rooted {
+        out.push("/");
+    }
+    for part in parts {
+        out.push(part);
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verified_bundled_dir(asset: &Asset) -> Option<PathBuf> {
+    // Dedupe + normalize while keeping priority order: candidates built via
+    // `exe.parent()` hops must not surface as `.../bin/../lib/...`, and two
+    // spellings of one dir must not be probed/logged twice.
+    let mut seen = std::collections::HashSet::new();
+    for candidate in bundled_runtime_candidates().iter().map(|p| normalize_path(p)) {
+        let candidate = &candidate;
+        if !seen.insert(candidate.clone()) {
+            continue;
+        }
+        if verify_libraries_lenient(candidate, asset).is_ok() {
+            eprintln!("[sherpa] using bundled runtime at {}", candidate.display());
+            return Some(candidate.clone());
+        }
+    }
+    None
 }
 
 async fn install(
@@ -337,6 +465,13 @@ async fn install(
     if tokio::task::spawn_blocking(move || verify_libraries(&existing, asset).is_ok()).await? {
         begin_load(&cancel, asset.bytes)?;
         return tokio::task::spawn_blocking(move || native::load(&dir)).await?;
+    }
+    // Packaged Linux builds ship the pinned libraries inside the .deb
+    // (e.g. /usr/lib/openless/sherpa-onnx/<ver>/); prefer them over downloading.
+    #[cfg(target_os = "linux")]
+    if let Some(bundled) = tokio::task::spawn_blocking(move || verified_bundled_dir(asset)).await? {
+        begin_load(&cancel, asset.bytes)?;
+        return tokio::task::spawn_blocking(move || native::load(&bundled)).await?;
     }
     ensure!(
         allow_download,

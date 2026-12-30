@@ -59,6 +59,9 @@ impl AutostartManager {
     pub fn detect_gui() -> Result<Self, DesktopError> {
         let executable = std::env::var_os("OPENLESS_GUI_EXECUTABLE")
             .map(PathBuf::from)
+            .or_else(|| std::env::var_os("OPENLESS_LAUNCHER").map(PathBuf::from))
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::current_exe().ok().filter(|path| path.is_absolute()))
             .ok_or_else(|| DesktopError::InvalidInput("No OpenLess desktop launcher is available".into()))?;
         Self::detect(executable)
     }
@@ -114,7 +117,11 @@ impl AutostartManager {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> Result<(), DesktopError> {
-        self.set_enabled_with(enabled, true)
+        // Do not bake --minimized here: silent start is decided from the
+        // persisted start_minimized preference, and preference changes keep
+        // the entry in sync via sync_minimized. Hard-coding the flag made
+        // every autostart launch silent even with the preference off.
+        self.set_enabled_with(enabled, false)
     }
 
     pub fn set_enabled_with(&self, enabled: bool, minimized: bool) -> Result<(), DesktopError> {
@@ -175,15 +182,29 @@ fn validate_executable(executable: &Path) -> Result<(), DesktopError> {
 
 fn desktop_entry(executable: &Path, minimized: bool) -> Result<String, DesktopError> {
     validate_executable(executable)?;
-    let escaped = executable
-        .as_os_str()
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('`', "\\`")
-        .replace('$', "\\$");
+    // Desktop Entry Exec: quote the executable when it contains spaces or
+    // shell/meta characters, escaping embedded quotes/backslashes/`. An
+    // unquoted path containing a space (e.g. /opt/Open Less/openless) is
+    // split by the launcher into a bogus program + argument and silently
+    // fails to start at login.
+    let raw = executable.as_os_str().to_string_lossy();
+    let needs_quote = raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '`' | '$' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '*' | '?' | '~' | '#'));
+    let escaped: String = raw.chars().flat_map(|c| match c {
+        '\\' => vec!['\\', '\\'],
+        '"' => vec!['\\', '"'],
+        '`' => vec!['\\', '`'],
+        '$' => vec!['\\', '$'],
+        _ => vec![c],
+    }).collect();
+    let exec = if needs_quote {
+        format!("\"{escaped}\"")
+    } else {
+        escaped.to_string()
+    };
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=OpenLess\nComment=Start OpenLess in the background\nExec=\"{escaped}\"{}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=OpenLess\nComment=Start OpenLess in the background\nExec={exec}{}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
         if minimized { " --minimized" } else { "" }
     ))
 }
@@ -451,10 +472,13 @@ mod tests {
         let manager =
             AutostartManager::new(entry.clone(), PathBuf::from("/opt/Open Less/openless")).unwrap();
         assert!(!manager.is_enabled().unwrap());
-        manager.set_enabled(true).unwrap();
+        manager.set_enabled_with(true, true).unwrap();
         assert!(manager.is_enabled().unwrap());
         let text = fs::read_to_string(&entry).unwrap();
         assert!(text.contains("Exec=\"/opt/Open Less/openless\" --minimized"));
+        manager.sync_minimized(false).unwrap();
+        let text = fs::read_to_string(&entry).unwrap();
+        assert!(text.contains("Exec=\"/opt/Open Less/openless\"\n"));
         assert_eq!(text.matches("[Desktop Entry]").count(), 1);
         manager.set_enabled(false).unwrap();
         assert!(!manager.is_enabled().unwrap());

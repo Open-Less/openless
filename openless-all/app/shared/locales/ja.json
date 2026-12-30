@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "入力方法サマリー",
+      "desc": "専門用語集を参照して丸ごとインポートし、入力習慣から自動収集された単語を確認します。",
+      "library": "専門用語集",
+      "libraryHint": "openless-core のプリセットカタログ。現在の辞書へ丸ごとインポートしたり、インポート済みを削除できます。",
+      "importLibrary": "丸ごとインポート",
+      "removeLibrary": "用語集を削除",
+      "builtin": "組み込み",
+      "custom": "カスタム",
+      "words": "{{count}} 語",
+      "habits": "入力習慣（自動収集）",
+      "habitsHint": "編集内容から自動収集された高頻度の単語。無効化しても一覧に残り、使用されません。",
+      "disable": "無効化",
+      "enable": "有効化",
+      "delete": "削除",
+      "searchPlaceholder": "用語集と収集済み単語を検索…",
+      "emptyHabits": "収集済みの単語はまだありません。確認済みの語彙がここに表示されます。",
+      "emptySearch": "一致するものはありません。",
+      "habitsCount": "収集済み {{count}} 語"
+    }
   },
   "style": {
     "kicker": "スタイル",
@@ -1388,6 +1408,7 @@
       "discardSwitchConfirm": "未保存の変更を破棄して \"{{name}}\" に切り替えますか？",
       "derivativeBadge": "@{{login}} から派生",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
+      "notZip": "ZIP ファイルを選択してください。",
       "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
     }
   },
@@ -1888,7 +1909,8 @@
       "marketplaceDevLoginDesc": "アップロード者を識別。空欄でアップロード・いいね無効。",
       "startupAtBoot": "起動時に自動起動",
       "startupAtBootDesc": "ログイン時に OpenLess を自動起動。",
-      "startupAtBootError": "自動起動の切り替えに失敗：{{message}}"
+      "startupAtBootError": "自動起動の切り替えに失敗：{{message}}",
+      "voiceActivationLinuxDesc": "Linux 版のオンデバイス音声コマンド書記：開始フレーズで開始し、終了フレーズで終了します。待機音声はメモリ内でのみ処理され、アップロードも保存もされません。ローカル Zipformer モデルが必要です。消費電力が増え、マイクインジケーターが点灯し続けます。"
     },
     "channels": {
       "backToList": "チャンネル一覧に戻る",
@@ -2013,6 +2035,7 @@
       "pipelineIsolationNotice": "3つのパイプラインは設定を個別に保存します。設定画面やウィンドウを閉じたりアプリを再起動したりしても選択は保持され、切り戻すと元の設定を使えます。",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "ark": "ARK（Volcengine Ark）",
         "deepseek": "DeepSeek",
         "siliconflow": "SiliconFlow",
@@ -2541,7 +2564,26 @@
       "certSetupLink": "iPhone 証明書リンクをコピー",
       "waitingStart": "サービスはまだ起動していません。スイッチを一度オフにしてからオンにしてください。アプリを再起動しないでください。",
       "starting": "リモート入力サービスを起動しています…",
-      "urlsStale": "これらのアドレスは前回の起動時のもので、古くなっている可能性があります。"
+      "urlsStale": "これらのアドレスは前回の起動時のもので、古くなっている可能性があります。",
+      "qrTitle": "Pair QR code",
+      "qrHint": "openless-remote 対応アプリでスキャンしてください。ブラウザでは下の URL を使用します。ペアリングコードを含むため共有しないでください。",
+      "listenStateLabel": "Listening",
+      "listenRunning": "Listening on port {{port}} ({{count}} device(s) connected)",
+      "mdnsLabel": "mDNS discovery",
+      "mdnsOn": "Broadcasting {{service}} — phones on the same LAN can discover this computer",
+      "mdnsOff": "Not broadcasting (port 5353 unavailable) — connect via the IP addresses or QR code below",
+      "lanIpsLabel": "LAN addresses (all NICs)",
+      "noLanIp": "No LAN address detected — check your network connection",
+      "devicesTitle": "Paired devices (one-to-one)",
+      "deviceConnected": "Connected",
+      "deviceOffline": "Offline",
+      "clipboardSyncLabel": "Clipboard sync",
+      "clipboardSyncDesc": "When on, clipboard text syncs between this device and this computer (off by default)",
+      "revokeDevice": "Revoke",
+      "revokeDeviceConfirm": "「{{name}}」と同じ IP からの接続をすべて切断しますか？コードの更新またはアプリの再起動まで再接続できません。",
+      "deviceRevoked": "Revoked access for “{{name}}”",
+      "noDevices": "No paired devices yet. Scan the QR code above with your phone to pair for the first time.",
+      "refreshQr": "Refresh pairing code"
     },
     "about": {
       "tagline": "自然に話し、きれいに書く",

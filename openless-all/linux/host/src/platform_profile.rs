@@ -14,6 +14,7 @@ impl HostProfiles {
             hotkeys,
             HostShortcutRules::Generic,
         );
+        profile.resolve_activity_desktop_entries = true;
         profile.app_catalog_enricher = Some(Arc::new(linux_catalog::LinuxCatalogEnricher));
         profile
     }

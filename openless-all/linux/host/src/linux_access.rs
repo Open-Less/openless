@@ -63,16 +63,9 @@ pub struct LinuxAccessSnapshot {
 }
 
 pub async fn probe_network() -> (CheckState, Option<u64>) {
-    let start = Instant::now();
-    let url = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
-    match openless_core::net::http()
-        .get(url)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-    {
-        Ok(_) => (CheckState::Ready, Some(start.elapsed().as_millis() as u64)),
-        Err(_) => (CheckState::Unavailable, None),
+    match openless_core::net::linux_network_latency().await {
+        Some(ms) => (CheckState::Ready, Some(ms)),
+        None => (CheckState::Unavailable, None),
     }
 }
 

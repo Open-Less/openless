@@ -46,6 +46,7 @@
       errPinFormat: '请输入 6\u00A0位数字配对码。',
       errPinWrong: '配对码错误，请重试。',
       errPinLocked: '配对已锁定，请在电脑上重新生成配对码。',
+      errRevoked: '此设备权限已被撤销，请在电脑上重新配对。',
       errConnFail: '连接失败。多半是手机未信任电脑证书，请先信任证书后重试。',
       errConnCreate: '无法建立连接，请检查网络。',
       errConnTimeout: '连接超时。多半是手机未信任电脑证书，请按下方说明信任后重试。',
@@ -117,6 +118,7 @@
       errPinFormat: '請輸入 6\u00A0位數字配對碼。',
       errPinWrong: '配對碼錯誤，請重試。',
       errPinLocked: '配對已鎖定，請在電腦上重新產生配對碼。',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail: '連線失敗。多半是手機未信任電腦憑證，請先信任憑證後重試。',
       errConnCreate: '無法建立連線，請檢查網路。',
       errConnTimeout: '連線逾時。多半是手機未信任電腦憑證，請依下方說明信任後重試。',
@@ -192,6 +194,7 @@
       errPinFormat: 'Please enter the 6-digit pairing code.',
       errPinWrong: 'Wrong pairing code, please try again.',
       errPinLocked: 'Pairing locked. Please regenerate the code on your computer.',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail:
         'Connection failed —\u00A0usually the phone does not trust the computer certificate. Trust it, then retry.',
       errConnCreate: 'Could not connect. Please check your network.',
@@ -255,6 +258,7 @@
       errPinFormat: 'Introduce el código de emparejamiento de 6 dígitos.',
       errPinWrong: 'El código no es correcto. Inténtalo de nuevo.',
       errPinLocked: 'El emparejamiento está bloqueado. Genera otro código en el ordenador.',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail:
         'No se pudo conectar. Comprueba que el móvil confía en el certificado del ordenador e inténtalo de nuevo.',
       errConnCreate: 'No se pudo establecer la conexión. Comprueba la red.',
@@ -334,6 +338,7 @@
       errPinFormat: 'Saisissez le code de jumelage à 6 chiffres.',
       errPinWrong: 'Code incorrect. Réessayez.',
       errPinLocked: 'Jumelage verrouillé. Générez un nouveau code sur votre ordinateur.',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail:
         'Connexion impossible. Vérifiez que le téléphone accepte le certificat de votre ordinateur, puis réessayez.',
       errConnCreate: 'Impossible de se connecter. Vérifiez votre réseau.',
@@ -413,6 +418,7 @@
       errPinFormat: 'Gib den 6-stelligen Kopplungscode ein.',
       errPinWrong: 'Der Code ist falsch. Versuche es erneut.',
       errPinLocked: 'Die Kopplung ist gesperrt. Erstelle am Computer einen neuen Code.',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail:
         'Die Verbindung ist fehlgeschlagen. Prüfe, ob das Smartphone dem Zertifikat des Computers vertraut, und versuche es erneut.',
       errConnCreate: 'Die Verbindung konnte nicht hergestellt werden. Prüfe dein Netzwerk.',
@@ -503,6 +509,7 @@
       errPinFormat: '6桁の数字のペアリングコードを入力してください。',
       errPinWrong: 'ペアリングコードが違います。もう一度お試しください。',
       errPinLocked: 'ペアリングがロックされました。パソコンでコードを再生成してください。',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail:
         '接続に失敗しました。多くはスマホがパソコンの証明書を信頼していないためです。証明書を信頼してから再試行してください。',
       errConnCreate: '接続できません。ネットワークを確認してください。',
@@ -579,6 +586,7 @@
       errPinFormat: '6자리 숫자 페어링 코드를 입력하세요.',
       errPinWrong: '페어링 코드가 잘못되었습니다. 다시 시도하세요.',
       errPinLocked: '페어링이 잠겼습니다. 컴퓨터에서 코드를 다시 생성하세요.',
+      errRevoked: 'This device was revoked on the computer. Pair again there.',
       errConnFail:
         '연결에 실패했습니다. 대개 휴대폰이 컴퓨터 인증서를 신뢰하지 않기 때문입니다. 인증서를 신뢰한 후 다시 시도하세요.',
       errConnCreate: '연결할 수 없습니다. 네트워크를 확인하세요.',
@@ -1170,7 +1178,13 @@
     armConnectTimeout();
 
     ws.onopen = function () {
-      wsSendJSON({ type: 'hello', pin: pin, prefer: mode });
+      var deviceName = '';
+      try {
+        var ua = navigator.userAgent || '';
+        var m = ua.match(/(Android|iPhone|iPad|iPod)[^;)]*/);
+        deviceName = m ? m[0] : (navigator.platform || 'Phone browser');
+      } catch (e) { deviceName = 'Phone browser'; }
+      wsSendJSON({ type: 'hello', pin: pin, prefer: mode, deviceName: deviceName });
     };
 
     ws.onmessage = function (ev) {
@@ -1253,7 +1267,7 @@
         } else {
           authed = false;
           clearPin();
-          var reason = msg.reason === 'locked' ? L.errPinLocked : L.errPinWrong;
+          var reason = msg.reason === 'revoked' ? L.errRevoked : msg.reason === 'locked' ? L.errPinLocked : L.errPinWrong;
           closeWS();
           showScreen('pin');
           showPinError(reason);
@@ -2153,7 +2167,18 @@
     initWakeLockSwitch();
     showScreen('pin');
     showPinError('');
-    var saved = readPin();
+    // Prefill only. Save the code after successful authentication, not on navigation.
+    var qrPin = '';
+    try {
+      var link = new URL(location.href);
+      var qp = link.searchParams.get('pin') || '';
+      if (/^\d{6}$/.test(qp)) { qrPin = qp; }
+      if (link.searchParams.has('pin')) {
+        link.searchParams.delete('pin');
+        history.replaceState(history.state, '', link.href);
+      }
+    } catch (e) {}
+    var saved = qrPin || readPin();
     if (saved) {
       pinInput.value = saved;
       doConnect();

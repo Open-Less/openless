@@ -20,6 +20,12 @@ static REASONS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
         .expect("sync catalog")
 });
 fn error_message(lang: Language, reason: &str) -> SharedString {
+    #[cfg(target_os = "linux")]
+    match reason {
+        "unsupported_protocol" => return lang.t("desktop.syncProtocol"),
+        "service_failed" | "service_unavailable" => return lang.t("cloudSync.unavailable"),
+        _ => {}
+    }
     let key = REASONS.get(reason).map_or("unknown", String::as_str);
     lang.t(&format!("cloudSyncE2ee.errors.{key}"))
 }

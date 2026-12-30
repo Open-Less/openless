@@ -67,10 +67,10 @@ impl Workspace {
                 let frame = Rc::make_mut(frame);
                 frame.transcript_hidden = !visible;
                 frame.transcript = if visible {
-                    transcript_tail(
-                        overlay.transcript.text(),
-                        rail::tail_limit(frame.transcript_style),
-                    )
+                    let text = overlay.transcript.text();
+                    #[cfg(target_os = "linux")]
+                    let text = overlay.local_caption.text(text, frame.state.phase == "polishing");
+                    transcript_tail(text, rail::tail_limit(frame.transcript_style))
                 } else {
                     String::new()
                 };

@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::super::{
+    gesture::Contact,
+    touch::{self, Touch},
+};
 use ashpd::WindowIdentifier;
 use calloop::{
     EventLoop, LoopHandle,
@@ -26,10 +30,10 @@ use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_ini
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
-use wayland_client::protocol::wl_pointer::AxisSource;
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_output, wl_region,
 };
+use wayland_client::protocol::{wl_pointer::AxisSource, wl_touch};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
@@ -174,18 +178,64 @@ pub struct InProgressOutput {
 }
 
 impl InProgressOutput {
-    fn complete(&self, proxy: &wl_output::WlOutput) -> Option<Output> {
-        if let Some((position, size)) = self.position.zip(self.size) {
-            let scale = self.scale.unwrap_or(1);
-            Some(Output {
-                proxy: proxy.clone(),
-                name: self.name.clone(),
-                scale,
-                bounds: Bounds::new(position, size),
-            })
-        } else {
-            None
+    // Done commits a batch, not the lifetime of these fields: later batches can
+    // contain just a scale or position delta.
+    fn apply(&mut self, event: wl_output::Event) -> Option<Bounds<DevicePixels>> {
+        match event {
+            wl_output::Event::Name { name } => self.name = Some(name),
+            wl_output::Event::Scale { factor } => self.scale = Some(factor),
+            wl_output::Event::Geometry { x, y, .. } => {
+                self.position = Some(point(DevicePixels(x), DevicePixels(y)))
+            }
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
+                self.size = Some(size(DevicePixels(width), DevicePixels(height)))
+            }
+            wl_output::Event::Done => return Some(Bounds::new(self.position?, self.size?)),
+            _ => {}
         }
+        None
+    }
+}
+
+#[derive(Default)]
+struct OutputBindings {
+    // GlobalRemove carries the registry name; events carry the proxy's ObjectId.
+    by_name: HashMap<u32, wl_output::WlOutput>,
+    pending: HashMap<ObjectId, InProgressOutput>,
+}
+
+impl OutputBindings {
+    fn bind(
+        &mut self,
+        registry: &wl_registry::WlRegistry,
+        name: u32,
+        version: u32,
+        qh: &QueueHandle<WaylandClientStatePtr>,
+    ) {
+        // The initial snapshot and a queued Global can overlap. Never replace
+        // a live proxy or reset a partially received batch on a duplicate.
+        self.by_name.entry(name).or_insert_with(|| {
+            let output = registry.bind::<wl_output::WlOutput, _, _>(
+                name,
+                wl_output_version(version),
+                qh,
+                (),
+            );
+            self.pending
+                .insert(output.id(), InProgressOutput::default());
+            output
+        });
+    }
+
+    fn remove(&mut self, name: u32) -> Option<wl_output::WlOutput> {
+        let output = self.by_name.remove(&name)?;
+        self.pending.remove(&output.id());
+        Some(output)
     }
 }
 
@@ -202,6 +252,8 @@ pub(crate) struct WaylandClientState {
     globals: Globals,
     gpu_context: BladeContext,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
+    wl_touch: Option<wl_touch::WlTouch>,
+    contact: Option<Contact<ObjectId, i32>>,
     wl_pointer: Option<wl_pointer::WlPointer>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
@@ -215,7 +267,7 @@ pub(crate) struct WaylandClientState {
     windows: HashMap<ObjectId, WaylandWindowStatePtr>,
     // Output to scale mapping
     outputs: HashMap<ObjectId, Output>,
-    in_progress_outputs: HashMap<ObjectId, InProgressOutput>,
+    output_bindings: OutputBindings,
     keyboard_layout: LinuxKeyboardLayout,
     keymap_state: Option<xkb::State>,
     compose_state: Option<xkb::compose::State>,
@@ -380,6 +432,13 @@ impl WaylandClientStatePtr {
     pub fn drop_window(&self, surface_id: &ObjectId) {
         let mut client = self.get_client();
         let mut state = client.borrow_mut();
+        if state
+            .contact
+            .as_ref()
+            .is_some_and(|c| &c.window == surface_id)
+        {
+            state.contact = None;
+        }
         let closed_window = state.windows.remove(surface_id).unwrap();
         if let Some(window) = state.mouse_focused_window.take()
             && !window.ptr_eq(&closed_window)
@@ -391,9 +450,11 @@ impl WaylandClientStatePtr {
         {
             state.keyboard_focused_window = Some(window);
         }
-        if state.windows.is_empty() {
-            state.common.signal.stop();
-        }
+        // OpenLess: a tray-resident app must survive having zero windows
+        // (main window closed to the tray). Upstream stopped the event loop
+        // here, so closing the last window exited the process. Quitting is
+        // now driven only by explicit cx.quit() (tray Quit / Cmd+Q).
+        let _ = &state.common.signal;
     }
 }
 
@@ -405,6 +466,9 @@ impl Drop for WaylandClient {
         let mut state = self.0.borrow_mut();
         state.windows.clear();
 
+        if let Some(touch) = state.wl_touch.take() {
+            touch.release();
+        }
         if let Some(wl_pointer) = &state.wl_pointer {
             wl_pointer.release();
         }
@@ -452,6 +516,21 @@ fn wl_output_version(version: u32) -> u32 {
 }
 
 impl WaylandClient {
+    // Retained as the registry probe for `zwlr_layer_shell_v1`; the
+    // platform guesser no longer routes around it to XWayland (see
+    // `crate::current_platform`), and the Wayland window backend reads
+    // the already-bound `globals.layer_shell` instead.
+    #[cfg(feature = "x11")]
+    #[allow(dead_code)]
+    pub(crate) fn supports_layer_shell() -> Option<bool> {
+        let conn = Connection::connect_to_env().ok()?;
+        let (globals, _) = registry_queue_init::<WaylandClientStatePtr>(&conn).ok()?;
+        Some(globals.contents().with_list(|list| {
+            list.iter()
+                .any(|global| global.interface == "zwlr_layer_shell_v1")
+        }))
+    }
+
     pub(crate) fn new() -> Self {
         let conn = Connection::connect_to_env().unwrap();
 
@@ -460,8 +539,7 @@ impl WaylandClient {
         let qh = event_queue.handle();
 
         let mut seat: Option<wl_seat::WlSeat> = None;
-        #[allow(clippy::mutable_key_type)]
-        let mut in_progress_outputs = HashMap::default();
+        let mut output_bindings = OutputBindings::default();
         globals.contents().with_list(|list| {
             for global in list {
                 match &global.interface[..] {
@@ -474,13 +552,7 @@ impl WaylandClient {
                         ));
                     }
                     "wl_output" => {
-                        let output = globals.registry().bind::<wl_output::WlOutput, _, _>(
-                            global.name,
-                            wl_output_version(global.version),
-                            &qh,
-                            (),
-                        );
-                        in_progress_outputs.insert(output.id(), InProgressOutput::default());
+                        output_bindings.bind(globals.registry(), global.name, global.version, &qh)
                     }
                     _ => {}
                 }
@@ -562,6 +634,8 @@ impl WaylandClient {
             globals,
             gpu_context,
             wl_seat: seat,
+            wl_touch: None,
+            contact: None,
             wl_pointer: None,
             wl_keyboard: None,
             cursor_shape_device: None,
@@ -572,7 +646,7 @@ impl WaylandClient {
             ime_pre_edit: None,
             composing: false,
             outputs: HashMap::default(),
-            in_progress_outputs,
+            output_bindings,
             windows: HashMap::default(),
             common,
             keyboard_layout: LinuxKeyboardLayout::new(UNKNOWN_KEYBOARD_LAYOUT_NAME),
@@ -923,6 +997,10 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                 version,
             } => match &interface[..] {
                 "wl_seat" => {
+                    if let Some(touch) = state.wl_touch.take() {
+                        touch.release();
+                        state.contact = None;
+                    }
                     if let Some(wl_pointer) = state.wl_pointer.take() {
                         wl_pointer.release();
                     }
@@ -937,22 +1015,23 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                         (),
                     );
                 }
-                "wl_output" => {
-                    let output = registry.bind::<wl_output::WlOutput, _, _>(
-                        name,
-                        wl_output_version(version),
-                        qh,
-                        (),
-                    );
-
-                    state
-                        .in_progress_outputs
-                        .insert(output.id(), InProgressOutput::default());
-                }
+                "wl_output" => state.output_bindings.bind(registry, name, version, qh),
                 _ => {}
             },
-            wl_registry::Event::GlobalRemove { name: _ } => {
-                // TODO: handle global removal
+            wl_registry::Event::GlobalRemove { name } => {
+                let Some(output) = state.output_bindings.remove(name) else {
+                    return;
+                };
+                let id = output.id();
+                state.outputs.remove(&id);
+                let windows = state.windows.values().cloned().collect::<Vec<_>>();
+                drop(state); // Rescaling a surface can call back into the client.
+                for window in windows {
+                    window.set_surface_output(id.clone(), None);
+                }
+                if output.version() >= wl_output::REQ_RELEASE_SINCE {
+                    output.release();
+                }
             }
             _ => {}
         }
@@ -1041,30 +1120,19 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
         let mut client = this.get_client();
         let mut state = client.borrow_mut();
 
-        let Some(mut in_progress_output) = state.in_progress_outputs.get_mut(&output.id()) else {
+        // Only bind creates a batch. Late events after GlobalRemove must not
+        // resurrect the output, even if a protocol id is reused.
+        let Some(pending) = state.output_bindings.pending.get_mut(&output.id()) else {
             return;
         };
-
-        match event {
-            wl_output::Event::Name { name } => {
-                in_progress_output.name = Some(name);
-            }
-            wl_output::Event::Scale { factor } => {
-                in_progress_output.scale = Some(factor);
-            }
-            wl_output::Event::Geometry { x, y, .. } => {
-                in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)))
-            }
-            wl_output::Event::Mode { width, height, .. } => {
-                in_progress_output.size = Some(size(DevicePixels(width), DevicePixels(height)))
-            }
-            wl_output::Event::Done => {
-                if let Some(complete) = in_progress_output.complete(output) {
-                    state.outputs.insert(output.id(), complete);
-                }
-                state.in_progress_outputs.remove(&output.id());
-            }
-            _ => {}
+        if let Some(bounds) = pending.apply(event) {
+            let complete = Output {
+                proxy: output.clone(),
+                name: pending.name.clone(),
+                scale: pending.scale.unwrap_or(1),
+                bounds,
+            };
+            state.outputs.insert(output.id(), complete);
         }
     }
 }
@@ -1238,7 +1306,62 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
 
                 state.wl_pointer = Some(pointer);
             }
+            if capabilities.contains(wl_seat::Capability::Touch) {
+                state.wl_touch.get_or_insert_with(|| seat.get_touch(qh, ()));
+            } else if let Some(touch) = state.wl_touch.take() {
+                touch.release();
+                drop(state);
+                dispatch_touch(&client, Touch::Cancel);
+            }
         }
+    }
+}
+
+fn dispatch_touch(client: &Rc<RefCell<WaylandClientState>>, event: Touch<ObjectId, i32>) {
+    let mut state = client.borrow_mut();
+    let modifiers = state.modifiers;
+    let Some((id, inputs)) = touch::translate(&mut state.contact, event, modifiers) else {
+        return;
+    };
+    drop(state);
+    for input in inputs {
+        let window = client.borrow().windows.get(&id).cloned();
+        if let Some(window) = window {
+            window.handle_input(input);
+        }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        proxy: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        if client.borrow().wl_touch.as_ref() != Some(proxy) {
+            return;
+        }
+        let event = match event {
+            wl_touch::Event::Down {
+                surface,
+                id,
+                time,
+                x,
+                y,
+                ..
+            } => Touch::Begin(surface.id(), id, time, (x as f32, y as f32)),
+            wl_touch::Event::Motion { id, time, x, y } => {
+                Touch::Update(id, time, (x as f32, y as f32))
+            }
+            wl_touch::Event::Up { id, .. } => Touch::End(id),
+            wl_touch::Event::Cancel => Touch::Cancel,
+            _ => return,
+        };
+        dispatch_touch(&client, event);
     }
 }
 
@@ -2213,5 +2336,36 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()>
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::{DevicePixels, InProgressOutput, WEnum, point, size, wl_output};
+
+    #[test]
+    fn output_done_commits_only_current_mode_and_keeps_fields_for_deltas() {
+        let mode = |flags, width| wl_output::Event::Mode {
+            flags: WEnum::Value(flags),
+            width,
+            height: 900,
+            refresh: 60_000,
+        };
+        let mut pending = InProgressOutput {
+            position: Some(point(DevicePixels(-10), DevicePixels(0))),
+            ..Default::default()
+        };
+        let preferred = || mode(wl_output::Mode::Preferred, 800);
+        assert!(pending.apply(preferred()).is_none());
+        assert!(pending.apply(wl_output::Event::Done).is_none());
+        let current = wl_output::Mode::Current | wl_output::Mode::Preferred;
+        assert!(pending.apply(mode(current, 1600)).is_none());
+        assert!(pending.apply(preferred()).is_none());
+        let first = pending.apply(wl_output::Event::Done).unwrap();
+        assert_eq!(first.size, size(DevicePixels(1600), DevicePixels(900)));
+        let delta = wl_output::Event::Scale { factor: 2 };
+        assert!(pending.apply(delta).is_none());
+        assert_eq!(pending.apply(wl_output::Event::Done), Some(first));
+        assert_eq!(pending.scale, Some(2));
     }
 }
