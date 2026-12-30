@@ -19,7 +19,7 @@ impl Workspace {
         } else {
             format!(", {name}")
         };
-        let binding = self.lang.shortcut(&self.prefs.dictation_hotkey);
+        let binding = self.dictation_key();
         self.lang.fmt(&key, &[("name", suffix), ("key", binding)])
     }
     fn guide_language(&self, cx: &Context<Self>) -> AnyElement {
@@ -144,7 +144,7 @@ impl Workspace {
             .detach();
             self.guide.video = Some(video)
         }
-        let dictate = self.lang.shortcut(&self.prefs.dictation_hotkey);
+        let dictate = self.dictation_key();
         let selection = self
             .prefs
             .selection_polish_hotkey
@@ -366,7 +366,7 @@ impl Workspace {
                 );
             }
             "shortcut" => {
-                let active = self.lang.shortcut(&self.prefs.dictation_hotkey);
+                let active = self.dictation_key();
                 main = main
                     .child(
                         row()

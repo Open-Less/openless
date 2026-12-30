@@ -631,7 +631,23 @@ impl Workspace {
 
 #[cfg(target_os = "linux")]
 impl Workspace {
-    fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+    pub(crate) fn desktop_dictation_key(&self) -> Option<String> {
+        let binding = &self.prefs.dictation_hotkey;
+        let system = &self.settings.privacy.system;
+        if !binding.modifiers.is_empty()
+            || openless_core::legacy_modifier_trigger(binding).is_none()
+            || system["fcitx"]["hotkeysReady"] == true
+            || system["global"]["enabled"] != true
+        {
+            return None;
+        }
+        let shortcut = system["global"]["shortcuts"]
+            .as_array()?
+            .iter()
+            .find(|shortcut| shortcut["id"] == "dictation")?;
+        readable_trigger(shortcut["trigger"].as_str()?)
+    }
+    pub(crate) fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
         if self.settings.privacy.updating {
             return;
         }
@@ -752,5 +768,44 @@ impl Workspace {
             body = body.child(self.setting(key, hint, row_controls));
         }
         body
+    }
+}
+
+/// GNOME describes a shortcut as "Press <Control><Alt>space", KDE as "Ctrl+Alt+Space".
+#[cfg(target_os = "linux")]
+fn readable_trigger(trigger: &str) -> Option<String> {
+    let trigger = trigger.trim();
+    let Some(start) = trigger.find('<') else {
+        return (!trigger.is_empty()).then(|| trigger.to_owned());
+    };
+    let mut rest = trigger[start..].split_whitespace().next()?;
+    let mut parts = Vec::new();
+    while let Some((name, tail)) = rest.strip_prefix('<').and_then(|v| v.split_once('>')) {
+        parts.push(match name {
+            "Control" | "Primary" => "Ctrl".to_owned(),
+            name => name.to_owned(),
+        });
+        rest = tail;
+    }
+    let mut key = rest.chars();
+    parts.push(key.next()?.to_uppercase().chain(key).collect());
+    Some(parts.join("+"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::readable_trigger;
+
+    #[test]
+    fn desktop_shortcut_descriptions_become_plain_key_names() {
+        for (trigger, shown) in [
+            ("Press <Control><Alt>space", Some("Ctrl+Alt+Space")),
+            ("按 <Shift><Control>s", Some("Shift+Ctrl+S")),
+            ("Ctrl+Alt+Space", Some("Ctrl+Alt+Space")),
+            ("Press <Control>", None),
+            ("", None),
+        ] {
+            assert_eq!(readable_trigger(trigger).as_deref(), shown);
+        }
     }
 }
