@@ -110,7 +110,12 @@ pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
         }
         let class = String::from_utf16_lossy(&class[..size as usize]).to_ascii_lowercase();
         if class != "edit" && !class.starts_with("richedit") {
-            return focused_uia_position();
+            let mut pid = 0;
+            GetWindowThreadProcessId(info.hwndFocus, Some(&mut pid));
+            if !allows_uia_caret_scan(pid) {
+                return None;
+            }
+            return focused_uia_position(pid);
         }
         let (mut start, mut end) = (u32::MAX, u32::MAX);
         let mut result = 0usize;
@@ -122,11 +127,24 @@ pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     }
 }
 
-fn focused_uia_position() -> Option<(u64, u64)> {
+// Walking a full text range can keep QQ's UI thread in the IA2 proxy long
+// after our UIA transaction times out. Native Edit/RichEdit use EM_GETSEL.
+fn allows_uia_caret_scan(pid: u32) -> bool {
+    unsafe { process_image_name(pid) }
+        .ok()
+        .is_some_and(|name| !crate::selection::is_qq_editor(&name))
+}
+
+fn focused_uia_position(focused_pid: u32) -> Option<(u64, u64)> {
     with_voice_edit_uia(|uia| unsafe {
         let element = uia
             .GetFocusedElement()
             .map_err(|_| "inputTargetUnavailable".to_string())?;
+        // The UIA element can belong to a different process than the HWND.
+        let pid = element.CurrentProcessId().map_err(|e| e.to_string())? as u32;
+        if pid != focused_pid && !allows_uia_caret_scan(pid) {
+            return Err("inputTargetUnavailable".into());
+        }
         let pattern = element
             .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
             .map_err(|_| "inputTargetUnavailable".to_string())?;
@@ -965,6 +983,10 @@ unsafe fn allowed_process(element: &IUIAutomationElement) -> Result<bool> {
     if pid == std::process::id() {
         return Ok(false);
     }
+    Ok(!is_blocked_process_name(&process_image_name(pid)?))
+}
+
+unsafe fn process_image_name(pid: u32) -> Result<String> {
     let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
     let mut buffer = [0u16; 1024];
     let mut len = buffer.len() as u32;
@@ -978,7 +1000,7 @@ unsafe fn allowed_process(element: &IUIAutomationElement) -> Result<bool> {
     result?;
     let path = String::from_utf16_lossy(&buffer[..len as usize]);
     let name = path.rsplit(['/', '\\']).next().unwrap_or("");
-    Ok(!is_blocked_process_name(name))
+    Ok(name.to_owned())
 }
 
 unsafe fn read_text(element: &IUIAutomationElement) -> Result<String> {
@@ -1400,7 +1422,7 @@ pub(super) fn read_around_cursor_blocking(
     target: Option<crate::selection::SelectionInsertionTarget>,
 ) -> super::ReadOutcome {
     if let Some(target) = target.as_ref() {
-        if !crate::selection::selection_insertion_target_is_current(target) {
+        if !crate::selection::cursor_context_is_current(target) {
             return super::ReadOutcome::Unavailable("insertion target changed before capture");
         }
     }
@@ -1426,7 +1448,7 @@ pub(super) fn read_around_cursor_blocking(
             let initial_window = GetForegroundWindow();
             let element = uia.GetFocusedElement()?;
             if let Some(target) = target.as_ref() {
-                if !crate::selection::selection_insertion_target_is_current(target) {
+                if !crate::selection::cursor_context_is_current(target) {
                     return Ok(super::ReadOutcome::Unavailable(
                         "insertion target changed before UIA read",
                     ));
@@ -1457,7 +1479,7 @@ pub(super) fn read_around_cursor_blocking(
                 ));
             }
             if let Some(target) = target.as_ref() {
-                if !crate::selection::selection_insertion_target_is_current(target) {
+                if !crate::selection::cursor_context_is_current(target) {
                     return Ok(super::ReadOutcome::Unavailable(
                         "insertion target changed during capture",
                     ));
