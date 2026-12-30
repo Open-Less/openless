@@ -3,8 +3,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM, POINT, RECT},
     Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-        DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     },
     Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -128,6 +128,7 @@ fn configure(hwnd: HWND) {
         for (attribute, value) in [
             (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
             (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32),
+            (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32),
         ] {
             let _ = DwmSetWindowAttribute(
                 hwnd,

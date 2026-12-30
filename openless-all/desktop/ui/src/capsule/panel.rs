@@ -172,15 +172,19 @@ fn measure(w: &Window, text: &str, font: f32) -> f32 {
             .width,
     )
 }
+/// GPUI treats `blur_radius` as Gaussian `1σ` and expands the shadow quad by `3σ`.
+/// Keep `|offset.x| + spread + 3 * blur <= 10px` and `offset.y + spread + 3 * blur <= 12px`
+/// so the shadow never clips at the transcript rail (`10px` side margin), floating card
+/// (`p = 12px`), or capsule (`pb = 16px`) popup window edges.
 pub(super) fn shadow(dark: bool) -> BoxShadow {
     BoxShadow {
-        offset: point(px(0.), px(3.)),
-        blur_radius: px(10.),
+        offset: point(px(0.), px(1.5)),
+        blur_radius: px(3.),
         spread_radius: px(0.),
         color: if dark {
-            black().opacity(0.38)
+            black().opacity(0.24)
         } else {
-            rgba(0x0f172a2e).into()
+            rgba(0x0f172a18).into()
         },
     }
 }
@@ -1049,6 +1053,32 @@ pub(super) fn pill_surface(width: f32, p: Palette) -> Stateful<Div> {
         .rounded_full()
         .shadow(vec![shadow(p.dark)])
         .overflow_hidden()
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::shadow;
+
+    #[test]
+    fn capsule_shadow_stays_within_popup_margin() {
+        for dark in [false, true] {
+            let s = shadow(dark);
+            let extent_x = f32::from(s.offset.x).abs()
+                + f32::from(s.spread_radius)
+                + 3.0 * f32::from(s.blur_radius);
+            let extent_y = f32::from(s.offset.y).abs()
+                + f32::from(s.spread_radius)
+                + 3.0 * f32::from(s.blur_radius);
+            assert!(
+                extent_x <= 10.0,
+                "horizontal shadow extent {extent_x}px clips 10px rail / 12px card popup margin"
+            );
+            assert!(
+                extent_y <= 12.0,
+                "vertical shadow extent {extent_y}px clips 12px card / 16px capsule popup margin"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
