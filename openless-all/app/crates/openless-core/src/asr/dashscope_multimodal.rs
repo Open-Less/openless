@@ -608,7 +608,12 @@ pub fn extract_dashscope_text(json: &Value) -> String {
         }
     }
 
-    String::new()
+    // qwen-audio-4-asr can return the transcript without an output object.
+    json.get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -851,8 +856,14 @@ mod tests {
 
     #[test]
     fn extract_text_prefers_output_text() {
-        let json = serde_json::json!({ "output": { "text": "  你好世界  " } });
+        let json = serde_json::json!({ "output": { "text": "  你好世界  " }, "text": "备用" });
         assert_eq!(extract_dashscope_text(&json), "你好世界");
+    }
+
+    #[test]
+    fn extract_text_accepts_qwen_audio_4_top_level_text() {
+        let json = serde_json::json!({ "text": "  左前方，右前方。  " });
+        assert_eq!(extract_dashscope_text(&json), "左前方，右前方。");
     }
 
     #[test]
