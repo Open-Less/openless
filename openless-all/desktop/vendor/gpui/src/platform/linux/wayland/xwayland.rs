@@ -81,9 +81,12 @@ impl XwaylandPopups {
             .event_loop
             .borrow_mut()
             .dispatch(Duration::ZERO, &mut self.client.clone());
+        // Opening a window waits for replies, which can move its MapNotify from the socket into
+        // xcb's queue. The loop above only watches the socket, and the popup would stay blank.
+        let connection = self.client.0.borrow().xcb_connection.clone();
+        self.client.process_x11_events(&connection).log_err();
         // XWayland may exit or crash on its own; the next popup connects again.
-        let lost =
-            result.log_err().is_none() || self.client.0.borrow().xcb_connection.flush().is_err();
+        let lost = result.log_err().is_none() || connection.flush().is_err();
         if lost {
             client.get_client().borrow_mut().forget_xwayland(self);
         }
