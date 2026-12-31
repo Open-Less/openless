@@ -6,6 +6,7 @@ mod combo_hotkey;
 mod core_adapters;
 mod credential_store;
 mod desktop_host;
+mod native_open;
 mod device_watch;
 mod diagnostics;
 mod dictation_references;
@@ -114,6 +115,10 @@ fn main() -> anyhow::Result<()> {
     let Some(_instance) = instance::own(&root, messages.clone(), requested)? else {
         return Ok(());
     };
+    // Only after holding the single-instance lock may we sweep leftover update
+    // installers, so a second instance never deletes an installer's payload.
+    #[cfg(windows)]
+    crate::updates::cleanup_stale_installers_once();
     // The instance lock has established there is no live session to cancel.
     if requested == Some(openless_core::CliIntent::CancelDictation) {
         return Ok(());
@@ -216,6 +221,10 @@ fn connect(
     *slot.lock() = Some(Arc::downgrade(&core));
     let platform = Arc::new(shortcuts::Platform::new(host, status, main_thread));
     core.bind_restore_runtime_effects(platform.clone())?;
+    #[cfg(target_os = "macos")]
+    native_open::install_permission_guides_early(&core);
+    #[cfg(target_os = "macos")]
+    core_adapters::spawn_startup_microphone_prompt(core.clone());
     Ok(Desktop {
         core,
         platform,

@@ -17,9 +17,15 @@ impl Workspace {
             "en"
         };
         let home = format!("https://openless.top/{language}/");
-        let link = |label: SharedString, url: String| {
+        let core = self.desktop.core.clone();
+        let link = move |label: SharedString, url: String| {
+            let core = core.clone();
             p.button(SharedString::from(url.clone()), label)
-                .on_press(move |_, _, cx| cx.open_url(&url))
+                .on_press(move |_, _, _cx| {
+                    let _ = core.request_host_action(openless_core::HostAction::OpenExternalUrl(
+                        url.clone(),
+                    ));
+                })
         };
         let compact = self.size.width < 855.;
         let header = row()

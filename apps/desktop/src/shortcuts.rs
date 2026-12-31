@@ -1346,15 +1346,6 @@ impl openless_ui::Platform for Platform {
             core.voice_activation_hotkey_intent(),
         )
     }
-    fn check_release(
-        &self,
-        channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<
-        'static,
-        anyhow::Result<Option<openless_core::updates::Release>>,
-    > {
-        Box::pin(crate::updates::check(channel))
-    }
     fn preferences_changed(&self) {
         let _ = self.settings.try_send(());
     }
@@ -1424,13 +1415,6 @@ impl openless_ui::Platform for Platform {
         crate::permissions::has_scoped_access_settings()
     }
 
-    #[cfg(target_os = "macos")]
-    fn permission_guide(&self) {
-        extern "C" {
-            fn openless_show_accessibility_guide();
-        }
-        unsafe { openless_show_accessibility_guide() }
-    }
     fn cursor_context(
         &self,
     ) -> futures_util::future::BoxFuture<'static, anyhow::Result<serde_json::Value>> {

@@ -638,6 +638,7 @@ impl Workspace {
                 v.streaming_insert_save_clipboard,
                 cx,
             ));
+        let show_approval = self.desktop.core.startup_requires_approval();
         let startup = self
             .group_card("settings.recording.startupGroupTitle")
             .child(self.switch_row(
@@ -664,7 +665,37 @@ impl Workspace {
                 "",
                 v.auto_update_check,
                 cx,
-            ));
+            ))
+            .when(show_approval, |card| {
+                card.child(
+                    row()
+                        .items_center()
+                        .gap(dp(10.))
+                        .px(dp(14.))
+                        .py(dp(8.))
+                        .child(
+                            label(
+                                self.t("settings.recording.startupAtBootRequiresApproval"),
+                                12.,
+                                self.p.secondary,
+                            )
+                            .flex_1(),
+                        )
+                        .child(
+                            self.p
+                                .button("open-login-items-approval", self.t("onboarding.actionOpenSystem"))
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    if let Err(error) = s.desktop.core.request_host_action(
+                                        openless_core::HostAction::OpenSystemSettings(
+                                            openless_core::SettingsPane::LoginItems,
+                                        ),
+                                    ) {
+                                        s.toast(error.to_string(), true, cx);
+                                    }
+                                })),
+                        ),
+                )
+            });
         let selection_key = v
             .selection_polish_hotkey
             .as_ref()

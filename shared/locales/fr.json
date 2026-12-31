@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "Facultatif. Envoie un seul Retour simple après une insertion complète non continue au premier plan si le focus reste inchangé. Ignoré si texte vide, copie de secours, saisie continue, contenus joints, Note rapide ou erreur. Ne modifie pas le mode de saut de ligne.",
       "autoEnterAfterInsertDescLinux": "Facultatif. Envoie un seul Retour après une insertion complète non continue vérifiée si le focus reste inchangé. Pris en charge avec Fcitx5 mis à jour, IBus OpenLess ou le portail autorisé ; indisponible en mode AT-SPI seul ou presse-papiers.",
       "autoEnterAfterInsertDelayLabel": "Délai avant d’envoyer Entrée (ms)",
-      "autoEnterAfterInsertDelayDesc": "Attend 0 à 1000 ms après l’insertion avant d’envoyer Retour. Tout changement de focus, saisie, annulation ou nouvelle dictée pendant le délai annule l’envoi."
+      "autoEnterAfterInsertDelayDesc": "Attend 0 à 1000 ms après l’insertion avant d’envoyer Retour. Tout changement de focus, saisie, annulation ou nouvelle dictée pendant le délai annule l’envoi.",
+      "startupAtBootRequiresApproval": "Approbation requise dans les Réglages Système : autorisez OpenLess dans les Éléments de connexion pour activer le lancement à la connexion."
     },
     "channels": {
       "backToList": "Retour aux canaux",
@@ -2366,7 +2367,10 @@
         "notInstalled": "Non installé. OpenLess utilise le presse-papiers / WM_PASTE comme solution de repli.",
         "registrationBroken": "L’enregistrement système est endommagé. Réinstallez l’IME d’OpenLess.",
         "notWindows": "Disponible uniquement sous Windows."
-      }
+      },
+      "repairLegacyGrants": "Réinitialiser les entrées d'accessibilité",
+      "repairLegacyGrantsDesc": "Efface les anciennes entrées d'accessibilité des signatures précédentes et relance une demande officielle en arrière-plan.",
+      "repairLegacyGrantsAction": "Réinitialiser"
     },
     "inputMethod": {
       "guidanceTitle": "Méthode de saisie OpenLess",
@@ -2548,7 +2552,8 @@
           "desc": "La mise à jour automatique n’a pas abouti : {{error}}. Vous pouvez télécharger et installer la dernière version manuellement."
         },
         "manualDownload": "Télécharger manuellement"
-      }
+      },
+      "linuxUpdateNotifyBody": "OpenLess {{version}} est disponible. Consultez la page des versions pour plus de détails."
     }
   },
   "startup": {

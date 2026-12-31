@@ -27,3 +27,9 @@ BEGIN
         VALUE "Translation", 0x409, 1200
     END
 END
+
+// 24 is RT_MANIFEST (winuser.h). Spelled out here so this file keeps
+// compiling under both rc.exe and windres without that include.
+#define RT_MANIFEST 24
+
+1 RT_MANIFEST "app.manifest"

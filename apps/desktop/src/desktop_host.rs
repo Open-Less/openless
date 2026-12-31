@@ -104,6 +104,14 @@ impl HostActions for WindowActions {
     }
 
     fn request(&self, action: HostAction) -> Result<(), BackendError> {
+        if crate::native_open::is_native_host_action(&action) {
+            let backend = self
+                .app
+                .lock()
+                .as_ref()
+                .and_then(crate::desktop_host::backend);
+            return crate::native_open::execute_host_action(&action, backend.as_ref());
+        }
         let host = self.app.lock().clone().ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidState, "Window host closed")
         })?;
@@ -184,7 +192,7 @@ mod tests {
         let host = AppHandle::new(crate::core_adapters::backend_slot(), sender);
         host.messages.try_send(HostMessage::Settings).unwrap();
         host.queue_action(HostAction::FocusMain).unwrap();
-        host.queue_action(HostAction::OpenSystemSettings("microphone".into()))
+        host.queue_action(HostAction::OpenSystemSettings(openless_core::SettingsPane::Microphone))
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             assert!(matches!(inbox.recv().await, Ok(HostMessage::Settings)));
@@ -194,7 +202,7 @@ mod tests {
             ));
             assert!(matches!(
                 inbox.recv().await,
-                Ok(HostMessage::Action(HostAction::OpenSystemSettings(key))) if key == "microphone"
+                Ok(HostMessage::Action(HostAction::OpenSystemSettings(key))) if key == openless_core::SettingsPane::Microphone
             ));
         })
         .await

@@ -150,10 +150,12 @@ fn permission_presentation(
     (label, permissions::permission_action(state, checking))
 }
 
-fn permission_pane(target: PermissionTarget) -> &'static str {
+use openless_core::SettingsPane;
+
+fn permission_pane(target: PermissionTarget) -> SettingsPane {
     match target {
-        PermissionTarget::Microphone => "microphone",
-        PermissionTarget::Accessibility => "accessibility",
+        PermissionTarget::Microphone => SettingsPane::Microphone,
+        PermissionTarget::Accessibility => SettingsPane::Accessibility,
     }
 }
 
@@ -432,42 +434,11 @@ impl Workspace {
         self.update_linux_input(None, cx);
         cx.notify();
     }
-    pub fn open_permission(&mut self, pane: &str, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        {
-            let url = match pane {
-                "microphone" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-                }
-                "accessibility" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-                }
-                "input_monitoring" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-                }
-                "speech" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
-                }
-                _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
-            };
-            cx.open_url(url);
-            if pane == "accessibility"
-                && self.settings.privacy.accessibility != Some(Permission::Granted)
-            {
-                self.desktop.platform.permission_guide()
-            }
-        }
-        #[cfg(windows)]
-        cx.open_url(if pane == "microphone" {
-            "ms-settings:privacy-microphone"
-        } else {
-            "ms-settings:easeofaccess"
-        });
-        #[cfg(target_os = "linux")]
+    pub fn open_permission(&mut self, pane: SettingsPane, cx: &mut Context<Self>) {
         if let Err(error) = self
             .desktop
             .core
-            .request_host_action(openless_core::HostAction::OpenSystemSettings(pane.into()))
+            .request_host_action(openless_core::HostAction::OpenSystemSettings(pane))
         {
             self.toast(error.to_string(), true, cx);
         }
@@ -613,10 +584,11 @@ impl Workspace {
             None => morph,
         }
     }
-    fn permission_link(&self, pane: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+    fn permission_link(&self, pane: SettingsPane, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.p;
         let title = self.t("settings.permissions.systemSettings");
-        p.control(SharedString::from(format!("manage-{pane}")))
+        let pane_key = pane.as_linux_name();
+        p.control(SharedString::from(format!("manage-{pane_key}")))
             .named(title.clone())
             .text_color(p.secondary)
             .text_size(dp(12.))
@@ -884,7 +856,7 @@ impl Workspace {
                             self.hotkey_status_badge(self.t(trigger), tone),
                             row()
                                 .when(input_monitoring == PermissionAction::Manage, |d| {
-                                    d.child(self.permission_link("input_monitoring", cx))
+                                    d.child(self.permission_link(SettingsPane::InputMonitoring, cx))
                                 })
                                 .when(input_monitoring == PermissionAction::OpenSettings, |d| {
                                     d.child(
@@ -894,7 +866,7 @@ impl Workspace {
                                         )
                                         .on_press(
                                             self.click(cx, |s, _, cx| {
-                                                s.open_permission("input_monitoring", cx)
+                                                s.open_permission(SettingsPane::InputMonitoring, cx)
                                             }),
                                         ),
                                     )
@@ -993,7 +965,21 @@ impl Workspace {
                 actions,
             ),
         ));
-        card = card.child(crate::motion::Disclosure {
+        card = card
+            .when(cfg!(target_os = "macos"), |card| {
+                card.child(p.divider()).child(self.setting(
+                    "settings.permissions.repairLegacyGrants",
+                    "settings.permissions.repairLegacyGrantsDesc",
+                    p.button(
+                        "repair-ax-records",
+                        self.t("settings.permissions.repairLegacyGrantsAction"),
+                    )
+                    .on_press(self.click(cx, |s, _, _cx| {
+                        s.desktop.core.repair_accessibility_records();
+                    })),
+                ))
+            })
+            .child(crate::motion::Disclosure {
             id: "privacy-inline-error".into(),
             body: state
                 .error
@@ -1307,10 +1293,10 @@ mod tests {
             permission_presentation(None, false),
             ("indeterminate", Action::Retry)
         );
-        assert_eq!(permission_pane(PermissionTarget::Microphone), "microphone");
+        assert_eq!(permission_pane(PermissionTarget::Microphone), openless_core::SettingsPane::Microphone);
         assert_eq!(
             permission_pane(PermissionTarget::Accessibility),
-            "accessibility"
+            openless_core::SettingsPane::Accessibility
         );
     }
 

@@ -22,9 +22,50 @@ pub enum HostAction {
     HideQa,
     ShowLessComputer,
     OpenExternalUrl(String),
-    OpenSystemSettings(String),
+    OpenSystemSettings(SettingsPane),
+    RevealPath(PathBuf),
     RequestRestart,
     Notify(String),
+}
+
+
+/// Type-safe system settings destination shared by all desktop hosts and UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPane {
+    Microphone,
+    Accessibility,
+    InputMonitoring,
+    Speech,
+    Shortcuts,
+    LoginItems,
+    Privacy,
+}
+
+impl SettingsPane {
+    /// Linux `permissions.rs` pane name accepted by `open_permission_settings_async`.
+    pub fn as_linux_name(self) -> &'static str {
+        match self {
+            Self::Microphone => "microphone",
+            Self::Accessibility => "accessibility",
+            Self::InputMonitoring => "input_monitoring",
+            Self::Speech => "privacy",
+            Self::Shortcuts => "shortcuts",
+            Self::LoginItems => "privacy",
+            Self::Privacy => "privacy",
+        }
+    }
+}
+
+/// Only `http:` and `https:` URLs with a host and no control characters are allowed.
+pub fn validate_external_url(url: &str) -> Result<(), String> {
+    if url.chars().any(char::is_control) {
+        return Err("external URL contains a control character".into());
+    }
+    let parsed = url::Url::parse(url).map_err(|error| format!("invalid external URL: {error}"))?;
+    match parsed.scheme() {
+        "http" | "https" if parsed.host_str().is_some_and(|host| !host.is_empty()) => Ok(()),
+        scheme => Err(format!("unsupported external URL scheme: {scheme}")),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1250,5 +1291,38 @@ mod resource_tests {
             resolver.resolve(&absolute).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument
         );
+    }
+}
+
+#[cfg(test)]
+mod external_url_validation_tests {
+    use super::*;
+
+    #[test]
+    fn only_http_https_urls_pass_validation() {
+        assert!(validate_external_url("https://github.com/Open-Less/openless/releases").is_ok());
+        assert!(validate_external_url("http://127.0.0.1:8080/page").is_ok());
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy",
+            "ms-settings:privacy-microphone",
+            "https://example.com/\nfoo",
+            "https://",
+            "not a url",
+        ] {
+            assert!(validate_external_url(bad).is_err(), "{bad} must be rejected");
+        }
+    }
+
+    #[test]
+    fn settings_pane_linux_names_match_permissions_parser() {
+        assert_eq!(SettingsPane::Microphone.as_linux_name(), "microphone");
+        assert_eq!(SettingsPane::Accessibility.as_linux_name(), "accessibility");
+        assert_eq!(SettingsPane::InputMonitoring.as_linux_name(), "input_monitoring");
+        assert_eq!(SettingsPane::Speech.as_linux_name(), "privacy");
+        assert_eq!(SettingsPane::Shortcuts.as_linux_name(), "shortcuts");
+        assert_eq!(SettingsPane::LoginItems.as_linux_name(), "privacy");
+        assert_eq!(SettingsPane::Privacy.as_linux_name(), "privacy");
     }
 }

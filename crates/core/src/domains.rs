@@ -1956,6 +1956,25 @@ pub trait PlatformApi: Send + Sync {
     fn hotkey_status(
         &self,
     ) -> BoxFuture<'static, Result<crate::shared_types::HotkeyStatus, BackendError>>;
+    /// Explicit user-triggered repair of stale Accessibility TCC entries for this app.
+    fn repair_accessibility_records(&self) {}
+    /// Whether the OS requires manual approval in Login Items before autostart activates.
+    fn startup_requires_approval(&self) -> bool {
+        false
+    }
+    /// Checks the release feed for a channel. Hosts that cannot check releases
+    /// return `Unsupported` by default.
+    fn check_release(
+        &self,
+        _channel: crate::shared_types::UpdateChannel,
+    ) -> BoxFuture<'static, Result<Option<crate::updates::Release>, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                crate::errors::BackendErrorCode::Unsupported,
+                "release check is not supported by this host",
+            ))
+        })
+    }
 }
 
 /// Explicit unsupported adapter used until a host wires a domain implementation.

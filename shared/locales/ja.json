@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "任意設定。通常の非ストリーミング一括挿入が前面アプリへ成功しフォーカスが変わらない場合のみ Return を 1 回送信します。空文・コピー代替・ストリーミング・素材・クイックメモ・失敗・フォーカス変更時は送信せず、改行モードも変わりません。",
       "autoEnterAfterInsertDescLinux": "任意設定。非ストリーミング一括挿入が成功しフォーカスが変わらない場合のみ Return を 1 回送信します。新しい Fcitx5 プラグイン、IBus OpenLess エンジン、または認可済み Portal キーボードで利用可能。AT-SPI のみやクリップボード代替では利用できません。",
       "autoEnterAfterInsertDelayLabel": "Enter 送信前の遅延（ms）",
-      "autoEnterAfterInsertDelayDesc": "挿入後 0〜1000 ms 待ってから Return を送信します。待機中にフォーカス変更、入力操作、キャンセル、新しい録音が始まると送信を中止します。"
+      "autoEnterAfterInsertDelayDesc": "挿入後 0〜1000 ms 待ってから Return を送信します。待機中にフォーカス変更、入力操作、キャンセル、新しい録音が始まると送信を中止します。",
+      "startupAtBootRequiresApproval": "システム設定での許可が必要です：ログイン項目で OpenLess を許可すると、ログイン時の自動起動が有効になります。"
     },
     "channels": {
       "backToList": "チャンネル一覧に戻る",
@@ -2366,7 +2367,10 @@
         "notInstalled": "未インストール。OpenLess は現在クリップボード / WM_PASTE フォールバックを使用しています。",
         "registrationBroken": "登録が破損しています。OpenLess IME を再インストールしてください。",
         "notWindows": "Windows のみ利用可能。"
-      }
+      },
+      "repairLegacyGrants": "アクセシビリティの古い記録をリセット",
+      "repairLegacyGrantsDesc": "古い署名で残ったアクセシビリティ許可記録を消去し、公式の許可リクエストを再実行します（バックグラウンド実行）。",
+      "repairLegacyGrantsAction": "記録をリセット"
     },
     "inputMethod": {
       "guidanceTitle": "OpenLess 入力方法",
@@ -2548,7 +2552,8 @@
           "desc": "自動更新を完了できませんでした：{{error}}。ダウンロードページから手動で最新版を入手できます。"
         },
         "manualDownload": "手動でダウンロード"
-      }
+      },
+      "linuxUpdateNotifyBody": "新しいバージョン OpenLess {{version}} が利用可能です。リリースページで詳細を確認してください。"
     }
   },
   "startup": {

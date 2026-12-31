@@ -121,6 +121,153 @@ pub(super) fn copy_root(references_dir: &std::path::Path) -> std::io::Result<std
     Ok(references_dir.to_path_buf())
 }
 
+// ---------------------------------------------------------------------------
+// Clipboard change notifier: a process-wide message-only window registers with
+// AddClipboardFormatListener, bumps an atomic sequence on every
+// WM_CLIPBOARDUPDATE and wakes WaitOnAddress waiters. Collection workers then
+// react to copies in under a millisecond instead of polling every 100ms. The
+// window callback only touches atomics: no locks, no allocation, no logging.
+// ---------------------------------------------------------------------------
+use std::sync::OnceLock;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
+use windows::Win32::System::Threading::{WaitOnAddress, WakeByAddressAll};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
+    TranslateMessage, HCURSOR, HICON, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLIPBOARDUPDATE, WNDCLASSW, WNDCLASS_STYLES,
+};
+static CLIPBOARD_NOTIFY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLIPBOARD_LISTENER_ALIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> Handle;
+}
+
+unsafe extern "system" fn clipboard_listener_wndproc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_CLIPBOARDUPDATE {
+        CLIPBOARD_NOTIFY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);
+        WakeByAddressAll(&CLIPBOARD_NOTIFY_SEQ as *const _ as *const c_void);
+        return LRESULT(0);
+    }
+    DefWindowProcW(window, message, wparam, lparam)
+}
+
+pub(super) fn clipboard_notify_seq() -> u64 {
+    CLIPBOARD_NOTIFY_SEQ.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(super) fn clipboard_notifier_alive() -> bool {
+    CLIPBOARD_LISTENER_ALIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Starts the process-wide listener once and reports whether it is alive.
+pub(super) fn clipboard_notifier_available() -> bool {
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("openless-clipboard-listener".into())
+            .spawn(move || unsafe { clipboard_listener_thread(ready_tx) })
+            .is_ok();
+        if !spawned {
+            return false;
+        }
+        matches!(
+            ready_rx.recv_timeout(std::time::Duration::from_secs(2)),
+            Ok(true)
+        )
+    }) && clipboard_notifier_alive()
+}
+
+/// Waits until the notifier sequence moves past `baseline` or `timeout` expires.
+/// Returns whether the sequence changed. If WaitOnAddress fails outright
+/// (unsupported environment) the remaining timeout is slept so callers keep the
+/// original polling cadence instead of busy-spinning on instant error returns.
+pub(super) fn clipboard_wait_since(baseline: u64, timeout: std::time::Duration) -> bool {
+    if clipboard_notify_seq() != baseline {
+        return true;
+    }
+    let compare = baseline;
+    let started = std::time::Instant::now();
+    let woken = unsafe {
+        WaitOnAddress(
+            &CLIPBOARD_NOTIFY_SEQ as *const _ as *const c_void,
+            &compare as *const _ as *const c_void,
+            std::mem::size_of::<u64>(),
+            timeout.as_millis() as u32,
+        )
+    }
+    .is_ok();
+    if !woken {
+        let elapsed = started.elapsed();
+        if elapsed < timeout {
+            std::thread::sleep(timeout - elapsed);
+        }
+    }
+    clipboard_notify_seq() != baseline
+}
+
+unsafe fn clipboard_listener_thread(ready: std::sync::mpsc::Sender<bool>) {
+    let class_name: Vec<u16> = "OpenLessClipboardNotifier\0".encode_utf16().collect();
+    let instance = GetModuleHandleW(std::ptr::null());
+    let class = WNDCLASSW {
+        style: WNDCLASS_STYLES(0),
+        lpfnWndProc: Some(clipboard_listener_wndproc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: HINSTANCE(instance),
+        hIcon: HICON(std::ptr::null_mut()),
+        hCursor: HCURSOR(std::ptr::null_mut()),
+        hbrBackground: HBRUSH(std::ptr::null_mut()),
+        lpszMenuName: PCWSTR::null(),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+    };
+    if RegisterClassW(&class) == 0 {
+        let _ = ready.send(false);
+        return;
+    }
+    let Ok(window) = CreateWindowExW(
+        WINDOW_EX_STYLE(0),
+        PCWSTR(class_name.as_ptr()),
+        PCWSTR::null(),
+        WINDOW_STYLE(0),
+        0, 0, 0, 0,
+        HWND_MESSAGE,
+        None,
+        HINSTANCE(instance),
+        None,
+    ) else {
+        let _ = ready.send(false);
+        return;
+    };
+    if AddClipboardFormatListener(window).is_err() {
+        let _ = ready.send(false);
+        return;
+    }
+    CLIPBOARD_LISTENER_ALIVE.store(true, std::sync::atomic::Ordering::Release);
+    let _ = ready.send(true);
+    let mut message = MSG::default();
+    loop {
+        let result = GetMessageW(&mut message, None, 0, 0);
+        if result.0 <= 0 {
+            break;
+        }
+        let _ = TranslateMessage(&message);
+        let _ = DispatchMessageW(&message);
+    }
+    let _ = RemoveClipboardFormatListener(window);
+    CLIPBOARD_LISTENER_ALIVE.store(false, std::sync::atomic::Ordering::Release);
+}
+
 #[test]
 fn references_windows_hidden_parent_and_uri_round_trip() {
     use openless_core::dictation_references::{Collector, ReferenceStore, render};

@@ -598,7 +598,34 @@ impl OpenLessBackend {
     }
 
     pub fn request_host_action(&self, action: HostAction) -> Result<(), BackendError> {
+        if let HostAction::OpenExternalUrl(url) = &action {
+            crate::ports::validate_external_url(url)
+                .map_err(|error| BackendError::new(BackendErrorCode::InvalidArgument, error))?;
+        }
         self.deps.host_actions.request(action)
+    }
+
+    /// Publishes a system notification through the standard backend event stream.
+    pub fn publish_system_notification(&self, payload: crate::types::NotificationPayload) {
+        self.events.publish(None, BackendEventKind::Notification(payload));
+    }
+
+    /// Checks for a release through the injected platform service port.
+    pub fn check_release(
+        &self,
+        channel: crate::shared_types::UpdateChannel,
+    ) -> BoxFuture<'static, Result<Option<crate::updates::Release>, BackendError>> {
+        self.services().platform.check_release(channel)
+    }
+
+    /// Whether autostart currently requires manual approval in system Login Items.
+    pub fn startup_requires_approval(&self) -> bool {
+        self.services().platform.startup_requires_approval()
+    }
+
+    /// Starts an explicit, user-requested cleanup of stale Accessibility records.
+    pub fn repair_accessibility_records(&self) {
+        self.services().platform.repair_accessibility_records();
     }
 
     pub async fn start(&self) -> Result<StartupSnapshot, BackendError> {

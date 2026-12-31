@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
@@ -72,23 +72,37 @@ pub(crate) fn pick(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn pick_via_cli_dialog(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
+fn dialog_title(title: &str) -> String {
+    let sanitized = title.trim().trim_start_matches('-');
+    if sanitized.is_empty() || sanitized.chars().any(char::is_control) {
+        "OpenLess".into()
+    } else {
+        sanitized.to_owned()
+    }
+}
+
+/// Pure CLI fallback argument plans (`program`, `args`) — built without
+/// spawning anything so tests can assert bounded, shell-free arguments.
+fn cli_dialog_plans(picker: Picker<'_>) -> Vec<(&'static str, Vec<String>)> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
     let (kde, gnome): (Vec<String>, Vec<String>) = match picker {
-        Picker::Directory { title } => (
-            vec![
-                "--title".into(),
-                title.into(),
-                "--getexistingdirectory".into(),
-                home.clone(),
-            ],
-            vec![
-                "--file-selection".into(),
-                "--directory".into(),
-                format!("--title={title}"),
-                format!("--filename={home}/"),
-            ],
-        ),
+        Picker::Directory { title } => {
+            let title = dialog_title(title);
+            (
+                vec![
+                    "--title".into(),
+                    title.clone(),
+                    "--getexistingdirectory".into(),
+                    home.clone(),
+                ],
+                vec![
+                    "--file-selection".into(),
+                    "--directory".into(),
+                    format!("--title={title}"),
+                    format!("--filename={home}/"),
+                ],
+            )
+        }
         Picker::OpenZip => (
             vec![
                 "--getopenfilename".into(),
@@ -115,17 +129,41 @@ fn pick_via_cli_dialog(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
             )
         }
     };
-    for (program, args) in [("kdialog", kde), ("zenity", gnome)] {
-        match Command::new(program)
-            .args(args)
+    vec![("kdialog", kde), ("zenity", gnome)]
+}
+
+fn pick_via_cli_dialog(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
+    for (program, args) in cli_dialog_plans(picker) {
+        let mut child = match Command::new(program)
+            .args(&args)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
         {
-            Ok(Output { status, stdout, .. }) => {
-                return selection(status.code().unwrap_or(-1), &stdout)
-            }
+            Ok(child) => child,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("Cannot open file picker: {error}")),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut stdout = Vec::new();
+                    if let Some(mut pipe) = child.stdout.take() {
+                        use std::io::Read;
+                        let _ = pipe.read_to_end(&mut stdout);
+                    }
+                    return selection(status.code().unwrap_or(-1), &stdout);
+                }
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("File picker timed out and was closed".into());
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Err(error) => return Err(format!("Cannot open file picker: {error}")),
+            }
         }
     }
     Err("No native file picker is installed (install kdialog or zenity)".into())
@@ -475,5 +513,45 @@ mod tests {
             selection(0, b"/tmp/selected file.zip\n").unwrap().unwrap(),
             Path::new("/tmp/selected file.zip")
         );
+    }
+
+    #[test]
+    fn cli_dialog_plans_stay_bounded_and_titles_can_never_masquerade_as_options() {
+        let directory = cli_dialog_plans(Picker::Directory {
+            title: "--getexistingdirectory",
+        });
+        assert_eq!(directory.len(), 2);
+        assert_eq!(directory[0].0, "kdialog");
+        assert_eq!(directory[1].0, "zenity");
+        assert_eq!(directory[0].1[0], "--title");
+        assert_eq!(directory[0].1[1], "getexistingdirectory");
+        assert!(!directory[0].1[1].starts_with('-'));
+        assert_eq!(directory[1].1[2], "--title=getexistingdirectory");
+        let zip = cli_dialog_plans(Picker::OpenZip);
+        assert_eq!(zip[0].1[0], "--getopenfilename");
+        assert!(zip[1]
+            .1
+            .iter()
+            .any(|arg| arg == "--file-filter=Style Pack ZIP | *.zip"));
+        let save = cli_dialog_plans(Picker::Save {
+            file_name: "evil/..\\name.zip",
+            filter: "WAV audio (*.wav)",
+        });
+        assert!(save[0]
+            .1
+            .iter()
+            .any(|arg| arg.ends_with("/evil_.._name.zip")));
+        assert!(save[1]
+            .1
+            .iter()
+            .any(|arg| arg == "--confirm-overwrite"));
+        for (_, args) in directory.iter().chain(zip.iter()).chain(save.iter()) {
+            assert!(args.iter().all(|arg| !arg.contains('\n') && !arg.contains('\r')));
+        }
+        assert_eq!(dialog_title(""), "OpenLess");
+        assert_eq!(dialog_title("-"), "OpenLess");
+        assert_eq!(dialog_title("line\nbreak"), "OpenLess");
+        assert_eq!(dialog_title("--folder picker"), "folder picker");
+        assert_eq!(dialog_title("选择文件夹"), "选择文件夹");
     }
 }

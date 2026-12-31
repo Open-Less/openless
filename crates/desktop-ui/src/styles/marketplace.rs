@@ -661,7 +661,11 @@ impl Workspace {
             cx,
             move |s, _, w, cx| match s.packs.market.oauth.phase() {
                 OAuthPhase::Waiting { flow, .. } => {
-                    cx.open_url(&flow.verification_uri);
+                    if let Err(error) = s.desktop.core.request_host_action(
+                            openless_core::HostAction::OpenExternalUrl(flow.verification_uri.clone()),
+                        ) {
+                            s.toast(error.to_string(), true, cx);
+                        }
                 }
                 OAuthPhase::Error { .. } => {
                     s.confirmed(cx);
@@ -861,8 +865,13 @@ impl Workspace {
                     return false;
                 }
                 s.dialog_options(440., false, true);
-                if for_sync && let OAuthPhase::Waiting { flow, .. } = s.packs.market.oauth.phase() {
-                    cx.open_url(&flow.verification_uri);
+                if for_sync
+                    && let OAuthPhase::Waiting { flow, .. } = s.packs.market.oauth.phase()
+                    && let Err(error) = s.desktop.core.request_host_action(
+                        openless_core::HostAction::OpenExternalUrl(flow.verification_uri.clone()),
+                    )
+                {
+                    s.toast(error.to_string(), true, cx);
                 }
                 s.spawn_oauth_tasks(epoch, serial, for_sync, cx);
                 cx.notify();

@@ -403,6 +403,8 @@ pub enum PermissionState {
 pub struct NotificationPayload {
     pub level: NotificationLevel,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

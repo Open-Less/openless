@@ -28,7 +28,11 @@ impl Workspace {
                         .truncated(text, 12., FontWeight::MEDIUM, self.p.secondary),
                 )
                 .child(icon("external", 11., self.p.muted))
-                .on_press(self.click(cx, move |_, _, cx| cx.open_url(url)))
+                .on_press(self.click(cx, move |s, _, _cx| {
+                    let _ = s.desktop.core.request_host_action(
+                        openless_core::HostAction::OpenExternalUrl(url.to_string()),
+                    );
+                }))
         };
         let guide = if chinese {
             provider_rules::OPENLESS_SETUP_GUIDE_URL_ZH
@@ -78,7 +82,11 @@ impl Workspace {
                         .text_color(self.p.blue)
                         .child(self.p.truncated(text, 12., FontWeight::MEDIUM, self.p.blue))
                         .child(icon("external", 11., self.p.blue))
-                        .on_press(self.click(cx, move |_, _, cx| cx.open_url(&url))),
+                        .on_press(self.click(cx, move |s, _, _cx| {
+                        let _ = s.desktop.core.request_host_action(
+                            openless_core::HostAction::OpenExternalUrl(url.to_string()),
+                        );
+                    })),
                 )
             })
     }

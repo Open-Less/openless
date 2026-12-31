@@ -276,6 +276,13 @@ pub(crate) fn start(
     sessions().lock().insert(id, Arc::clone(&s));
     let weak = Arc::downgrade(backend);
     std::thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            if windows_event_driven_reference_loop(&s, &weak, id) {
+                s.collecting.store(false, Ordering::Release);
+                return;
+            }
+        }
         while s.collecting.load(Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let Some(backend) = weak.upgrade() else {
@@ -290,6 +297,134 @@ pub(crate) fn start(
         s.collecting.store(false, Ordering::Release);
     });
     Some(RecordingLease { id })
+}
+
+/// Heartbeat re-checking stop conditions while the clipboard listener is quiet.
+#[cfg(any(windows, test))]
+const CLIPBOARD_HEARTBEAT_MS: u64 = 100;
+/// Debounce window merging a burst of copies into one snapshot (task window 50-100ms).
+#[cfg(any(windows, test))]
+const CLIPBOARD_DEBOUNCE_MS: u64 = 60;
+
+/// Pure decision for one worker-loop iteration of the Windows clipboard
+/// collection path.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionAction {
+    /// Stop conditions met: leave the worker loop immediately.
+    Exit,
+    /// Capture one merged snapshot of the latest clipboard revision.
+    Poll,
+    /// Nothing new to capture: keep waiting on the notifier.
+    Wait,
+}
+
+/// Pure debounce state machine for the event-driven reference collector.
+///
+/// `observed` tracks the latest notifier sequence seen (used as the wait
+/// baseline so bursts never spin-wait), `consumed` records the sequence
+/// captured by the most recent snapshot, and `debouncing` marks the open
+/// merge window after the first change.
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+struct ClipboardCollector {
+    observed: u64,
+    consumed: u64,
+    debouncing: bool,
+}
+
+#[cfg(any(windows, test))]
+impl ClipboardCollector {
+    fn new(seq: u64) -> Self {
+        Self {
+            observed: seq,
+            consumed: seq,
+            debouncing: false,
+        }
+    }
+
+    fn wait_ms(&self) -> u64 {
+        if self.debouncing {
+            CLIPBOARD_DEBOUNCE_MS
+        } else {
+            CLIPBOARD_HEARTBEAT_MS
+        }
+    }
+
+    fn observe(
+        &mut self,
+        seq: u64,
+        changed: bool,
+        collecting: bool,
+        backend_collecting: bool,
+        notifier_alive: bool,
+    ) -> CollectionAction {
+        if !collecting || !backend_collecting {
+            return CollectionAction::Exit;
+        }
+        self.observed = seq;
+        if changed {
+            // First change opens the merge window; later changes inside it are
+            // folded into the same snapshot instead of re-extending forever.
+            self.debouncing = true;
+            return CollectionAction::Wait;
+        }
+        if self.debouncing {
+            // The window expired quietly: capture one merged snapshot and
+            // record the consumed sequence.
+            self.debouncing = false;
+            self.consumed = seq;
+            return CollectionAction::Poll;
+        }
+        if notifier_alive {
+            // Healthy listener: a quiet heartbeat must not touch the store.
+            return CollectionAction::Wait;
+        }
+        // Listener unavailable: degrade to the original 100ms polling loop.
+        self.consumed = seq;
+        CollectionAction::Poll
+    }
+}
+
+/// Runs the event-driven collection loop on Windows. Returns false when the
+/// process-wide clipboard listener is unavailable so the caller falls back to
+/// the classic 100ms polling loop.
+#[cfg(windows)]
+fn windows_event_driven_reference_loop(
+    s: &Session,
+    weak: &std::sync::Weak<openless_core::OpenLessBackend>,
+    id: SessionId,
+) -> bool {
+    if !windows::clipboard_notifier_available() {
+        return false;
+    }
+    let mut collector = ClipboardCollector::new(windows::clipboard_notify_seq());
+    loop {
+        let changed = windows::clipboard_wait_since(
+            collector.observed,
+            std::time::Duration::from_millis(collector.wait_ms()),
+        );
+        let Some(backend) = weak.upgrade() else {
+            return true;
+        };
+        let collecting = s.collecting.load(Ordering::Acquire);
+        let backend_collecting = backend.collecting_dictation_references(id);
+        if !collecting || !backend_collecting {
+            return true;
+        }
+        let seq = windows::clipboard_notify_seq();
+        match collector.observe(
+            seq,
+            changed || seq != collector.observed,
+            collecting,
+            backend_collecting,
+            windows::clipboard_notifier_alive(),
+        ) {
+            CollectionAction::Exit => return true,
+            CollectionAction::Poll => poll(s),
+            CollectionAction::Wait => {}
+        }
+    }
 }
 pub(crate) fn active(id: SessionId) -> bool {
     session(id).is_some_and(|s| !s.data.lock().collector.references.is_empty())
@@ -815,5 +950,104 @@ mod tests {
         assert!(session(b).unwrap().collecting.load(Ordering::Acquire));
         sessions().lock().remove(&a);
         sessions().lock().remove(&b);
+    }
+
+    // Pure state machine tests for the Windows event-driven clipboard
+    // collector (no FFI, no real clipboard, no windows module involved).
+
+    #[test]
+    fn windows_clipboard_burst_merges_into_a_single_snapshot() {
+        let mut collector = ClipboardCollector::new(7);
+        // A copy arrives: the first change only opens the debounce window.
+        assert_eq!(
+            collector.observe(8, true, true, true, true),
+            CollectionAction::Wait
+        );
+        assert!(collector.debouncing);
+        // Two more revisions land inside the window: still merged, no poll.
+        assert_eq!(
+            collector.observe(9, true, true, true, true),
+            CollectionAction::Wait
+        );
+        assert_eq!(
+            collector.observe(10, true, true, true, true),
+            CollectionAction::Wait
+        );
+        assert_eq!(collector.consumed, 7);
+        // The window expires quietly: exactly one poll, consuming the latest seq.
+        assert_eq!(
+            collector.observe(10, false, true, true, true),
+            CollectionAction::Poll
+        );
+        assert!(!collector.debouncing);
+        assert_eq!(collector.consumed, 10);
+        assert_eq!(collector.observed, 10);
+    }
+
+    #[test]
+    fn windows_clipboard_idle_heartbeat_skips_polling_while_listener_is_alive() {
+        let mut collector = ClipboardCollector::new(41);
+        for _ in 0..5 {
+            assert_eq!(
+                collector.observe(41, false, true, true, true),
+                CollectionAction::Wait
+            );
+            assert_eq!(collector.consumed, 41);
+        }
+    }
+
+    #[test]
+    fn windows_clipboard_degraded_listener_falls_back_to_heartbeat_polling() {
+        let mut collector = ClipboardCollector::new(0);
+        // Without a live listener the heartbeat must keep polling like the
+        // original 100ms loop so the feature never silently dies.
+        assert_eq!(
+            collector.observe(0, false, true, true, false),
+            CollectionAction::Poll
+        );
+        assert_eq!(
+            collector.observe(3, false, true, true, false),
+            CollectionAction::Poll
+        );
+        assert_eq!(collector.consumed, 3);
+    }
+
+    #[test]
+    fn windows_clipboard_stop_conditions_exit_without_polling() {
+        let mut collector = ClipboardCollector::new(5);
+        assert_eq!(
+            collector.observe(6, true, false, true, true),
+            CollectionAction::Exit
+        );
+        assert_eq!(
+            collector.observe(6, false, true, false, true),
+            CollectionAction::Exit
+        );
+        // A pending debounce window must not delay the exit either.
+        assert_eq!(
+            collector.observe(6, true, true, true, true),
+            CollectionAction::Wait
+        );
+        assert_eq!(
+            collector.observe(6, false, true, false, true),
+            CollectionAction::Exit
+        );
+    }
+
+    #[test]
+    fn windows_clipboard_wait_window_debounce_is_shorter_than_heartbeat() {
+        let mut collector = ClipboardCollector::new(1);
+        assert_eq!(collector.wait_ms(), CLIPBOARD_HEARTBEAT_MS);
+        assert_eq!(
+            collector.observe(2, true, true, true, true),
+            CollectionAction::Wait
+        );
+        assert_eq!(collector.wait_ms(), CLIPBOARD_DEBOUNCE_MS);
+        assert_eq!(
+            collector.observe(2, false, true, true, true),
+            CollectionAction::Poll
+        );
+        assert_eq!(collector.wait_ms(), CLIPBOARD_HEARTBEAT_MS);
+        const { assert!(CLIPBOARD_DEBOUNCE_MS <= CLIPBOARD_HEARTBEAT_MS); }
     }
 }

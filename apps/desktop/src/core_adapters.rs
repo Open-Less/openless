@@ -29,6 +29,8 @@ mod capture;
 mod native;
 mod selection_runtime;
 mod services;
+#[cfg(target_os = "macos")]
+pub(crate) use services::spawn_startup_microphone_prompt;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use native::finish_live_fixture_twice;
 #[cfg(windows)]

@@ -24,6 +24,65 @@ mod textstream;
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, e.to_string())
 }
+
+/// macOS version readout via `-[NSProcessInfo operatingSystemVersion]`,
+/// replacing the previous `/usr/bin/sw_vers -productVersion` subprocess.
+#[cfg(target_arch = "aarch64")]
+mod os_version {
+    use objc2::{
+        encode::{Encode, Encoding},
+        msg_send,
+        rc::autoreleasepool,
+        runtime::{AnyClass, AnyObject},
+    };
+
+    /// `NSOperatingSystemVersion`: three `NSInteger` fields returned by value.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct OsVersion {
+        pub major: isize,
+        pub minor: isize,
+        pub patch: isize,
+    }
+
+    // SAFETY: matches the C layout of `NSOperatingSystemVersion` (three
+    // `NSInteger`, i.e. `isize`); only this struct is ever passed to the
+    // runtime as a return type.
+    unsafe impl Encode for OsVersion {
+        const ENCODING: Encoding =
+            Encoding::Struct("?", &[isize::ENCODING, isize::ENCODING, isize::ENCODING]);
+    }
+
+    /// The `major.minor.patch` rendering `sw_vers -productVersion` printed,
+    /// so any caller-side version handling keeps working unchanged.
+    pub fn string(version: OsVersion) -> String {
+        format!("{}.{}.{}", version.major, version.minor, version.patch)
+    }
+
+    /// The major component, with the same 0 fallback the old `sw_vers` stdout
+    /// parsing produced on failure.
+    pub fn major(version: OsVersion) -> u32 {
+        u32::try_from(version.major).unwrap_or(0)
+    }
+
+    /// Queries the live Foundation API. Runs inside an autorelease pool like
+    /// the other Foundation helpers in this codebase.
+    pub fn read_major() -> u32 {
+        autoreleasepool(|_| unsafe {
+            let Some(class) = AnyClass::get("NSProcessInfo") else {
+                return 0;
+            };
+            let info: *mut AnyObject = msg_send![class, processInfo];
+            if info.is_null() {
+                return 0;
+            }
+            let version: OsVersion = msg_send![info, operatingSystemVersion];
+            log::debug!("macOS {}", string(version));
+            major(version)
+        })
+    }
+}
+
 pub struct ExperimentalNativeRuntime {
     sense: Arc<worker::Engine>,
     #[cfg(target_arch = "aarch64")]
@@ -72,16 +131,7 @@ impl ExperimentalNativeRuntime {
                 #[cfg(target_arch = "aarch64")]
                 {
                     static MAJOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-                    let major = MAJOR.get_or_init(|| {
-                        std::process::Command::new("/usr/bin/sw_vers")
-                            .arg("-productVersion")
-                            .output()
-                            .ok()
-                            .filter(|o| o.status.success())
-                            .and_then(|o| String::from_utf8(o.stdout).ok())
-                            .and_then(|s| s.trim().split('.').next()?.parse().ok())
-                            .unwrap_or(0)
-                    });
+                    let major = MAJOR.get_or_init(os_version::read_major);
                     if *major >= 15 {
                         return None;
                     }
@@ -311,6 +361,40 @@ impl TranscriptionSession for ExperimentalSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn os_version_string_matches_the_sw_vers_output_shape() {
+        let version = os_version::OsVersion {
+            major: 15,
+            minor: 3,
+            patch: 1,
+        };
+        assert_eq!(os_version::string(version), "15.3.1");
+        assert_eq!(os_version::major(version), 15);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn os_version_major_falls_back_to_zero_like_the_old_stdout_parsing() {
+        assert_eq!(
+            os_version::major(os_version::OsVersion {
+                major: -1,
+                minor: 0,
+                patch: 0,
+            }),
+            0
+        );
+        assert_eq!(
+            os_version::string(os_version::OsVersion {
+                major: 26,
+                minor: 0,
+                patch: 0,
+            }),
+            "26.0.0"
+        );
+    }
+
     async fn smoke(model: Model, variable: &str) {
         if model == Model::SenseVoice {
             openless_sherpa_engine::ensure_installed(

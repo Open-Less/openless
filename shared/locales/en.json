@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "Optional. Sends one plain Return only after ordinary non-streaming foreground text insertion succeeds and focus stays unchanged. Skipped on empty text, copy fallback, streaming, materials, Quick Note, Ask, or any failure/focus change. Does not change newline mode.",
       "autoEnterAfterInsertDescLinux": "Optional. Sends one plain Return only after verified non-streaming foreground insertion succeeds and focus stays unchanged. Supported via updated Fcitx5 plugin, IBus OpenLess engine, or authorized Portal RemoteDesktop; unavailable for AT-SPI-only or clipboard fallback. Does not change newline mode.",
       "autoEnterAfterInsertDelayLabel": "Delay before pressing Enter (ms)",
-      "autoEnterAfterInsertDelayDesc": "Wait 0–1000 ms after insertion before sending Return. Any focus change, user input, cancellation, or new dictation during the delay cancels auto-Enter."
+      "autoEnterAfterInsertDelayDesc": "Wait 0–1000 ms after insertion before sending Return. Any focus change, user input, cancellation, or new dictation during the delay cancels auto-Enter.",
+      "startupAtBootRequiresApproval": "Approval required in System Settings: allow OpenLess under Login Items so launch at login can start."
     },
     "channels": {
       "backToList": "Back to channels",
@@ -2366,7 +2367,10 @@
         "notInstalled": "Not installed. OpenLess is using the clipboard/WM_PASTE fallback.",
         "registrationBroken": "Registration is broken. Reinstall the OpenLess IME.",
         "notWindows": "Only available on Windows."
-      }
+      },
+      "repairLegacyGrants": "Reset Accessibility records",
+      "repairLegacyGrantsDesc": "Clear stale Accessibility entries left by older signatures and trigger a fresh official request. Runs in the background.",
+      "repairLegacyGrantsAction": "Reset records"
     },
     "inputMethod": {
       "guidanceTitle": "OpenLess input method",
@@ -2548,7 +2552,8 @@
           "desc": "The automatic update couldn't finish: {{error}}. You can download and install the latest version manually."
         },
         "manualDownload": "Download manually"
-      }
+      },
+      "linuxUpdateNotifyBody": "OpenLess {{version}} is available. View details on the releases page."
     }
   },
   "startup": {

@@ -280,25 +280,61 @@ pub fn notify_replacing(_request: Notification<'_>, _previous: Option<&Notificat
 
 pub fn open_external(url: &str) -> Result<(), DesktopError> {
     validate_external_url(url)?;
+    #[cfg(target_os = "linux")]
+    if open_uri_via_portal(url).is_ok() {
+        return Ok(());
+    }
     open_external_with(url, &[("xdg-open", &[]), ("gio", &["open"])])
 }
 
+#[cfg(target_os = "linux")]
+const PORTAL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Opens http/https URLs through the XDG Desktop Portal `OpenURI` interface so
+/// the desktop environment picks the browser. Returns a diagnostic message when
+/// the portal or session bus is unavailable, letting callers fall back to the
+/// bounded launcher commands in `open_external_with`.
+#[cfg(target_os = "linux")]
+fn open_uri_via_portal(url: &str) -> Result<(), String> {
+    use dbus::arg::{PropMap, Variant};
+    let connection = dbus::blocking::SyncConnection::new_session()
+        .map_err(|error| format!("session bus unavailable: {error}"))?;
+    let dbus_proxy =
+        connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", PORTAL_TIMEOUT);
+    let (owner,): (String,) = dbus_proxy
+        .method_call(
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            ("org.freedesktop.portal.Desktop",),
+        )
+        .map_err(|error| format!("desktop portal unavailable: {error}"))?;
+    let mut options: PropMap = PropMap::new();
+    if let Some(token) = crate::portal_context::activation() {
+        options.insert("activation_token".into(), Variant(Box::new(token)));
+    }
+    let portal =
+        connection.with_proxy(owner.as_str(), "/org/freedesktop/portal/desktop", PORTAL_TIMEOUT);
+    let _: (dbus::Path<'static>,) = portal
+        .method_call(
+            "org.freedesktop.portal.OpenURI",
+            "OpenURI",
+            (crate::portal_context::parent().as_str(), url, options),
+        )
+        .map_err(|error| format!("portal OpenURI failed: {error}"))?;
+    Ok(())
+}
+
 pub fn open_local_file(path: &Path) -> Result<(), DesktopError> {
-    if !path.is_absolute() {
-        return Err(DesktopError::InvalidInput(
-            "local file path must be absolute".into(),
-        ));
-    }
-    let metadata =
-        fs::symlink_metadata(path).map_err(|error| io_error("inspect local file", error))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(DesktopError::InvalidInput(
-            "local file must be a regular non-symlink file".into(),
-        ));
-    }
+    validate_local_path(path)?;
     let mut unavailable = Vec::new();
     for (program, prefix) in [("xdg-open", &[][..]), ("gio", &["open"][..])] {
-        match Command::new(program).args(prefix).arg(path).status() {
+        match Command::new(program)
+            .args(prefix)
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
             Ok(status) if status.success() => return Ok(()),
             Ok(status) => {
                 return Err(DesktopError::LauncherFailed {
@@ -315,18 +351,26 @@ pub fn open_local_file(path: &Path) -> Result<(), DesktopError> {
     Err(DesktopError::LauncherUnavailable(unavailable))
 }
 
-fn validate_external_url(url: &str) -> Result<(), DesktopError> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+/// Absolute, existing, non-symlink regular file or real directory — exactly the
+/// path shapes a desktop file manager may be asked to reveal or open.
+fn validate_local_path(path: &Path) -> Result<(), DesktopError> {
+    if !path.is_absolute() {
         return Err(DesktopError::InvalidInput(
-            "only HTTP(S) external URLs are allowed".into(),
+            "local file path must be absolute".into(),
         ));
     }
-    if url.chars().any(char::is_control) {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| io_error("inspect local file", error))?;
+    if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
         return Err(DesktopError::InvalidInput(
-            "external URL contains a control character".into(),
+            "local path must be a regular non-symlink file or directory".into(),
         ));
     }
     Ok(())
+}
+
+fn validate_external_url(url: &str) -> Result<(), DesktopError> {
+    openless_core::validate_external_url(url).map_err(DesktopError::InvalidInput)
 }
 
 fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), DesktopError> {
@@ -549,5 +593,30 @@ mod tests {
         assert!(validate_external_url("file:///etc/passwd").is_err());
         assert!(validate_external_url("https://example.test/\nattack").is_err());
         assert!(validate_external_url("https://example.test/path").is_ok());
+        assert!(validate_external_url("http://").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(open_external("file:///etc/passwd").is_err());
+        assert!(open_external("https://example.test/\nattack").is_err());
+    }
+
+    #[test]
+    fn local_paths_accept_files_and_directories_but_not_symlinks_or_missing_paths() {
+        let root = temp_dir("local-path");
+        let directory = root.join("models");
+        fs::create_dir(&directory).unwrap();
+        let file = root.join("model.bin");
+        fs::write(&file, b"x").unwrap();
+        assert!(validate_local_path(Path::new("relative/model.bin")).is_err());
+        assert!(validate_local_path(&root.join("missing.bin")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = root.join("link.bin");
+            symlink(&file, &link).unwrap();
+            assert!(validate_local_path(&link).is_err());
+        }
+        assert!(validate_local_path(&file).is_ok());
+        assert!(validate_local_path(&directory).is_ok());
+        fs::remove_dir_all(root).unwrap();
     }
 }

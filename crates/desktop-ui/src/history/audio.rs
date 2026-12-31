@@ -459,7 +459,9 @@ impl Workspace {
                     let reveal = crate::toast::ToastAction {
                         label: s.t("desktop.revealInFiles"),
                         callback: std::rc::Rc::new(move |s, _, cx| {
-                            if let Err(error) = s.desktop.platform.reveal_file(&reveal_path) {
+                            if let Err(error) = s.desktop.core.request_host_action(
+                                openless_core::HostAction::RevealPath(reveal_path.clone()),
+                            ) {
                                 s.toast(error.to_string(), true, cx);
                             }
                         }),

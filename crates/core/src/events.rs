@@ -789,6 +789,7 @@ mod tests {
         publisher.publish(
             None,
             BackendEventKind::Notification(NotificationPayload {
+                action_url: None,
                 level: crate::types::NotificationLevel::Info,
                 message: "adapter-ready".to_string(),
             }),

@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "선택 사항. 일반 비스트리밍 일괄 텍스트가 포그라운드에 성공적으로 삽입되고 포커스가 유지될 때만 일반 Return을 한 번 전송합니다. 빈 텍스트, 복사 대체, 스트리밍, 자료, 빠른 메모, 실패 또는 포커스 변경 시 건너뛰며 줄바꿈 설정에는 영향이 없습니다.",
       "autoEnterAfterInsertDescLinux": "선택 사항. 비스트리밍 일괄 삽입이 성공하고 포커스가 유지될 때만 일반 Return을 한 번 전송합니다. 최신 Fcitx5 플러그인, IBus OpenLess 엔진 또는 승인된 Portal 키보드에서 지원되며 AT-SPI 전용 및 클립보드 대체에서는 사용할 수 없습니다.",
       "autoEnterAfterInsertDelayLabel": "Enter 전송 전 지연 시간(ms)",
-      "autoEnterAfterInsertDelayDesc": "삽입 후 0~1000ms 대기한 뒤 Return을 전송합니다. 대기 중 포커스 변경, 사용자 입력, 취소 또는 새 녹음이 시작되면 자동 전송이 취소됩니다."
+      "autoEnterAfterInsertDelayDesc": "삽입 후 0~1000ms 대기한 뒤 Return을 전송합니다. 대기 중 포커스 변경, 사용자 입력, 취소 또는 새 녹음이 시작되면 자동 전송이 취소됩니다.",
+      "startupAtBootRequiresApproval": "시스템 설정에서 허용이 필요합니다: 로그인 항목에서 OpenLess를 허용하면 로그인 시 자동 실행이 적용됩니다."
     },
     "channels": {
       "backToList": "채널 목록으로 돌아가기",
@@ -2366,7 +2367,10 @@
         "notInstalled": "설치되지 않음. OpenLess 는 현재 클립보드 / WM_PASTE 폴백을 사용합니다.",
         "registrationBroken": "등록이 손상되었습니다. OpenLess 입력기를 재설치하세요.",
         "notWindows": "Windows 만 사용 가능."
-      }
+      },
+      "repairLegacyGrants": "손쉬운 사용 이전 기록 초기화",
+      "repairLegacyGrantsDesc": "이전 서명으로 남은 손쉬운 사용 권한 기록을 지우고 공식 권한 요청을 다시 실행합니다(백그라운드 실행).",
+      "repairLegacyGrantsAction": "기록 초기화"
     },
     "inputMethod": {
       "guidanceTitle": "OpenLess 입력 방법",
@@ -2548,7 +2552,8 @@
           "desc": "자동 업데이트를 완료하지 못했습니다: {{error}}. 다운로드 페이지에서 최신 버전을 직접 받아 설치할 수 있습니다."
         },
         "manualDownload": "수동 다운로드"
-      }
+      },
+      "linuxUpdateNotifyBody": "새 버전 OpenLess {{version}}을 사용할 수 있습니다. 릴리스 페이지에서 자세히 확인하세요."
     }
   },
   "startup": {

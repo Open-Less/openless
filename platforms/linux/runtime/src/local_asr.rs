@@ -174,7 +174,7 @@ pub fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value
                     if host.headless { return Err("File manager is unavailable in headless mode".into()); }
                     let path = if operation == "reveal_models_root" { call!(api.storage_settings()).models_root_dir } else { call!(api.model_dir(target()?)) };
                     std::fs::create_dir_all(&path).map_err(|e|e.to_string())?;
-                    std::process::Command::new("xdg-open").arg(path).spawn().map_err(|e|e.to_string())?;
+                    openless_linux_host::open_local_file(&path).map_err(|e|e.to_string())?;
                     Ok(Value::Null)
                 }
                 "test_model" => Ok(test_result(call!(api.test_model(target()?)))),

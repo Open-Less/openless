@@ -477,7 +477,11 @@ impl Workspace {
                 .child(icon(glyph, 14., p.secondary))
                 .child(label(self.t(name), 13., p.secondary).flex_1())
                 .child(icon("external", 11., p.muted))
-                .on_press(self.click(cx, move |_, _, cx| cx.open_url(&url)))
+                .on_press(self.click(cx, move |s, _, _cx| {
+                    let _ = s.desktop.core.request_host_action(
+                        openless_core::HostAction::OpenExternalUrl(url.to_string()),
+                    );
+                }))
         });
         let back_label = self.t("uiRefinement.back");
         col()

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         (
             Shared {
+                #[cfg(test)]
                 binding: RwLock::new(HotkeyBinding::default_for_profile(
                     &crate::build_identity::platform_profile(),
                 )),
@@ -48,6 +49,13 @@ mod tests {
                 enter_finish_source: RwLock::new(None),
                 enter_finish_captured: AtomicBool::new(false),
                 recording_active: AtomicBool::new(false),
+                trigger_vk: AtomicU32::new(0),
+                mode_toggle: AtomicBool::new(false),
+                single_modifier: AtomicBool::new(false),
+                qa_vk: AtomicU32::new(0),
+                selection_vk: AtomicU32::new(0),
+                translation_vk: AtomicU32::new(0),
+                recording_skips: AtomicU64::new(0),
                 tx: parking_lot::Mutex::new(tx),
             },
             rx,
@@ -324,6 +332,7 @@ pub trait HotkeyAdapter: Send + Sync {
 }
 
 struct Shared {
+    #[cfg(test)]
     binding: RwLock<HotkeyBinding>,
     trigger_held: AtomicBool,
     trigger_press_id: AtomicU64,
@@ -341,6 +350,15 @@ struct Shared {
     enter_finish_source: RwLock<Option<EnterFinishSource>>,
     enter_finish_captured: AtomicBool,
     recording_active: AtomicBool,
+    // Lock-free snapshots consumed by hook callbacks so a slow config writer
+    // can never block or stall the low-level hook path.
+    trigger_vk: AtomicU32,
+    mode_toggle: AtomicBool,
+    single_modifier: AtomicBool,
+    qa_vk: AtomicU32,
+    selection_vk: AtomicU32,
+    translation_vk: AtomicU32,
+    recording_skips: AtomicU64,
     tx: parking_lot::Mutex<Sender<HotkeyEvent>>,
 }
 
@@ -416,10 +434,11 @@ fn send_or_log(tx: &Sender<HotkeyEvent>, evt: HotkeyEvent) {
     }
 }
 
-fn send_cancel_or_log(tx: &Sender<()>) {
-    if let Err(e) = tx.send(()) {
-        log::warn!("[hotkey] 取消事件发送失败: {e}");
-    }
+/// Receiving side of hook events. Hook callbacks must never block, so the
+/// Windows listener forwards through a bounded non-blocking queue while
+/// tests and UI-thread paths emit directly over the unbounded channel.
+trait HotkeyEventSink: Send + Sync {
+    fn emit(&self, event: HotkeyEvent);
 }
 
 static ESC_EXCLUSIVE: AtomicBool = AtomicBool::new(false);
@@ -526,7 +545,9 @@ fn start_listener_thread<F>(
 where
     F: FnOnce(Arc<Shared>, Arc<platform::StopSignal>, Sender<()>, StartupChannel) + Send + 'static,
 {
+    let snapshot_binding = binding.clone();
     let shared = Arc::new(Shared {
+        #[cfg(test)]
         binding: RwLock::new(binding),
         trigger_held: AtomicBool::new(false),
         trigger_press_id: AtomicU64::new(0),
@@ -548,8 +569,16 @@ where
         enter_finish_source: RwLock::new(None),
         enter_finish_captured: AtomicBool::new(false),
         recording_active: AtomicBool::new(false),
+        trigger_vk: AtomicU32::new(0),
+        mode_toggle: AtomicBool::new(false),
+        single_modifier: AtomicBool::new(false),
+        qa_vk: AtomicU32::new(0),
+        selection_vk: AtomicU32::new(0),
+        translation_vk: AtomicU32::new(0),
+        recording_skips: AtomicU64::new(0),
         tx: parking_lot::Mutex::new(tx),
     });
+    platform::sync_binding_snapshot(&shared, &snapshot_binding);
     let stop = Arc::new(platform::StopSignal::new());
 
     let thread_shared = Arc::clone(&shared);
@@ -631,8 +660,9 @@ fn update_shared_binding(shared: &Shared, binding: HotkeyBinding) {
         if *current == binding {
             return;
         }
-        *current = binding;
+        *current = binding.clone();
     }
+    platform::sync_binding_snapshot(shared, &binding);
     shared.shift_gesture.lock().reset();
     shared.skip_style_gesture.lock().reset();
     interrupt_held_trigger(shared);
@@ -647,6 +677,12 @@ fn update_shared_modifier_shortcuts(
     *shared.qa_trigger.write() = qa_trigger;
     *shared.selection_polish_trigger.write() = selection_polish_trigger;
     *shared.translation_trigger.write() = translation_trigger;
+    platform::sync_modifier_snapshot(
+        shared,
+        qa_trigger,
+        selection_polish_trigger,
+        translation_trigger,
+    );
     shared
         .qa_trigger_held
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -673,27 +709,13 @@ fn reset_shared_held_state(shared: &Shared) {
 }
 
 fn active_translation_context(shared: &Shared) -> bool {
-    let source = shared.shift_source.read().clone();
+    let source = shared.shift_source.try_read().and_then(|s| s.clone());
     source.is_some_and(|source| source().is_some())
-}
-
-fn held_recording_trigger(shared: &Shared) -> Option<HotkeyTrigger> {
-    if !shared
-        .trigger_held
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        return None;
-    }
-    let trigger = shared.binding.read().trigger;
-    (!matches!(
-        trigger,
-        HotkeyTrigger::Custom | HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift
-    ))
-    .then_some(trigger)
 }
 
 fn observe_shift(
     shared: &Shared,
+    sink: &dyn HotkeyEventSink,
     key: u16,
     shift: bool,
     down: bool,
@@ -702,24 +724,26 @@ fn observe_shift(
     let context = if shared
         .recording_active
         .load(std::sync::atomic::Ordering::SeqCst)
-        || shared.translation_trigger.read().is_some()
+        || shared.translation_vk.load(std::sync::atomic::Ordering::SeqCst) != 0
     {
         None
     } else {
-        let source = shared.shift_source.read().clone();
-        source.and_then(|source| source())
+        shared
+            .shift_source
+            .try_read()
+            .and_then(|source| source.clone())
+            .and_then(|source| source())
     };
     let context = context.map(|mut context| {
         context.held_recording_key = platform::held_recording_key(shared);
         context
     });
-    if let Some(context) =
-        shared
-            .shift_gesture
-            .lock()
-            .observe(context, key, shift, down, other, Instant::now())
-    {
-        send_or_log(&shared.tx.lock(), HotkeyEvent::TranslationShiftTapped(context));
+    let event = shared
+        .shift_gesture
+        .try_lock()
+        .and_then(|mut gesture| gesture.observe(context, key, shift, down, other, Instant::now()));
+    if let Some(context) = event {
+        sink.emit(HotkeyEvent::TranslationShiftTapped(context));
     }
 }
 
@@ -729,6 +753,7 @@ fn skip_style_context(_: &Shared) -> Option<(ShiftTranslationContext, HotkeyTrig
 
 fn observe_skip_style(
     shared: &Shared,
+    sink: &dyn HotkeyEventSink,
     key: u16,
     down: bool,
     other: bool,
@@ -744,17 +769,17 @@ fn observe_skip_style(
     let now = Instant::now();
     let event = shared
         .skip_style_gesture
-        .lock()
-        .observe(context, key, target == Some(key), down, other, now);
+        .try_lock()
+        .and_then(|mut gesture| gesture.observe(context, key, target == Some(key), down, other, now));
     if let Some(context) = event {
-        send_or_log(&shared.tx.lock(), HotkeyEvent::SkipAutoStyleTapped(context));
+        sink.emit(HotkeyEvent::SkipAutoStyleTapped(context));
     }
 }
 
 mod platform {
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::Sender;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc::{self, Sender, SyncSender};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -781,11 +806,13 @@ mod platform {
 
     use openless_windows::input_events::{classify_modifier_edge, ModifierEdgeAction};
     use super::{
-        esc_exclusive, install_error, reset_shared_held_state, send_cancel_or_log, send_or_log,
+        esc_exclusive, install_error, reset_shared_held_state, send_or_log,
         start_listener_thread, update_shared_modifier_shortcuts, wait_and_join_bounded,
-        HotkeyAdapter, HotkeyEvent, ListenerHandle, Shared, StartupChannel,
+        HotkeyAdapter, HotkeyEvent, HotkeyEventSink, ListenerHandle, Shared, StartupChannel,
     };
-    use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError, HotkeyTrigger};
+    use crate::types::{
+        HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError, HotkeyMode, HotkeyTrigger,
+    };
 
     const WM_KEYDOWN: usize = 0x0100;
     const WM_KEYUP: usize = 0x0101;
@@ -807,6 +834,187 @@ mod platform {
     const VK_RWIN: u32 = 0x5C;
     const VK_LWIN: u32 = 0x5B;
     const VK_MEDIA_PLAY_PAUSE: u32 = 0xB3;
+
+    /// Snapshot vk for a `HotkeyTrigger::Custom` binding: never matches a real
+    /// virtual key so every `vk_code != trigger_vk` check fails closed.
+    const TRIGGER_VK_CUSTOM: u32 = u32::MAX;
+
+    // ---- lock-free physical input state ---------------------------------
+    // Hook callbacks read this 256-bit key-down bitmap instead of calling
+    // GetAsyncKeyState ~20 times per event. Both low-level hooks are
+    // installed on the listener thread, so its edges are serialized; the
+    // bitmap is updated with the current edge AFTER dispatch, matching the
+    // pre-edge view GetAsyncKeyState used to provide.
+    struct HookKeyState {
+        down: [AtomicU64; 4],
+    }
+
+    impl HookKeyState {
+        fn new() -> Self {
+            Self {
+                down: std::array::from_fn(|_| AtomicU64::new(0)),
+            }
+        }
+
+        fn is_down(&self, vk: u32) -> bool {
+            if vk >= 256 {
+                return false;
+            }
+            self.down[(vk >> 6) as usize].load(Ordering::Relaxed) & (1u64 << (vk & 63)) != 0
+        }
+
+        fn set_down(&self, vk: u32, down: bool) {
+            if vk >= 256 {
+                return;
+            }
+            let slot = &self.down[(vk >> 6) as usize];
+            let bit = 1u64 << (vk & 63);
+            if down {
+                slot.fetch_or(bit, Ordering::Relaxed);
+            } else {
+                slot.fetch_and(!bit, Ordering::Relaxed);
+            }
+        }
+
+        fn any_down(&self, keys: &[u32], exclude: [Option<u32>; 2]) -> bool {
+            keys.iter()
+                .any(|&vk| Some(vk) != exclude[0] && Some(vk) != exclude[1] && self.is_down(vk))
+        }
+
+        fn any_modifier_down(&self, exclude: [Option<u32>; 2]) -> bool {
+            self.any_down(
+                &[
+                    VK_LCONTROL,
+                    VK_RCONTROL,
+                    VK_LMENU,
+                    VK_RMENU,
+                    VK_LWIN,
+                    VK_RWIN,
+                    VK_LSHIFT,
+                    VK_RSHIFT,
+                ],
+                exclude,
+            )
+        }
+
+        fn any_modifier_or_mouse_down(&self, exclude: Option<u32>) -> bool {
+            self.any_down(
+                &[
+                    VK_LCONTROL,
+                    VK_RCONTROL,
+                    VK_LMENU,
+                    VK_RMENU,
+                    VK_LWIN,
+                    VK_RWIN,
+                    1,
+                    2,
+                    4,
+                    5,
+                    6,
+                ],
+                [exclude, None],
+            )
+        }
+
+        /// Seeds the bitmap once on the listener thread before any hook can
+        /// fire, so keys already held at install time are still reported down.
+        fn init_from_system() -> Self {
+            let state = Self::new();
+            for vk in 1..256u32 {
+                // SAFETY: GetAsyncKeyState is a plain system-state query and
+                // this runs off-callback during listener startup only.
+                if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } < 0 {
+                    state.set_down(vk, true);
+                }
+            }
+            state
+        }
+    }
+
+    // ---- bounded non-blocking hook event queue --------------------------
+    // try_send never waits; a full queue counts dropped events on an atomic
+    // the forwarding worker summarizes, so LowLevelHooksTimeout can never be
+    // triggered by a stalled consumer.
+    const HOTKEY_QUEUE_CAPACITY: usize = 256;
+
+    struct HotkeyQueue {
+        tx: SyncSender<HotkeyEvent>,
+        dropped: Arc<AtomicU64>,
+    }
+
+    impl HotkeyEventSink for HotkeyQueue {
+        fn emit(&self, event: HotkeyEvent) {
+            match self.tx.try_send(event) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {}
+            }
+        }
+    }
+
+    fn drain_hook_drop_counters(
+        dropped: &AtomicU64,
+        recording_skips: &AtomicU64,
+    ) {
+        let dropped = dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            log::warn!("[hotkey] 键盘钩子事件队列已满，丢弃 {dropped} 个事件");
+        }
+        let skipped = recording_skips.swap(0, Ordering::Relaxed);
+        if skipped > 0 {
+            log::warn!("[hotkey] 录制快捷键期间跳过 {skipped} 次触发键");
+        }
+    }
+
+    // ---- lock-free config snapshots --------------------------------------
+    pub(super) fn sync_binding_snapshot(shared: &Shared, binding: &HotkeyBinding) {
+        let vk = if binding.trigger == HotkeyTrigger::Custom {
+            TRIGGER_VK_CUSTOM
+        } else {
+            trigger_to_vk_code(binding.trigger)
+        };
+        shared.trigger_vk.store(vk, Ordering::SeqCst);
+        shared
+            .mode_toggle
+            .store(binding.mode == HotkeyMode::Toggle, Ordering::SeqCst);
+        shared
+            .single_modifier
+            .store(is_single_modifier_trigger(binding.trigger), Ordering::SeqCst);
+    }
+
+    pub(super) fn sync_modifier_snapshot(
+        shared: &Shared,
+        qa: Option<HotkeyTrigger>,
+        selection: Option<HotkeyTrigger>,
+        translation: Option<HotkeyTrigger>,
+    ) {
+        shared.qa_vk.store(optional_trigger_vk(qa), Ordering::SeqCst);
+        shared
+            .selection_vk
+            .store(optional_trigger_vk(selection), Ordering::SeqCst);
+        shared
+            .translation_vk
+            .store(optional_trigger_vk(translation), Ordering::SeqCst);
+    }
+
+    fn optional_trigger_vk(trigger: Option<HotkeyTrigger>) -> u32 {
+        match trigger {
+            None => 0,
+            Some(HotkeyTrigger::Custom) => TRIGGER_VK_CUSTOM,
+            Some(trigger) => trigger_to_vk_code(trigger),
+        }
+    }
+
+    fn held_recording_trigger_vk(shared: &Shared) -> Option<u32> {
+        if !shared.trigger_held.load(Ordering::SeqCst) {
+            return None;
+        }
+        let vk = shared.trigger_vk.load(Ordering::SeqCst);
+        (vk != VK_LSHIFT && vk != VK_RSHIFT).then_some(vk)
+    }
+
     thread_local! {
         static HOOK_CONTEXT: Cell<*mut CallbackContext> = const { Cell::new(std::ptr::null_mut()) };
     }
@@ -1052,6 +1260,8 @@ mod platform {
         cancel_tx: Sender<()>,
         hook: std::sync::Mutex<Option<HHOOK>>,
         mouse_hook: std::sync::Mutex<Option<HHOOK>>,
+        sink: Box<dyn HotkeyEventSink>,
+        state: HookKeyState,
     }
 
     fn run_listen_loop(
@@ -1061,11 +1271,37 @@ mod platform {
         startup: StartupChannel,
     ) {
         let thread_id = unsafe { GetCurrentThreadId() };
+        let (queue_tx, queue_rx) = mpsc::sync_channel::<HotkeyEvent>(HOTKEY_QUEUE_CAPACITY);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let forward_tx = shared.tx.lock().clone();
+        let forward_shared = Arc::clone(&shared);
+        let forward_dropped = Arc::clone(&dropped);
+        let forwarder = match std::thread::Builder::new()
+            .name("openless-hotkey-event-forwarder".into())
+            .spawn(move || {
+                while let Ok(event) = queue_rx.recv() {
+                    send_or_log(&forward_tx, event);
+                    drain_hook_drop_counters(&forward_dropped, &forward_shared.recording_skips);
+                }
+                drain_hook_drop_counters(&forward_dropped, &forward_shared.recording_skips);
+            }) {
+            Ok(forwarder) => forwarder,
+            Err(error) => {
+                startup.report_error(install_error(
+                    "spawn_failed",
+                    format!("hotkey 事件转发线程启动失败: {error}"),
+                ));
+                return;
+            }
+        };
+        drop(forwarder);
         let context = Box::into_raw(Box::new(CallbackContext {
             shared,
             cancel_tx,
             hook: std::sync::Mutex::new(None),
             mouse_hook: std::sync::Mutex::new(None),
+            sink: Box::new(HotkeyQueue { tx: queue_tx, dropped }),
+            state: HookKeyState::init_from_system(),
         }));
         HOOK_CONTEXT.set(context);
         let mut _activity_monitor = None;
@@ -1159,8 +1395,12 @@ mod platform {
             0x0207 | 0x0208 => (502, message == 0x0207),
             0x020B | 0x020C => (503, message == 0x020B),
             0x020A | 0x020E => {
-                ctx.shared.shift_gesture.lock().invalidate();
-                ctx.shared.skip_style_gesture.lock().invalidate();
+                if let Some(mut gesture) = ctx.shared.shift_gesture.try_lock() {
+                    gesture.invalidate();
+                }
+                if let Some(mut gesture) = ctx.shared.skip_style_gesture.try_lock() {
+                    gesture.invalidate();
+                }
                 if !ctx.shared.recording_active.load(Ordering::SeqCst) {
                     note_pointer_companion(ctx);
                 }
@@ -1168,11 +1408,29 @@ mod platform {
             }
             _ => return,
         };
-        super::observe_shift(&ctx.shared, key, false, down, false);
-        super::observe_skip_style(&ctx.shared, key, down, false);
+        super::observe_shift(&ctx.shared, &*ctx.sink, key, false, down, false);
+        super::observe_skip_style(&ctx.shared, &*ctx.sink, key, down, false);
         if down && !ctx.shared.recording_active.load(Ordering::SeqCst) {
             note_pointer_companion(ctx);
         }
+    }
+
+    /// Mirrors physical mouse button edges into the lock-free input bitmap so
+    /// keyboard callbacks can ask for companion-button state without calling
+    /// GetAsyncKeyState. `mouse_data` carries the XBUTTON index in its high word.
+    fn set_mouse_button_state(ctx: &CallbackContext, message: usize, mouse_data: u32) {
+        let (vk, down) = match message {
+            0x0201 => (1, true),
+            0x0202 => (1, false),
+            0x0204 => (2, true),
+            0x0205 => (2, false),
+            0x0207 => (4, true),
+            0x0208 => (4, false),
+            0x020B => (4 + ((mouse_data >> 16) & 0xFFFF), true),
+            0x020C => (4 + ((mouse_data >> 16) & 0xFFFF), false),
+            _ => return,
+        };
+        ctx.state.set_down(vk, down);
     }
 
     unsafe extern "system" fn low_level_mouse_proc(
@@ -1185,15 +1443,14 @@ mod platform {
             if openless_windows::input_events::is_injected_mouse_flags(mouse.flags) {
                 return CallNextHookEx(None, code, wparam, lparam);
             }
-            let dragging = wparam.0 == 0x0200
-                && [0x01, 0x02]
-                    .iter()
-                    .any(|key| windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(*key) < 0);
-            if dragging || matches!(wparam.0, 0x0201 | 0x0204 | 0x0207 | 0x020B) {
-                openless_core::dictation_references::note_input_activity();
-            }
             if let Some(ctx) = callback_context() {
+                let dragging =
+                    wparam.0 == 0x0200 && (ctx.state.is_down(1) || ctx.state.is_down(2));
+                if dragging || matches!(wparam.0, 0x0201 | 0x0204 | 0x0207 | 0x020B) {
+                    openless_core::dictation_references::note_input_activity();
+                }
                 dispatch_mouse_event(ctx, wparam.0);
+                set_mouse_button_state(ctx, wparam.0, mouse.mouseData);
             }
         }
         CallNextHookEx(None, code, wparam, lparam)
@@ -1229,30 +1486,22 @@ mod platform {
                         _ => None,
                     };
                     if let Some(key) = key {
-                        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-                        let modified = [
-                            VK_LCONTROL,
-                            VK_RCONTROL,
-                            VK_LMENU,
-                            VK_RMENU,
-                            VK_LWIN,
-                            VK_RWIN,
-                            VK_LSHIFT,
-                            VK_RSHIFT,
-                        ]
-                        .into_iter()
-                        .any(|vk| GetAsyncKeyState(vk as i32) < 0);
-                        let repeat = down && GetAsyncKeyState(vk_code as i32) < 0;
+                        let modified = ctx.state.any_modifier_down([None, None]);
+                        let repeat = down && ctx.state.is_down(vk_code);
                         if crate::capsule_style_menu::key(key, down, repeat, modified) {
+                            ctx.state.set_down(vk_code, down);
                             return LRESULT(1);
                         }
                     }
                 }
-                let key_already_down = down
-                    && windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-                        keyboard.vkCode as i32,
-                    ) < 0;
-                if dispatch_keyboard_event(ctx, vk_code, wparam.0, key_already_down, extended) {
+                let key_already_down = down && ctx.state.is_down(vk_code);
+                let swallowed =
+                    dispatch_keyboard_event(ctx, vk_code, wparam.0, key_already_down, extended);
+                // Record the current edge after dispatch so every query inside
+                // the dispatch chain saw the pre-edge state, like the async key
+                // state did before.
+                ctx.state.set_down(vk_code, down);
+                if swallowed {
                     return LRESULT(1);
                 }
             }
@@ -1271,7 +1520,7 @@ mod platform {
     }
 
     pub(super) fn held_recording_key(shared: &Shared) -> Option<u16> {
-        super::held_recording_trigger(shared).map(|trigger| trigger_to_vk_code(trigger) as u16)
+        held_recording_trigger_vk(shared).map(|vk| vk as u16)
     }
 
     pub(super) fn skip_style_key(trigger: HotkeyTrigger) -> u16 {
@@ -1299,15 +1548,13 @@ mod platform {
             _ => return false,
         };
         if ctx.shared.recording_active.load(Ordering::SeqCst) {
-            let trigger = ctx.shared.binding.read().trigger;
             if pressed
-                && trigger != HotkeyTrigger::Custom
-                && vk_code == trigger_to_vk_code(trigger)
                 && !key_already_down
+                && vk_code == ctx.shared.trigger_vk.load(Ordering::SeqCst)
             {
-                log::info!(
-                    "[hotkey] Windows trigger skipped while shortcut recording active vk={vk_code}"
-                );
+                // Count instead of logging: the forwarder worker summarizes
+                // skipped trigger presses without ever blocking the hook.
+                ctx.shared.recording_skips.fetch_add(1, Ordering::Relaxed);
             }
             return false;
         }
@@ -1329,10 +1576,15 @@ mod platform {
         edge: KeyEdge,
         combo_consumed: bool,
     ) -> bool {
+        let sink = &*ctx.sink;
         if combo_consumed {
             if edge.pressed {
-                ctx.shared.shift_gesture.lock().invalidate();
-                ctx.shared.skip_style_gesture.lock().invalidate();
+                if let Some(mut gesture) = ctx.shared.shift_gesture.try_lock() {
+                    gesture.invalidate();
+                }
+                if let Some(mut gesture) = ctx.shared.skip_style_gesture.try_lock() {
+                    gesture.invalidate();
+                }
                 if !is_modifier_vk(edge.vk) {
                     crate::side_aware_combo::handle_companion_key_down();
                     note_companion_key_down(ctx);
@@ -1344,28 +1596,14 @@ mod platform {
         }
         let vk_code = edge.vk;
         let pressed = edge.pressed;
+        let controller = held_recording_key(&ctx.shared);
         let other = edge.already_down
-            || unsafe {
-                use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-                let controller = held_recording_key(&ctx.shared);
-                [
-                    VK_LCONTROL,
-                    VK_RCONTROL,
-                    VK_LMENU,
-                    VK_RMENU,
-                    VK_LWIN,
-                    VK_RWIN,
-                    1,
-                    2,
-                    4,
-                    5,
-                    6,
-                ]
-                .into_iter()
-                .any(|key| Some(key as u16) != controller && GetAsyncKeyState(key as i32) < 0)
-            };
+            || ctx
+                .state
+                .any_modifier_or_mouse_down(controller.map(|vk| vk as u32));
         super::observe_shift(
             &ctx.shared,
+            sink,
             vk_code as u16,
             matches!(vk_code, VK_SHIFT | VK_LSHIFT | VK_RSHIFT),
             pressed,
@@ -1374,18 +1612,31 @@ mod platform {
         let target = super::skip_style_context(&ctx.shared).map(|(_, trigger)| skip_style_key(trigger));
         let controller = held_recording_key(&ctx.shared);
         let style_other = edge.already_down
-            || unsafe {
-                use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-                [VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_LSHIFT, VK_RSHIFT, 1, 2, 4, 5, 6]
-                    .into_iter().any(|key| Some(key as u16) != target && Some(key as u16) != controller
-                        && GetAsyncKeyState(key as i32) < 0)
-            };
-        super::observe_skip_style(&ctx.shared, vk_code as u16, pressed, style_other);
+            || ctx.state.any_down(
+                &[
+                    VK_LCONTROL,
+                    VK_RCONTROL,
+                    VK_LMENU,
+                    VK_RMENU,
+                    VK_LWIN,
+                    VK_RWIN,
+                    VK_LSHIFT,
+                    VK_RSHIFT,
+                    1,
+                    2,
+                    4,
+                    5,
+                    6,
+                ],
+                [target.map(|vk| vk as u32), controller.map(|vk| vk as u32)],
+            );
+        super::observe_skip_style(&ctx.shared, sink, vk_code as u16, pressed, style_other);
 
         if vk_code == VK_ESCAPE && pressed {
             crate::side_aware_combo::handle_companion_key_down();
             note_companion_key_down(ctx);
-            send_cancel_or_log(&ctx.cancel_tx);
+            // Unbounded send: never blocks, and a dead receiver means shutdown.
+            let _ = ctx.cancel_tx.send(());
             return esc_exclusive();
         }
 
@@ -1397,7 +1648,7 @@ mod platform {
             return true;
         }
 
-        if handle_enter_finish_key(ctx, edge, any_modifier_physically_down()) {
+        if handle_enter_finish_key(ctx, edge, ctx.state.any_modifier_down([None, None])) {
             return true;
         }
 
@@ -1410,45 +1661,42 @@ mod platform {
             }
         }
 
-        let qa_trigger = *ctx.shared.qa_trigger.read();
-        let selection_polish_trigger = *ctx.shared.selection_polish_trigger.read();
-        let translation_trigger = *ctx.shared.translation_trigger.read();
-        let swallow_optional = handle_optional_modifier_trigger(
+        let swallow_optional = handle_optional_modifier_vk(
             ctx,
             edge,
-            qa_trigger,
+            ctx.shared.qa_vk.load(Ordering::SeqCst),
             &ctx.shared.qa_trigger_held,
             HotkeyEvent::QaShortcutPressed,
             None,
-        ) | handle_optional_modifier_trigger(
+        ) | handle_optional_modifier_vk(
             ctx,
             edge,
-            selection_polish_trigger,
+            ctx.shared.selection_vk.load(Ordering::SeqCst),
             &ctx.shared.selection_polish_trigger_held,
             HotkeyEvent::SelectionPolishShortcutPressed,
             Some(HotkeyEvent::SelectionPolishShortcutReleased),
-        ) | handle_translation_modifier_trigger(ctx, edge, translation_trigger);
+        ) | handle_translation_modifier_vk(
+            ctx,
+            edge,
+            ctx.shared.translation_vk.load(Ordering::SeqCst),
+        );
         if swallow_optional {
             return true;
         }
 
-        let (trigger, mode) = {
-            let binding = ctx.shared.binding.read();
-            (binding.trigger, binding.mode)
-        };
-        if trigger == HotkeyTrigger::Custom {
+        let trigger_vk = ctx.shared.trigger_vk.load(Ordering::SeqCst);
+        if trigger_vk == TRIGGER_VK_CUSTOM {
             return false;
         }
-        if vk_code != trigger_to_vk_code(trigger) {
+        if vk_code != trigger_vk {
             return false;
         }
 
         let other_modifier_blocked = pressed
             && !edge.already_down
-            && is_single_modifier_trigger(trigger)
-            && mode == crate::types::HotkeyMode::Toggle
-            && other_modifier_physically_down(trigger);
-        let tx = ctx.shared.tx.lock();
+            && ctx.shared.single_modifier.load(Ordering::SeqCst)
+            && ctx.shared.mode_toggle.load(Ordering::SeqCst)
+            && ctx.state.any_modifier_down([Some(trigger_vk), None]);
         let held = ctx.shared.trigger_press_id.load(Ordering::SeqCst) != 0;
         match classify_modifier_edge(held, pressed, edge.already_down, !other_modifier_blocked) {
             ModifierEdgeAction::PassThrough => false,
@@ -1462,14 +1710,10 @@ mod platform {
                 ctx.shared
                     .trigger_companion_seen
                     .store(0, Ordering::SeqCst);
-                log::info!("[hotkey] Windows trigger pressed vk={vk_code}");
-                send_or_log(
-                    &tx,
-                    HotkeyEvent::Pressed {
-                        at: std::time::Instant::now(),
-                        press_id,
-                    },
-                );
+                sink.emit(HotkeyEvent::Pressed {
+                    at: std::time::Instant::now(),
+                    press_id,
+                });
                 true
             }
             ModifierEdgeAction::Release => {
@@ -1481,15 +1725,11 @@ mod platform {
                         .trigger_companion_seen
                         .swap(0, Ordering::SeqCst)
                         == press_id;
-                    log::info!("[hotkey] Windows trigger released vk={vk_code}");
-                    send_or_log(
-                        &tx,
-                        HotkeyEvent::Released {
-                            at: std::time::Instant::now(),
-                            press_id,
-                            combined,
-                        },
-                    );
+                    sink.emit(HotkeyEvent::Released {
+                        at: std::time::Instant::now(),
+                        press_id,
+                        combined,
+                    });
                     true
                 } else {
                     false
@@ -1506,34 +1746,14 @@ mod platform {
     }
 
     fn should_abort_trigger_on_pointer(ctx: &CallbackContext) -> bool {
-        let binding = ctx.shared.binding.read();
-        is_single_modifier_trigger(binding.trigger)
-            && binding.mode == crate::types::HotkeyMode::Toggle
+        ctx.shared.single_modifier.load(Ordering::SeqCst)
+            && ctx.shared.mode_toggle.load(Ordering::SeqCst)
     }
 
     fn is_toggle_companion_modifier(ctx: &CallbackContext, vk_code: u32) -> bool {
-        let binding = ctx.shared.binding.read();
-        is_single_modifier_trigger(binding.trigger)
-            && binding.mode == crate::types::HotkeyMode::Toggle
-            && vk_code != trigger_to_vk_code(binding.trigger)
-    }
-
-    fn any_modifier_physically_down() -> bool {
-        unsafe {
-            use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-            [
-                VK_LCONTROL,
-                VK_RCONTROL,
-                VK_LMENU,
-                VK_RMENU,
-                VK_LWIN,
-                VK_RWIN,
-                VK_LSHIFT,
-                VK_RSHIFT,
-            ]
-            .into_iter()
-            .any(|vk| GetAsyncKeyState(vk as i32) < 0)
-        }
+        ctx.shared.single_modifier.load(Ordering::SeqCst)
+            && ctx.shared.mode_toggle.load(Ordering::SeqCst)
+            && vk_code != ctx.shared.trigger_vk.load(Ordering::SeqCst)
     }
 
     fn handle_enter_finish_key(ctx: &CallbackContext, edge: KeyEdge, modified: bool) -> bool {
@@ -1555,37 +1775,20 @@ mod platform {
         {
             return false;
         }
-        let source = ctx.shared.enter_finish_source.read().clone();
+        let source = ctx
+            .shared
+            .enter_finish_source
+            .try_read()
+            .and_then(|source| source.clone());
         let Some(session_id) = source.and_then(|source| source()) else {
             return false;
         };
         ctx.shared
             .enter_finish_captured
             .store(true, Ordering::Release);
-        send_or_log(
-            &ctx.shared.tx.lock(),
-            HotkeyEvent::RecordingEnterFinish(session_id),
-        );
+        ctx.sink
+            .emit(HotkeyEvent::RecordingEnterFinish(session_id));
         true
-    }
-
-    fn other_modifier_physically_down(trigger: HotkeyTrigger) -> bool {
-        let own = trigger_to_vk_code(trigger);
-        unsafe {
-            use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-            [
-                VK_LCONTROL,
-                VK_RCONTROL,
-                VK_LMENU,
-                VK_RMENU,
-                VK_LWIN,
-                VK_RWIN,
-                VK_LSHIFT,
-                VK_RSHIFT,
-            ]
-            .into_iter()
-            .any(|vk| vk != own && GetAsyncKeyState(vk as i32) < 0)
-        }
     }
 
     fn note_pointer_companion(ctx: &CallbackContext) {
@@ -1596,7 +1799,6 @@ mod platform {
     }
 
     fn note_companion_key_down(ctx: &CallbackContext) {
-        let tx = ctx.shared.tx.lock();
         let press_id = ctx.shared.trigger_press_id.load(Ordering::SeqCst);
         if press_id == 0
             || ctx
@@ -1607,14 +1809,10 @@ mod platform {
         {
             return;
         }
-        log::info!("[hotkey] Windows 触发键与其他键组合按下 —— 撤销本次触发");
-        send_or_log(
-            &tx,
-            HotkeyEvent::Combined {
-                at: std::time::Instant::now(),
-                press_id,
-            },
-        );
+        ctx.sink.emit(HotkeyEvent::Combined {
+            at: std::time::Instant::now(),
+            press_id,
+        });
     }
 
     fn is_modifier_vk(vk_code: u32) -> bool {
@@ -1635,35 +1833,31 @@ mod platform {
         )
     }
 
-    fn handle_optional_modifier_trigger(
+    fn handle_optional_modifier_vk(
         ctx: &CallbackContext,
         edge: KeyEdge,
-        trigger: Option<HotkeyTrigger>,
+        trigger_vk: u32,
         held: &std::sync::atomic::AtomicBool,
         press_event: HotkeyEvent,
         release_event: Option<HotkeyEvent>,
     ) -> bool {
-        let Some(trigger) = trigger else {
-            return false;
-        };
-        if trigger == HotkeyTrigger::Custom || edge.vk != trigger_to_vk_code(trigger) {
+        if trigger_vk == 0 || trigger_vk == TRIGGER_VK_CUSTOM || edge.vk != trigger_vk {
             return false;
         }
-        let tx = ctx.shared.tx.lock();
         let is_held = held.load(Ordering::SeqCst);
         match classify_modifier_edge(is_held, edge.pressed, edge.already_down, true) {
             ModifierEdgeAction::PassThrough => false,
             ModifierEdgeAction::Swallow => true,
             ModifierEdgeAction::Press => {
                 if !held.swap(true, Ordering::SeqCst) {
-                    send_or_log(&tx, press_event);
+                    ctx.sink.emit(press_event);
                 }
                 true
             }
             ModifierEdgeAction::Release => {
                 if held.swap(false, Ordering::SeqCst) {
                     if let Some(release_event) = release_event {
-                        send_or_log(&tx, release_event);
+                        ctx.sink.emit(release_event);
                     }
                     true
                 } else {
@@ -1673,15 +1867,12 @@ mod platform {
         }
     }
 
-    fn handle_translation_modifier_trigger(
+    fn handle_translation_modifier_vk(
         ctx: &CallbackContext,
         edge: KeyEdge,
-        trigger: Option<HotkeyTrigger>,
+        trigger_vk: u32,
     ) -> bool {
-        let Some(trigger) = trigger else {
-            return false;
-        };
-        if trigger == HotkeyTrigger::Custom || edge.vk != trigger_to_vk_code(trigger) {
+        if trigger_vk == 0 || trigger_vk == TRIGGER_VK_CUSTOM || edge.vk != trigger_vk {
             return false;
         }
         let is_held = ctx.shared.translation_trigger_held.load(Ordering::SeqCst);
@@ -1693,13 +1884,12 @@ mod platform {
             ModifierEdgeAction::PassThrough => false,
             ModifierEdgeAction::Swallow => true,
             ModifierEdgeAction::Press => {
-                let tx = ctx.shared.tx.lock();
                 if !ctx
                     .shared
                     .translation_trigger_held
                     .swap(true, Ordering::SeqCst)
                 {
-                    send_or_log(&tx, HotkeyEvent::TranslationModifierPressed);
+                    ctx.sink.emit(HotkeyEvent::TranslationModifierPressed);
                 }
                 true
             }
@@ -1730,42 +1920,58 @@ mod platform {
     mod tests {
         use super::*;
         use parking_lot::RwLock;
-        use std::sync::atomic::{AtomicBool, AtomicU64};
+        use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
         use std::sync::mpsc;
+
+        struct DirectSink(parking_lot::Mutex<Sender<HotkeyEvent>>);
+
+        impl HotkeyEventSink for DirectSink {
+            fn emit(&self, event: HotkeyEvent) {
+                let _ = self.0.lock().send(event);
+            }
+        }
 
         fn shared(trigger: HotkeyTrigger) -> (Arc<Shared>, mpsc::Receiver<HotkeyEvent>) {
             let (tx, rx) = mpsc::channel();
-            (
-                Arc::new(Shared {
-                    binding: RwLock::new(HotkeyBinding {
-                        trigger,
-                        mode: crate::types::HotkeyMode::Toggle,
-                        keys: None,
-                    }),
-                    trigger_held: AtomicBool::new(false),
-                    trigger_press_id: AtomicU64::new(0),
-                    trigger_companion_seen: AtomicU64::new(0),
-                    qa_trigger: RwLock::new(None),
-                    qa_trigger_held: AtomicBool::new(false),
-                    selection_polish_trigger: RwLock::new(None),
-                    selection_polish_trigger_held: AtomicBool::new(false),
-                    translation_trigger: RwLock::new(None),
-                    translation_trigger_held: AtomicBool::new(false),
-                    skip_style_source: RwLock::new(None),
-                    skip_style_gesture: parking_lot::Mutex::new(
-                        crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
-                    ),
-                    shift_source: RwLock::new(None),
-                    shift_gesture: parking_lot::Mutex::new(
-                        crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
-                    ),
-                    enter_finish_source: RwLock::new(None),
-                    enter_finish_captured: AtomicBool::new(false),
-                    recording_active: AtomicBool::new(false),
-                    tx: parking_lot::Mutex::new(tx),
-                }),
-                rx,
-            )
+            let binding = HotkeyBinding {
+                trigger,
+                mode: crate::types::HotkeyMode::Toggle,
+                keys: None,
+            };
+            let state = Arc::new(Shared {
+                #[cfg(test)]
+                binding: RwLock::new(binding.clone()),
+                trigger_held: AtomicBool::new(false),
+                trigger_press_id: AtomicU64::new(0),
+                trigger_companion_seen: AtomicU64::new(0),
+                qa_trigger: RwLock::new(None),
+                qa_trigger_held: AtomicBool::new(false),
+                selection_polish_trigger: RwLock::new(None),
+                selection_polish_trigger_held: AtomicBool::new(false),
+                translation_trigger: RwLock::new(None),
+                translation_trigger_held: AtomicBool::new(false),
+                skip_style_source: RwLock::new(None),
+                skip_style_gesture: parking_lot::Mutex::new(
+                    crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
+                ),
+                shift_source: RwLock::new(None),
+                shift_gesture: parking_lot::Mutex::new(
+                    crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
+                ),
+                enter_finish_source: RwLock::new(None),
+                enter_finish_captured: AtomicBool::new(false),
+                recording_active: AtomicBool::new(false),
+                trigger_vk: AtomicU32::new(0),
+                mode_toggle: AtomicBool::new(false),
+                single_modifier: AtomicBool::new(false),
+                qa_vk: AtomicU32::new(0),
+                selection_vk: AtomicU32::new(0),
+                translation_vk: AtomicU32::new(0),
+                recording_skips: AtomicU64::new(0),
+                tx: parking_lot::Mutex::new(tx),
+            });
+            sync_binding_snapshot(&state, &binding);
+            (state, rx)
         }
 
         fn callback_context(
@@ -1773,12 +1979,15 @@ mod platform {
         ) -> (CallbackContext, mpsc::Receiver<HotkeyEvent>) {
             let (shared, rx) = shared;
             let (cancel_tx, _cancel_rx) = mpsc::channel();
+            let direct = DirectSink(parking_lot::Mutex::new(shared.tx.lock().clone()));
             (
                 CallbackContext {
                     shared,
                     cancel_tx,
                     hook: std::sync::Mutex::new(None),
                     mouse_hook: std::sync::Mutex::new(None),
+                    sink: Box::new(direct),
+                    state: HookKeyState::new(),
                 },
                 rx,
             )
@@ -2054,8 +2263,12 @@ mod platform {
                 tap_count: 1,
                 held_recording_key: None,
             };
-            *shared.qa_trigger.write() = Some(HotkeyTrigger::RightCommand);
-            *shared.translation_trigger.write() = Some(HotkeyTrigger::LeftOption);
+            update_shared_modifier_shortcuts(
+                &shared,
+                Some(HotkeyTrigger::RightCommand),
+                None,
+                Some(HotkeyTrigger::LeftOption),
+            );
             *shared.shift_source.write() = Some(Arc::new(move || Some(context)));
             let (ctx, rx) = callback_context((shared, rx));
 
@@ -2089,7 +2302,7 @@ mod platform {
                 held_recording_key: None,
             };
             let (shared, rx) = shared(HotkeyTrigger::Custom);
-            *shared.translation_trigger.write() = Some(HotkeyTrigger::RightControl);
+            update_shared_modifier_shortcuts(&shared, None, None, Some(HotkeyTrigger::RightControl));
             let (ctx, rx) = callback_context((Arc::clone(&shared), rx));
 
             assert!(!dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYDOWN));
@@ -2158,7 +2371,7 @@ mod platform {
         fn windows_right_control_routes_only_to_selection_polish_action() {
             let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
             let (shared, rx) = shared(HotkeyTrigger::Custom);
-            *shared.selection_polish_trigger.write() = Some(HotkeyTrigger::RightControl);
+            update_shared_modifier_shortcuts(&shared, None, Some(HotkeyTrigger::RightControl), None);
             let (ctx, rx) = callback_context((shared, rx));
 
             dispatch_keyboard_event(&ctx, VK_LCONTROL, WM_KEYDOWN);
@@ -2222,6 +2435,7 @@ mod platform {
             let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
             let (state, rx) = shared(HotkeyTrigger::LeftOption);
             state.binding.write().mode = crate::types::HotkeyMode::Hold;
+            sync_binding_snapshot(&state, &state.binding.read());
             let (ctx, rx) = callback_context((state, rx));
 
             dispatch_keyboard_event(&ctx, VK_LMENU, WM_KEYDOWN);
@@ -2289,6 +2503,7 @@ mod platform {
 
             let (hold_state, hold_rx) = shared(HotkeyTrigger::LeftControl);
             hold_state.binding.write().mode = crate::types::HotkeyMode::Hold;
+            sync_binding_snapshot(&hold_state, &hold_state.binding.read());
             let (hold_ctx, hold_rx) = callback_context((hold_state, hold_rx));
             dispatch_keyboard_event(&hold_ctx, VK_LCONTROL, WM_KEYDOWN);
             let hold_id = match hold_rx.recv().unwrap() {
@@ -2560,8 +2775,12 @@ mod platform {
             }
 
             let (state, rx) = shared(HotkeyTrigger::Custom);
-            *state.qa_trigger.write() = Some(HotkeyTrigger::RightCommand);
-            *state.selection_polish_trigger.write() = Some(HotkeyTrigger::RightControl);
+            update_shared_modifier_shortcuts(
+                &state,
+                Some(HotkeyTrigger::RightCommand),
+                Some(HotkeyTrigger::RightControl),
+                None,
+            );
             let (ctx, rx) = callback_context((state, rx));
             for key in [VK_RWIN, VK_RCONTROL] {
                 assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true, false));
@@ -2594,7 +2813,7 @@ mod platform {
                 held_recording_key: None,
             };
             let (state, rx) = shared(HotkeyTrigger::Custom);
-            *state.translation_trigger.write() = Some(HotkeyTrigger::RightControl);
+            update_shared_modifier_shortcuts(&state, None, None, Some(HotkeyTrigger::RightControl));
             *state.shift_source.write() =
                 Some(Arc::new(move || active_flag.load(Ordering::SeqCst).then_some(context)));
             let (ctx, rx) = callback_context((state, rx));
@@ -3158,6 +3377,105 @@ mod platform {
                 drain(&rx),
                 vec![HotkeyEvent::RecordingEnterFinish(session_id)]
             );
+        }
+
+        #[test]
+        fn hook_key_state_tracks_edges_and_answers_queries() {
+            let state = HookKeyState::new();
+            assert!(!state.is_down(VK_RCONTROL));
+            state.set_down(VK_RCONTROL, true);
+            assert!(state.is_down(VK_RCONTROL));
+            assert!(state.any_modifier_down([None, None]));
+            assert!(!state.any_modifier_down([Some(VK_RCONTROL), None]));
+            assert!(state.any_modifier_or_mouse_down(None));
+            assert!(!state.any_modifier_or_mouse_down(Some(VK_RCONTROL)));
+            state.set_down(VK_RCONTROL, false);
+            assert!(!state.any_modifier_down([None, None]));
+            assert!(!state.any_modifier_or_mouse_down(None));
+            // Virtual keys beyond the bitmap range are ignored instead of panicking.
+            state.set_down(0xFFFF, true);
+            assert!(!state.is_down(0xFFFF));
+        }
+
+        #[test]
+        fn hotkey_queue_counts_drops_when_full_and_worker_drains_the_summary() {
+            let (tx, rx) = mpsc::sync_channel::<HotkeyEvent>(1);
+            let dropped = Arc::new(AtomicU64::new(0));
+            let queue = HotkeyQueue {
+                tx,
+                dropped: Arc::clone(&dropped),
+            };
+            queue.emit(HotkeyEvent::SelectionPolishShortcutPressed);
+            // A full bounded queue must never block: just count the drop.
+            queue.emit(HotkeyEvent::SelectionPolishShortcutPressed);
+            queue.emit(HotkeyEvent::SelectionPolishShortcutPressed);
+            assert_eq!(dropped.load(Ordering::SeqCst), 2);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(HotkeyEvent::SelectionPolishShortcutPressed)
+            ));
+            drain_hook_drop_counters(&dropped, &AtomicU64::new(3));
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        }
+
+        #[test]
+        fn low_level_keyboard_proc_filters_injected_edges_without_touching_state() {
+            let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
+            let (ctx, rx) = callback_context(shared(HotkeyTrigger::RightControl));
+            let mut boxed = Box::new(ctx);
+            HOOK_CONTEXT.set(&mut *boxed);
+            let injected = KBDLLHOOKSTRUCT {
+                vkCode: VK_RCONTROL,
+                scanCode: 54,
+                flags: LLKHF_INJECTED,
+                time: 0,
+                dwExtraInfo: 0,
+            };
+            let result = unsafe {
+                low_level_keyboard_proc(
+                    HC_ACTION as i32,
+                    WPARAM(WM_KEYDOWN),
+                    LPARAM(&injected as *const _ as isize),
+                )
+            };
+            HOOK_CONTEXT.set(std::ptr::null_mut());
+            assert_ne!(result, LRESULT(1));
+            assert!(rx.try_recv().is_err());
+            assert!(!boxed.state.is_down(VK_RCONTROL));
+        }
+
+        #[test]
+        fn low_level_keyboard_proc_dispatches_physical_edges_through_atomic_state() {
+            let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
+            let (ctx, rx) = callback_context(shared(HotkeyTrigger::RightControl));
+            let mut boxed = Box::new(ctx);
+            HOOK_CONTEXT.set(&mut *boxed);
+            let keyboard = KBDLLHOOKSTRUCT {
+                vkCode: VK_RCONTROL,
+                scanCode: 54,
+                flags: windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT_FLAGS(0),
+                time: 0,
+                dwExtraInfo: 0,
+            };
+            let lparam = LPARAM(&keyboard as *const _ as isize);
+            let result =
+                unsafe { low_level_keyboard_proc(HC_ACTION as i32, WPARAM(WM_KEYDOWN), lparam) };
+            assert_eq!(result, LRESULT(1));
+            // The bitmap records the edge only after dispatch, so queries inside
+            // the dispatch chain saw the pre-edge state.
+            assert!(boxed.state.is_down(VK_RCONTROL));
+            assert!(matches!(rx.try_recv(), Ok(HotkeyEvent::Pressed { .. })));
+            // A repeat keydown stays swallowed without emitting a new press.
+            let result =
+                unsafe { low_level_keyboard_proc(HC_ACTION as i32, WPARAM(WM_KEYDOWN), lparam) };
+            assert_eq!(result, LRESULT(1));
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            let result =
+                unsafe { low_level_keyboard_proc(HC_ACTION as i32, WPARAM(WM_KEYUP), lparam) };
+            assert_eq!(result, LRESULT(1));
+            assert!(!boxed.state.is_down(VK_RCONTROL));
+            assert!(matches!(rx.try_recv(), Ok(HotkeyEvent::Released { .. })));
+            HOOK_CONTEXT.set(std::ptr::null_mut());
         }
     }
 }

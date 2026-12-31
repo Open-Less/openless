@@ -133,7 +133,11 @@ impl Workspace {
                     "sherpa-links",
                     Placement::Top,
                 )
-                .on_press(self.click(cx, move |_, _, cx| cx.open_url(repo))),
+                .on_press(self.click(cx, move |s, _, _cx| {
+                    let _ = s.desktop.core.request_host_action(
+                        openless_core::HostAction::OpenExternalUrl(repo.to_string()),
+                    );
+                })),
             );
         let action_locks = [
             SharedString::from(format!(

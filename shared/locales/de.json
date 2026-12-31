@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "Optional. Sendet genau eine einfache Eingabetaste nach erfolgreicher, nicht-streamender Volltexteinfügung im Vordergrund bei unverändertem Fokus. Übersprungen bei leerem Text, Zwischenablage-Fallback, Streaming, Materialien, Schnellnotiz oder Fehlern. Ändert keinen Zeilenumbruch-Modus.",
       "autoEnterAfterInsertDescLinux": "Optional. Sendet eine einfache Eingabetaste nach verifizierter, nicht-streamender Einfügung bei unverändertem Fokus. Unterstützt über aktuelles Fcitx5-Plugin, IBus OpenLess oder autorisiertes Portal; nicht verfügbar bei reinem AT-SPI oder Zwischenablage-Fallback.",
       "autoEnterAfterInsertDelayLabel": "Verzögerung vor Eingabetaste (ms)",
-      "autoEnterAfterInsertDelayDesc": "Wartet 0–1000 ms nach dem Einfügen vor dem Senden von Return. Jeder Fokuswechsel, jede Eingabe, jeder Abbruch oder ein neues Diktat während der Wartezeit bricht ab."
+      "autoEnterAfterInsertDelayDesc": "Wartet 0–1000 ms nach dem Einfügen vor dem Senden von Return. Jeder Fokuswechsel, jede Eingabe, jeder Abbruch oder ein neues Diktat während der Wartezeit bricht ab.",
+      "startupAtBootRequiresApproval": "Freigabe in den Systemeinstellungen erforderlich: Erlaube OpenLess unter Anmeldeobjekte, damit der Start bei der Anmeldung aktiv wird."
     },
     "channels": {
       "backToList": "Zurück zu den Kanälen",
@@ -2366,7 +2367,10 @@
         "notInstalled": "Nicht installiert. OpenLess verwendet die Alternative über Zwischenablage/WM_PASTE.",
         "registrationBroken": "Die Registrierung ist beschädigt. Installiere die OpenLess-Eingabemethode erneut.",
         "notWindows": "Nur unter Windows verfügbar."
-      }
+      },
+      "repairLegacyGrants": "Bedienungshilfen-Einträge zurücksetzen",
+      "repairLegacyGrantsDesc": "Entfernt alte Einträge früherer Signaturen für Bedienungshilfen und fordert die offizielle Berechtigung erneut an (im Hintergrund).",
+      "repairLegacyGrantsAction": "Zurücksetzen"
     },
     "inputMethod": {
       "guidanceTitle": "OpenLess-Eingabemethode",
@@ -2548,7 +2552,8 @@
           "desc": "Das automatische Update konnte nicht abgeschlossen werden: {{error}}. Du kannst die neueste Version manuell herunterladen und installieren."
         },
         "manualDownload": "Manuell herunterladen"
-      }
+      },
+      "linuxUpdateNotifyBody": "OpenLess {{version}} ist verfügbar. Details findest du auf der Releases-Seite."
     }
   },
   "startup": {

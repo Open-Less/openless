@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,7 @@ if (process.platform !== 'darwin' || process.env.OPENLESS_SKIP_NATIVE_COMPILATIO
     );
     // Hosted Mac builds exercise both flows, both languages and both appearances.
     const screenshots = process.env.OPENLESS_GUIDE_OUTPUT;
+    if (screenshots) mkdirSync(screenshots, { recursive: true });
     execFileSync(output, screenshots ? [screenshots] : [], { stdio: 'inherit' });
     if (screenshots) {
       const expected = [

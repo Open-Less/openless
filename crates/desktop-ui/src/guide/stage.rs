@@ -15,7 +15,11 @@ impl Workspace {
         let p = self.p;
         p.button(id, label_text)
             .child(icon("external", 11., p.muted))
-            .on_press(self.click(cx, move |_, _, cx| cx.open_url(url)))
+            .on_press(self.click(cx, move |s, _, _cx| {
+                let _ = s.desktop.core.request_host_action(
+                    openless_core::HostAction::OpenExternalUrl(url.to_string()),
+                );
+            }))
     }
     pub(super) fn guide_setup_docs_url(&self) -> &'static str {
         if self.lang.code.starts_with("zh") {

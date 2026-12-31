@@ -196,7 +196,11 @@ impl Workspace {
                     .flex_wrap()
                     .child(
                         p.button("reveal-models", self.t("localAsr.storageReveal"))
-                            .on_press(self.click(cx, move |_, _, cx| cx.reveal_path(&path))),
+                            .on_press(self.click(cx, move |s, _, _cx| {
+                                let _ = s.desktop.core.request_host_action(
+                                    openless_core::HostAction::RevealPath(path.clone()),
+                                );
+                            })),
                     )
                     .child(
                         p.button("choose-directory", self.t("localAsr.storageChoose"))
@@ -677,7 +681,13 @@ impl Workspace {
                                     cx,
                                     async move { Ok(api.model_dir(location).await?) },
                                     |s, result, cx| match result {
-                                        Ok(path) => cx.reveal_path(&path),
+                                        Ok(path) => {
+                                            if let Err(error) = s.desktop.core.request_host_action(
+                                                openless_core::HostAction::RevealPath(path),
+                                            ) {
+                                                s.toast(error.to_string(), true, cx);
+                                            }
+                                        },
                                         Err(e) => s.toast(e.to_string(), true, cx),
                                     },
                                 );

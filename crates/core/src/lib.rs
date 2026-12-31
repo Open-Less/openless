@@ -348,6 +348,7 @@ pub use ports::{
     UnsupportedVoiceActivationRuntime, VoiceActivationError, VoiceActivationHandle,
     VoiceActivationRuntime, VoiceActivationSink, VoiceCapture, VoiceDictationHandoff,
     VoiceDictationHandoffRequest,
+    SettingsPane, validate_external_url,
 };
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{

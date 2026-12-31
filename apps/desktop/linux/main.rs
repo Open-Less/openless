@@ -141,9 +141,10 @@ fn render(
                     DesktopEvent::Window(request) => HostMessage::Window(request),
                     DesktopEvent::Action(openless_core::HostAction::OpenSystemSettings(pane)) => {
                         let notify = send.clone();
+                        let linux_pane = pane.as_linux_name().to_string();
                         tokio::spawn(async move {
                             if let Err(error) = openless_linux_host::open_permission_settings_async(
-                                pane,
+                                linux_pane,
                                 session_headless,
                             )
                             .await
@@ -154,6 +155,33 @@ fn render(
                                     )))
                                     .await;
                             }
+                        });
+                        continue;
+                    }
+                    DesktopEvent::Action(openless_core::HostAction::OpenExternalUrl(url)) => {
+                        // Native terminal sink on Linux (never forwarded back to UI inbox).
+                        let notify = send.clone();
+                        tokio::spawn(async move {
+                            let opened = tokio::task::spawn_blocking(move || {
+                                openless_linux_host::open_external(&url)
+                            })
+                            .await;
+                            let message = match opened {
+                                Ok(Ok(())) => None,
+                                Ok(Err(error)) => Some(error.to_string()),
+                                Err(error) => Some(error.to_string()),
+                            };
+                            if let Some(message) = message {
+                                let _ = notify
+                                    .send(HostMessage::Action(openless_core::HostAction::Notify(message)))
+                                    .await;
+                            }
+                        });
+                        continue;
+                    }
+                    DesktopEvent::Action(openless_core::HostAction::RevealPath(path)) => {
+                        tokio::task::spawn_blocking(move || {
+                            let _ = openless_desktop_host::external_url::reveal_file(&path);
                         });
                         continue;
                     }

@@ -205,8 +205,13 @@ pub fn run(renderer: Option<Renderer>) {
         if !cli_headless {
             spawn_tray(host.clone());
         }
+        static LAST_NOTIFIED_VERSION: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+            std::sync::OnceLock::new();
         if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.as_ref()) {
             runtime.spawn(async move {
+                if cli_headless {
+                    return;
+                }
                 let prefs = backend.get_preferences();
                 if !prefs.auto_update_check {
                     return;
@@ -226,9 +231,14 @@ pub fn run(renderer: Option<Renderer>) {
                 })
                 .await
                 {
-                    if update["newer"] == true {
-                        if let Some(version) = update["version"].as_str() {
-                            log::info!("Linux update available: {version}");
+                    if let Some(payload) = update_notification_payload(&update) {
+                        log::info!("Linux update available: {}", payload.message);
+                        let mut last = LAST_NOTIFIED_VERSION
+                            .get_or_init(|| std::sync::Mutex::new(None))
+                            .lock()
+                            .expect("update notification dedupe lock");
+                        if should_notify_version(&mut last, &payload.message) {
+                            backend.publish_system_notification(payload);
                         }
                     }
                 }
@@ -305,6 +315,87 @@ pub fn run(renderer: Option<Renderer>) {
     drop(_instance_guard);
     if !clean || startup_failed.load(std::sync::atomic::Ordering::Acquire) {
         std::process::exit(1);
+    }
+}
+
+/// Builds the in-app "new version available" notification for a Linux update
+/// manifest. Never downloads or installs anything: `action_url` only points at
+/// the release page, which the notification center opens via `OpenExternalUrl`
+/// after the host validates it.
+fn update_notification_payload(
+    update: &Value,
+) -> Option<openless_core::types::NotificationPayload> {
+    if update["newer"] != true {
+        return None;
+    }
+    let version = update["version"].as_str().filter(|v| !v.trim().is_empty())?;
+    let url = update["url"]
+        .as_str()
+        .filter(|url| !url.is_empty() && openless_core::validate_external_url(url).is_ok())
+        .unwrap_or("https://github.com/Open-Less/openless/releases");
+    Some(openless_core::types::NotificationPayload {
+        level: openless_core::types::NotificationLevel::Info,
+        message: version.to_owned(),
+        action_url: Some(url.to_owned()),
+    })
+}
+
+fn should_notify_version(last: &mut Option<String>, version: &str) -> bool {
+    if last.as_deref() == Some(version) {
+        return false;
+    }
+    *last = Some(version.to_owned());
+    true
+}
+
+#[cfg(test)]
+mod update_notification_tests {
+    use super::*;
+
+    #[test]
+    fn update_notifications_are_deduplicated_and_fall_back_to_official_releases() {
+        let payload = update_notification_payload(&json!({
+            "newer": true,
+            "version": "9.9.9",
+            "url": "https://github.com/Open-Less/openless/releases/tag/v9.9.9",
+        }))
+        .expect("a newer version must notify");
+        assert_eq!(payload.message, "9.9.9");
+        assert_eq!(payload.level, openless_core::types::NotificationLevel::Info);
+        assert_eq!(
+            payload.action_url.as_deref(),
+            Some("https://github.com/Open-Less/openless/releases/tag/v9.9.9")
+        );
+        assert!(update_notification_payload(&json!({
+            "newer": false,
+            "version": "9.9.9",
+            "url": "https://github.com/Open-Less/openless/releases/tag/v9.9.9",
+        }))
+        .is_none());
+        assert!(update_notification_payload(&json!({
+            "newer": true,
+            "version": "  ",
+            "url": "",
+        }))
+        .is_none());
+        assert!(update_notification_payload(&json!({
+            "newer": true,
+            "version": "1.2.3",
+            "url": "file:///etc/passwd",
+        }))
+        .expect("an unsafe url falls back, it never fails the notification")
+        .action_url
+        .as_deref()
+            == Some("https://github.com/Open-Less/openless/releases"));
+        assert!(update_notification_payload(&json!({"newer": true, "version": "1.2.3"}))
+            .expect("a missing url falls back to the official releases page")
+            .action_url
+            .as_deref()
+            == Some("https://github.com/Open-Less/openless/releases"));
+        let mut last = None;
+        assert!(should_notify_version(&mut last, "1.2.3"));
+        assert!(!should_notify_version(&mut last, "1.2.3"));
+        assert!(should_notify_version(&mut last, "2.0.0"));
     }
 }
 

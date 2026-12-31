@@ -138,13 +138,6 @@ impl Platform for TestPlatform {
     fn microphone_modes(&self) -> Result<()> {
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
-    fn check_release(
-        &self,
-        _channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<'static, Result<Option<openless_core::updates::Release>>> {
-        Box::pin(async { Ok(None) })
-    }
     fn export_log(&self, _destination: &Path) -> Result<()> {
         Ok(())
     }
@@ -821,6 +814,7 @@ pub fn run() {
                         session_id: None,
                         kind: BackendEventKind::Notification(
                             openless_core::types::NotificationPayload {
+                                action_url: None,
                                 level: openless_core::NotificationLevel::Warning,
                                 message: "Foundry transcription fallback".into(),
                             },
@@ -1221,6 +1215,7 @@ pub fn run() {
                             session_id: Some(rec_id),
                             kind: BackendEventKind::Notification(
                                 openless_core::types::NotificationPayload {
+                                    action_url: None,
                                     level: openless_core::NotificationLevel::Warning,
                                     message: openless_core::history::HISTORY_WRITE_WARNING.into(),
                                 },
@@ -1843,6 +1838,7 @@ pub fn run() {
                             session_id: Some(ordinary_warn_id),
                             kind: BackendEventKind::Notification(
                                 openless_core::types::NotificationPayload {
+                                    action_url: None,
                                     level: openless_core::NotificationLevel::Warning,
                                     message: openless_core::history::HISTORY_WRITE_WARNING.into(),
                                 },
@@ -1856,6 +1852,7 @@ pub fn run() {
                             session_id: Some(ids[1]),
                             kind: BackendEventKind::Notification(
                                 openless_core::types::NotificationPayload {
+                                    action_url: None,
                                     level: openless_core::NotificationLevel::Warning,
                                     message: openless_core::history::HISTORY_WRITE_WARNING.into(),
                                 },
@@ -1905,6 +1902,7 @@ pub fn run() {
                             session_id: Some(ids[1]),
                             kind: BackendEventKind::Notification(
                                 openless_core::types::NotificationPayload {
+                                    action_url: None,
                                     level: openless_core::NotificationLevel::Warning,
                                     message: openless_core::history::HISTORY_WRITE_WARNING.into(),
                                 },
@@ -1952,6 +1950,7 @@ pub fn run() {
                             session_id: Some(ids[0]),
                             kind: BackendEventKind::Notification(
                                 openless_core::types::NotificationPayload {
+                                    action_url: None,
                                     level: openless_core::NotificationLevel::Warning,
                                     message: openless_core::history::HISTORY_WRITE_WARNING.into(),
                                 },

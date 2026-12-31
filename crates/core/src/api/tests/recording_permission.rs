@@ -124,7 +124,7 @@ async fn denied_restricted_or_timed_out_ui_start_guides_then_releases_for_retry(
                 .unwrap()
                 .iter()
                 .filter(|action| {
-                    **action == HostAction::OpenSystemSettings("microphone".into())
+                    **action == HostAction::OpenSystemSettings(crate::SettingsPane::Microphone)
                 })
                 .count(),
             1
@@ -171,7 +171,7 @@ async fn cancelled_prompt_cannot_open_a_late_recording_and_external_pcm_never_pr
         .0
         .lock()
         .unwrap()
-        .contains(&HostAction::OpenSystemSettings("microphone".into())));
+        .contains(&HostAction::OpenSystemSettings(crate::SettingsPane::Microphone)));
     core.cancel_dictation(Some(id)).await.unwrap();
 }
 
@@ -287,6 +287,32 @@ async fn modifier_release_arms_once_and_device_denial_does_not_retry_the_microph
         .0
         .lock()
         .unwrap()
-        .contains(&HostAction::OpenSystemSettings("microphone".into())));
+        .contains(&HostAction::OpenSystemSettings(crate::SettingsPane::Microphone)));
     assert_eq!(core.snapshot().dictation.phase, DictationPhase::Idle);
+}
+
+#[test]
+fn external_url_host_action_validates_scheme_before_host_dispatch() {
+    let (test, host) = backend();
+    let core = test.backend;
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy",
+        "not a url",
+    ] {
+        let error = core
+            .request_host_action(HostAction::OpenExternalUrl(bad.into()))
+            .expect_err("non-http(s) URL must be rejected by Core");
+        assert_eq!(error.code, crate::BackendErrorCode::InvalidArgument);
+    }
+    assert!(
+        host.0.lock().unwrap().is_empty(),
+        "rejected URLs must never reach HostActions"
+    );
+    core.request_host_action(HostAction::OpenExternalUrl(
+        "https://github.com/Open-Less/openless/releases".into(),
+    ))
+    .expect("https URL reaches HostActions");
+    assert_eq!(host.0.lock().unwrap().len(), 1);
 }

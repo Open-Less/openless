@@ -80,13 +80,6 @@ impl Platform for BenchPlatform {
     fn microphone_modes(&self) -> Result<()> {
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
-    fn check_release(
-        &self,
-        _channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<'static, Result<Option<openless_core::updates::Release>>> {
-        Box::pin(async { Ok(None) })
-    }
     fn export_log(&self, _destination: &Path) -> Result<()> {
         Ok(())
     }

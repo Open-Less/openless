@@ -796,6 +796,29 @@ impl Workspace {
                 self.refresh_tray_devices(cx)
             }
             Event::Notification(n) => {
+                if let Some(action_url) = n.action_url {
+                    let spec = NotificationSpec::new(
+                        self.t("settings.about.updateDialog.available.title"),
+                        self.lang.fmt(
+                            "settings.about.linuxUpdateNotifyBody",
+                            &[("version", n.message.clone())],
+                        ),
+                        NotifKind::Update,
+                    )
+                    .key("linux-update-available")
+                    .action(crate::notifications::NotifAction::primary(
+                        self.t("settings.about.openReleases"),
+                        std::rc::Rc::new(move |s, _, cx| {
+                            if let Err(error) = s.desktop.core.request_host_action(
+                                openless_core::HostAction::OpenExternalUrl(action_url.clone()),
+                            ) {
+                                s.toast(error.to_string(), true, cx);
+                            }
+                        }),
+                    ));
+                    self.notify(spec, cx);
+                    return;
+                }
                 let kind = match n.level {
                     NotificationLevel::Info => NotifKind::Info,
                     NotificationLevel::Success => NotifKind::Success,

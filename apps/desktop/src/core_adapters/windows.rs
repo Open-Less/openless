@@ -1695,6 +1695,7 @@ fn foundry_transcription_notices(
         backend.event_publisher().publish(
             Some(session_id),
             openless_core::BackendEventKind::Notification(openless_core::NotificationPayload {
+                action_url: None,
                 level: openless_core::NotificationLevel::Warning,
                 message: notice.message().into(),
             }),

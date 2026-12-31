@@ -203,7 +203,51 @@ fn publish_permissions(backend: &BackendSlot, snapshot: openless_core::Permissio
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_startup_microphone_prompt(core: Arc<openless_core::OpenLessBackend>) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        runtime::spawn(async move {
+            // Present the main window before showing the system microphone sheet.
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let current = crate::permissions::check_microphone();
+            let after =
+                request_undetermined_microphone(current, crate::permissions::request_microphone)
+                    .await;
+            if after != current {
+                let accessibility = crate::permissions::check_accessibility();
+                core.event_publisher().publish(
+                    None,
+                    openless_core::BackendEventKind::PermissionChanged(
+                        openless_core::PermissionSnapshot {
+                            microphone: after,
+                            accessibility,
+                        },
+                    ),
+                );
+            }
+        });
+    });
+}
+
 impl openless_core::PlatformApi for NativePlatformApi {
+    fn startup_requires_approval(&self) -> bool {
+        crate::startup::requires_approval()
+    }
+    fn repair_accessibility_records(&self) {
+        #[cfg(target_os = "macos")]
+        openless_macos::permissions::repair_accessibility_grants();
+    }
+    fn check_release(
+        &self,
+        channel: openless_core::shared_types::UpdateChannel,
+    ) -> BoxFuture<'static, Result<Option<openless_core::updates::Release>, BackendError>> {
+        Box::pin(async move {
+            crate::updates::check(channel)
+                .await
+                .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))
+        })
+    }
     fn capabilities(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PlatformCapabilities, BackendError>> {
@@ -330,7 +374,7 @@ impl openless_core::PlatformApi for NativePlatformApi {
                 let snapshot = permission_snapshot().await?;
                 if snapshot.microphone != openless_core::PermissionState::Granted {
                     app.try_action(openless_core::HostAction::OpenSystemSettings(
-                        "microphone".into(),
+                        openless_core::SettingsPane::Microphone,
                     ))?;
                 }
                 publish_permissions(&backend, snapshot);

@@ -87,13 +87,7 @@ pub trait Platform: SettingsRuntime {
     fn linux_input(&self, action: Option<(&str, bool)>) -> anyhow::Result<serde_json::Value>;
     #[cfg(target_os = "macos")]
     fn microphone_modes(&self) -> Result<()>;
-    fn permission_guide(&self) {}
     fn scoped_app_access(&self) -> bool { false }
-    #[cfg(not(target_os = "linux"))]
-    fn check_release(
-        &self,
-        channel: openless_core::shared_types::UpdateChannel,
-    ) -> futures_util::future::BoxFuture<'static, Result<Option<openless_core::updates::Release>>>;
     fn export_log(&self, destination: &std::path::Path) -> Result<()>;
     fn cursor_context(&self)
     -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>>;
@@ -601,10 +595,33 @@ fn awake(
                         s.notify(spec, cx);
                     }
                     HostMessage::OnMain(_) => unreachable!(),
-                    HostMessage::Action(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
+                    HostMessage::Action(HostAction::OpenExternalUrl(url)) => {
+                        if let Err(error) = s
+                            .desktop
+                            .core
+                            .request_host_action(HostAction::OpenExternalUrl(url))
+                        {
+                            s.toast(error.to_string(), true, cx);
+                        }
+                    }
                     HostMessage::Action(HostAction::ShowQa | HostAction::HideQa) => {}
                     HostMessage::Action(HostAction::OpenSystemSettings(pane)) => {
-                        s.open_permission(&pane, cx)
+                        if let Err(error) = s
+                            .desktop
+                            .core
+                            .request_host_action(HostAction::OpenSystemSettings(pane))
+                        {
+                            s.toast(error.to_string(), true, cx);
+                        }
+                    }
+                    HostMessage::Action(HostAction::RevealPath(path)) => {
+                        if let Err(error) = s
+                            .desktop
+                            .core
+                            .request_host_action(HostAction::RevealPath(path))
+                        {
+                            s.toast(error.to_string(), true, cx);
+                        }
                     }
                     HostMessage::Action(HostAction::Notify(text)) => {
                         let spec = crate::notifications::NotificationSpec::new(

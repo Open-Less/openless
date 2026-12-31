@@ -105,6 +105,7 @@ impl InputHistory {
                 self.events.publish(
                     id,
                     BackendEventKind::Notification(NotificationPayload {
+                        action_url: None,
                         level: NotificationLevel::Warning,
                         message: super::HISTORY_WRITE_WARNING.into(),
                     }),

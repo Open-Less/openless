@@ -77,9 +77,15 @@ impl Workspace {
         self.updates.current = None;
         self.updates.check_error = None;
         self.updates.offer = None;
+        let core = self.desktop.core.clone();
+        let check_future = Box::pin(async move {
+            core.check_release(channel)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        });
         self.work(
             cx,
-            self.desktop.platform.check_release(channel),
+            check_future,
             move |s, result, cx| {
                 if s.updates.serial != serial {
                     return;
@@ -290,7 +296,9 @@ impl Workspace {
                 if let Some(package) = &release.package {
                     s.stage_update(package.clone(), release.version.clone(), w, cx)
                 } else {
-                    cx.open_url("https://github.com/Open-Less/openless/releases");
+                    let _ = s.desktop.core.request_host_action(openless_core::HostAction::OpenExternalUrl(
+                        "https://github.com/Open-Less/openless/releases".into(),
+                    ));
                     s.updates.pending_release = None;
                     s.resolve_notification("app-update", cx);
                     s.confirmed(cx)

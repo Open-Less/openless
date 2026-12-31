@@ -30,7 +30,7 @@ void ol_set_dock_visible(bool visible) {
         [NSApp setActivationPolicy:desired];
     }
     if (visible) {
-        [NSApp activateIgnoringOtherApps:YES];
+        [NSApp activate];
     }
 }
 
@@ -74,13 +74,13 @@ void ol_present_main_window(void *raw) {
     if (window.isMiniaturized) {
         [window deminiaturize:nil];
     }
-    [NSApp activateIgnoringOtherApps:YES];
+    [NSApp activate];
     [window makeKeyAndOrderFront:nil];
     __weak NSWindow *weakWindow = window;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *strong = weakWindow;
         if (!strong || !objc_getAssociatedObject(strong, &dockWindowKey)) return;
-        [NSApp activateIgnoringOtherApps:YES];
+        [NSApp activate];
         [strong makeKeyAndOrderFront:nil];
     });
 }

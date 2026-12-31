@@ -201,8 +201,14 @@ impl Workspace {
                         let pending = status.is_authorizing();
                         editor.siwc_auth.cancel_confirm.sync_active(pending);
                         editor.draft.siwc = Some(status);
-                        if let Some(launch) = launch {
-                            cx.open_url(launch.authorization_url());
+                        if let Some(launch) = launch
+                            && let Err(error) = s.desktop.core.request_host_action(
+                                openless_core::HostAction::OpenExternalUrl(
+                                    launch.authorization_url().to_owned(),
+                                ),
+                            )
+                        {
+                            s.toast(error.to_string(), true, cx);
                         }
                         if pending {
                             s.watch_sign_in(cx)

@@ -88,8 +88,7 @@ fn map_speech_authorization(raw: i64) -> PermissionStatus {
 }
 
 mod platform {
-    use super::{PermissionStatus, Prompt};
-    use crate::event_tap::CFRelease;
+    use super::{auto_reset_dispatch, reset_plan_for, run_reset_plan, PermissionStatus, Prompt};
     use block2::RcBlock;
     use core_foundation::{base::TCFType, string::CFString};
     use dispatch2::DispatchQueue;
@@ -97,31 +96,30 @@ mod platform {
         msg_send,
         runtime::{AnyClass, AnyObject, Bool},
     };
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void, CString};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn openless_accessibility_allows(bundle: *const c_void) -> bool;
         fn openless_observe_app_access() -> bool;
-        fn openless_prepare_access_request();
+        fn openless_prepare_access_request() -> bool;
         fn openless_app_access_scopes_available() -> bool;
-        fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
-        static kAXTrustedCheckOptionPrompt: *const c_void;
     }
 
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFDictionaryCreate(
-            allocator: *const c_void,
-            keys: *const *const c_void,
-            values: *const *const c_void,
-            num_values: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> *const c_void;
-        static kCFTypeDictionaryKeyCallBacks: c_void;
-        static kCFTypeDictionaryValueCallBacks: c_void;
-        static kCFBooleanTrue: *const c_void;
+    // Narrow C ABI of `accessibility.m`. Every buffer helper writes a
+    // NUL-terminated string and refuses to truncate; 1 means success.
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        /// 0 = untrusted, 1 = global grant, 2 = macOS 27.3 scoped grant only.
+        fn openless_ax_grant_state() -> i32;
+        fn openless_current_cdhash_hex(out_buf: *mut c_char, out_cap: usize) -> i32;
+        fn openless_ax_own_bundle_identifier(out_buf: *mut c_char, out_cap: usize) -> i32;
+        fn openless_ax_stored_trusted_cdhash(out_buf: *mut c_char, out_cap: usize) -> i32;
+        fn openless_ax_note_reset_attempt_cdhash(cdhash: *const c_char);
+        fn openless_ax_stored_reset_attempt_cdhash(out_buf: *mut c_char, out_cap: usize) -> i32;
+        fn openless_ax_other_instance_running() -> bool;
     }
 
     #[link(name = "AVFoundation", kind = "framework")]
@@ -132,14 +130,12 @@ mod platform {
     #[link(name = "AVFAudio", kind = "framework")]
     extern "C" {}
 
+    /// Global ("all applications") AX trust for snapshots and tap setup.
+    /// Non-blocking, never prompts, never resets TCC: it runs on every
+    /// permission snapshot. A macOS 27.3 per-target scoped grant reports
+    /// `Restricted` so it can never be mistaken for global listening rights.
     pub fn check_accessibility() -> PermissionStatus {
-        unsafe {
-            if openless_observe_app_access() {
-                PermissionStatus::Granted
-            } else {
-                PermissionStatus::Denied
-            }
-        }
+        super::grant_state_to_status(unsafe { openless_ax_grant_state() })
     }
 
     pub fn has_scoped_access_settings() -> bool {
@@ -161,29 +157,15 @@ mod platform {
     }
 
     pub fn request_accessibility() -> PermissionStatus {
+        // A stale ad-hoc authorization is evaluated (and reset on a worker
+        // when eligible) before the official prompt. Both are click-driven;
+        // the snapshot path never reaches here.
+        begin_auto_reset_if_stale();
         unsafe {
             if openless_observe_app_access() {
                 return PermissionStatus::Granted;
             }
-            openless_prepare_access_request();
-            let key = kAXTrustedCheckOptionPrompt;
-            let value = kCFBooleanTrue;
-            let keys: [*const c_void; 1] = [key];
-            let values: [*const c_void; 1] = [value];
-            let dict = CFDictionaryCreate(
-                std::ptr::null(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                1,
-                &kCFTypeDictionaryKeyCallBacks as *const _,
-                &kCFTypeDictionaryValueCallBacks as *const _,
-            );
-            if dict.is_null() {
-                return PermissionStatus::Unknown;
-            }
-            let trusted = AXIsProcessTrustedWithOptions(dict);
-            CFRelease(dict);
-            if trusted {
+            if openless_prepare_access_request() {
                 PermissionStatus::Granted
             } else {
                 PermissionStatus::Denied
@@ -195,6 +177,21 @@ mod platform {
     extern "C" {
         fn CGPreflightListenEventAccess() -> bool;
         fn CGPreflightPostEventAccess() -> bool;
+        fn CGRequestListenEventAccess() -> bool;
+        fn CGRequestPostEventAccess() -> bool;
+    }
+
+    /// Prompts for Input Monitoring. Only an explicit permission button calls
+    /// this; startup and background code must not.
+    pub fn request_input_monitoring() -> bool {
+        let accepted = unsafe { CGRequestListenEventAccess() };
+        super::event_access_after_request(accepted, unsafe { CGPreflightListenEventAccess() })
+    }
+
+    /// Prompts for the right to post (synthesize) events. Click-driven only.
+    pub fn request_post_event_access() -> bool {
+        let accepted = unsafe { CGRequestPostEventAccess() };
+        super::event_access_after_request(accepted, unsafe { CGPreflightPostEventAccess() })
     }
 
     #[link(name = "Speech", kind = "framework")]
@@ -301,6 +298,182 @@ mod platform {
             .await
     }
 
+    /// The current ad-hoc signature fingerprint. `None` when the binary is
+    /// unsigned or Security refuses the query; tests inject hashes instead of
+    /// relying on the real process signature.
+    pub fn current_cdhash_hex() -> Option<String> {
+        fill_c_string(|out, cap| unsafe { openless_current_cdhash_hex(out, cap) })
+    }
+
+    fn fill_c_string(fill: impl FnOnce(*mut c_char, usize) -> i32) -> Option<String> {
+        let mut buffer = [0u8; 128];
+        if fill(buffer.as_mut_ptr().cast(), buffer.len()) != 1 {
+            return None;
+        }
+        let end = buffer.iter().position(|&byte| byte == 0)?;
+        let value = std::str::from_utf8(&buffer[..end]).ok()?;
+        (!value.is_empty()).then(|| value.to_owned())
+    }
+
+    fn own_bundle_id() -> Option<String> {
+        fill_c_string(|out, cap| unsafe { openless_ax_own_bundle_identifier(out, cap) })
+    }
+
+    fn stored_trusted_cdhash() -> Option<String> {
+        fill_c_string(|out, cap| unsafe { openless_ax_stored_trusted_cdhash(out, cap) })
+    }
+
+    fn stored_reset_attempt_cdhash() -> Option<String> {
+        fill_c_string(|out, cap| unsafe { openless_ax_stored_reset_attempt_cdhash(out, cap) })
+    }
+
+    fn note_reset_attempt_cdhash(cdhash: &str) {
+        let Ok(text) = CString::new(cdhash) else {
+            return;
+        };
+        unsafe { openless_ax_note_reset_attempt_cdhash(text.as_ptr()) }
+    }
+
+    fn other_instance_running() -> bool {
+        unsafe { openless_ax_other_instance_running() }
+    }
+
+    /// One reset at a time across the automatic and manual paths.
+    static RESET_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+    struct ResetFlight;
+
+    impl ResetFlight {
+        fn claim() -> Option<Self> {
+            RESET_IN_FLIGHT
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+                .then_some(Self)
+        }
+    }
+
+    impl Drop for ResetFlight {
+        fn drop(&mut self) {
+            RESET_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+
+    fn launch_reset_worker(manual: bool, before_spawn: impl FnOnce()) {
+        let Some(flight) = ResetFlight::claim() else {
+            return;
+        };
+        before_spawn();
+        // The worker re-checks trust and running instances before touching
+        // TCC; a blocking wait on the caller thread is never acceptable.
+        std::thread::spawn(move || {
+            let _flight = flight;
+            run_reset_worker(manual);
+        });
+    }
+
+    fn run_reset_worker(manual: bool) {
+        let bundle = own_bundle_id().filter(|id| !id.is_empty());
+        let scopes = has_scoped_access_settings();
+        let plan = reset_plan_for(
+            bundle.as_deref(),
+            unsafe { openless_observe_app_access() },
+            other_instance_running(),
+            scopes,
+        );
+        if plan.is_empty() {
+            // A live grant, another OpenLess instance or a missing bundle id
+            // stops the reset. An explicit repair still raises the official
+            // prompt so the click never lands silently.
+            if manual {
+                trigger_regrant_flow();
+            }
+            return;
+        }
+        if bundle.is_none() { return; }
+        let mut runner = spawn_tccutil;
+        if !run_reset_plan(&plan, &mut runner) {
+            return;
+        }
+        trigger_regrant_flow();
+    }
+
+    /// Production executor: `/usr/bin/tccutil` with an argument vector. Never
+    /// a shell string, never without a bundle id, never direct TCC.db access.
+    fn spawn_tccutil(arguments: &[String]) -> bool {
+        use std::process::{Command, Stdio};
+        Command::new("/usr/bin/tccutil")
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    fn trigger_regrant_flow() {
+        if unsafe { openless_prepare_access_request() } {
+            // Trusted again already; no prompt or redirect is needed.
+            return;
+        }
+        let _ = crate::workspace::open_settings_pane_url(
+            openless_core::SettingsPane::Accessibility,
+            has_scoped_access_settings(),
+        );
+        invoke_auto_guide_hook();
+    }
+
+    /// Click-driven, non-blocking stale-grant check. Evaluates the pure rule
+    /// and, when it fires, records the attempt placeholder before the worker
+    /// starts so concurrent clicks cannot double-fire for one cdhash. Never
+    /// called from `check_accessibility`.
+    fn begin_auto_reset_if_stale() {
+        let stored = stored_trusted_cdhash();
+        let current = current_cdhash_hex();
+        let attempted = stored_reset_attempt_cdhash();
+        let mut dispatch = || {
+            launch_reset_worker(false, || {
+                if let Some(hash) = current.as_deref() {
+                    note_reset_attempt_cdhash(hash);
+                }
+            });
+        };
+        auto_reset_dispatch(
+            stored.as_deref(),
+            current.as_deref(),
+            unsafe { openless_observe_app_access() },
+            other_instance_running(),
+            attempted.as_deref(),
+            &mut dispatch,
+        );
+    }
+
+    /// Manual repair from the settings page. Skips the once-per-cdhash dedup
+    /// (the user explicitly asked for a reset) but keeps the single-flight
+    /// guard and every other safety precondition.
+    pub fn repair_accessibility_grants() {
+        launch_reset_worker(true, || {});
+    }
+
+    static AUTO_GUIDE_HOOK: Mutex<Option<fn()>> = Mutex::new(None);
+
+    /// Installs the host-side frosted-guide callback used after an automatic
+    /// reset. This crate never links the host panel symbols, so an unset hook
+    /// is a silent no-op.
+    pub fn install_auto_guide_hook(callback: fn()) {
+        if let Ok(mut slot) = AUTO_GUIDE_HOOK.lock() {
+            *slot = Some(callback);
+        }
+    }
+
+    fn invoke_auto_guide_hook() {
+        if let Ok(slot) = AUTO_GUIDE_HOOK.lock() {
+            if let Some(callback) = *slot {
+                callback();
+            }
+        }
+    }
+
     #[cfg(test)]
     #[test]
     fn capture_device_accepts_the_audio_media_type() {
@@ -326,6 +499,123 @@ pub fn event_tap_failure(
     } else {
         ("event_tap_unavailable", "系统暂时无法启动键盘监听，请重试")
     }
+}
+
+/// A macOS 27.3 per-target scoped grant is neither a denial nor a global
+/// grant: snapshots, the event tap and the UI need the distinction. 0 =
+/// untrusted, 1 = global grant, 2 = scoped grant only.
+pub(crate) fn grant_state_to_status(state: i32) -> PermissionStatus {
+    match state {
+        1 => PermissionStatus::Granted,
+        2 => PermissionStatus::Restricted,
+        _ => PermissionStatus::Denied,
+    }
+}
+
+/// Decides whether a stale ad-hoc authorization should be cleared for the
+/// current build. Pure rule; every input is supplied by the caller so the
+/// matrix is testable without touching TCC:
+/// - a stored hash only exists after a previous trusted run and must differ
+///   from the current hash (ad-hoc re-signs change the cdhash),
+/// - the process must be untrusted right now, with no other OpenLess instance
+///   running,
+/// - one automatic attempt per cdhash, remembered by the caller.
+pub(crate) fn should_auto_reset_ax(
+    stored_trusted_hash: Option<&str>,
+    current_hash: Option<&str>,
+    now_trusted: bool,
+    other_instance_running: bool,
+    already_attempted_for_hash: bool,
+) -> bool {
+    let Some(stored) = stored_trusted_hash.filter(|hash| !hash.is_empty()) else {
+        return false;
+    };
+    let Some(current) = current_hash.filter(|hash| !hash.is_empty()) else {
+        return false;
+    };
+    stored != current && !now_trusted && !other_instance_running && !already_attempted_for_hash
+}
+
+/// The exact `tccutil` invocations for clearing this build's grants. An empty
+/// bundle id yields an empty plan: a bare `reset Accessibility` without a
+/// bundle id would wipe every app's grants and is never allowed.
+fn tcc_reset_argument_plan(bundle_id: &str, scopes_available: bool) -> Vec<Vec<String>> {
+    let mut plan = Vec::new();
+    if bundle_id.is_empty() {
+        return plan;
+    }
+    plan.push(vec![
+        "reset".to_owned(),
+        "Accessibility".to_owned(),
+        bundle_id.to_owned(),
+    ]);
+    if scopes_available {
+        plan.push(vec![
+            "reset".to_owned(),
+            "AccessibilityPerTarget".to_owned(),
+            bundle_id.to_owned(),
+        ]);
+    }
+    plan
+}
+
+/// Preconditions every reset shares, automatic and manual. A live grant or a
+/// second running instance always wins; an unknown bundle id refuses.
+fn reset_plan_for(
+    bundle_id: Option<&str>,
+    now_trusted: bool,
+    other_instance: bool,
+    scopes_available: bool,
+) -> Vec<Vec<String>> {
+    if now_trusted || other_instance {
+        return Vec::new();
+    }
+    match bundle_id {
+        Some(id) if !id.is_empty() => tcc_reset_argument_plan(id, scopes_available),
+        _ => Vec::new(),
+    }
+}
+
+type ResetRunner<'a> = dyn FnMut(&[String]) -> bool + 'a;
+
+/// Runs every planned reset in order. A single failed command aborts the plan
+/// so a half-cleared state is never mistaken for a clean slate.
+fn run_reset_plan(plan: &[Vec<String>], runner: &mut ResetRunner<'_>) -> bool {
+    plan.iter().all(|arguments| runner(arguments))
+}
+
+/// Single decision point for the automatic reset: evaluates the rule and
+/// invokes `spawn` at most once. Tests inject `spawn` to assert that a
+/// non-firing rule never reaches the executor.
+fn auto_reset_dispatch(
+    stored_trusted_hash: Option<&str>,
+    current_hash: Option<&str>,
+    now_trusted: bool,
+    other_instance_running: bool,
+    attempted_hash: Option<&str>,
+    spawn: &mut dyn FnMut(),
+) -> bool {
+    let already_attempted_for_hash = matches!(
+        (current_hash, attempted_hash),
+        (Some(current), Some(attempted)) if attempted == current
+    );
+    let fire = should_auto_reset_ax(
+        stored_trusted_hash,
+        current_hash,
+        now_trusted,
+        other_instance_running,
+        already_attempted_for_hash,
+    );
+    if fire {
+        spawn();
+    }
+    fire
+}
+
+/// A prompt is only worth raising when either the request itself was accepted
+/// or the preflight already reports access.
+pub(crate) fn event_access_after_request(request_accepted: bool, preflight_granted: bool) -> bool {
+    request_accepted || preflight_granted
 }
 
 pub use platform::*;
@@ -431,5 +721,111 @@ mod tests {
             PermissionStatus::Granted
         );
         assert_eq!(prompt.request(drop).await, PermissionStatus::Unknown);
+    }
+
+    #[test]
+    fn grant_state_maps_scoped_grants_to_restricted() {
+        use PermissionStatus::*;
+        assert_eq!(grant_state_to_status(1), Granted);
+        assert_eq!(grant_state_to_status(2), Restricted);
+        assert_eq!(grant_state_to_status(0), Denied);
+        assert_eq!(grant_state_to_status(-1), Denied);
+    }
+
+    #[test]
+    fn should_auto_reset_ax_full_truth_matrix() {
+        const STALE: Option<&str> = Some("old-hash");
+        const LIVE: Option<&str> = Some("new-hash");
+        // The one firing combination.
+        assert!(should_auto_reset_ax(STALE, LIVE, false, false, false));
+        // Stored hash must exist, be non-empty and differ from the current one.
+        assert!(!should_auto_reset_ax(None, LIVE, false, false, false));
+        assert!(!should_auto_reset_ax(Some(""), LIVE, false, false, false));
+        assert!(!should_auto_reset_ax(STALE, None, false, false, false));
+        assert!(!should_auto_reset_ax(STALE, Some(""), false, false, false));
+        assert!(!should_auto_reset_ax(LIVE, LIVE, false, false, false));
+        // Every guard must hold.
+        assert!(!should_auto_reset_ax(STALE, LIVE, true, false, false));
+        assert!(!should_auto_reset_ax(STALE, LIVE, false, true, false));
+        assert!(!should_auto_reset_ax(STALE, LIVE, false, false, true));
+    }
+
+    #[test]
+    fn tcc_reset_plan_always_scopes_to_our_bundle() {
+        const BUNDLE: &str = "com.openless.app";
+        let legacy = tcc_reset_argument_plan(BUNDLE, false);
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0], vec!["reset", "Accessibility", BUNDLE]);
+
+        let scoped = tcc_reset_argument_plan(BUNDLE, true);
+        assert_eq!(scoped.len(), 2);
+        assert_eq!(scoped[0], vec!["reset", "Accessibility", BUNDLE]);
+        assert_eq!(scoped[1], vec!["reset", "AccessibilityPerTarget", BUNDLE]);
+
+        // An empty bundle refuses: no bare service-wide reset, ever.
+        assert!(tcc_reset_argument_plan("", false).is_empty());
+        assert!(tcc_reset_argument_plan("", true).is_empty());
+
+        for plan in [&legacy, &scoped] {
+            for command in plan {
+                assert_eq!(command.first().map(String::as_str), Some("reset"));
+                assert_eq!(command.len(), 3, "a 2-element command would be a bare reset");
+                assert_eq!(command.last().map(String::as_str), Some(BUNDLE));
+            }
+        }
+    }
+
+    #[test]
+    fn reset_plan_refuses_trusted_processes_and_foreign_bundles() {
+        const BUNDLE: &str = "com.openless.app";
+        assert!(reset_plan_for(Some(BUNDLE), true, false, true).is_empty());
+        assert!(reset_plan_for(Some(BUNDLE), false, true, true).is_empty());
+        assert!(reset_plan_for(None, false, false, true).is_empty());
+        assert!(reset_plan_for(Some(""), false, false, true).is_empty());
+        assert_eq!(
+            reset_plan_for(Some(BUNDLE), false, false, false),
+            tcc_reset_argument_plan(BUNDLE, false)
+        );
+    }
+
+    #[test]
+    fn fake_runner_sees_the_exact_planned_commands() {
+        const BUNDLE: &str = "com.openless.app";
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        let mut runner = |arguments: &[String]| {
+            seen.push(arguments.to_vec());
+            true
+        };
+        let plan = reset_plan_for(Some(BUNDLE), false, false, true);
+        assert!(run_reset_plan(&plan, &mut runner));
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|command| command.contains(&BUNDLE.to_owned())));
+        assert!(seen[0][1] == "Accessibility" && seen[1][1] == "AccessibilityPerTarget");
+
+        // A failing command aborts the remaining plan.
+        let mut aborted = |arguments: &[String]| arguments[1] != "AccessibilityPerTarget";
+        assert!(!run_reset_plan(&plan, &mut aborted));
+    }
+
+    #[test]
+    fn dispatch_spawns_only_when_the_rule_fires() {
+        let spawns = std::cell::Cell::new(0);
+        let mut spawn = || spawns.set(spawns.get() + 1);
+        assert!(!auto_reset_dispatch(Some("old"), Some("new"), true, false, None, &mut spawn));
+        assert_eq!(spawns.get(), 0, "a non-firing rule must reach the executor zero times");
+        assert!(!auto_reset_dispatch(None, Some("new"), false, false, None, &mut spawn));
+        assert!(!auto_reset_dispatch(Some("old"), Some("new"), false, true, None, &mut spawn));
+        assert!(!auto_reset_dispatch(Some("old"), Some("new"), false, false, Some("new"), &mut spawn));
+        assert_eq!(spawns.get(), 0);
+        assert!(auto_reset_dispatch(Some("old"), Some("new"), false, false, Some("old"), &mut spawn));
+        assert_eq!(spawns.get(), 1, "a firing rule spawns exactly one worker");
+    }
+
+    #[test]
+    fn listen_request_outcome_prefers_positive_signals() {
+        assert!(event_access_after_request(true, false));
+        assert!(event_access_after_request(false, true));
+        assert!(event_access_after_request(true, true));
+        assert!(!event_access_after_request(false, false));
     }
 }

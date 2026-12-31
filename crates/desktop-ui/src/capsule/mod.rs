@@ -772,7 +772,7 @@ impl Workspace {
             FailureRecovery::OpenAccessibility => {
                 spec = spec.action(NotifAction::secondary(
                     self.t("desktop.openPermissions"),
-                    Rc::new(|s, _, cx| s.open_permission("accessibility", cx)),
+                    Rc::new(|s, _, cx| s.open_permission(openless_core::SettingsPane::Accessibility, cx)),
                 ));
             }
             FailureRecovery::Copy(id) => {

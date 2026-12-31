@@ -530,15 +530,6 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                     // Consent can change between the preflight and the system
                     // opening a device. Windows desktop permissions can also
                     // remain unknown until this exact operation.
-                    if error.code == BackendErrorCode::PermissionDenied
-                        && !fault_progress.startup_cancelled()
-                    {
-                        if let Some(host) = app.lock().as_ref() {
-                            let _ = host.queue_action(
-                                openless_core::HostAction::OpenSystemSettings("microphone".into()),
-                            );
-                        }
-                    }
                     return Err(error);
                 }
                 Err(error) => {

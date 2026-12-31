@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "Opcional. Envía un solo Return sin modificadores tras una inserción completa no continua en primer plano sin cambio de foco. Se omite en texto vacío, copia de respaldo, inserción continua, materiales, Nota rápida o fallos. No cambia el modo de salto de línea.",
       "autoEnterAfterInsertDescLinux": "Opcional. Envía un solo Return tras una inserción completa no continua verificada sin cambio de foco. Compatible con Fcitx5 actualizado, motor IBus OpenLess o Portal autorizado; no disponible con solo AT-SPI ni respaldo al portapapeles.",
       "autoEnterAfterInsertDelayLabel": "Retraso antes de pulsar Enter (ms)",
-      "autoEnterAfterInsertDelayDesc": "Espera de 0 a 1000 ms tras la inserción antes de enviar Return. Cualquier cambio de foco, entrada del usuario, cancelación o nuevo dictado durante la espera cancela el envío."
+      "autoEnterAfterInsertDelayDesc": "Espera de 0 a 1000 ms tras la inserción antes de enviar Return. Cualquier cambio de foco, entrada del usuario, cancelación o nuevo dictado durante la espera cancela el envío.",
+      "startupAtBootRequiresApproval": "Se requiere aprobación en Ajustes del sistema: permite OpenLess en Elementos de inicio para activar el inicio de sesión."
     },
     "channels": {
       "backToList": "Volver a los canales",
@@ -2366,7 +2367,10 @@
         "notInstalled": "Sin instalar. OpenLess usa la alternativa de portapapeles / WM_PASTE.",
         "registrationBroken": "El registro está dañado. Reinstala el IME de OpenLess.",
         "notWindows": "Solo disponible en Windows."
-      }
+      },
+      "repairLegacyGrants": "Restablecer registros de accesibilidad",
+      "repairLegacyGrantsDesc": "Borra entradas antiguas de Accesibilidad de firmas previas y vuelve a solicitar el permiso oficial en segundo plano.",
+      "repairLegacyGrantsAction": "Restablecer"
     },
     "inputMethod": {
       "guidanceTitle": "Método de entrada de OpenLess",
@@ -2548,7 +2552,8 @@
           "desc": "La actualización automática no pudo terminar: {{error}}. Puedes descargar e instalar la última versión manualmente."
         },
         "manualDownload": "Descargar manualmente"
-      }
+      },
+      "linuxUpdateNotifyBody": "OpenLess {{version}} está disponible. Consulta los detalles en la página de versiones."
     }
   },
   "startup": {

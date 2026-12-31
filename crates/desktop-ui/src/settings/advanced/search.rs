@@ -297,8 +297,12 @@ impl Workspace {
                     row().child(
                         p.button("details", self.t("desktop.details"))
                             .child(icon("external", 12., p.muted))
-                            .on_press(self.click(cx, |_, _, cx| {
-                                cx.open_url("https://api-docs.deepseek.com/guides/search/")
+                            .on_press(self.click(cx, |s, _, _cx| {
+                                let _ = s.desktop.core.request_host_action(
+                                    openless_core::HostAction::OpenExternalUrl(
+                                        "https://api-docs.deepseek.com/guides/search/".into(),
+                                    ),
+                                );
                             })),
                     ),
                 )

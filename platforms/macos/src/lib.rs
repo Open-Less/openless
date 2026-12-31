@@ -6,4 +6,5 @@ pub mod ax;
 pub mod event_tap;
 pub mod microphone_mode;
 pub mod permissions;
+pub mod workspace;
 pub mod shortcuts;

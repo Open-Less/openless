@@ -565,7 +565,7 @@ impl OpenLessBackend {
         if let Err(error) = self
             .deps
             .host_actions
-            .request(HostAction::OpenSystemSettings("microphone".into()))
+            .request(HostAction::OpenSystemSettings(crate::SettingsPane::Microphone))
         {
             log::warn!(
                 "[recording] cannot open microphone settings: {:?}",

@@ -1757,7 +1757,8 @@
       "autoEnterAfterInsertDesc": "可選。僅在一般非串流整段文字成功插入前景且焦點與工作階段未變時，額外送出一次普通 Return。空文字、複製回退、串流輸入、素材、速記／提問、失敗或焦點變更皆會略過，不影響換行模式。",
       "autoEnterAfterInsertDescLinux": "可選。僅在一般非串流整段文字成功插入前景且焦點與工作階段未變時送出一次普通 Return。支援新版 Fcitx5 外掛、IBus OpenLess 引擎或已授權的 Portal 鍵盤；僅 AT-SPI 或剪貼簿回退時不可用。不影響換行模式。",
       "autoEnterAfterInsertDelayLabel": "自動送出 Enter 延時（毫秒）",
-      "autoEnterAfterInsertDelayDesc": "在文字插入後等待 0–1000 毫秒再送出 Return。等待期間若焦點變更、發生鍵盤／滑鼠操作、取消或開始新錄音，將自動取消送出。"
+      "autoEnterAfterInsertDelayDesc": "在文字插入後等待 0–1000 毫秒再送出 Return。等待期間若焦點變更、發生鍵盤／滑鼠操作、取消或開始新錄音，將自動取消送出。",
+      "startupAtBootRequiresApproval": "需在系統設定中手動允許：請在登入項目中允許 OpenLess 後，開機自啟才會生效。"
     },
     "channels": {
       "backToList": "返回渠道列表",
@@ -2366,7 +2367,10 @@
         "notInstalled": "未安裝。OpenLess 正在使用剪貼簿 / WM_PASTE 兜底。",
         "registrationBroken": "註冊已損壞。請重新安裝 OpenLess 輸入法。",
         "notWindows": "僅 Windows 可用。"
-      }
+      },
+      "repairLegacyGrants": "重置輔助功能舊記錄",
+      "repairLegacyGrantsDesc": "清除舊簽章遺留的輔助功能授權記錄並重新發起系統官方授權請求，於背景執行。",
+      "repairLegacyGrantsAction": "重置舊記錄"
     },
     "inputMethod": {
       "guidanceTitle": "OpenLess 輸入法",
@@ -2548,7 +2552,8 @@
           "desc": "自動更新未能完成：{{error}}。你可以前往下載頁手動下載安裝最新版本。"
         },
         "manualDownload": "手動下載"
-      }
+      },
+      "linuxUpdateNotifyBody": "發現新版本 OpenLess {{version}}，可在發佈頁檢視詳情。"
     }
   },
   "startup": {
