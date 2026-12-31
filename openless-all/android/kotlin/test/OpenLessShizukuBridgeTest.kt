@@ -6,7 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpenLessShizukuBridgeTest {
-    private val serviceComponent = "com.openless.app/com.openless.app.OpenLessAccessibilityService"
+    private val serviceComponent =
+        "com.openless.app/com.google.android.accessibility.selecttospeak.SelectToSpeakService"
+    private val legacyServiceComponent = "com.openless.app/com.openless.app.OpenLessAccessibilityService"
     private val thirdParty = "com.example/.OtherService"
 
     @Test
@@ -31,6 +33,16 @@ class OpenLessShizukuBridgeTest {
         val merged =
             OpenLessShizukuBridge.mergeEnabledAccessibilityServices(current, serviceComponent)
         assertEquals(serviceComponent, merged)
+    }
+
+    @Test
+    fun mergeMigratesLegacyOpenLessComponentToCompatibilityComponent() {
+        val current = "$thirdParty:$legacyServiceComponent"
+        val merged =
+            OpenLessShizukuBridge.mergeEnabledAccessibilityServices(current, serviceComponent)
+        assertTrue(merged.contains(thirdParty))
+        assertTrue(merged.contains(serviceComponent))
+        assertFalse(merged.contains(legacyServiceComponent))
     }
 
     @Test
@@ -147,6 +159,16 @@ class OpenLessShizukuBridgeTest {
     }
 
     @Test
+    fun requiresManualRecoveryAllowsLegacyOpenLessMigrationWhenGlobalDisabled() {
+        assertFalse(
+            OpenLessShizukuBridge.requiresManualRecovery(
+                OpenLessShizukuBridge.AccessibilitySettingsSnapshot(legacyServiceComponent, "0"),
+                serviceComponent,
+            ),
+        )
+    }
+
+    @Test
     fun recoveryFailureMessageKeyPrefersPartialRollbackWhenEnabledLeftOn() {
         val rollback =
             OpenLessShizukuBridge.RecoveryRollbackStatus(
@@ -242,27 +264,32 @@ class OpenLessShizukuBridgeTest {
     }
 
     @Test
-    fun mergeDoesNotDuplicateOpenLessShortForm() {
+    fun mergeMigratesLegacyShortFormToCompatibilityComponent() {
         val shortForm = "com.openless.app/.OpenLessAccessibilityService"
         val merged =
             OpenLessShizukuBridge.mergeEnabledAccessibilityServices(shortForm, serviceComponent)
-        assertEquals(shortForm, merged)
+        assertEquals(serviceComponent, merged)
     }
 
     @Test
-    fun mergeTreatsEquivalentComponentIdsAsSame() {
-        val shortForm = "com.openless.app/.OpenLessAccessibilityService"
-        val merged = OpenLessShizukuBridge.mergeEnabledAccessibilityServices(null, shortForm)
-        val mergedAgain =
+    fun mergeTreatsLegacyComponentAsOwnedDuringMigration() {
+        val merged = OpenLessShizukuBridge.mergeEnabledAccessibilityServices(
+            null,
+            "com.openless.app/.OpenLessAccessibilityService",
+        )
+        val migrated =
             OpenLessShizukuBridge.mergeEnabledAccessibilityServices(merged, serviceComponent)
-        assertTrue(OpenLessShizukuBridge.servicesListsEqual(mergedAgain, shortForm))
-        assertEquals(1, OpenLessShizukuBridge.parseServiceEntries(mergedAgain).size)
+        assertEquals(serviceComponent, migrated)
+        assertEquals(1, OpenLessShizukuBridge.parseServiceEntries(migrated).size)
     }
 
     @Test
-    fun requiresManualRecoveryIgnoresEquivalentOpenLessEntry() {
-        val shortForm = "com.openless.app/.OpenLessAccessibilityService"
-        val snapshot = OpenLessShizukuBridge.AccessibilitySettingsSnapshot(shortForm, "0")
+    fun requiresManualRecoveryIgnoresLegacyOpenLessEntry() {
+        val snapshot =
+            OpenLessShizukuBridge.AccessibilitySettingsSnapshot(
+                "com.openless.app/.OpenLessAccessibilityService",
+                "0",
+            )
         assertFalse(OpenLessShizukuBridge.requiresManualRecovery(snapshot, serviceComponent))
     }
 
@@ -278,8 +305,8 @@ class OpenLessShizukuBridgeTest {
         val merged =
             OpenLessShizukuBridge.mergeEnabledAccessibilityServices(thirdParty, serviceComponent)
         assertTrue(OpenLessShizukuBridge.verifyReadbackExact(merged, merged))
-        val shortFormReadback = "$thirdParty:com.openless.app/.OpenLessAccessibilityService"
-        assertTrue(OpenLessShizukuBridge.verifyReadbackExact(shortFormReadback, merged))
+        val legacyReadback = "$thirdParty:com.openless.app/.OpenLessAccessibilityService"
+        assertFalse(OpenLessShizukuBridge.verifyReadbackExact(legacyReadback, merged))
     }
 
     @Test

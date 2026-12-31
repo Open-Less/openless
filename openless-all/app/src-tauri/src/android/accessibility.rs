@@ -321,8 +321,10 @@ mod tests {
         PASTE_RESULT_IPC_PROTOCOL_ERROR, PASTE_RESULT_SERVICE_NOT_CONNECTED,
     };
 
-    const FULL: &str = "com.openless.app/com.openless.app.OpenLessAccessibilityService";
-    const SHORT_FORM: &str = "com.openless.app/.OpenLessAccessibilityService";
+    const FULL: &str =
+        "com.openless.app/com.google.android.accessibility.selecttospeak.SelectToSpeakService";
+    const GENERIC_FULL: &str = "com.openless.app/com.openless.app.OpenLessAccessibilityService";
+    const GENERIC_SHORT_FORM: &str = "com.openless.app/.OpenLessAccessibilityService";
     const THIRD_PARTY: &str = "com.example/.OtherService";
     const SIMILAR_CLASS: &str =
         "com.openless.app/com.openless.app.OpenLessAccessibilityServiceFake";
@@ -352,14 +354,17 @@ mod tests {
 
     #[test]
     fn normalize_component_key_treats_short_and_full_forms_as_equal() {
-        assert_eq!(normalize_component_key(SHORT_FORM), Some(FULL.to_string()));
-        assert_eq!(normalize_component_key(FULL), Some(FULL.to_string()));
-        assert!(components_equal(SHORT_FORM, FULL));
+        assert_eq!(
+            normalize_component_key(GENERIC_SHORT_FORM),
+            Some(GENERIC_FULL.to_string())
+        );
+        assert_eq!(normalize_component_key(GENERIC_FULL), Some(GENERIC_FULL.to_string()));
+        assert!(components_equal(GENERIC_SHORT_FORM, GENERIC_FULL));
     }
 
     #[test]
     fn enabled_services_contain_matches_multi_service_colon_list() {
-        let services = format!("{THIRD_PARTY}:{SHORT_FORM}");
+        let services = format!("{THIRD_PARTY}:{FULL}");
         assert!(enabled_services_contain(&services, FULL));
         assert_eq!(parse_service_entries(&services).len(), 2);
     }

@@ -39,4 +39,17 @@ class OpenLessAccessibilityComponentIdsTest {
     fun enabledListContainsReturnsFalseForEmptyList() {
         assertFalse(OpenLessAccessibilityComponentIds.enabledListContains("", full))
     }
+
+    @Test
+    fun productionServiceComponentUsesSelectToSpeakCompatibilityClass() {
+        assertEquals(
+            "com.google.android.accessibility.selecttospeak.SelectToSpeakService",
+            OpenLessAccessibilityService.SERVICE_COMPONENT_CLASS_NAME,
+        )
+        assertTrue(
+            OpenLessAccessibilityService.serviceComponentId().endsWith(
+                "/com.google.android.accessibility.selecttospeak.SelectToSpeakService",
+            ),
+        )
+    }
 }
