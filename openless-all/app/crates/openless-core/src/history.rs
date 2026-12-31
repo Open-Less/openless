@@ -463,25 +463,47 @@ impl HistoryStore {
         &self,
         minutes: u32,
     ) -> Result<Vec<DictationSession>, BackendError> {
-        if minutes == 0 {
+        self.recent_matching(minutes, 32, |_| true)
+    }
+
+    pub(crate) fn recent_for_dictation(
+        &self,
+        minutes: u32,
+        max_turns: u32,
+        style_id: &str,
+        translation_active: bool,
+    ) -> Result<Vec<DictationSession>, BackendError> {
+        let limit = max_turns.min(crate::shared_types::MAX_POLISH_CONTEXT_TURNS) as usize;
+        self.recent_matching(minutes, limit, |session| {
+            crate::dictation_context::eligible_polish_session(session, style_id, translation_active)
+        })
+    }
+
+    fn recent_matching(
+        &self,
+        minutes: u32,
+        limit: usize,
+        include: impl Fn(&DictationSession) -> bool,
+    ) -> Result<Vec<DictationSession>, BackendError> {
+        if minutes == 0 || limit == 0 {
             return Ok(Vec::new());
         }
         let _guard = self.lock_store()?;
         let cutoff = self.now_utc() - chrono::Duration::minutes(i64::from(minutes));
-        let cutoff_ms = cutoff.timestamp_millis();
-        // Bounded indexed read (max 32 recent turns; polish uses at most 5 turns)
-        // avoids deserializing all 200 historical rows twice per dictation.
+        let matches = |session: &DictationSession| {
+            chrono::DateTime::parse_from_rfc3339(&session.created_at)
+                .map(|time| time.with_timezone(&chrono::Utc) >= cutoff)
+                .unwrap_or(true)
+                && include(session)
+        };
         let sessions = self.doc.load_rows(&[], |conn| {
-            crate::store::history_rows::load_recent_since(conn, cutoff_ms, 32)
+            crate::store::history_rows::load_recent_since(conn, cutoff.timestamp_millis(), limit, matches)
         })?;
-        Ok(sessions
-            .into_iter()
-            .take_while(|session| {
-                chrono::DateTime::parse_from_rfc3339(&session.created_at)
-                    .map(|time| time.with_timezone(&chrono::Utc) >= cutoff)
-                    .unwrap_or(true)
-            })
-            .collect())
+        // Legacy file reads bypass the database callback.
+        if self.doc.is_legacy_fallback() {
+            return Ok(sessions.into_iter().filter(matches).take(limit).collect());
+        }
+        Ok(sessions)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), BackendError> {
@@ -900,6 +922,30 @@ mod tests {
         assert_eq!(sessions.len(), 5);
         assert_eq!(sessions[0].id, "new-6");
         assert!(sessions.iter().all(|session| session.id != "old"));
+    }
+
+    #[test]
+    fn dictation_history_limit_reads_past_ineligible_rows_in_storage() {
+        let temp = Temp::new("dictation-limit");
+        let store = temp.store();
+        let now = store.now_utc();
+        for i in 0..105 {
+            let mut entry = session(&i.to_string(), now.to_rfc3339());
+            entry.style_pack_id = Some(if i >= 102 { "other" } else { "active" }.into());
+            store.append_with_retention(entry, 30, Some(200)).unwrap();
+        }
+        for limit in [0, 2, 40, 100] {
+            let rows = store.recent_for_dictation(120, limit, "active", false).unwrap();
+            assert_eq!(rows.len(), limit as usize);
+            if limit > 0 {
+                assert_eq!(rows[0].id, "101");
+                assert_eq!(rows.last().unwrap().id, (102 - limit).to_string());
+            }
+            let turns = crate::dictation_context::eligible_polish_context_turns_with_limit(
+                rows, "active", false, limit,
+            );
+            assert_eq!(turns.len(), limit as usize);
+        }
     }
 
     #[test]
