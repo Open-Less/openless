@@ -16,7 +16,6 @@ use std::{
     ops::Deref,
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use util::ResultExt;
@@ -63,9 +62,8 @@ use crate::platform::{
 use crate::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, DisplayId, FileDropEvent, Keystroke,
     LinuxKeyboardLayout, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, Platform,
-    PlatformDisplay, PlatformInput, PlatformKeyboardLayout, PlatformTextSystem, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowParams, X11Window,
-    modifiers_from_xinput_info, point, px,
+    PlatformDisplay, PlatformInput, PlatformKeyboardLayout, Point, RequestFrameOptions,
+    ScrollDelta, Size, TouchPhase, WindowParams, X11Window, modifiers_from_xinput_info, point, px,
 };
 
 /// Value for DeviceId parameters which selects all devices.
@@ -300,25 +298,13 @@ impl X11ClientStatePtr {
 }
 
 #[derive(Clone)]
-pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
+pub(crate) struct X11Client(Rc<RefCell<X11ClientState>>);
 
 impl X11Client {
     pub(crate) fn new() -> anyhow::Result<Self> {
-        Self::with_shared(None)
-    }
-
-    /// OpenLess: reuses the renderer and fonts of a Wayland client that needs X11 popups.
-    pub(crate) fn with_shared(
-        shared: Option<(BladeContext, Arc<dyn PlatformTextSystem>)>,
-    ) -> anyhow::Result<Self> {
         let event_loop = EventLoop::try_new()?;
 
-        let (shared_gpu_context, shared_text_system) = shared.unzip();
-        let signal = event_loop.get_signal();
-        let (common, main_receiver) = match shared_text_system {
-            Some(text_system) => LinuxCommon::with_text_system(signal, text_system),
-            None => LinuxCommon::new(signal),
-        };
+        let (common, main_receiver) = LinuxCommon::new(event_loop.get_signal());
 
         let handle = event_loop.handle();
 
@@ -425,10 +411,7 @@ impl X11Client {
             .to_string();
         let keyboard_layout = LinuxKeyboardLayout::new(layout_name.into());
 
-        let gpu_context = match shared_gpu_context {
-            Some(gpu_context) => gpu_context,
-            None => BladeContext::new().context("Unable to init GPU context")?,
-        };
+        let gpu_context = BladeContext::new().context("Unable to init GPU context")?;
 
         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
             .context("Failed to create resource database")?;
@@ -532,17 +515,6 @@ impl X11Client {
             clipboard_item: None,
             xdnd_state: Xdnd::default(),
         }))))
-    }
-
-    /// OpenLess: picks up a scale that changed since the connection was made.
-    pub(crate) fn refresh_scale_factor(&self) {
-        let mut state = self.0.borrow_mut();
-        if let Some(database) =
-            x11rb::resource_manager::new_from_default(&state.xcb_connection).log_err()
-        {
-            state.scale_factor =
-                get_scale_factor(&state.xcb_connection, &database, state.x_root_index);
-        }
     }
 
     pub fn process_x11_events(

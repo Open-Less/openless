@@ -3,7 +3,7 @@ use blade_graphics as gpu;
 use std::sync::Arc;
 use util::ResultExt;
 
-#[derive(Clone)]
+#[cfg_attr(target_os = "macos", derive(Clone))]
 pub struct BladeContext {
     pub(super) gpu: Arc<gpu::Context>,
 }

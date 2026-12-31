@@ -106,19 +106,12 @@ pub(crate) struct LinuxCommon {
 
 impl LinuxCommon {
     pub fn new(signal: LoopSignal) -> (Self, Channel<Runnable>) {
+        let (main_sender, main_receiver) = calloop::channel::channel::<Runnable>();
+
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let text_system = Arc::new(crate::CosmicTextSystem::new());
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let text_system = Arc::new(crate::NoopTextSystem::new());
-
-        Self::with_text_system(signal, text_system)
-    }
-
-    pub fn with_text_system(
-        signal: LoopSignal,
-        text_system: Arc<dyn PlatformTextSystem>,
-    ) -> (Self, Channel<Runnable>) {
-        let (main_sender, main_receiver) = calloop::channel::channel::<Runnable>();
 
         let callbacks = PlatformHandlers::default();
 

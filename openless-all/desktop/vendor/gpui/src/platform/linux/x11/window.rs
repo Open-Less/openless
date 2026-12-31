@@ -1013,10 +1013,6 @@ impl X11WindowStatePtr {
     }
 
     pub fn refresh(&self, request_frame_options: RequestFrameOptions) {
-        // OpenLess: a frame timer can still fire between closing a popup and its cleanup.
-        if self.state.borrow().destroyed {
-            return;
-        }
         let mut cb = self.callbacks.borrow_mut();
         if let Some(ref mut fun) = cb.request_frame {
             fun(request_frame_options);

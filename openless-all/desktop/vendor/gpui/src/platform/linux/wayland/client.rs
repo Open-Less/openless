@@ -68,8 +68,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use xkbcommon::xkb::ffi::XKB_KEYMAP_FORMAT_TEXT_V1;
 use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
-#[cfg(feature = "x11")]
-use super::xwayland::XwaylandPopups;
 use super::{
     display::WaylandDisplay,
     window::{ImeInput, WaylandWindowStatePtr},
@@ -82,7 +80,7 @@ use crate::{
     LinuxKeyboardLayout, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformInput, PlatformKeyboardLayout, Point, SCROLL_LINES, ScrollDelta, ScrollWheelEvent,
-    Size, TouchPhase, WindowKind, WindowParams, point, px, size,
+    Size, TouchPhase, WindowParams, point, px, size,
 };
 use crate::{
     SharedString,
@@ -246,48 +244,6 @@ pub(crate) struct WaylandClientState {
     pending_activation: Option<PendingActivation>,
     event_loop: Option<EventLoop<'static, WaylandClientStatePtr>>,
     common: LinuxCommon,
-    #[cfg(feature = "x11")]
-    xwayland: Xwayland,
-}
-
-/// OpenLess: the connection for popups that a compositor without layer-shell would focus.
-#[cfg(feature = "x11")]
-#[derive(Default)]
-enum Xwayland {
-    #[default]
-    Unused,
-    Connected(XwaylandPopups),
-    Unavailable,
-}
-
-#[cfg(feature = "x11")]
-impl WaylandClientState {
-    fn xwayland(&mut self) -> Option<XwaylandPopups> {
-        if matches!(self.xwayland, Xwayland::Unused) {
-            self.xwayland = match XwaylandPopups::connect(
-                self.gpu_context.clone(),
-                self.common.text_system.clone(),
-                &self.loop_handle,
-            ) {
-                Ok(popups) => Xwayland::Connected(popups),
-                Err(err) => {
-                    log::warn!("No XWayland for popups: {err:#}");
-                    Xwayland::Unavailable
-                }
-            };
-        }
-        match &self.xwayland {
-            Xwayland::Connected(popups) => Some(popups.clone()),
-            _ => None,
-        }
-    }
-
-    pub(super) fn forget_xwayland(&mut self, lost: &XwaylandPopups) {
-        if matches!(&self.xwayland, Xwayland::Connected(popups) if popups.is(lost)) {
-            log::warn!("Lost the XWayland connection; the next popup reconnects");
-            self.xwayland = Xwayland::Unused;
-        }
-    }
 }
 
 pub struct DragState {
@@ -666,8 +622,6 @@ impl WaylandClient {
             cursor,
             pending_activation: None,
             event_loop: Some(event_loop),
-            #[cfg(feature = "x11")]
-            xwayland: Xwayland::default(),
         }));
 
         WaylandSource::new(conn, event_queue)
@@ -768,17 +722,6 @@ impl LinuxClient for WaylandClient {
                 .map(|(_, output)| output.clone())
         });
 
-        #[cfg(feature = "x11")]
-        if params.kind == WindowKind::PopUp
-            && !params.focus
-            && state.globals.layer_shell.is_none()
-            && let Some(popups) = state.xwayland()
-        {
-            let loop_handle = state.loop_handle.clone();
-            drop(state);
-            return popups.open(handle, params, output.as_ref(), &loop_handle);
-        }
-
         let (window, surface_id) = WaylandWindow::new(
             handle,
             state.globals.clone(),
@@ -796,13 +739,6 @@ impl LinuxClient for WaylandClient {
 
     fn set_cursor_style(&self, style: CursorStyle) {
         let mut state = self.0.borrow_mut();
-
-        #[cfg(feature = "x11")]
-        if let Xwayland::Connected(popups) = &state.xwayland
-            && popups.set_cursor_style(style)
-        {
-            return;
-        }
 
         let need_update = state.cursor_style != Some(style);
 
