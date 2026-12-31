@@ -9,9 +9,8 @@ nonisolated struct VoiceSessionUseCaseTests {
   func polishFailureAllowsRetryOrUndoAndDoesNotBlockTheNextRecording() async throws {
     let suite = "openless-ipc-" + UUID().uuidString
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
@@ -1217,8 +1216,6 @@ nonisolated struct VoiceSessionUseCaseTests {
   func aSuspendedRecordingCannotAuthorizeAnonymousTextInAnotherField() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let defaults = try #require(UserDefaults(suiteName: dir.lastPathComponent))
-    defer { defaults.removePersistentDomain(forName: dir.lastPathComponent) }
     let mailbox = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
     let context = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil)
     let liveness = ToggleableMockLiveness()
@@ -1252,9 +1249,8 @@ nonisolated struct VoiceSessionUseCaseTests {
   func polishFailureRecoversAcrossProcessRestartPreemptsStuckProcessingAndSupportsContextOnlyTargets() async throws {
     let suite = "openless-restart-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let dbURL = dir.appendingPathComponent("mailbox.sqlite3")
@@ -1455,9 +1451,8 @@ nonisolated struct VoiceSessionUseCaseTests {
   func polishRecoverySurvivesValidationFailureQuickHoldCancelAndRetryClaimInterleaving() async throws {
     let suite = "openless-hold-cancel-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
@@ -1647,9 +1642,8 @@ nonisolated struct VoiceSessionUseCaseTests {
   func postFinishFailuresRecoverSameTargetDraftAndUnrelatedDraftsAvoidPerKeystrokeSQLite() async throws {
     let suite = "openless-postfinish-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
@@ -1774,9 +1768,8 @@ nonisolated struct VoiceSessionUseCaseTests {
   func webViewMemoryWarningRestoresOnlyTheLiveDraftAndReleasesCapture() async throws {
     let suite = "openless-memwarn-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
@@ -1873,9 +1866,8 @@ nonisolated struct VoiceSessionUseCaseTests {
 
     let suite = "openless-zerojump-target-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
@@ -1951,9 +1943,8 @@ nonisolated struct VoiceSessionUseCaseTests {
 
     let suite = "openless-retry-probe-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
@@ -2088,9 +2079,8 @@ nonisolated struct VoiceSessionUseCaseTests {
   func suspendedRetryLosesAnonymousContextProof() async throws {
     let suite = "openless-retry-context-" + UUID().uuidString
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = MemoryPreferenceStore()
     defer {
-      defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: dir)
     }
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))

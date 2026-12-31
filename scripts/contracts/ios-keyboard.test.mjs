@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
@@ -37,3 +37,38 @@ const cleanup = method(capture, 'teardownInternal');
 assert.match(cleanup, /\.setMicrophoneCaptureState\(\.none\)/);
 assert.match(cleanup, /\.removeFromSuperview\(\)/);
 assert.match(cleanup, /^\s*webView\s*=\s*nil\s*$/m);
+
+function collectSwiftFiles(dir) {
+  const out = [];
+  for (const entry of readdirSync(join(REPO_ROOT, dir), { withFileTypes: true })) {
+    const rel = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...collectSwiftFiles(rel));
+    else if (entry.isFile() && entry.name.endsWith('.swift')) out.push(rel);
+  }
+  return out;
+}
+
+const iosTestDirs = [
+  'apps/ios/Packages/OpenLessShared/Tests',
+  'apps/ios/AppTests',
+];
+let iosTestFileCount = 0;
+for (const dir of iosTestDirs) {
+  for (const rel of collectSwiftFiles(dir)) {
+    iosTestFileCount += 1;
+    const source = readFileSync(join(REPO_ROOT, rel), 'utf8');
+    assert.doesNotMatch(
+      source,
+      /UserDefaults\(suiteName:|removePersistentDomain|\bUserDefaults\.standard\b/,
+      `${rel} must inject MemoryPreferenceStore instead of persistent/shared UserDefaults`,
+    );
+  }
+}
+assert.ok(iosTestFileCount > 0, 'iOS test isolation scan found no test files');
+const preferenceStore = readFileSync(
+  join(REPO_ROOT, 'apps/ios/Packages/OpenLessShared/Sources/OpenLessShared/PreferenceStore.swift'),
+  'utf8',
+);
+assert.match(preferenceStore, /public protocol PreferenceStore\b/);
+assert.match(preferenceStore, /extension UserDefaults:\s*PreferenceStore\b/);
+assert.match(preferenceStore, /public final class MemoryPreferenceStore\b/);

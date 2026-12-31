@@ -132,9 +132,9 @@ public struct InterfacePreferenceStore {
   public static let appearanceKey = "ol.ios.appTheme"
   public static let accentColorKey = "ol.ios.accentColor"
 
-  private let defaults: UserDefaults
+  private let defaults: any PreferenceStore
 
-  public init(defaults: UserDefaults = .standard) {
+  public init(defaults: any PreferenceStore = UserDefaults.standard) {
     self.defaults = defaults
   }
 

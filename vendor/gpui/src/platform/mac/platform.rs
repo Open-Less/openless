@@ -1407,12 +1407,15 @@ extern "C" fn will_finish_launching(_this: &mut Object, _: Sel, _: id) {
         // We don't know exactly why. This disables the full heuristic controller.
         //
         // Adapted from: https://github.com/ghostty-org/ghostty/pull/8625
+        //
+        // OpenLess: register in the volatile NSRegistrationDomain instead of
+        // persisting with setObject:forKey:, so headless test processes without
+        // a bundle identifier never write ~/Library/Preferences/openless.plist.
         let name = ns_string("NSAutoFillHeuristicControllerEnabled");
-        let existing_value: id = msg_send![user_defaults, objectForKey: name];
-        if existing_value == nil {
-            let false_value: id = msg_send![class!(NSNumber), numberWithBool:false];
-            let _: () = msg_send![user_defaults, setObject: false_value forKey: name];
-        }
+        let false_value: id = msg_send![class!(NSNumber), numberWithBool:false];
+        let defaults: id =
+            msg_send![class!(NSDictionary), dictionaryWithObject: false_value forKey: name];
+        let _: () = msg_send![user_defaults, registerDefaults: defaults];
     }
 }
 

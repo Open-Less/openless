@@ -82,14 +82,14 @@ public enum KeyboardStyleSelection: Sendable {
     }
   }
 
-  public static func loadState(from defaults: UserDefaults = .standard) -> State {
+  public static func loadState(from defaults: any PreferenceStore = UserDefaults.standard) -> State {
     let selected = normalized(defaults.string(forKey: selectedStyleKey))
     let explicitRaw = selected == nil && defaults.bool(forKey: explicitRawKey)
     let lastApp = defaults.string(forKey: lastAppStyleKey)
     return State(selectedStyleID: selected, explicitRaw: explicitRaw, lastSyncedAppStyleID: lastApp)
   }
 
-  public static func saveState(_ state: State, to defaults: UserDefaults = .standard) {
+  public static func saveState(_ state: State, to defaults: any PreferenceStore = UserDefaults.standard) {
     if let id = normalized(state.selectedStyleID) {
       defaults.set(id, forKey: selectedStyleKey)
     } else {
@@ -107,7 +107,7 @@ public enum KeyboardStyleSelection: Sendable {
     }
   }
 
-  public static func loadMode(from defaults: UserDefaults = .standard) -> VoiceIntentMode {
+  public static func loadMode(from defaults: any PreferenceStore = UserDefaults.standard) -> VoiceIntentMode {
     if let raw = defaults.string(forKey: activeModeKey),
        let mode = VoiceIntentMode(rawValue: raw)
     {
@@ -116,30 +116,30 @@ public enum KeyboardStyleSelection: Sendable {
     return .dictation
   }
 
-  public static func saveMode(_ mode: VoiceIntentMode, to defaults: UserDefaults = .standard) {
+  public static func saveMode(_ mode: VoiceIntentMode, to defaults: any PreferenceStore = UserDefaults.standard) {
     defaults.set(mode.rawValue, forKey: activeModeKey)
   }
 
-  public static func loadTranslationTarget(from defaults: UserDefaults = .standard) -> String? {
+  public static func loadTranslationTarget(from defaults: any PreferenceStore = UserDefaults.standard) -> String? {
     let raw = defaults.string(forKey: selectedTranslationTargetKey)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return raw?.isEmpty == false ? raw : nil
   }
 
-  public static func saveTranslationTarget(_ target: String, to defaults: UserDefaults = .standard) {
+  public static func saveTranslationTarget(_ target: String, to defaults: any PreferenceStore = UserDefaults.standard) {
     let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty {
       defaults.set(trimmed, forKey: selectedTranslationTargetKey)
     }
   }
 
-  public static func loadLastSyncedDefaultTranslation(from defaults: UserDefaults = .standard) -> String? {
+  public static func loadLastSyncedDefaultTranslation(from defaults: any PreferenceStore = UserDefaults.standard) -> String? {
     let raw = defaults.string(forKey: lastSyncedDefaultTranslationKey)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return raw?.isEmpty == false ? raw : nil
   }
 
-  public static func saveLastSyncedDefaultTranslation(_ target: String, to defaults: UserDefaults = .standard) {
+  public static func saveLastSyncedDefaultTranslation(_ target: String, to defaults: any PreferenceStore = UserDefaults.standard) {
     let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty {
       defaults.set(trimmed, forKey: lastSyncedDefaultTranslationKey)

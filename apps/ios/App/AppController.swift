@@ -50,7 +50,7 @@ final class AppController: ObservableObject {
       || services.account.flow != nil
   }
 
-  static func resolvedDeveloperMode(from defaults: UserDefaults = .standard) -> Bool {
+  static func resolvedDeveloperMode(from defaults: any PreferenceStore = UserDefaults.standard) -> Bool {
     guard defaults.object(forKey: developerModeKey) != nil else {
       return defaultDeveloperMode
     }

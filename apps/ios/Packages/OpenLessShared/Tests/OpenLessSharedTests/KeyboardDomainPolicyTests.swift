@@ -370,9 +370,7 @@ struct KeyboardDomainPolicyTests {
 
   @Test("KeyboardStyleSelection persists style, active mode, translation target, and resolves effective style")
   func styleAndModePersistenceRoundTrip() throws {
-    let suiteName = "app.openless.ios.test.style.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryPreferenceStore()
 
     let savedState = KeyboardStyleSelection.State(
       selectedStyleID: "custom.doubao",

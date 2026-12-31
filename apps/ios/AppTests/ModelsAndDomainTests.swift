@@ -143,9 +143,7 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
 
   @MainActor
   func testAppInterfacePreferencesPersistsAndHandlesSyncFailure() {
-    let suiteName = "app.openless.tests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName)!
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryPreferenceStore()
 
     var shouldFail = true
     var synced: [OpenLessShared.InterfacePreferences] = []

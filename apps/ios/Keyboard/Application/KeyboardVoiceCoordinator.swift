@@ -97,7 +97,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   private let localTranscriber: (any KeyboardSpeechTranscribing)?
   private let appGroupIdentifierProvider: () -> String?
   private let notificationCenter: DarwinNotificationCenter
-  private let defaults: UserDefaults
+  private let defaults: any PreferenceStore
 
   weak var contextProvider: (any KeyboardVoiceContextProviding)?
   weak var urlOpener: (any KeyboardVoiceURLOpening)?
@@ -138,7 +138,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     localTranscriber: (any KeyboardSpeechTranscribing)? = nil,
     appGroupIdentifierProvider: @escaping () -> String?,
     notificationCenter: DarwinNotificationCenter = .shared,
-    defaults: UserDefaults = .standard
+    defaults: any PreferenceStore = UserDefaults.standard
   ) {
     self.mailboxProvider = mailboxProvider
     self.sharedMemoryProvider = sharedMemoryProvider
