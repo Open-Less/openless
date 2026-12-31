@@ -441,6 +441,8 @@ fn long_dictation_keeps_the_last_correction_and_escapes_structural_tags() {
     assert!(!user.contains("[truncated]"));
     assert!(user.contains("&lt;insert_here/>"));
     assert!(system.contains("改口只更新被修正的部分"));
+    // Alternatives were A/B tested on Flash and Pro; only this original clause kept
+    // Pro revision cleanup and temporary-disable parameter values intact.
     assert!(system.contains("数量与原对象绑定"));
     assert!(system.contains("临时停用仍保留参数值与开关名"));
     assert!(user.ends_with("严禁附带上下文、回答、解释或前言。"));

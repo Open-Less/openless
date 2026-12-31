@@ -651,21 +651,24 @@ fn reconcile_builtin_packs_upgrades_prompt_only_and_preserves_user_fields() {
 #[test]
 fn reconcile_builtin_packs_upgrades_light_structured_and_formal_from_prior_releases() {
     let cases = [
-        ("builtin.light", "2.0.0", crate::style_packs::legacy_light_v2_0_prompt().to_string(), "3.1.0"),
-        ("builtin.light", "2.1.0", crate::style_packs::legacy_light_v2_1_prompt(), "3.1.0"),
-        ("builtin.light", "2.2.0", crate::style_packs::legacy_light_v2_2_prompt(), "3.1.0"),
-        ("builtin.light", "2.3.0", crate::style_packs::legacy_light_v2_3_prompt(), "3.1.0"),
-        ("builtin.light", "3.0.0", crate::style_packs::legacy_light_v3_0_prompt().to_string(), "3.1.0"),
-        ("builtin.structured", "3.0.0", crate::style_packs::legacy_structured_prompt().to_string(), "5.1.0"),
-        ("builtin.structured", "3.1.0", crate::style_packs::legacy_structured_v3_1_prompt(), "5.1.0"),
-        ("builtin.structured", "4.0.0", crate::style_packs::legacy_structured_v4_0_prompt(), "5.1.0"),
-        ("builtin.structured", "4.1.0", crate::style_packs::legacy_structured_v4_1_prompt(), "5.1.0"),
-        ("builtin.structured", "5.0.0", crate::style_packs::legacy_structured_v5_0_prompt().to_string(), "5.1.0"),
-        ("builtin.formal", "2.0.0", crate::style_packs::legacy_formal_v2_0_prompt().to_string(), "4.1.0"),
-        ("builtin.formal", "2.1.0", crate::style_packs::legacy_formal_v2_1_prompt(), "4.1.0"),
-        ("builtin.formal", "3.0.0", crate::style_packs::legacy_formal_v3_0_prompt(), "4.1.0"),
-        ("builtin.formal", "3.1.0", crate::style_packs::legacy_formal_v3_1_prompt(), "4.1.0"),
-        ("builtin.formal", "4.0.0", crate::style_packs::legacy_formal_v4_0_prompt().to_string(), "4.1.0"),
+        ("builtin.light", "2.0.0", crate::style_packs::legacy_light_v2_0_prompt().to_string(), "3.2.0"),
+        ("builtin.light", "2.1.0", crate::style_packs::legacy_light_v2_1_prompt(), "3.2.0"),
+        ("builtin.light", "2.2.0", crate::style_packs::legacy_light_v2_2_prompt(), "3.2.0"),
+        ("builtin.light", "2.3.0", crate::style_packs::legacy_light_v2_3_prompt(), "3.2.0"),
+        ("builtin.light", "3.0.0", crate::style_packs::legacy_light_v3_0_prompt().to_string(), "3.2.0"),
+        ("builtin.light", "3.1.0", crate::style_packs::legacy_light_v3_1_prompt().to_string(), "3.2.0"),
+        ("builtin.structured", "3.0.0", crate::style_packs::legacy_structured_prompt().to_string(), "5.2.0"),
+        ("builtin.structured", "3.1.0", crate::style_packs::legacy_structured_v3_1_prompt(), "5.2.0"),
+        ("builtin.structured", "4.0.0", crate::style_packs::legacy_structured_v4_0_prompt(), "5.2.0"),
+        ("builtin.structured", "4.1.0", crate::style_packs::legacy_structured_v4_1_prompt(), "5.2.0"),
+        ("builtin.structured", "5.0.0", crate::style_packs::legacy_structured_v5_0_prompt().to_string(), "5.2.0"),
+        ("builtin.structured", "5.1.0", crate::style_packs::legacy_structured_v5_1_prompt().to_string(), "5.2.0"),
+        ("builtin.formal", "2.0.0", crate::style_packs::legacy_formal_v2_0_prompt().to_string(), "4.2.0"),
+        ("builtin.formal", "2.1.0", crate::style_packs::legacy_formal_v2_1_prompt(), "4.2.0"),
+        ("builtin.formal", "3.0.0", crate::style_packs::legacy_formal_v3_0_prompt().to_string(), "4.2.0"),
+        ("builtin.formal", "3.1.0", crate::style_packs::legacy_formal_v3_1_prompt(), "4.2.0"),
+        ("builtin.formal", "4.0.0", crate::style_packs::legacy_formal_v4_0_prompt().to_string(), "4.2.0"),
+        ("builtin.formal", "4.1.0", crate::style_packs::legacy_formal_v4_1_prompt().to_string(), "4.2.0"),
     ];
     for (id, old_version, old_prompt, expected_version) in cases {
         let mut packs = builtin_style_packs();
@@ -848,7 +851,7 @@ fn offline_install_and_legacy_preferences_upgrade_once_without_changing_choice()
             .find(|pack| pack.id == "builtin.structured")
             .unwrap()
             .version,
-        "5.1.0"
+        "5.2.0"
     );
     assert!(!super::reconcile_builtin_packs(&mut packs));
     let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
