@@ -392,7 +392,7 @@
       "failed": "Error al mejorar"
     },
     "insertedRawFallback": "Original insertado · Pulido fallido",
-    "pasteSentRawFallback": "Texto sin confirmar · Falló la revisión",
+    "pasteSentRawFallback": "Pegado original enviado · Revisión fallida",
     "copiedRawFallback": "Original copiado · Pulido fallido",
     "savedRawFallback": "Original guardado · Pulido fallido",
     "styleSwitchMissingLlmTitle": "Cambiado a {{style}} · Sin LLM",
@@ -923,7 +923,7 @@
     "chars": "{{count}} caracteres",
     "vocabHits": "{{count}} coincidencias del diccionario",
     "inserted": "Insertado",
-    "pasteSent": "Inserción sin confirmar",
+    "pasteSent": "Pegado enviado",
     "copiedFallback": "Copiado (usa {{shortcut}})",
     "notRequested": "No se solicitó insertar",
     "insertFailed": "No se pudo insertar",
@@ -1383,8 +1383,7 @@
       "dictationReferencesTitle": "Adjuntos del dictado",
       "cursorContextTitle": "Percepción",
       "startupDiagnosticsTitle": "Diagnóstico de inicio",
-      "cursorContextHint": "Activado de forma predeterminada.",
-      "smartMicrophoneTitle": "Micrófono inteligente"
+      "cursorContextHint": "Activado de forma predeterminada."
     },
     "advancedGroups": {
       "recording": "Grabación",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "Descargar manualmente"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "Activar Micrófono inteligente",
-      "enabledDesc": "Para configuraciones con varios micrófonos o habitaciones en un equipo. Al desactivarlo se mantiene la grabación normal con un micrófono.",
-      "scopeTitle": "Alcance de captura y privacidad",
-      "scopeBody": "Los micrófonos participantes solo se abren durante una grabación iniciada por ti, nunca en reposo. La selección se ejecuta localmente en tiempo real y solo la pista ganadora pasa al reconocimiento o archivo; las descartadas nunca se guardan ni se suben.",
-      "fallbackTitle": "Respaldo automático",
-      "fallbackBody": "Si solo hay un micrófono participante o uno falla o se desconecta durante la grabación, OpenLess cambia automáticamente al micrófono disponible o al modo estándar de un solo micrófono.",
-      "statusTitle": "Estado actual",
-      "statusOff": "El Micrófono inteligente está desactivado. Se usa la grabación normal con un micrófono.",
-      "statusRecording": "Micrófono activo: {{device}} ({{healthy}}/{{total}} activos)",
-      "statusLastSession": "Última grabación con {{device}}.",
-      "statusReadyMulti": "Listo: {{count}} micrófonos participarán al iniciar una grabación.",
-      "statusReadySingle": "Solo hay 1 micrófono participante disponible. La grabación usará el modo de un micrófono hasta conectar otro.",
-      "statusReadyNone": "No hay micrófonos participantes activados. Se usará tu micrófono preferido o predeterminado.",
-      "devicesTitle": "Micrófonos participantes",
-      "devicesDesc": "Elige qué entradas conectadas participan al grabar. Desactiva cables virtuales o entradas sin uso para evitar interferencias.",
-      "deviceDefaultTag": "Predeterminado",
-      "devicePreferredTag": "Respaldo preferido",
-      "deviceActiveTag": "Activo ahora",
-      "devicesEmpty": "No se detectaron dispositivos de entrada. Conecta micrófonos y actualiza.",
-      "permissionNeeded": "Concede permiso de micrófono para ver y configurar los dispositivos participantes.",
-      "fallbackReason": {
-        "singleDevice": "Respaldo de un micrófono: solo hay un micrófono participante disponible.",
-        "partialOpenFailed": "Modo degradado: algunos micrófonos no se abrieron; continuando con {{healthy}} de {{total}}.",
-        "deviceDisconnected": "Respaldo activado: un micrófono se desconectó; continuando con {{device}}.",
-        "fallbackToDefault": "Respaldo estándar: no se pudo iniciar la captura múltiple; se usa un solo micrófono."
-      },
-      "recordingBanner": "El Micrófono inteligente (experimental) está activado: alterna automáticamente entre los micrófonos participantes. El preferido se usa como respaldo.",
-      "manageLink": "Configurar Micrófono inteligente"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "Conserva grabaciones de depuración, inspecciona el contexto del cursor y exporta registros.",
       "voiceEnhancement": "Configura el procesamiento de audio avanzado, la reducción de ruido y la supresión del eco de reproducción.",
       "cursorContext": "Gestiona el contexto del cursor, el aprendizaje de correcciones y los hábitos de expresión.",
-      "startupDiagnostics": "Revisa los tiempos de inicio, los intercambios con el backend y las sondas diferidas.",
-      "smartMicrophone": "Selecciona automáticamente la voz más clara entre varios micrófonos conectados al grabar."
+      "startupDiagnostics": "Revisa los tiempos de inicio, los intercambios con el backend y las sondas diferidas."
     },
     "descriptions": {
       "general": "Supervisión del micrófono, estilo de la cápsula, inserción de texto y entrada remota.",
@@ -3401,11 +3369,6 @@
     "sendRequest": "Envía la solicitud al dispositivo de confianza. Compara los códigos completos y pega aquí el justificante de aprobación."
   },
   "desktop": {
-    "smartMicBadgeFallback": "Respaldo",
-    "smartMicBadgeUnavailable": "No disponible",
-    "smartMicBadgeDisconnected": "Desconexión",
-    "smartMicBadgeLost": "Sin micrófonos activos",
-    "smartMicBadgeSingle": "Un micro",
     "archiveWarning": "No se pudo confirmar si se guardó esta entrada.",
     "temporaryCopy": "Revisa el destino antes de copiar. Se conservan las 4 últimas entradas sin guardar hasta 10 minutos o hasta que salgas.",
     "copyOriginal": "Copiar original",

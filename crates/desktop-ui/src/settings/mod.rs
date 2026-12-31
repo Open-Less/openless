@@ -193,11 +193,6 @@ impl Workspace {
         self.model_event(event, cx);
         use openless_core::BackendEventKind::*;
         match event {
-            DictationStateChanged(_) | DictationJobsChanged(_)
-                if self.page == Page::Settings && self.settings.sub == "recording" =>
-            {
-                self.mic_capture_changed(cx);
-            }
             BackendStopping => self.settings.mic.leave(),
             MicrophoneDevicesChanged => {
                 if self.guide_open()
@@ -205,17 +200,8 @@ impl Workspace {
                 {
                     self.check_permissions(cx);
                 }
-                if self.page == Page::Settings
-                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
-                {
+                if self.page == Page::Settings && self.settings.sub == "recording" {
                     self.load_devices(cx)
-                }
-            }
-            SmartMicStatusChanged(_) => {
-                if self.page == Page::Settings
-                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
-                {
-                    cx.notify()
                 }
             }
             PermissionChanged(permissions) => {
@@ -229,9 +215,7 @@ impl Workspace {
                 if permissions.accessibility == openless_core::PermissionState::Granted {
                     self.shortcut_access_granted(cx);
                 }
-                if self.page == Page::Settings
-                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
-                {
+                if self.page == Page::Settings && self.settings.sub == "recording" {
                     self.load_devices(cx);
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -658,11 +642,6 @@ impl Workspace {
         let searching = !query.trim().is_empty();
         let section = self.settings.section;
         let id = self.settings.sub;
-        self.sync_mic_preview(
-            !searching && section == "general" && id == "recording",
-            w,
-            cx,
-        );
         let child = !searching && !id.is_empty() && section != "services";
         let active = target(section, if child { id } else { "" }).unwrap_or(&TARGETS[0]);
         let (title, desc, content) = if searching {

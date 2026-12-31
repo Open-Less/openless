@@ -2095,7 +2095,11 @@ async fn routed_dictation_keeps_the_frozen_pack_and_restores_captured_app() {
             assert!(user.contains("<scene>应用：VS Code"));
             let pack = backend.get_style_pack(id).unwrap();
             let style_head = pack.prompt.split("{{HOTWORDS}}").next().unwrap().trim();
-            assert!(system.contains(style_head), "{id}, translation={translation_requested}");
+            // The compiler strips shipped red-line boilerplate absorbed by the kernel;
+            // compose_system_prompt applies the exact same cleaning as compilation.
+            let cleaned_style = openless_core::prompt_compose::compose_system_prompt(style_head, &[]);
+            assert!(!cleaned_style.is_empty());
+            assert!(system.contains(&cleaned_style), "{id}, translation={translation_requested}");
             if id == openless_core::BUILTIN_INTENT_ID || id == alias.id {
                 assert_eq!(pack.version, "2.1.0");
                 assert_eq!(pack.prompt, pack.selection_prompt);

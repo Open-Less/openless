@@ -42,17 +42,6 @@ impl OpenLessBackend {
     }
 }
 
-pub use crate::audio::smart_mic::smart_mic_included;
-
-pub fn smart_mic_exclusions(excluded: &[String], name: &str, include: bool) -> Vec<String> {
-    let mut result = excluded.to_vec();
-    result.retain(|item| item.trim() != name.trim());
-    if !include {
-        result.push(name.to_owned());
-    }
-    result
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MicEmptyState {
     Checking,
@@ -185,17 +174,6 @@ mod tests {
         assert!(Linux
             .preview_input(Some(PermissionState::Granted), &devices, "", true)
             .is_none());
-    }
-
-    #[test]
-    fn exclusions_use_trimmed_identity_and_replace_previous_values() {
-        let excluded = vec!["USB".into(), " Desk ".into()];
-        assert!(!smart_mic_included(&excluded, "Desk"));
-        assert_eq!(smart_mic_exclusions(&excluded, "Desk", true), ["USB"]);
-        assert_eq!(
-            smart_mic_exclusions(&excluded, "Desk", false),
-            ["USB", "Desk"]
-        );
     }
 
     #[test]

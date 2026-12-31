@@ -795,13 +795,7 @@ impl Workspace {
         let p = self.p;
         let active = e.dirty();
         let narrow = narrow_detail(self.size.width);
-        let pill = |id: &'static str| {
-            row()
-                .id(id)
-                .gap(dp(6.))
-                .items_center()
-                .flex_shrink_0()
-        };
+        let pill = |id: &'static str| row().id(id).gap(dp(6.)).items_center().flex_shrink_0();
         let ghost = |key: &'static str, glyph: &str, ink: Hsla| {
             let name = self.t(key);
             p.control(key)

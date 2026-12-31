@@ -375,14 +375,7 @@ impl Workspace {
         });
         let max_action_row_w_dp = packs
             .iter()
-            .map(|pack| {
-                style_action_row_width_dp(
-                    activate_w,
-                    export_w,
-                    edit_w,
-                    pack.is_editable(),
-                )
-            })
+            .map(|pack| style_action_row_width_dp(activate_w, export_w, edit_w, pack.is_editable()))
             .fold(0_f32, f32::max);
         let layout = style_grid_layout(
             self.size.width,
@@ -936,8 +929,8 @@ mod tests {
     use super::{
         STYLE_CARD_ACTION_GAP_DP, STYLE_CARD_ACTION_H_DP, STYLE_CARD_HEADER_GAP_DP,
         STYLE_CARD_ICON_DP, STYLE_CARD_MIN_H_DP, STYLE_CARD_ORIGIN_GAP_DP,
-        STYLE_CARD_ORIGIN_SLOT_DP, style_action_row_width_dp,
-        style_card_inner_width_dp, style_grid_layout,
+        STYLE_CARD_ORIGIN_SLOT_DP, style_action_row_width_dp, style_card_inner_width_dp,
+        style_grid_layout,
     };
 
     #[test]

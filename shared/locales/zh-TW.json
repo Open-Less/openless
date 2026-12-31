@@ -392,7 +392,7 @@
       "failed": "潤色失敗"
     },
     "insertedRawFallback": "已插入原文 · 潤色失敗",
-    "pasteSentRawFallback": "原文插入未確認 · 潤色失敗",
+    "pasteSentRawFallback": "原文已嘗試貼上 · 潤色失敗",
     "copiedRawFallback": "已複製原文 · 潤色失敗",
     "savedRawFallback": "已儲存原文 · 潤色失敗",
     "styleSwitchMissingLlmTitle": "已切換至「{{style}}」· 未設定語言模型",
@@ -923,7 +923,7 @@
     "chars": "{{count}} 字",
     "vocabHits": "{{count}} 個熱詞",
     "inserted": "已插入",
-    "pasteSent": "插入未確認",
+    "pasteSent": "已嘗試貼上",
     "copiedFallback": "已複製(需 {{shortcut}})",
     "notRequested": "未要求插入",
     "insertFailed": "插入失敗",
@@ -1383,8 +1383,7 @@
       "dictationReferencesTitle": "聽寫素材",
       "cursorContextTitle": "感知",
       "startupDiagnosticsTitle": "啟動診斷",
-      "cursorContextHint": "預設開啟。",
-      "smartMicrophoneTitle": "智慧麥克風"
+      "cursorContextHint": "預設開啟。"
     },
     "advancedGroups": {
       "recording": "錄音",
@@ -1549,7 +1548,7 @@
       "migrationNoticeTitle": "預設已改為切換式說話",
       "migrationNoticeDesc": "如果你之前改過快捷鍵觸發方式，請在這裡手動確認一次。本次更新調整了快捷鍵方式的預設值與讀取邏輯；如果你更習慣按住說話，可以重新切回“按住說話”。",
       "microphoneLabel": "首選麥克風",
-      "microphoneDesc": "選擇優先使用的輸入裝置。裝置暫時不可用時會使用系統預設麥克風，重新連線後自動切回首選裝置。",
+      "microphoneDesc": "選擇優先使用的輸入裝置。裝置無法使用時會使用系統預設麥克風。",
       "microphoneDefault": "系統預設麥克風",
       "microphoneDefaultDesc": "使用系統預設輸入裝置",
       "microphoneSystemDefault": "系統預設",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "手動下載"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "開啟智慧麥克風",
-      "enabledDesc": "適合同一台電腦連接多個房間或多個麥克風的情境。關閉時維持原有單麥克風錄音行為。",
-      "scopeTitle": "擷取範圍與隱私說明",
-      "scopeBody": "僅在你主動開始錄音時才會同時擷取參與麥克風，待機或未錄音時不會開啟多麥監聽。聲音篩選完全在本機即時完成，只有最終選中的人聲會進入辨識或儲存；未選中的音軌僅在記憶體中短暫分析並立即丟棄，絕不儲存或上傳。",
-      "fallbackTitle": "自動回退機制",
-      "fallbackBody": "如果目前只連接了 1 個參與麥克風，或錄音中途某個麥克風中斷、異常，會自動無縫切換到其餘正常麥克風或回退為單麥模式，不會中斷收音。",
-      "statusTitle": "目前狀態",
-      "statusOff": "智慧麥克風已關閉，目前使用標準單麥克風錄音。",
-      "statusRecording": "目前收音：{{device}}（{{healthy}}/{{total}} 個麥正常）",
-      "statusLastSession": "上次錄音收音裝置：{{device}}。",
-      "statusReadyMulti": "已就緒：開始錄音時將有 {{count}} 個麥克風參與自動選麥。",
-      "statusReadySingle": "目前僅偵測到 1 個可用參與麥克風，開始錄音時會自動回退為單麥模式；連接更多麥克風後將自動啟用多麥切換。",
-      "statusReadyNone": "目前沒有啟用任何參與麥克風，開始錄音時將自動回退到首選或系統預設麥克風。",
-      "devicesTitle": "參與自動切換的麥克風",
-      "devicesDesc": "選擇錄音時參與自動篩選的輸入裝置。建議關閉虛擬音效卡或不用的麥克風，以減少干擾。",
-      "deviceDefaultTag": "系統預設",
-      "devicePreferredTag": "首選回退",
-      "deviceActiveTag": "正在收音",
-      "devicesEmpty": "未偵測到輸入裝置，請連接麥克風後點擊重新整理。",
-      "permissionNeeded": "請先授予麥克風權限，以檢視並配置參與裝置。",
-      "fallbackReason": {
-        "singleDevice": "單麥回退：目前只有 1 個可用參與麥克風。",
-        "partialOpenFailed": "降級回退：部分麥克風未能開啟，正在使用其餘 {{healthy}}/{{total}} 個麥克風繼續收音。",
-        "deviceDisconnected": "已自動回退：有麥克風在錄音中途斷開，已無縫切換到 {{device}} 繼續收音。",
-        "fallbackToDefault": "標準回退：多麥擷取未能啟動，已回退為標準單麥克風錄音。"
-      },
-      "recordingBanner": "智慧麥克風（實驗性）已開啟：錄音時會自動在多個參與麥克風間切換；上方首選麥克風僅作為初始優先與異常回退裝置。",
-      "manageLink": "管理智慧麥克風"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "保留偵錯錄音、探測游標上下文與匯出日誌。",
       "voiceEnhancement": "設定進階音訊處理、降噪與播放回聲抑制。",
       "cursorContext": "管理游標上下文、手動改詞學習與表達習慣。",
-      "startupDiagnostics": "查看啟動耗時、後端握手和延遲探測結果。",
-      "smartMicrophone": "錄音時在多個已連接麥克風間自動選擇最清晰的人聲來源。"
+      "startupDiagnostics": "查看啟動耗時、後端握手和延遲探測結果。"
     },
     "descriptions": {
       "general": "麥克風監聽、膠囊樣式、文字插入，也可連接手機遠端輸入。",
@@ -3401,11 +3369,6 @@
     "sendRequest": "把要求傳給受信任的裝置。核對完整裝置代碼後，在這裡貼上對方傳回的核准回條。"
   },
   "desktop": {
-    "smartMicBadgeFallback": "已回退",
-    "smartMicBadgeUnavailable": "部分無法使用",
-    "smartMicBadgeDisconnected": "裝置斷線",
-    "smartMicBadgeLost": "麥克風已全部斷線",
-    "smartMicBadgeSingle": "單麥",
     "archiveWarning": "無法確認這次輸入已儲存至歷史記錄。",
     "temporaryCopy": "請先核對輸入框，再複製。這裡只保留最近 4 筆未儲存的內容，最長 10 分鐘，結束應用程式即清除。",
     "copyOriginal": "複製原文",

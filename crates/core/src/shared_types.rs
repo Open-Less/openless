@@ -513,12 +513,13 @@ pub struct UserPreferences {
     /// Recording input device name. Empty string = system default microphone.
     #[serde(default)]
     pub microphone_device_name: String,
-    /// Experimental multi-room Smart Microphone switch (default off).
-    /// Concurrently evaluates participating microphones in memory only during
-    /// user-initiated recording and routes only the winning audio track.
+    /// Legacy multi-room Smart Microphone switch. Retained only so existing
+    /// local preference files round-trip; recording always uses the single
+    /// `microphone_device_name` input.
     #[serde(default)]
     pub smart_microphone_enabled: bool,
-    /// Device names excluded from experimental Smart Microphone participation.
+    /// Legacy Smart Microphone excluded device list. Inert; kept for local
+    /// preference compatibility and excluded from cloud sync.
     #[serde(default)]
     pub smart_microphone_excluded_devices: Vec<String>,
     /// Opt-in local voice command listener. Standby audio is never sent to a cloud provider.

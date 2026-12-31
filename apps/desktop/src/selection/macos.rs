@@ -438,7 +438,9 @@ fn opaque_target_token(domain: &str, value: impl std::hash::Hash) -> String {
 pub(crate) fn target_identity(
     target: &SelectionInsertionTarget,
 ) -> Option<openless_core::host_document::target::HostTargetIdentity> {
-    use openless_core::host_document::target::{HostSelectionRange, HostTargetIdentity, HostTextUnit};
+    use openless_core::host_document::target::{
+        HostSelectionRange, HostTargetIdentity, HostTextUnit,
+    };
 
     {
         let captured = target.macos.as_ref()?;
@@ -679,12 +681,34 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
     }
 }
 
+fn terminal_destination_is_current(
+    target: &SelectionInsertionTarget,
+    app: &MacosSelectionTarget,
+) -> bool {
+    !selection_insertion_target_is_cancelled(target)
+        && !target.read_only_target
+        && app.dictation_window.is_some()
+        && app.dictation_element.is_some()
+        && app.dictation_ax_window.is_some()
+        && delivery_focus_is_current(target)
+}
+
+fn is_terminal_destination(app: &MacosSelectionTarget) -> bool {
+    is_terminal_target_metadata(app.bundle_id.as_deref(), app.front_app.as_deref())
+}
+
 pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget) -> bool {
     let Some(app) = target.macos.as_ref() else {
         return false;
     };
     if selection_insertion_target_is_cancelled(target) || app.front_app_pid.is_none() {
         return false;
+    }
+    // Terminals gate document/caret reads, so they never expose a native text
+    // binding. Like Beta.2, verify only the captured app/window/element identity
+    // and focus rather than requiring a caret range.
+    if is_terminal_destination(app) {
+        return terminal_destination_is_current(target, app);
     }
     // A process and window cannot distinguish two editors in the same app.
     // A user who pinned the recording-time field must still have that field.
@@ -2361,6 +2385,38 @@ mod tests {
             Some("Terminal Settings")
         ));
         assert!(!is_terminal_target_metadata(None, None));
+    }
+
+    #[test]
+    fn terminal_destination_checks_identity_and_flags_without_a_caret_binding() {
+        let app = MacosSelectionTarget {
+            front_app: Some("Terminal (com.apple.Terminal)".into()),
+            name: Some("Terminal".into()),
+            bundle_id: Some("com.apple.Terminal".into()),
+            front_app_pid: Some(11),
+            dictation_window: Some(7),
+            bound_at_delivery: false,
+            dictation_element: None,
+            dictation_ax_window: None,
+        };
+        assert!(is_terminal_destination(&app));
+        let target = SelectionInsertionTarget {
+            macos: Some(app.clone()),
+            ..Default::default()
+        };
+        // Pinned terminal targets have no caret range and no native binding.
+        assert!(!target.is_native_bound());
+        assert!(target.dictation_position.is_none());
+        // Without a captured element/window the terminal cannot be verified.
+        assert!(!terminal_destination_is_current(&target, &app));
+        assert!(!dictation_destination_is_current(&target));
+        let mut read_only = target.clone();
+        read_only.read_only_target = true;
+        assert!(!terminal_destination_is_current(&read_only, &app));
+        let mut cancelled = target;
+        cancelled.cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        assert!(!terminal_destination_is_current(&cancelled, &app));
+        assert!(!dictation_destination_is_current(&cancelled));
     }
 
     #[test]

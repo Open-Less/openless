@@ -409,10 +409,14 @@ impl Workspace {
     fn download(&self, id: String, cx: &mut Context<Self>) {
         let core = self.desktop.core.clone();
         let runtime = tokio::runtime::Handle::current();
-        self.save_to(openless_core::style_packs::editing::archive_name(&id), cx, move |path| {
-            runtime.block_on(core.download_marketplace_archive(id, &path))?;
-            Ok(())
-        });
+        self.save_to(
+            openless_core::style_packs::editing::archive_name(&id),
+            cx,
+            move |path| {
+                runtime.block_on(core.download_marketplace_archive(id, &path))?;
+                Ok(())
+            },
+        );
     }
     fn like(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
         if !self.packs.market.catalog.signed_in {
@@ -813,10 +817,12 @@ impl Workspace {
         cx.spawn(async move |view, cx| {
             let service_for_start = service.clone();
             let attempt_for_start = attempt.clone();
-            let operation = tokio::spawn(async move {
-                attempt_for_start.start(&service_for_start).await
-            });
-            let result = operation.await.map_err(anyhow::Error::from).and_then(|r| r.map_err(Into::into));
+            let operation =
+                tokio::spawn(async move { attempt_for_start.start(&service_for_start).await });
+            let result = operation
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r.map_err(Into::into));
             let flow = match result {
                 Ok(flow) => flow,
                 Err(err) => {
@@ -1636,14 +1642,18 @@ impl Workspace {
                                                         }
                                                     })
                                                 })
-                                                .when(installed && s.packs.market.tab != MarketTab::Mine, |r| {
-                                                    r.child(
-                                                        p.badge(s.t("desktop.installedBadge"))
-                                                            .bg(p.subtle)
-                                                            .text_color(p.blue)
-                                                            .flex_shrink_0(),
-                                                    )
-                                                }),
+                                                .when(
+                                                    installed
+                                                        && s.packs.market.tab != MarketTab::Mine,
+                                                    |r| {
+                                                        r.child(
+                                                            p.badge(s.t("desktop.installedBadge"))
+                                                                .bg(p.subtle)
+                                                                .text_color(p.blue)
+                                                                .flex_shrink_0(),
+                                                        )
+                                                    },
+                                                ),
                                         )
                                         .child(
                                             row()
@@ -1799,17 +1809,9 @@ mod tests {
                 widest.contains("8:88:88") && widest.len() >= expires.len(),
                 "widest countdown template must cover normal countdown for {code}: {widest} vs {expires}"
             );
-            let denied = oauth_error_text(
-                lang,
-                OAuthErrorKind::Denied,
-                "raw",
-            );
+            let denied = oauth_error_text(lang, OAuthErrorKind::Denied, "raw");
             assert_ne!(denied.as_ref(), "raw");
-            let custom = oauth_error_text(
-                lang,
-                OAuthErrorKind::Other,
-                "raw err",
-            );
+            let custom = oauth_error_text(lang, OAuthErrorKind::Other, "raw err");
             assert_eq!(custom.as_ref(), "raw err");
         }
     }

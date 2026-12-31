@@ -186,7 +186,6 @@ pub use crate::settings::DictationInsertionContext;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPlan {
     pub microphone_device_name: Option<String>,
-    pub smart_microphone: crate::audio::SmartMicConfig,
     /// An empty device name selects the default monitor. `off` disables reference capture.
     pub aec_reference_device_name: String,
     /// The physical hotkey generation that owns a provisional capture, when
@@ -436,10 +435,6 @@ impl DictationContext {
             normal_archive_successful_recording: preferences.record_audio_for_debug,
             recording: RecordingPlan {
                 microphone_device_name: non_blank(&preferences.microphone_device_name),
-                smart_microphone: crate::audio::SmartMicConfig {
-                    enabled: preferences.smart_microphone_enabled,
-                    excluded_devices: preferences.smart_microphone_excluded_devices.clone(),
-                },
                 aec_reference_device_name: preferences.aec_reference_device_name.clone(),
                 capture_generation: None,
                 low_latency: preferences.low_latency_dictation_enabled,

@@ -28,10 +28,6 @@ impl OpenLessBackend {
             pressed_at,
             microphone_device_name: (!preferences.microphone_device_name.trim().is_empty())
                 .then(|| preferences.microphone_device_name.clone()),
-            smart_microphone: crate::audio::SmartMicConfig {
-                enabled: preferences.smart_microphone_enabled,
-                excluded_devices: preferences.smart_microphone_excluded_devices.clone(),
-            },
             low_latency: preferences.low_latency_dictation_enabled,
             pre_roll_ms: 2_000,
             audio_processing: crate::audio::AudioProcessingConfig {

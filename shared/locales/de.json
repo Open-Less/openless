@@ -392,7 +392,7 @@
       "failed": "Fehlgeschlagen"
     },
     "insertedRawFallback": "Rohtext eingefügt · Fehler",
-    "pasteSentRawFallback": "Rohtext unbestätigt · Überarbeitung fehlgeschlagen",
+    "pasteSentRawFallback": "Einfügebefehl (Rohtext) gesendet · Überarbeitung fehlgeschlagen",
     "copiedRawFallback": "Rohtext kopiert · Fehler",
     "savedRawFallback": "Rohtext gespeichert · Fehler",
     "styleSwitchMissingLlmTitle": "Zu „{{style}}“ gewechselt · Kein LLM",
@@ -923,7 +923,7 @@
     "chars": "{{count}} Zeichen",
     "vocabHits": "{{count}} Wörterbuchtreffer",
     "inserted": "Eingefügt",
-    "pasteSent": "Einfügen unbestätigt",
+    "pasteSent": "Einfügebefehl gesendet",
     "copiedFallback": "Kopiert (mit {{shortcut}} einfügen)",
     "notRequested": "Nicht eingefügt",
     "insertFailed": "Einfügen fehlgeschlagen",
@@ -1383,8 +1383,7 @@
       "dictationReferencesTitle": "Diktatanhänge",
       "cursorContextTitle": "Wahrnehmung",
       "startupDiagnosticsTitle": "Startdiagnose",
-      "cursorContextHint": "Standardmäßig aktiviert.",
-      "smartMicrophoneTitle": "Intelligentes Mikrofon"
+      "cursorContextHint": "Standardmäßig aktiviert."
     },
     "advancedGroups": {
       "recording": "Aufnahme",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "Manuell herunterladen"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "Intelligentes Mikrofon aktivieren",
-      "enabledDesc": "Für Setups mit mehreren Mikrofonen oder Räumen an einem Computer. Ausgeschaltet bleibt die normale Einzelmikrofon-Aufnahme aktiv.",
-      "scopeTitle": "Aufnahmebereich & Datenschutz",
-      "scopeBody": "Teilnehmende Mikrofone werden nur während einer aktiv gestarteten Aufnahme geöffnet, niemals im Leerlauf. Die Auswahl läuft lokal in Echtzeit; nur die gewählte Spur wird erkannt oder gespeichert, verworfene Spuren nie gespeichert oder hochgeladen.",
-      "fallbackTitle": "Automatischer Rückfall",
-      "fallbackBody": "Ist nur ein teilnehmendes Mikrofon verbunden oder fällt eines während der Aufnahme aus, wechselt OpenLess automatisch auf ein verbleibendes Mikrofon oder den Standard-Einzelmikrofonmodus.",
-      "statusTitle": "Aktueller Status",
-      "statusOff": "Intelligentes Mikrofon ist aus. Es wird die normale Einzelmikrofon-Aufnahme verwendet.",
-      "statusRecording": "Aktives Mikrofon: {{device}} ({{healthy}}/{{total}} aktiv)",
-      "statusLastSession": "Letzte Aufnahme über {{device}}.",
-      "statusReadyMulti": "Bereit: {{count}} Mikrofone nehmen beim Start einer Aufnahme teil.",
-      "statusReadySingle": "Nur 1 teilnehmendes Mikrofon verfügbar. Bis ein weiteres verbunden wird, fällt die Aufnahme auf den Einzelmikrofonmodus zurück.",
-      "statusReadyNone": "Keine teilnehmenden Mikrofone aktiviert. Es wird auf dein bevorzugtes oder Standardmikrofon zurückgefallen.",
-      "devicesTitle": "Teilnehmende Mikrofone",
-      "devicesDesc": "Wähle, welche verbundenen Eingänge an der Aufnahme teilnehmen. Deaktiviere virtuelle Audiokabel oder ungenutzte Eingänge.",
-      "deviceDefaultTag": "Standard",
-      "devicePreferredTag": "Bevorzugter Rückfall",
-      "deviceActiveTag": "Aktiv",
-      "devicesEmpty": "Keine Eingabegeräte erkannt. Mikrofone anschließen und aktualisieren.",
-      "permissionNeeded": "Erteile die Mikrofonberechtigung, um teilnehmende Geräte anzuzeigen und einzurichten.",
-      "fallbackReason": {
-        "singleDevice": "Einzelmikrofon-Rückfall: Nur ein teilnehmendes Mikrofon verfügbar.",
-        "partialOpenFailed": "Eingeschränkter Betrieb: Einige Mikrofone ließen sich nicht öffnen; weiter mit {{healthy}} von {{total}}.",
-        "deviceDisconnected": "Rückfall aktiv: Ein Mikrofon wurde getrennt; weiter über {{device}}.",
-        "fallbackToDefault": "Standard-Rückfall: Multi-Mikrofon-Aufnahme konnte nicht starten; normale Einzelaufnahme aktiv."
-      },
-      "recordingBanner": "Intelligentes Mikrofon (Experimentell) ist aktiv: Es wechselt automatisch zwischen teilnehmenden Mikrofonen. Das bevorzugte Gerät dient als Rückfall.",
-      "manageLink": "Intelligentes Mikrofon einrichten"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "Diagnoseaufnahmen speichern, Cursorkontext prüfen und Protokolle exportieren.",
       "voiceEnhancement": "Erweiterte Audioverarbeitung, Rauschunterdrückung und Unterdrückung von Wiedergabehall festlegen.",
       "cursorContext": "Cursor-Kontext, Korrekturlernen und Ausdrucksgewohnheiten verwalten.",
-      "startupDiagnostics": "Startzeiten, Backend-Verbindungen und verzögerte Prüfungen ansehen.",
-      "smartMicrophone": "Wählt während der Aufnahme automatisch die klarste Stimme aus mehreren angeschlossenen Mikrofonen."
+      "startupDiagnostics": "Startzeiten, Backend-Verbindungen und verzögerte Prüfungen ansehen."
     },
     "descriptions": {
       "general": "Mikrofonüberwachung, Kapselstil, Texteinfügung und Ferneingabe.",
@@ -3401,11 +3369,6 @@
     "sendRequest": "Sende die Anfrage an das vertrauenswürdige Gerät. Vergleiche die vollständigen Gerätecodes und füge hier den Bestätigungsbeleg ein."
   },
   "desktop": {
-    "smartMicBadgeFallback": "Rückfall",
-    "smartMicBadgeUnavailable": "Nicht verfügbar",
-    "smartMicBadgeDisconnected": "Getrennt",
-    "smartMicBadgeLost": "Kein aktives Mikrofon",
-    "smartMicBadgeSingle": "Einzelmikro",
     "archiveWarning": "Das Speichern des Eintrags konnte nicht bestätigt werden.",
     "temporaryCopy": "Prüfe das Eingabefeld vor dem Kopieren. Die letzten 4 ungespeicherten Einträge bleiben höchstens 10 Minuten oder bis zum Beenden erhalten.",
     "copyOriginal": "Original kopieren",

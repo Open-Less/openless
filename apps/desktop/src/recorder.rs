@@ -1029,67 +1029,9 @@ pub(crate) struct WarmActiveCapture {
     archive_status: Option<WavArchiveStatus>,
 }
 
-// During a voice-initiated recording the finish recognizer follows the
-// selected input, with the same VAD and segment boundaries as warm capture.
-struct FinishVoice {
-    sink: Arc<WarmCaptureSink>,
-    consumer: Arc<dyn AudioConsumer>,
-}
-
-impl AudioConsumer for FinishVoice {
-    fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        self.sink.deliver_activation(&self.consumer, pcm);
-    }
-}
-
-pub(crate) struct WarmHandoff {
-    pub(crate) prefix: Vec<u8>,
-    pub(crate) finish: Option<Arc<dyn AudioConsumer>>,
-}
-
 impl WarmStagedRecorder {
     pub(crate) fn discard_feedback_prefix(&self) {
         self.hub.sink.discard_feedback_prefix(self.press_id);
-    }
-
-    /// Claim the single-input prefix only when Core commits the dictation.
-    /// The caller owns the cold reservation after a successful transfer.
-    pub(crate) fn into_smart_handoff(mut self) -> Result<WarmHandoff, RecorderError> {
-        let hub = &self.hub;
-        let _lifecycle = hub.lifecycle_gate.lock();
-        let fallback = hub.runtime_fallback_claims.lock().contains(&self.press_id);
-        let staged = hub.sink.staging_claim_ids();
-        if hub.sink.has_promoted_claims()
-            || staged.iter().any(|id| *id != self.press_id)
-            || (!fallback && staged.is_empty())
-        {
-            return Err(RecorderError::EngineFailed(
-                "warm capture is no longer available".into(),
-            ));
-        }
-        hub.begin_cold_capture_locked()?;
-        hub.stream_generation.fetch_add(1, Ordering::AcqRel);
-        // Drain the native stream while the staging claim can still receive
-        // the final callbacks. No other microphone has opened at this point.
-        hub.stop_recorder();
-        let prefix = {
-            let _delivery = hub.sink.delivery_gate.lock();
-            let mut state = hub.sink.state.lock();
-            let WarmCaptureSinkState::Ring { claims, .. } = &mut *state;
-            match claims.remove(&self.press_id) {
-                Some(WarmCaptureClaim::Staging { pcm, .. }) => Vec::from(pcm),
-                _ => Vec::new(),
-            }
-        };
-        self.consumed = true;
-        hub.clear_suspended_capture();
-        let finish = hub.activation_consumer_for_capture().map(|consumer| {
-            Arc::new(FinishVoice {
-                sink: hub.sink.clone(),
-                consumer,
-            }) as Arc<dyn AudioConsumer>
-        });
-        Ok(WarmHandoff { prefix, finish })
     }
 
     pub(crate) fn capture_hub(&self) -> Arc<WarmCaptureHub> {
@@ -2182,14 +2124,6 @@ impl Recorder {
 }
 
 impl StagedRecorder {
-    pub(crate) fn prepend_warm_audio(&self, prefix: Vec<u8>) {
-        if let CaptureSinkState::Staging { pcm } = &mut *self.sink.state.lock() {
-            let mut combined = VecDeque::from(prefix);
-            combined.append(pcm);
-            *pcm = combined;
-        }
-    }
-
     pub(crate) fn capture_id(&self) -> u64 {
         self.recorder
             .as_ref()
@@ -3804,11 +3738,6 @@ fn build_wav_header(data_size: u32) -> [u8; 44] {
     h[40..44].copy_from_slice(&data_size.to_le_bytes());
     h
 }
-
-pub(crate) mod smart_mic;
-pub(crate) use smart_mic::{
-    SmartMicRecorder, SmartMicStagedRecorder, SmartMicStagedStartOutcome, SmartMicStatusHandler,
-};
 
 #[cfg(test)]
 mod tests;

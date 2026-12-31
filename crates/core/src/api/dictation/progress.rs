@@ -140,15 +140,6 @@ impl EngineProgressSink for BackendEngineProgress {
                 );
                 self.phase_changed.notify_waiters();
             }
-            EngineProgress::SmartMic(status) => {
-                let state = self.state.read().expect("backend state lock poisoned");
-                ensure_capture_session(&state, session_id)?;
-                drop(state);
-                self.events.publish(
-                    Some(session_id),
-                    BackendEventKind::SmartMicStatusChanged(status),
-                );
-            }
             EngineProgress::Notification(notification) => {
                 let state = self.state.read().expect("backend state lock poisoned");
                 ensure_active_session(&state, session_id)?;

@@ -392,7 +392,7 @@
       "failed": "Polish failed"
     },
     "insertedRawFallback": "Raw inserted · Polish failed",
-    "pasteSentRawFallback": "Raw text unconfirmed · Polish failed",
+    "pasteSentRawFallback": "Raw paste sent · Polish failed",
     "copiedRawFallback": "Raw copied · Polish failed",
     "savedRawFallback": "Raw saved · Polish failed",
     "styleSwitchMissingLlmTitle": "Switched to {{style}} · No LLM configured",
@@ -923,7 +923,7 @@
     "chars": "{{count}} chars",
     "vocabHits": "{{count}} vocab hits",
     "inserted": "Inserted",
-    "pasteSent": "Insertion unconfirmed",
+    "pasteSent": "Paste sent",
     "copiedFallback": "Copied (use {{shortcut}})",
     "notRequested": "Not inserted",
     "insertFailed": "Insert failed",
@@ -1432,8 +1432,7 @@
       "dictationReferencesTitle": "Dictation attachments",
       "cursorContextTitle": "Awareness",
       "startupDiagnosticsTitle": "Startup diagnostics",
-      "cursorContextHint": "Enabled by default.",
-      "smartMicrophoneTitle": "Smart Microphone"
+      "cursorContextHint": "Enabled by default."
     },
     "advancedGroups": {
       "recording": "Recording",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "Download manually"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "Enable Smart Microphone",
-      "enabledDesc": "For multi-room or multi-microphone setups connected to one computer. Turn off to keep standard single-microphone recording.",
-      "scopeTitle": "Capture scope & privacy",
-      "scopeBody": "Participating microphones are only opened while you actively record — never while idle. Selection runs locally in real time, and only the winning voice track enters recognition or saved recordings. Unselected tracks stay briefly in memory and are never saved or uploaded.",
-      "fallbackTitle": "Automatic fallback",
-      "fallbackBody": "If only one participating microphone is connected, or if a microphone fails or disconnects mid-recording, OpenLess automatically falls back to the remaining healthy microphone or standard single-microphone capture.",
-      "statusTitle": "Current status",
-      "statusOff": "Smart Microphone is off. Standard single-microphone recording is active.",
-      "statusRecording": "Active mic: {{device}} ({{healthy}}/{{total}} live)",
-      "statusLastSession": "Last recording used {{device}}.",
-      "statusReadyMulti": "Ready: {{count}} microphones will participate when you start recording.",
-      "statusReadySingle": "Only 1 participating microphone is available. Recordings will fall back to single-mic mode until another microphone is connected.",
-      "statusReadyNone": "No participating microphones are enabled. Recordings will fall back to your preferred or system default microphone.",
-      "devicesTitle": "Participating microphones",
-      "devicesDesc": "Choose which connected inputs participate during recording. Turn off virtual audio cables or unused inputs to avoid interference.",
-      "deviceDefaultTag": "System default",
-      "devicePreferredTag": "Preferred fallback",
-      "deviceActiveTag": "Active now",
-      "devicesEmpty": "No input devices detected. Connect microphones and refresh.",
-      "permissionNeeded": "Grant microphone permission to view and configure participating devices.",
-      "fallbackReason": {
-        "singleDevice": "Single-mic fallback: only one participating microphone is available.",
-        "partialOpenFailed": "Degraded fallback: some microphones could not be opened; continuing with {{healthy}} of {{total}}.",
-        "deviceDisconnected": "Fallback triggered: a microphone disconnected mid-recording; continuing on {{device}}.",
-        "fallbackToDefault": "Standard fallback: multi-mic capture could not start; using standard single-microphone capture."
-      },
-      "recordingBanner": "Smart Microphone (Experimental) is on: recordings automatically switch among participating microphones. The preferred device above is used as the initial tie-breaker and fallback.",
-      "manageLink": "Configure Smart Microphone"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "Keep debug recordings, inspect cursor context, and export logs.",
       "voiceEnhancement": "Advanced audio processing, noise reduction and playback echo suppression.",
       "cursorContext": "Manage cursor context, correction learning and expression habits.",
-      "startupDiagnostics": "Inspect startup timings, backend handshakes, and delayed probes.",
-      "smartMicrophone": "Automatically pick the clearest voice across multiple connected microphones while recording."
+      "startupDiagnostics": "Inspect startup timings, backend handshakes, and delayed probes."
     },
     "descriptions": {
       "general": "Microphone monitoring, capsule style, text insertion, and remote input.",
@@ -3401,11 +3369,6 @@
     "sendRequest": "Send the request to your trusted device. Compare the full device codes, then paste the approval receipt here."
   },
   "desktop": {
-    "smartMicBadgeFallback": "Fallback",
-    "smartMicBadgeUnavailable": "Unavailable",
-    "smartMicBadgeDisconnected": "Disconnected",
-    "smartMicBadgeLost": "No live microphone",
-    "smartMicBadgeSingle": "Single mic",
     "archiveWarning": "Couldn’t confirm that this entry was saved.",
     "temporaryCopy": "Check the destination before copying. The last 4 unsaved entries stay here for up to 10 minutes or until you quit.",
     "copyOriginal": "Copy original",

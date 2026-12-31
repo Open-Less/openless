@@ -392,7 +392,7 @@
       "failed": "润色失败"
     },
     "insertedRawFallback": "已插入原文 · 润色失败",
-    "pasteSentRawFallback": "原文插入未确认 · 润色失败",
+    "pasteSentRawFallback": "原文已尝试粘贴 · 润色失败",
     "copiedRawFallback": "已复制原文 · 润色失败",
     "savedRawFallback": "已保存原文 · 润色失败",
     "styleSwitchMissingLlmTitle": "已切换至「{{style}}」· 未配置语言模型",
@@ -923,7 +923,7 @@
     "chars": "{{count}} 字",
     "vocabHits": "{{count}} 个热词",
     "inserted": "已插入",
-    "pasteSent": "插入未确认",
+    "pasteSent": "已尝试粘贴",
     "copiedFallback": "已复制(需 {{shortcut}})",
     "notRequested": "未请求插入",
     "insertFailed": "插入失败",
@@ -1437,8 +1437,7 @@
       "dictationReferencesTitle": "听写素材",
       "cursorContextTitle": "感知",
       "startupDiagnosticsTitle": "启动诊断",
-      "cursorContextHint": "默认开启。",
-      "smartMicrophoneTitle": "智能麦克风"
+      "cursorContextHint": "默认开启。"
     },
     "expressionLearning": {
       "lineBreaksMore": "更常分行",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "手动下载"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "开启智能麦克风",
-      "enabledDesc": "适合同一台电脑连接多个房间或多个麦克风的场景。关闭时保持原有单麦克风录音行为。",
-      "scopeTitle": "采集范围与隐私说明",
-      "scopeBody": "仅在你主动开始录音时才会同时采集参与麦克风，待机或未录音时不会开启多麦监听。声音筛选完全在本地实时完成，只有最终选中的人声会进入识别或保存；未选中的麦轨只在内存中短暂分析并立即丢弃，绝不保存或上传。",
-      "fallbackTitle": "自动回退机制",
-      "fallbackBody": "如果当前只连接了 1 个参与麦克风，或录音中途某个麦克风断开、异常，会自动无缝切换到其余正常麦克风或回退为单麦模式，不会中断收音。",
-      "statusTitle": "当前状态",
-      "statusOff": "智能麦克风已关闭，当前使用标准单麦克风录音。",
-      "statusRecording": "当前收音：{{device}}（{{healthy}}/{{total}} 个麦正常）",
-      "statusLastSession": "上次录音收音设备：{{device}}。",
-      "statusReadyMulti": "已就绪：开始录音时将有 {{count}} 个麦克风参与自动选麦。",
-      "statusReadySingle": "当前仅检测到 1 个可用参与麦克风，开始录音时会自动回退为单麦模式；连接更多麦克风后将自动启用多麦切换。",
-      "statusReadyNone": "当前没有启用任何参与麦克风，开始录音时将自动回退到首选或系统默认麦克风。",
-      "devicesTitle": "参与自动切换的麦克风",
-      "devicesDesc": "选择录音时参与自动筛选的输入设备。建议关闭虚拟声卡或不用的麦克风，以减少干扰。",
-      "deviceDefaultTag": "系统默认",
-      "devicePreferredTag": "首选回退",
-      "deviceActiveTag": "正在收音",
-      "devicesEmpty": "未检测到输入设备，请连接麦克风后点击刷新。",
-      "permissionNeeded": "请先授予麦克风权限，以查看并配置参与设备。",
-      "fallbackReason": {
-        "singleDevice": "单麦回退：当前只有 1 个可用参与麦克风。",
-        "partialOpenFailed": "降级回退：部分麦克风未能打开，正在使用其余 {{healthy}}/{{total}} 个麦克风继续收音。",
-        "deviceDisconnected": "已自动回退：有麦克风在录音中途断开，已无缝切换到 {{device}} 继续收音。",
-        "fallbackToDefault": "标准回退：多麦采集未能启动，已回退为标准单麦克风录音。"
-      },
-      "recordingBanner": "智能麦克风（实验性）已开启：录音时会自动在多个参与麦克风间切换；上方首选麦克风仅作为初始优先和异常回退设备。",
-      "manageLink": "管理智能麦克风"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "保留调试录音、探测光标上下文和导出日志。",
       "voiceEnhancement": "配置高级音频处理、降噪与播放回声抑制。",
       "cursorContext": "管理光标上下文、手改学词与表达习惯。",
-      "startupDiagnostics": "查看启动耗时、后端握手和延迟探测结果。",
-      "smartMicrophone": "录音时在多个已连接麦克风间自动选择最清晰的人声来源。"
+      "startupDiagnostics": "查看启动耗时、后端握手和延迟探测结果。"
     },
     "descriptions": {
       "general": "麦克风监听、胶囊样式、文字插入，也可连接手机远程输入。",
@@ -3401,11 +3369,6 @@
     "sendRequest": "把请求发给可信设备。核对完整设备码后，在这里粘贴对方发回的批准回执。"
   },
   "desktop": {
-    "smartMicBadgeFallback": "已回退",
-    "smartMicBadgeUnavailable": "部分不可用",
-    "smartMicBadgeDisconnected": "设备断开",
-    "smartMicBadgeLost": "麦克风已全部断开",
-    "smartMicBadgeSingle": "单麦",
     "archiveWarning": "无法确认这次输入已保存到历史记录。",
     "temporaryCopy": "请先核对输入框，再复制。这里只保留最近 4 条未保存的内容，最长 10 分钟，退出即清除。",
     "copyOriginal": "复制原文",

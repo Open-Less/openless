@@ -148,12 +148,12 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
   "stats": {
     "desktop": 12,
     "sections": 8,
-    "sub": 21,
+    "sub": 20,
     "ios": 4,
     "iosroutes": 19,
-    "nodes": 99,
-    "rows": 329,
-    "files": 149
+    "nodes": 98,
+    "rows": 326,
+    "files": 148
   },
   "data": [
     {
@@ -698,16 +698,16 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
       ],
       "rows": [
         [
-          "已有映射",
-          "查看当前默认、指定应用与分类映射。切换范围，选风格、跟随分类或恢复手选。原包不可用会标记。移除映射需确认。"
+          "当前默认",
+          "顶部默认风格基线，未单独指定应用或分类时使用；可直接下拉切换。"
         ],
         [
-          "搜索添加",
-          "搜索应用或分类，按分类选择，展开剩余候选。没有应用可先在目标应用听写。分类目录加载失败可重试或暂用缓存。"
+          "左侧列表",
+          "搜索应用或分类并切换范围筛选；行内展示当前风格标签，点击选中对象而不在行内直接改风格。空搜索按已有映射与其余对象分组，搜索去重。"
         ],
         [
-          "应用成员页",
-          "点分类 → 搜索其应用 → 勾选成员、查看已选数、移动到其他分类 → 返回自动风格。单独指定应用优先。"
+          "右侧详情",
+          "为选中应用或分类设置风格、跟随分类或移除映射；分类详情内联搜索并勾选成员应用，不再整页下钻。窄屏先显示列表，点入详情后可返回。"
         ],
         [
           "清理应用记录",
@@ -983,7 +983,6 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
         "crates/desktop-ui/src/settings/general.rs"
       ],
       "see": [
-        "smart",
         "shortcuts",
         "privacy",
         "macmodels",
@@ -991,12 +990,8 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
       ],
       "rows": [
         [
-          "设备与电平",
-          "单麦 / 智能麦克风。选系统默认或具体首选设备，查看电平、当前收音、设备断开和回退。找不到设备、列表失败或权限不足时可刷新、重试或授权。macOS 可开系统麦克风模式。"
-        ],
-        [
-          "参与设备",
-          "智能模式勾选参与的麦克风，显示当前和上次收音设备及回退原因，可进「管理智能麦克风」。"
+          "首选麦克风",
+          "下拉选择系统默认麦克风或具体首选设备；找不到设备、列表失败或权限不足时可刷新、重试或授权。macOS 可开系统麦克风模式。"
         ],
         [
           "录音快捷键",
@@ -1882,7 +1877,7 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
       "rows": [
         [
           "实验功能",
-          "目录带 Beta 标记的有本地语音模型、感知、听写素材、语音增强与播放抑制、智能麦克风、实时文字插入、润色策略。"
+          "目录带 Beta 标记的有本地语音模型、感知、听写素材、语音增强与播放抑制、实时文字插入、润色策略。"
         ],
         [
           "其他入口",
@@ -1894,7 +1889,6 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
         "context",
         "materials",
         "audio",
-        "smart",
         "live",
         "policy",
         "web",
@@ -2076,37 +2070,6 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--mut
         "advanced",
         "audio"
       ]
-    },
-    {
-      "id": "smart",
-      "par": "advanced",
-      "title": "智能麦克风",
-      "type": "设置子页 · Beta",
-      "summary": "来自高级功能或通用录音页。两页共用设备、模式和参与列表。",
-      "src": [
-        "crates/desktop-ui/src/settings/advanced/smart_mic.rs",
-        "crates/desktop-ui/src/settings/microphone.rs"
-      ],
-      "see": [
-        "mic",
-        "capsule"
-      ],
-      "rows": [
-        [
-          "选麦",
-          "切换单麦 / 智能、设置首选、勾选参与设备，查看当前、上次、可用和参与数量，说明采集范围与隐私。"
-        ],
-        [
-          "回退",
-          "区分未授权、关闭、仅一台、部分设备启动失败、中途断开、退回单麦、全部断开等状态。"
-        ]
-      ],
-      "subs": [],
-      "path": [
-        "settings",
-        "advanced"
-      ],
-      "route": "advanced/smartMicrophone"
     },
     {
       "id": "live",

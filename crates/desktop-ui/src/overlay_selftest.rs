@@ -2051,7 +2051,7 @@ pub fn run() {
 
 // Run the overlay_reentrancy integration test with OPENLESS_VISUAL_CAPTURE_DIR
 // set to an output directory.
-// All inputs, stores and device readings are synthetic.
+// All inputs and stores are synthetic.
 // UI actions are dispatched directly to the test window, never to the system.
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod visual_capture {
@@ -2081,9 +2081,7 @@ mod visual_capture {
     type Reply<T> = futures_util::future::BoxFuture<'static, Result<T, BackendError>>;
 
     #[derive(Default)]
-    struct Devices {
-        readings: Arc<AtomicUsize>,
-    }
+    struct Devices;
 
     impl PlatformApi for Devices {
         fn capabilities(&self) -> Reply<PlatformCapabilities> {
@@ -2101,18 +2099,6 @@ mod visual_capture {
                     })
                     .collect())
             })
-        }
-        fn microphone_preview(
-            &self,
-            _: Option<String>,
-        ) -> Option<openless_core::MicrophoneLevelReader> {
-            let count = self.readings.clone();
-            Some(Box::new(move || {
-                let i = count.fetch_add(1, Ordering::Relaxed) as f32;
-                Ok(Some(
-                    0.004 + 0.145 * (i * 0.37).sin().abs() * (i * 1.31).cos().abs(),
-                ))
-            }))
         }
         fn permission_snapshot(&self) -> Reply<PermissionSnapshot> {
             Box::pin(async {
@@ -2580,7 +2566,6 @@ mod visual_capture {
         win: AnyWindowHandle,
         view: Entity<Workspace>,
         dir: PathBuf,
-        devices: Arc<Devices>,
     }
 
     const LIGHT_100: (ThemeMode, &str) = (ThemeMode::Light, "medium");
@@ -2902,6 +2887,13 @@ mod visual_capture {
             {
                 return self.polish_showcase(cx).await;
             }
+            if std::env::var("OPENLESS_VISUAL_CAPTURE_ONLY")
+                .ok()
+                .as_deref()
+                == Some("routing_mic")
+            {
+                return self.routing_mic(cx).await;
+            }
             self.overview_and_usage(cx).await?;
             self.history(cx).await?;
             self.cloud(cx).await?;
@@ -2912,6 +2904,99 @@ mod visual_capture {
             self.capsule(cx).await?;
             self.special_states(cx).await?;
             self.corner_zoom()
+        }
+
+        async fn routing_mic(&self, cx: &mut AsyncApp) -> Result<()> {
+            use openless_core::app_style_routing::{query::RouteTarget, AppStyleAssignment};
+
+            self.update(cx, |s, _, _| {
+                s.apply_locale("zh-CN".into());
+                let core = &s.desktop.core;
+                core.seed_app_style_catalog(include_bytes!("../assets/app-catalog.json"))
+                    .expect("seed app catalog");
+                for (cat, pack) in [
+                    ("coding", "builtin.light"),
+                    ("chat", "builtin.light"),
+                    ("email", "builtin.formal"),
+                    ("office", "builtin.formal"),
+                    ("writing", "builtin.formal"),
+                    ("browser", "builtin.light"),
+                ] {
+                    core.set_app_style_assignment(AppStyleAssignment::Category {
+                        category: cat.into(),
+                        style_pack_id: Some(pack.into()),
+                    })
+                    .expect("set category style");
+                }
+                let style_pack_id = Some(openless_core::BUILTIN_INTENT_ID.to_string());
+                core.set_app_style_assignment(AppStyleAssignment::Category {
+                    category: "coding".into(),
+                    style_pack_id,
+                })
+                .expect("set coding intent pack");
+                s.styles = core
+                    .list_style_packs(&s.prefs.active_style_pack_id)
+                    .expect("list style packs");
+            })?;
+
+            self.page(cx, Page::Rules, (1160., 780.), LIGHT_100)?;
+            self.update(cx, |s, _, cx| {
+                s.routing(true, cx);
+                s.packs.route_selected = Some(RouteTarget::Category("coding".into()));
+                s.packs.route_detail_open = true;
+            })?;
+            wait(900).await;
+            self.shot(cx, "routing-category-detail-wide-light").await?;
+
+            self.update(cx, |s, _, cx| {
+                let target = s
+                    .desktop
+                    .core
+                    .app_style_routing()
+                    .ok()
+                    .and_then(|r| r.catalog.clients.first().map(|c| c.id.clone()))
+                    .map(RouteTarget::App);
+                if let Some(id) = s
+                    .desktop
+                    .core
+                    .app_style_routing()
+                    .ok()
+                    .and_then(|r| r.catalog.clients.first().map(|c| c.id.clone()))
+                {
+                    let _ = s.desktop.core.set_app_style_assignment(AppStyleAssignment::App {
+                        app_id: id,
+                        style_pack_id: Some("builtin.structured".into()),
+                    });
+                }
+                s.routing(true, cx);
+                s.packs.route_selected = target;
+                s.packs.route_detail_open = true;
+            })?;
+            wait(700).await;
+            self.shot(cx, "routing-app-detail-wide-light").await?;
+
+            self.page(cx, Page::Rules, (1160., 780.), DARK_110)?;
+            self.update(cx, |s, _, _| {
+                s.packs.route_selected = Some(RouteTarget::Category("coding".into()));
+            })?;
+            wait(400).await;
+            self.shot(cx, "routing-wide-dark").await?;
+
+            self.page(cx, Page::Rules, (740., 640.), LIGHT_100)?;
+            self.update(cx, |s, _, _| {
+                s.packs.route_selected = None;
+                s.packs.route_detail_open = false;
+            })?;
+            wait(400).await;
+            self.shot(cx, "routing-narrow-list-light").await?;
+
+            self.page(cx, Page::Settings, STANDARD, LIGHT_100)?;
+            self.update(cx, |s, _, cx| {
+                s.route_settings("general", "recording", cx);
+            })?;
+            wait(900).await;
+            self.shot(cx, "mic-dropdown-recording-light").await?;
+            Ok(())
         }
 
         async fn polish_showcase(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -3018,10 +3103,6 @@ mod visual_capture {
             self.update(cx, |s, _, cx| s.route_settings("general", "recording", cx))?;
             wait(350).await;
             self.shot(cx, "14-mic-settings-light").await?;
-            self.update(cx, |s, _, cx| {
-                s.route_settings("advanced", "smartMicrophone", cx)
-            })?;
-            self.shot(cx, "15-smart-microphone").await?;
             Ok(())
         }
 
@@ -3105,12 +3186,9 @@ mod visual_capture {
                 }
                 s.route_settings("general", "recording", cx);
             })?;
-            wait(1050).await;
-            self.shot(cx, "14-mic-settings-live-waveform").await?;
+            wait(400).await;
+            self.shot(cx, "14-mic-settings").await?;
             self.dark_shot(cx, "D05-mic-settings-dark").await?;
-            let readings = self.devices.readings.load(Ordering::Relaxed);
-            println!("Microphone preview readings {readings}");
-            anyhow::ensure!(readings > 18, "microphone preview never filled");
             self.update(cx, |s, _, cx| {
                 // Skip the real marketplace connectivity probe on this route.
                 s.route_settings("general", "", cx);
@@ -3119,11 +3197,6 @@ mod visual_capture {
             })?;
             self.shot(cx, "15-permissions-granted-and-denied").await?;
             self.dark_shot(cx, "D06-permissions-dark").await?;
-            assert_eq!(
-                self.devices.readings.load(Ordering::Relaxed),
-                readings,
-                "meter kept polling after leaving the device page"
-            );
             self.update(cx, |s, _, _| {
                 assert_eq!(
                     s.settings.privacy.microphone,
@@ -3308,7 +3381,7 @@ mod visual_capture {
             .requires_accessibility_permission = true;
         config.platform_profile.hotkeys.capability.adapter = HotkeyAdapterKind::MacEventTap;
         let mut deps = BackendDependencies::unsupported();
-        let devices = Arc::new(Devices::default());
+        let devices = Arc::new(Devices);
         deps.services.platform = devices.clone();
         let memory = Arc::new(openless_core::InMemoryCredentialStore::default());
         memory.set_status(CredentialsStatus {
@@ -3375,12 +3448,7 @@ mod visual_capture {
             cx.activate(true);
             win.update(cx, |_, w, _| w.activate_window()).unwrap();
             cx.spawn(async move |cx| {
-                let tour = Tour {
-                    win,
-                    view,
-                    dir,
-                    devices,
-                };
+                let tour = Tour { win, view, dir };
                 let result = tour.play(cx).await;
                 let _ = win.update(cx, |_, w, _| w.remove_window());
                 drop(tour);

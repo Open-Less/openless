@@ -998,12 +998,6 @@ impl OpenLessBackend {
         }
     }
 
-    pub fn latest_smart_mic_status(
-        &self,
-    ) -> Option<(Option<SessionId>, crate::audio::SmartMicStatus)> {
-        self.events.latest_smart_mic_status()
-    }
-
     pub fn latest_voice_activation_state(
         &self,
     ) -> Option<crate::voice_activation::VoiceActivationStateSnapshot> {

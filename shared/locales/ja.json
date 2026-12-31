@@ -392,7 +392,7 @@
       "failed": "推敲に失敗"
     },
     "insertedRawFallback": "原文を挿入 · 整形失敗",
-    "pasteSentRawFallback": "原文の入力は未確認 · 整形失敗",
+    "pasteSentRawFallback": "原文の貼り付けを試行 · 整形失敗",
     "copiedRawFallback": "原文をコピー · 整形失敗",
     "savedRawFallback": "原文を保存 · 整形失敗",
     "styleSwitchMissingLlmTitle": "「{{style}}」に切替 · LLM未設定",
@@ -923,7 +923,7 @@
     "chars": "{{count}} 文字",
     "vocabHits": "{{count}} ホットワード",
     "inserted": "入力済み",
-    "pasteSent": "入力結果を確認できません",
+    "pasteSent": "貼り付けを試行",
     "copiedFallback": "コピー済み（要 {{shortcut}}）",
     "notRequested": "入力なし",
     "insertFailed": "入力失敗",
@@ -1383,8 +1383,7 @@
       "dictationReferencesTitle": "音声入力の添付",
       "cursorContextTitle": "認識",
       "startupDiagnosticsTitle": "起動診断",
-      "cursorContextHint": "初期設定で有効です。",
-      "smartMicrophoneTitle": "スマートマイク"
+      "cursorContextHint": "初期設定で有効です。"
     },
     "advancedGroups": {
       "recording": "録音",
@@ -1549,7 +1548,7 @@
       "migrationNoticeTitle": "デフォルトがトグル式に変更されました",
       "migrationNoticeDesc": "以前にトリガー方式を変更していた場合は、ここで再度確認してください。今回のアップデートではショートカット方式のデフォルト値と読み込みロジックが変更されています。「押し続けて話す」が好みであれば再度切り替えてください。",
       "microphoneLabel": "優先マイク",
-      "microphoneDesc": "優先して使用する入力デバイスを選択します。一時的に利用できない場合はシステムのデフォルトマイクを使い、再接続後に自動で優先デバイスへ戻します。",
+      "microphoneDesc": "優先して使用する入力デバイスを選択します。利用できない場合はシステムのデフォルトマイクを使用します。",
       "microphoneDefault": "システムのデフォルトマイク",
       "microphoneDefaultDesc": "システムのデフォルト入力デバイスを使用",
       "microphoneSystemDefault": "システムデフォルト",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "手動でダウンロード"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "スマートマイクを有効にする",
-      "enabledDesc": "1 台のパソコンに複数の部屋や複数のマイクを接続する環境向けです。オフにすると通常の単一マイク録音に戻ります。",
-      "scopeTitle": "収録範囲とプライバシー",
-      "scopeBody": "参加マイクは録音開始中のみ同時に収録され、待機中は使用されません。選択はローカルでリアルタイムに処理され、選ばれた音声のみが認識や保存に使われます。選ばれなかったトラックは保存・送信されません。",
-      "fallbackTitle": "自動フォールバック",
-      "fallbackBody": "参加マイクが 1 台のみの場合や録音中に切断・障害が起きた場合は、残りの正常なマイクまたは通常の単一マイク録音へ自動的に切り替わります。",
-      "statusTitle": "現在の状態",
-      "statusOff": "スマートマイクはオフです。通常の単一マイク録音が有効です。",
-      "statusRecording": "収録中：{{device}}（{{healthy}}/{{total}} 台稼働）",
-      "statusLastSession": "前回の録音で使用したマイク：{{device}}。",
-      "statusReadyMulti": "準備完了：録音開始時に {{count}} 台のマイクが自動選択に参加します。",
-      "statusReadySingle": "利用可能な参加マイクは 1 台のみです。別のマイクを接続するまで単一マイクモードにフォールバックします。",
-      "statusReadyNone": "参加マイクが有効になっていません。録音時は優先またはシステム既定のマイクにフォールバックします。",
-      "devicesTitle": "自動選択に参加するマイク",
-      "devicesDesc": "録音時に自動選択へ参加する入力デバイスを選びます。仮想オーディオや未使用マイクはオフにすることをおすすめします。",
-      "deviceDefaultTag": "システム既定",
-      "devicePreferredTag": "優先フォールバック",
-      "deviceActiveTag": "使用中",
-      "devicesEmpty": "入力デバイスが見つかりません。マイクを接続して再読み込みしてください。",
-      "permissionNeeded": "参加マイクを確認・設定するにはマイク権限を許可してください。",
-      "fallbackReason": {
-        "singleDevice": "単一マイクにフォールバック中：利用可能な参加マイクは 1 台のみです。",
-        "partialOpenFailed": "一部マイクを開けなかったため、{{healthy}}/{{total}} 台で収録を継続しています。",
-        "deviceDisconnected": "録音中にマイクが切断されたため、{{device}} へ自動切替しました。",
-        "fallbackToDefault": "複数マイクの開始に失敗したため、通常の単一マイク録音にフォールバックしました。"
-      },
-      "recordingBanner": "スマートマイク（実験的）がオンです：録音中は参加マイク間で自動切替し、上の優先マイクは初期優先およびフォールバックに使われます。",
-      "manageLink": "スマートマイクを設定"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "デバッグ録音の保持、カーソル周辺の確認、ログの書き出しを行います。",
       "voiceEnhancement": "高度な音声処理、ノイズ低減、再生エコーの抑制を設定します。",
       "cursorContext": "カーソルの文脈、修正学習、表現の好みを管理します。",
-      "startupDiagnostics": "起動時間、バックエンドの接続、遅延プローブを確認します。",
-      "smartMicrophone": "録音中に複数の接続マイクから最も明瞭な声を自動で選択します。"
+      "startupDiagnostics": "起動時間、バックエンドの接続、遅延プローブを確認します。"
     },
     "descriptions": {
       "general": "マイク監視、カプセルのスタイル、文字の挿入、リモート入力。",
@@ -3401,11 +3369,6 @@
     "sendRequest": "信頼できる端末に申請を送り、端末コード全体を照合してから、返された承認票をここに貼り付けてください。"
   },
   "desktop": {
-    "smartMicBadgeFallback": "フォールバック",
-    "smartMicBadgeUnavailable": "一部利用不可",
-    "smartMicBadgeDisconnected": "切断",
-    "smartMicBadgeLost": "全マイク切断",
-    "smartMicBadgeSingle": "単一マイク",
     "archiveWarning": "今回の入力を履歴に保存できたか確認できません。",
     "temporaryCopy": "入力先を確認してからコピーしてください。未保存の直近4件を最大10分間保持します。終了すると消去されます。",
     "copyOriginal": "原文をコピー",

@@ -364,12 +364,9 @@ impl Workspace {
                             |s, value, _, cx| s.edit("/audioCueOnRecord", value, cx),
                         )),
                 ),
-            );
-        col()
-            .gap(dp(16.))
-            .child(self.microphone_card(cx))
-            .child(capture)
-            .child(recognition)
+            )
+            .child(self.microphone_row(cx));
+        col().gap(dp(16.)).child(capture).child(recognition)
     }
     fn voice_activation_settings(&self, cx: &Context<Self>) -> Div {
         let v = &self.prefs;

@@ -10,21 +10,36 @@ use std::{
     sync::Arc,
 };
 
-struct CardFixture {
+struct RowFixture {
     workspace: Entity<Workspace>,
     width: Rc<Cell<f32>>,
     layout: Rc<RefCell<Vec<Bounds<Pixels>>>>,
 }
 
-impl Render for CardFixture {
+impl Render for RowFixture {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.layout.clone();
-        let card = self.workspace.update(cx, |s, cx| s.microphone_card(cx));
+        let row = self.workspace.update(cx, |s, cx| s.microphone_row(cx));
         col().size_full().child(
-            card.w(px(self.width.get()))
+            row.w(px(self.width.get()))
                 .on_children_prepainted(move |bounds, _, _| *layout.borrow_mut() = bounds.to_vec()),
         )
     }
+}
+
+fn sample_devices() -> Vec<MicrophoneDevice> {
+    [
+        "Studio",
+        "客厅 · Very long USB headset microphone — Input 2",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, name)| MicrophoneDevice {
+        id: i.to_string(),
+        name: name.into(),
+        is_default: i == 0,
+    })
+    .collect()
 }
 
 // Exercise production layout and page/stream ownership without touching
@@ -45,7 +60,7 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
                 ..Default::default()
             },
             |w, cx| {
-                let view = cx.new(|_| CardFixture {
+                let view = cx.new(|_| RowFixture {
                     workspace: workspace.clone(),
                     width: width.clone(),
                     layout: layout.clone(),
@@ -57,124 +72,131 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
         .into();
     window
         .update(cx, |_, w, cx| {
-            let lease = Arc::new(());
-            let opens = Cell::new(0);
-            let open = |device: Option<String>| -> Option<openless_core::MicrophoneLevelReader> {
-                assert_eq!(Arc::strong_count(&lease), 1, "old input still held");
-                opens.set(opens.get() + 1);
-                let guard = lease.clone();
-                Some(Box::new(move || {
-                    let _keep_alive = &guard;
-                    Ok(Some(if device.is_some() { 0.04 } else { 0.12 }))
-                }))
-            };
-            workspace.update(cx, |s, cx| {
+            workspace.update(cx, |s, _| {
                 s.page = Page::Settings;
                 s.settings.section = "general";
                 s.settings.sub = "recording";
-                s.settings.mic.permission = Some(PermissionState::Granted);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 0);
+            });
+            // 1. Checking state before the first scan resolves.
+            workspace.update(cx, |s, _| {
+                s.settings.mic.permission = None;
+                s.settings.mic.devices.clear();
+                s.settings.mic.loading = true;
+                s.settings.mic.load_error = None;
             });
             w.draw(cx).clear();
             assert!(
                 !layout.borrow().is_empty(),
-                "missing microphone empty state"
+                "missing microphone checking state"
             );
-            workspace.update(cx, |s, cx| {
-                s.settings.mic.devices = [
-                    "Studio",
-                    "客厅 · Very long USB headset microphone — Input 2",
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| MicrophoneDevice {
-                    id: i.to_string(),
-                    name: name.into(),
-                    is_default: i == 0,
-                })
-                .collect();
+            workspace.update(cx, |s, _| {
+                s.settings.mic.loading = false;
                 s.settings.mic.permission = Some(PermissionState::Denied);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 0);
+            });
+            w.draw(cx).clear();
+            assert!(
+                !layout.borrow().is_empty(),
+                "missing microphone permission state"
+            );
+            // 2. Loaded devices with the requested default selection.
+            workspace.update(cx, |s, _| {
                 s.settings.mic.permission = Some(PermissionState::Granted);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert!(s.poll_mic_preview(cx));
-                let bars = s
-                    .settings
-                    .mic
-                    .preview
-                    .as_ref()
-                    .unwrap()
-                    .bars
-                    .as_ref()
-                    .unwrap();
-                assert!(bars.read(cx).waveform.bars[BAR_COUNT - 1] > 0);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 1);
-                s.prefs.microphone_device_name = "Studio".into();
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 2);
-                assert!(s.poll_mic_preview(cx));
+                s.settings.mic.devices = sample_devices();
+                s.settings.mic.load_error = None;
+            });
+            w.draw(cx).clear();
+            // 3. Device switching follows the same preference path as the picker.
+            workspace.update(cx, |s, cx| {
+                assert_eq!(s.prefs.microphone_device_name, "");
+                s.select_microphone_device("Studio", cx);
+                assert_eq!(s.prefs.microphone_device_name, "Studio");
+                s.select_microphone_device("Studio", cx);
+                assert_eq!(s.prefs.microphone_device_name, "Studio");
+                s.select_microphone_device("", cx);
+                assert_eq!(s.prefs.microphone_device_name, "");
+                s.select_microphone_device("Disconnected", cx);
+                assert_eq!(s.prefs.microphone_device_name, "Disconnected");
+                assert_eq!(
+                    Input::selected(&s.prefs.microphone_device_name, &s.settings.mic.devices),
+                    Input::Default,
+                    "an unavailable preferred device must show the system default"
+                );
+                s.select_microphone_device("Studio", cx);
+                assert_eq!(
+                    Input::selected(&s.prefs.microphone_device_name, &s.settings.mic.devices),
+                    Input::Named("Studio".into())
+                );
             });
             for &(language, _) in LANGUAGES {
-                for smart in [false, true] {
-                    for card_width in [344., 660.] {
+                for card_width in [344., 660.] {
+                    for state in ["devices", "checking", "denied", "error"] {
                         width.set(card_width);
                         workspace.update(cx, |s, _| {
                             s.lang = Language::new(language);
-                            s.prefs.smart_microphone_enabled = smart;
                             s.size.width = card_width + 272.;
+                            let mic = &mut s.settings.mic;
+                            match state {
+                                "devices" => {
+                                    mic.permission = Some(PermissionState::Granted);
+                                    mic.devices = sample_devices();
+                                    mic.loading = false;
+                                    mic.load_error = None;
+                                }
+                                "checking" => {
+                                    mic.permission = None;
+                                    mic.devices.clear();
+                                    mic.loading = true;
+                                    mic.load_error = None;
+                                }
+                                "denied" => {
+                                    mic.permission = Some(PermissionState::Denied);
+                                    mic.devices.clear();
+                                    mic.loading = false;
+                                    mic.load_error = None;
+                                }
+                                "error" => {
+                                    mic.permission = None;
+                                    mic.devices.clear();
+                                    mic.loading = false;
+                                    mic.load_error = Some("device scan failed".into());
+                                }
+                                _ => unreachable!(),
+                            }
                         });
                         w.draw(cx).clear();
-                        // group_card's absolute hover sensor spans the entire
-                        // card. Only its following siblings participate in flow.
                         let bounds = layout.borrow();
-                        let (sensor, rows) = bounds.split_first().unwrap();
-                        assert_eq!(sensor.size.width, px(card_width));
-                        assert!(rows.len() >= 6);
-                        for row in rows.iter() {
+                        assert!(
+                            !bounds.is_empty(),
+                            "{language} {state} width={card_width}: empty layout"
+                        );
+                        assert!(
+                            bounds[0].size.height >= px(40.),
+                            "{language} {state} width={card_width}: collapsed row {bounds:?}"
+                        );
+                        for row in bounds.iter() {
                             assert!(
                                 row.left() >= px(0.) && row.right() <= px(card_width + 0.5),
-                                "{language} smart={smart} width={card_width}: {row:?}"
+                                "{language} {state} width={card_width}: {row:?}"
                             );
                         }
                         assert!(
-                            rows.windows(2)
+                            bounds
+                                .windows(2)
                                 .all(|r| r[0].bottom() <= r[1].top() + px(0.5)),
-                            "{language} smart={smart} width={card_width}: {rows:?}"
+                            "{language} {state} width={card_width}: {bounds:?}"
                         );
                     }
                 }
             }
-            workspace.update(cx, |s, cx| {
-                s.overlay.audio = Some(openless_core::SessionId::new());
-                s.mic_capture_changed(cx);
-                assert_eq!(Arc::strong_count(&lease), 1);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 2);
-                s.overlay.audio = None;
-                s.mic_capture_changed(cx);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 3);
-                s.hidden = true;
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(Arc::strong_count(&lease), 1);
-                s.hidden = false;
-                s.reconcile_mic_preview(true, w, cx, open);
-                s.reconcile_mic_preview(false, w, cx, open);
-                assert_eq!(Arc::strong_count(&lease), 1);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 5);
+            workspace.update(cx, |s, _| {
+                let scan = s.settings.mic.generation;
                 s.leave_settings();
-                assert_eq!(Arc::strong_count(&lease), 1);
-                s.reconcile_mic_preview(true, w, cx, open);
-                assert_eq!(opens.get(), 5);
+                assert_ne!(scan, s.settings.mic.generation);
+                assert!(!s.settings.mic.loading);
+                assert!(s.settings.mic.devices.is_empty());
             });
             w.remove_window();
         })
-        .expect("render and release the microphone preview");
-    println!(
-        "PASS microphone: 32 layouts, permission, no input, device switch, capture, hide, search and exit"
-    );
+        .expect("render and release the microphone row");
+    println!("PASS microphone: 64 layouts, dropdown, permission, device switch and exit");
 }

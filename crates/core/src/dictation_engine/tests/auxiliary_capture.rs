@@ -260,7 +260,6 @@ async fn auxiliary_capture_forwards_recording_progress_events_and_errors() {
                         .push(format!("level:{elapsed_ms}:{level}"));
                     Ok(())
                 }
-                crate::ports::RecordingEvent::SmartMic(_) => Ok(()),
                 crate::ports::RecordingEvent::LimitReached => {
                     self.calls.lock().unwrap().push("limit".into());
                     Err(BackendError::new(BackendErrorCode::Platform, "limit error"))

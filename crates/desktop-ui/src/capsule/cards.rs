@@ -19,6 +19,22 @@ use std::{
 
 const VOCAB_WIDTH: f32 = 320.;
 const UNSAVED_KEY_PREFIX: &str = "dictation-";
+/// Lifts the fallback/vocabulary card above the still-fading recording capsule
+/// while keeping the capsule's bottom-center anchor and display mode.
+const CARD_BOTTOM_LIFT: f32 = 76.;
+const COPIED_CONFIRMATION_MS: u64 = 2400;
+
+/// A terminal dictation state (Completed/Failed/Cancelled/Idle) must surface a
+/// pending fallback or vocabulary card once the capsule audio/frame settles.
+fn should_present_feedback_card(
+    card_visible: bool,
+    fallback_pending: bool,
+    vocabulary_pending: bool,
+    audio_active: bool,
+    preview: bool,
+) -> bool {
+    !card_visible && !audio_active && !preview && (fallback_pending || vocabulary_pending)
+}
 
 pub(crate) fn unsaved_dictation_key(id: SessionId) -> String {
     format!("{UNSAVED_KEY_PREFIX}{id}")
@@ -114,6 +130,7 @@ struct Card {
     failed: bool,
     busy: Option<String>,
     reduced: bool,
+    bottom_lift: f32,
     regions: super::regions::Regions,
 }
 impl Workspace {
@@ -135,9 +152,7 @@ impl Workspace {
                     self.show_feedback(cx)
                 }
             }
-            Event::DictationStateChanged(state)
-                if state.is_capturing() =>
-            {
+            Event::DictationStateChanged(state) if state.is_capturing() => {
                 self.reset_feedback(cx);
             }
             Event::DictationStateChanged(state)
@@ -149,10 +164,13 @@ impl Workspace {
                         | DictationPhase::Cancelled
                 ) =>
             {
-                if !self.overlay.cards.visible()
-                    && (self.overlay.cards.fallback.is_some()
-                        || !core.pending_corrections().is_empty())
-                {
+                if should_present_feedback_card(
+                    self.overlay.cards.visible(),
+                    self.overlay.cards.fallback.is_some(),
+                    !core.pending_corrections().is_empty(),
+                    self.overlay.audio.is_some(),
+                    self.overlay.preview,
+                ) {
                     self.show_feedback(cx)
                 }
             }
@@ -165,7 +183,12 @@ impl Workspace {
         }
     }
 
-    fn schedule_unsaved_expiry(&mut self, id: SessionId, remaining: Duration, cx: &mut Context<Self>) {
+    fn schedule_unsaved_expiry(
+        &mut self,
+        id: SessionId,
+        remaining: Duration,
+        cx: &mut Context<Self>,
+    ) {
         if self.overlay.cards.recovery_timers.contains_key(&id) {
             return;
         }
@@ -270,7 +293,10 @@ impl Workspace {
                 let (key, tone) = if ok {
                     ("common.copied", crate::toast::ToastTone::Done)
                 } else {
-                    ("insertFallbackCard.copyFailed", crate::toast::ToastTone::Error)
+                    (
+                        "insertFallbackCard.copyFailed",
+                        crate::toast::ToastTone::Error,
+                    )
                 };
                 ws.toast_status(ws.t(key), tone, cx);
             }
@@ -458,10 +484,15 @@ impl Workspace {
                 )
             })
             .unwrap_or(Duration::from_secs(20));
-        let Some(display) = window_manager::targets(CapsuleDisplayMode::CursorScreen, cx)
-            .first()
-            .cloned()
-        else {
+        // Anchor feedback cards on the same display family as the recording
+        // capsule (AllScreens surfaces on the primary display) and at its
+        // bottom-center position, lifted above a still-fading capsule pill.
+        let mode = crate::capsule::display_mode(&self.prefs);
+        let display = match mode {
+            CapsuleDisplayMode::AllScreens => cx.primary_display(),
+            _ => window_manager::targets(mode, cx).into_iter().next(),
+        };
+        let Some(display) = display else {
             return;
         };
         let screen = window_manager::work_area(display.as_ref());
@@ -482,19 +513,21 @@ impl Workspace {
         } else {
             vocab_height(words.len())
         } * scale;
-        let area = logical_size_ceil(width, base_height.min(f32::from(screen.size.height)));
-        let (x_gap, y_gap) = if cfg!(any(target_os = "macos", windows)) {
-            (12., 12.)
+        let bottom_lift = if explicit_bounds.is_some() {
+            0.
         } else {
-            (18., 40.)
+            CARD_BOTTOM_LIFT * scale
         };
+        let available_height = (f32::from(screen.size.height) - bottom_lift).max(120. * scale);
+        let area = logical_size_ceil(width, base_height.min(available_height) + bottom_lift);
         let anchor = explicit_bounds
             .map(OverlayAnchor::ExplicitPhysical)
-            .unwrap_or(OverlayAnchor::BottomRight { x_gap, y_gap });
+            .unwrap_or(OverlayAnchor::BottomCenter);
         cards.showing_copy = text.is_some();
         let epoch = cards.epoch;
         let desktop = self.desktop.clone();
         let lang = self.lang;
+        let initially_copied = text.is_some();
         let mut p = self.p;
         if p.dark {
             p.bg = rgb(0x1b222c).into();
@@ -513,22 +546,32 @@ impl Workspace {
             anchor,
             cx,
             move |_, cx| {
-                cx.new(|_| Card {
-                    epoch,
-                    scale,
-                    text,
-                    words,
-                    desktop,
-                    p,
-                    lang,
-                    created: Instant::now(),
-                    copied: false,
-                    copying: false,
-                    copy_timer: None,
-                    failed: false,
-                    busy: None,
-                    reduced: window_manager::reduced_motion(),
-                    regions: Default::default(),
+                cx.new(|cx| {
+                    let mut card = Card {
+                        epoch,
+                        scale,
+                        text,
+                        words,
+                        desktop,
+                        p,
+                        lang,
+                        created: Instant::now(),
+                        copied: initially_copied,
+                        copying: false,
+                        copy_timer: None,
+                        failed: false,
+                        busy: None,
+                        reduced: window_manager::reduced_motion(),
+                        bottom_lift,
+                        regions: Default::default(),
+                    };
+                    // Core already placed the final text on the clipboard before
+                    // emitting CopiedFallback, so show immediate copied feedback
+                    // and then let the button return to "Copy".
+                    if initially_copied {
+                        card.arm_copied_timer(Duration::from_millis(COPIED_CONFIRMATION_MS), cx);
+                    }
+                    card
                 })
             },
         ) {
@@ -542,6 +585,19 @@ impl Workspace {
 }
 
 impl Card {
+    fn arm_copied_timer(&mut self, duration: Duration, cx: &mut Context<Self>) {
+        self.copied = true;
+        self.copy_timer = Some(cx.spawn(async move |view, cx| {
+            Timer::after(duration).await;
+            let _ = view.update(cx, |s, cx| {
+                if !s.copying {
+                    s.copied = false;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn resolve(&mut self, id: String, accept: bool, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
@@ -817,6 +873,7 @@ impl Render for Card {
             .map(|d| self.regions.apply(d))
             .size_full()
             .p(dp(12.))
+            .pb(px(12. * self.scale + self.bottom_lift))
             .justify_end()
             .child(crate::motion::project(
                 card,
@@ -832,7 +889,7 @@ impl Render for Card {
 
 #[cfg(test)]
 mod tests {
-    use super::{unsaved_dictation_key, unsaved_session_id};
+    use super::{should_present_feedback_card, unsaved_dictation_key, unsaved_session_id};
     use openless_core::SessionId;
 
     #[test]
@@ -843,5 +900,36 @@ mod tests {
         assert_eq!(unsaved_session_id("dictation-not-a-uuid"), None);
         assert_eq!(unsaved_session_id(&format!("other-{id}")), None);
         assert_eq!(unsaved_session_id("app-update"), None);
+    }
+
+    #[test]
+    fn fallback_card_survives_copied_fallback_completion_event_sequence() {
+        // InsertFallback arrives while capsule audio may still be active. The
+        // pending fallback must wait, then surface once the terminal state
+        // clears audio.
+        assert!(!should_present_feedback_card(
+            false, true, false, true, false
+        ));
+        // DictationStateChanged(Completed) clears audio and shows the card.
+        assert!(should_present_feedback_card(
+            false, true, false, false, false
+        ));
+        // A later Completed/DictationCompleted event must not reset/reopen the
+        // already visible card.
+        assert!(!should_present_feedback_card(
+            true, true, false, false, false
+        ));
+        // Preview/audio still suppress reopening.
+        assert!(!should_present_feedback_card(
+            false, true, false, false, true
+        ));
+        // With no pending fallback or vocabulary card, nothing opens.
+        assert!(!should_present_feedback_card(
+            false, false, false, false, false
+        ));
+        // Existing vocabulary behavior is preserved.
+        assert!(should_present_feedback_card(
+            false, false, true, false, false
+        ));
     }
 }

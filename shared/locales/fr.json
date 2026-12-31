@@ -392,7 +392,7 @@
       "failed": "Échec"
     },
     "insertedRawFallback": "Brut inséré · Échec retouche",
-    "pasteSentRawFallback": "Texte brut non confirmé · Révision impossible",
+    "pasteSentRawFallback": "Collage brut envoyé · Révision échouée",
     "copiedRawFallback": "Brut copié · Échec retouche",
     "savedRawFallback": "Brut enregistré · Échec retouche",
     "styleSwitchMissingLlmTitle": "Style « {{style}} » · Aucun LLM",
@@ -923,7 +923,7 @@
     "chars": "{{count}} caractères",
     "vocabHits": "{{count}} correspondances du dictionnaire",
     "inserted": "Inséré",
-    "pasteSent": "Insertion non confirmée",
+    "pasteSent": "Collage envoyé",
     "copiedFallback": "Copié (utilisez {{shortcut}})",
     "notRequested": "Insertion non demandée",
     "insertFailed": "Échec de l’insertion",
@@ -1383,8 +1383,7 @@
       "dictationReferencesTitle": "Pièces jointes de dictée",
       "cursorContextTitle": "Perception",
       "startupDiagnosticsTitle": "Diagnostic de démarrage",
-      "cursorContextHint": "Activé par défaut.",
-      "smartMicrophoneTitle": "Micro intelligent"
+      "cursorContextHint": "Activé par défaut."
     },
     "advancedGroups": {
       "recording": "Enregistrement",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "Télécharger manuellement"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "Activer le Micro intelligent",
-      "enabledDesc": "Pour les installations multi-pièces ou multi-micros sur un ordinateur. Désactivé, l’enregistrement mono-micro habituel est conservé.",
-      "scopeTitle": "Portée de capture et confidentialité",
-      "scopeBody": "Les micros participants ne sont ouverts que pendant un enregistrement déclenché par vos soins, jamais en veille. La sélection s’effectue localement en temps réel et seule la piste retenue est transmise ou archivée ; les autres ne sont jamais enregistrées ni envoyées.",
-      "fallbackTitle": "Bascule automatique",
-      "fallbackBody": "Si un seul micro participe ou si un micro échoue ou se déconnecte en cours d’enregistrement, OpenLess bascule automatiquement vers les micros restants ou le mode mono-micro standard.",
-      "statusTitle": "État actuel",
-      "statusOff": "Le Micro intelligent est désactivé. L’enregistrement mono-micro standard est actif.",
-      "statusRecording": "Micro actif : {{device}} ({{healthy}}/{{total}} actifs)",
-      "statusLastSession": "Dernier enregistrement avec {{device}}.",
-      "statusReadyMulti": "Prêt : {{count}} micros participeront dès le début d’un enregistrement.",
-      "statusReadySingle": "Un seul micro participant est disponible. L’enregistrement basculera en mode mono-micro jusqu’à la connexion d’un autre micro.",
-      "statusReadyNone": "Aucun micro participant n’est activé. L’enregistrement utilisera votre micro préféré ou par défaut.",
-      "devicesTitle": "Micros participants",
-      "devicesDesc": "Choisissez les entrées connectées qui participent à l’enregistrement. Désactivez les câbles virtuels ou micros inutilisés.",
-      "deviceDefaultTag": "Par défaut",
-      "devicePreferredTag": "Repli préféré",
-      "deviceActiveTag": "Actif",
-      "devicesEmpty": "Aucun périphérique d’entrée détecté. Branchez vos micros puis actualisez.",
-      "permissionNeeded": "Accordez l’autorisation du micro pour afficher et configurer les appareils participants.",
-      "fallbackReason": {
-        "singleDevice": "Mode mono-micro : un seul micro participant est disponible.",
-        "partialOpenFailed": "Mode dégradé : certains micros n’ont pas pu s’ouvrir ; poursuite avec {{healthy}} sur {{total}}.",
-        "deviceDisconnected": "Bascule activée : un micro s’est déconnecté ; poursuite sur {{device}}.",
-        "fallbackToDefault": "Repli standard : la capture multi-micros n’a pas démarré ; capture mono-micro utilisée."
-      },
-      "recordingBanner": "Le Micro intelligent (expérimental) est activé : il bascule automatiquement entre les micros participants. Le micro préféré sert de secours.",
-      "manageLink": "Configurer le Micro intelligent"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "Conservez des enregistrements de débogage, inspectez le contexte du curseur et exportez des journaux.",
       "voiceEnhancement": "Configurer le traitement audio avancé, la réduction du bruit et la suppression de l’écho de lecture.",
       "cursorContext": "Gère le contexte du curseur, l’apprentissage des corrections et les habitudes d’expression.",
-      "startupDiagnostics": "Consulter les durées de démarrage, les échanges avec le backend et les sondes différées.",
-      "smartMicrophone": "Sélectionne automatiquement la voix la plus claire parmi plusieurs micros connectés pendant l’enregistrement."
+      "startupDiagnostics": "Consulter les durées de démarrage, les échanges avec le backend et les sondes différées."
     },
     "descriptions": {
       "general": "Surveillance du micro, style de la capsule, insertion de texte et saisie à distance.",
@@ -3401,11 +3369,6 @@
     "sendRequest": "Envoyez la demande à l’appareil de confiance. Comparez les codes complets, puis collez ici le reçu d’approbation."
   },
   "desktop": {
-    "smartMicBadgeFallback": "Repli",
-    "smartMicBadgeUnavailable": "Indisponible",
-    "smartMicBadgeDisconnected": "Déconnexion",
-    "smartMicBadgeLost": "Aucun micro actif",
-    "smartMicBadgeSingle": "Mono-micro",
     "archiveWarning": "L’enregistrement de cette entrée n’a pas pu être confirmé.",
     "temporaryCopy": "Vérifiez le champ avant de copier. Les 4 dernières entrées non enregistrées restent ici 10 minutes au plus, ou jusqu’à la fermeture.",
     "copyOriginal": "Copier l’original",

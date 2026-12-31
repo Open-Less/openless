@@ -133,8 +133,6 @@ struct BadgeCache {
     style_title: Option<SharedString>,
     translation_title: Option<SharedString>,
     ref_title: Option<SharedString>,
-    smart_mic_title: Option<SharedString>,
-    smart_mic_fallback: bool,
     rear_title: Option<SharedString>,
 }
 
@@ -143,48 +141,16 @@ struct BadgeSnapshot {
     style_title: Option<SharedString>,
     translation_title: Option<SharedString>,
     ref_title: Option<SharedString>,
-    smart_mic_title: Option<SharedString>,
-    smart_mic_fallback: bool,
     notice: Option<SharedString>,
 }
 
 struct BadgeRenderState {
     container_leaving: bool,
-    items: [(f32, f32, bool); 5],
-}
-
-fn smart_mic_title(status: &openless_core::SmartMicStatus, lang: Language) -> SharedString {
-    use openless_core::SmartMicFallbackReason::*;
-    if status.healthy_count == 0 {
-        return lang.t("desktop.smartMicBadgeLost");
-    }
-    let device = status
-        .active_device
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            lang.t("settings.recording.microphoneSystemDefault")
-                .to_string()
-        });
-    let scope = match status.fallback_reason {
-        None => status.healthy_count.to_string(),
-        Some(SingleDevice) => lang.t("desktop.smartMicBadgeSingle").to_string(),
-        Some(FallbackToDefault) => lang.t("desktop.smartMicBadgeFallback").to_string(),
-        Some(reason) => {
-            let label = lang.t(if reason == PartialOpenFailed {
-                "desktop.smartMicBadgeUnavailable"
-            } else {
-                "desktop.smartMicBadgeDisconnected"
-            });
-            format!("{label} {}/{}", status.healthy_count, status.total_count)
-        }
-    };
-    format!("{scope} · {device}").into()
+    items: [(f32, f32, bool); 4],
 }
 
 impl BadgeCache {
-    fn build(frame: &Frame, lang: Language, desktop: &Desktop) -> Self {
+    fn build(frame: &Frame, lang: Language) -> Self {
         let state = &frame.state;
         let style_title = state.skip_auto_style.then(|| {
             state
@@ -215,22 +181,6 @@ impl BadgeCache {
                     }
                 }
             });
-        let smart_mic =
-            if state.phase == "recording" && !state.selection_polish && frame.interactive {
-                desktop
-                    .core
-                    .latest_smart_mic_status()
-                    .filter(|(id, _)| id.is_some_and(|id| id.to_string() == frame.session_id))
-                    .map(|(_, status)| status)
-            } else {
-                None
-            };
-        let smart_mic_fallback = smart_mic
-            .as_ref()
-            .is_some_and(openless_core::SmartMicStatus::is_fallback);
-        let smart_mic_title = smart_mic
-            .as_ref()
-            .map(|status| smart_mic_title(status, lang));
         let rear_title = (frame.processing_count > 0).then(|| {
             let text = if frame.processing_translation {
                 lang.t("capsule.translating")
@@ -247,8 +197,6 @@ impl BadgeCache {
             style_title,
             translation_title,
             ref_title,
-            smart_mic_title,
-            smart_mic_fallback,
             rear_title,
         }
     }
@@ -456,7 +404,7 @@ pub(crate) struct Panel {
     satellite_presence: Presence,
     last_rear_title: Option<SharedString>,
     badge_presence: Presence,
-    badge_item_presences: [Presence; 5],
+    badge_item_presences: [Presence; 4],
     last_badges: BadgeSnapshot,
     rail_presence: Presence,
     badge_cache: BadgeCache,
@@ -580,20 +528,17 @@ impl Panel {
             );
             submitted
         });
-        let badge_cache = BadgeCache::build(&frame, lang, &desktop);
+        let badge_cache = BadgeCache::build(&frame, lang);
         let badge_item_presences = [
             Presence::settled(badge_cache.style_title.is_some()),
             Presence::settled(badge_cache.translation_title.is_some()),
             Presence::settled(badge_cache.ref_title.is_some()),
             Presence::settled(false),
-            Presence::settled(badge_cache.smart_mic_title.is_some()),
         ];
         let last_badges = BadgeSnapshot {
             style_title: badge_cache.style_title.clone(),
             translation_title: badge_cache.translation_title.clone(),
             ref_title: badge_cache.ref_title.clone(),
-            smart_mic_title: badge_cache.smart_mic_title.clone(),
-            smart_mic_fallback: badge_cache.smart_mic_fallback,
             notice: None,
         };
         let last_rear_title = badge_cache.rear_title.clone();
@@ -691,7 +636,7 @@ impl Panel {
         self.satellite_presence = Presence::default();
         self.last_rear_title = None;
         self.badge_presence = Presence::default();
-        self.badge_item_presences = [Presence::settled(false); 5];
+        self.badge_item_presences = [Presence::settled(false); 4];
         self.last_badges = BadgeSnapshot::default();
         self.badge_cache = BadgeCache::default();
         self.rail_presence = Presence::default();
@@ -799,10 +744,6 @@ impl Panel {
                 if next.last_badges.ref_title.is_none() {
                     next.last_badges.ref_title = self.last_badges.ref_title.clone();
                 }
-                if next.last_badges.smart_mic_title.is_none() {
-                    next.last_badges.smart_mic_title = self.last_badges.smart_mic_title.clone();
-                    next.last_badges.smart_mic_fallback = self.last_badges.smart_mic_fallback;
-                }
                 if next.last_rear_title.is_none() {
                     next.last_rear_title = self.last_rear_title.clone();
                 }
@@ -849,7 +790,7 @@ impl Panel {
                 .dictation_picker_state()
                 .is_some_and(|s| s.enabled);
         self.lang = lang;
-        self.badge_cache = BadgeCache::build(&frame, lang, &self.desktop);
+        self.badge_cache = BadgeCache::build(&frame, lang);
         self.frame = frame;
     }
     fn dark(&self, w: &Window) -> bool {
@@ -1371,7 +1312,6 @@ impl Panel {
         let visible_count = usize::from(snapshot.style_title.is_some() && item_states[0].0 > 0.001)
             + usize::from(snapshot.translation_title.is_some() && item_states[1].0 > 0.001)
             + usize::from(snapshot.ref_title.is_some() && item_states[2].0 > 0.001)
-            + usize::from(snapshot.smart_mic_title.is_some() && item_states[4].0 > 0.001)
             + usize::from(snapshot.notice.is_some() && item_states[3].0 > 0.001);
         let (row_max_w, item_max_w) = clamp_badge_widths(viewport_w, m, visible_count.max(1));
         let mut row = row()
@@ -1474,29 +1414,6 @@ impl Panel {
                     });
                 row = row.child(project_item(el, item_op, item_progress));
             }
-        }
-        let (mic_op, mic_progress, _) = item_states[4];
-        if let Some(title) = snapshot.smart_mic_title.clone()
-            && mic_op > 0.001
-        {
-            let fallback = snapshot.smart_mic_fallback;
-            let tint = if fallback {
-                Hsla::from(rgb(if colors.dark { 0xf59e0b } else { 0xb45309 }))
-            } else {
-                colors.text
-            };
-            let el = badge("smart-mic", colors.badge_bg, colors.badge_border)
-                .max_w(px(item_max_w.min(195. * m.scale)))
-                .overflow_hidden()
-                .when(fallback, |d| d.border_color(tint.opacity(0.45)))
-                .child(capsule_icon("mic", m.badge_icon, tint))
-                .child(
-                    line(title, m.status_font, tint)
-                        .flex_shrink()
-                        .min_w_0()
-                        .truncate(),
-                );
-            row = row.child(project_item(el, mic_op, mic_progress));
         }
         let (ref_op, ref_progress, _) = item_states[2];
         if let Some(title) = snapshot.ref_title.clone()
@@ -1735,7 +1652,6 @@ impl Render for Panel {
             || self.frame.state.skip_auto_style
             || self.frame.state.reference_count > 0
             || self.frame.state.reference_notice.is_some()
-            || self.badge_cache.smart_mic_title.is_some()
             || self.picker_notice.is_some();
         let badge_y = if aurora {
             if self.rail.aurora_visible(now) {
@@ -1785,7 +1701,6 @@ impl Render for Panel {
             self.badge_cache.translation_title.is_some(),
             self.badge_cache.ref_title.is_some(),
             self.picker_notice.is_some(),
-            self.badge_cache.smart_mic_title.is_some(),
         ];
         let mut items_anim = false;
         if want_badges {
@@ -1800,10 +1715,6 @@ impl Render for Panel {
             }
             if item_wants[3] {
                 self.last_badges.notice = self.picker_notice.clone();
-            }
-            if item_wants[4] {
-                self.last_badges.smart_mic_title = self.badge_cache.smart_mic_title.clone();
-                self.last_badges.smart_mic_fallback = self.badge_cache.smart_mic_fallback;
             }
             if was_container_hidden {
                 for (slot, want) in self.badge_item_presences.iter_mut().zip(item_wants) {
@@ -1825,9 +1736,6 @@ impl Render for Panel {
             }
             if !self.badge_item_presences[3].is_visible(now) {
                 self.last_badges.notice = None;
-            }
-            if !self.badge_item_presences[4].is_visible(now) {
-                self.last_badges.smart_mic_title = None;
             }
         } else if !self.badge_presence.is_visible(now) {
             self.last_badges = BadgeSnapshot::default();
@@ -2496,39 +2404,5 @@ mod tests {
         }
         assert!(super::processing("transcribing"));
         assert!(super::processing("polishing"));
-    }
-}
-
-#[cfg(test)]
-mod smart_mic_tests {
-    use super::smart_mic_title;
-    use crate::locale::{LANGUAGES, Language};
-    use openless_core::{SmartMicFallbackReason, SmartMicMode, SmartMicStatus};
-
-    #[test]
-    fn every_locale_distinguishes_partial_start_disconnect_and_total_loss() {
-        for (code, _) in LANGUAGES {
-            let lang = Language::new(code);
-            let mut status = SmartMicStatus {
-                mode: SmartMicMode::SingleDeviceFallback,
-                active_device: Some("Office".into()),
-                healthy_count: 1,
-                total_count: 2,
-                fallback_reason: Some(SmartMicFallbackReason::PartialOpenFailed),
-            };
-            let partial = smart_mic_title(&status, lang);
-            status.fallback_reason = Some(SmartMicFallbackReason::DeviceDisconnected);
-            let disconnected = smart_mic_title(&status, lang);
-            assert_ne!(partial, disconnected);
-            for title in [partial, disconnected] {
-                assert!(title.contains("1/2") && title.contains("Office"));
-                assert!(!title.contains("desktop."));
-            }
-            status.healthy_count = 0;
-            status.active_device = None;
-            let lost = smart_mic_title(&status, lang);
-            assert!(!lost.contains("desktop.") && !lost.contains("Office"));
-            assert_ne!(lost, lang.t("settings.recording.microphoneSystemDefault"));
-        }
     }
 }

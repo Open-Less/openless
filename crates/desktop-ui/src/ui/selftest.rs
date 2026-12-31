@@ -41,6 +41,156 @@ impl Render for PackFixture {
     }
 }
 
+struct RoutingSplitFixture {
+    workspace: Entity<Workspace>,
+    panes: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+impl Render for RoutingSplitFixture {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        w.set_rem_size(px(16.));
+        let panes = self.panes.clone();
+        let body = self.workspace.update(cx, |s, cx| {
+            s.routing_split_for_selftest(w, cx, |row| {
+                row.on_children_prepainted(move |children, _, _| {
+                    *panes.borrow_mut() = children.to_vec();
+                })
+            })
+        });
+        col()
+            .size_full()
+            .pt(dp(24.))
+            .pb(dp(24.))
+            .pl(dp(SIDEBAR_WIDTH_DP + 24.))
+            .pr(dp(24.))
+            .child(body)
+    }
+}
+
+fn exercise_routing_split(desktop: Arc<Desktop>, cx: &mut App) {
+    use openless_core::app_style_routing::{query::RouteTarget, AppStyleAssignment};
+
+    let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
+    let panes = Rc::new(RefCell::new(Vec::new()));
+    let window: AnyWindowHandle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Point::default(),
+                    size(px(1160.), px(780.)),
+                ))),
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |w, cx| {
+                w.set_rem_size(px(16.));
+                let fixture = cx.new(|_| RoutingSplitFixture {
+                    workspace: workspace.clone(),
+                    panes: panes.clone(),
+                });
+                cx.new(|cx| gpui_component::Root::new(fixture, w, cx))
+            },
+        )
+        .expect("open hidden Auto Style split fixture")
+        .into();
+
+    workspace.update(cx, |s, cx| {
+        s.size = size(1160., 780.);
+        s.lang = crate::locale::Language::new("zh-CN");
+        s.prefs.theme_mode = openless_core::shared_types::ThemeMode::Light;
+        s.prefs.stacked_row_layout = false;
+        s.styles = openless_core::builtin_style_packs();
+        let core = &s.desktop.core;
+        core.seed_app_style_catalog(include_bytes!("../../assets/app-catalog.json"))
+            .expect("seed app catalog");
+        for (cat, pack) in [
+            ("coding", "builtin.light"),
+            ("chat", "builtin.light"),
+            ("email", "builtin.formal"),
+            ("office", "builtin.formal"),
+        ] {
+            core.set_app_style_assignment(AppStyleAssignment::Category {
+                category: cat.into(),
+                style_pack_id: Some(pack.into()),
+            })
+            .expect("set category style");
+        }
+        let snapshot = core.app_style_routing().expect("routing snapshot");
+        s.seed_routes_for_selftest(snapshot, cx);
+        s.packs.route_selected = Some(RouteTarget::Category("coding".into()));
+        s.go(crate::shell::Page::Rules, cx);
+        cx.notify();
+    });
+
+    window
+        .update(cx, |_, w, cx| {
+            w.draw(cx).clear();
+            let measured = panes.borrow().clone();
+            assert_eq!(measured.len(), 2, "wide layout must have left and right panes");
+            let (left, right) = (measured[0], measured[1]);
+            assert!(left.size.width >= px(250.), "left list width {left:?}");
+            assert!(right.size.width >= px(300.), "right detail width {right:?}");
+            assert!(left.right() < right.left(), "left pane must sit left of right pane without overlap: {left:?} vs {right:?}");
+            assert_eq!(left.top(), right.top(), "panes aligned at top: {left:?} {right:?}");
+            assert!(left.size.height > px(200.), "pane height {left:?}");
+            println!("PASS Auto Style wide master-detail real bounds: left={left:?} right={right:?}");
+        })
+        .expect("measure wide Auto Style panes");
+
+    // Switching selection to an explicit app updates the right pane without losing Split geometry.
+    workspace.update(cx, |s, cx| {
+        let app_target = s
+            .desktop
+            .core
+            .app_style_routing()
+            .ok()
+            .and_then(|r| r.catalog.clients.first().map(|c| c.id.clone()))
+            .map(RouteTarget::App);
+        s.packs.route_selected = app_target;
+        cx.notify();
+    });
+    window
+        .update(cx, |_, w, cx| {
+            w.draw(cx).clear();
+            let measured = panes.borrow().clone();
+            assert_eq!(measured.len(), 2);
+            assert!(measured[0].right() < measured[1].left());
+        })
+        .expect("draw app selection detail");
+
+    // Narrow width switches to a single-pane list (no two-pane split).
+    workspace.update(cx, |s, cx| {
+        s.size = size(740., 640.);
+        s.packs.route_detail_open = false;
+        cx.notify();
+    });
+    panes.borrow_mut().clear();
+    window
+        .update(cx, |_, w, cx| {
+            w.draw(cx).clear();
+            assert!(
+                panes.borrow().is_empty(),
+                "narrow width must render single-pane list, not split row"
+            );
+        })
+        .expect("draw narrow Auto Style list");
+    workspace.update(cx, |s, cx| {
+        s.packs.route_detail_open = true;
+        cx.notify();
+    });
+    window
+        .update(cx, |_, w, cx| {
+            w.draw(cx).clear();
+        })
+        .expect("draw narrow Auto Style detail");
+
+    window
+        .update(cx, |_, w, _| w.remove_window())
+        .expect("close Auto Style fixture");
+    println!("PASS Auto Style narrow list -> detail drill-down and selection updates");
+}
+
 fn exercise_pack_grid(desktop: Arc<Desktop>, cx: &mut App) {
     let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
     for (width, height, columns) in [(760., 520., 1), (1000., 700., 2), (1240., 740., 3)] {
@@ -487,7 +637,8 @@ fn exercise_vocabulary_no_switches(desktop: Arc<Desktop>, cx: &mut App) {
 pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
     exercise_gallery(desktop.clone(), cx);
     exercise_vocabulary_no_switches(desktop.clone(), cx);
-    exercise_pack_grid(desktop, cx);
+    exercise_pack_grid(desktop.clone(), cx);
+    exercise_routing_split(desktop, cx);
     let probe = Rc::new(Probe::default());
     let focus = cx.focus_handle();
     let window: AnyWindowHandle = cx

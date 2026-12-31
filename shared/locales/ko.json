@@ -392,7 +392,7 @@
       "failed": "다듬기 실패"
     },
     "insertedRawFallback": "원문 삽입 · 다듬기 실패",
-    "pasteSentRawFallback": "원문 입력 미확인 · 다듬기 실패",
+    "pasteSentRawFallback": "원문 붙여넣기 시도됨 · 다듬기 실패",
     "copiedRawFallback": "원문 복사 · 다듬기 실패",
     "savedRawFallback": "원문 저장 · 다듬기 실패",
     "styleSwitchMissingLlmTitle": "{{style}}(으)로 전환 · LLM 미설정",
@@ -923,7 +923,7 @@
     "chars": "{{count}}자",
     "vocabHits": "핫워드 {{count}}개",
     "inserted": "입력됨",
-    "pasteSent": "입력 결과 미확인",
+    "pasteSent": "붙여넣기 시도됨",
     "copiedFallback": "복사됨({{shortcut}} 필요)",
     "notRequested": "입력하지 않음",
     "insertFailed": "입력 실패",
@@ -1383,8 +1383,7 @@
       "dictationReferencesTitle": "받아쓰기 첨부",
       "cursorContextTitle": "인식",
       "startupDiagnosticsTitle": "시작 진단",
-      "cursorContextHint": "기본으로 켜져 있습니다.",
-      "smartMicrophoneTitle": "스마트 마이크"
+      "cursorContextHint": "기본으로 켜져 있습니다."
     },
     "advancedGroups": {
       "recording": "녹음",
@@ -1549,7 +1548,7 @@
       "migrationNoticeTitle": "기본값이 토글 방식으로 변경됨",
       "migrationNoticeDesc": "이전에 트리거 방식을 변경했다면 여기서 다시 한 번 확인해 주세요. 이번 업데이트는 단축키 방식의 기본값과 읽기 로직을 조정했습니다. \"눌러서 말하기\"가 더 익숙하다면 다시 전환할 수 있습니다.",
       "microphoneLabel": "기본 선택 마이크",
-      "microphoneDesc": "우선 사용할 입력 장치를 선택합니다. 장치를 일시적으로 사용할 수 없으면 시스템 기본 마이크를 사용하고, 다시 연결되면 자동으로 우선 장치로 돌아갑니다.",
+      "microphoneDesc": "우선 사용할 입력 장치를 선택합니다. 사용할 수 없으면 시스템 기본 마이크를 사용합니다.",
       "microphoneDefault": "시스템 기본 마이크",
       "microphoneDefaultDesc": "시스템 기본 입력 장치 사용",
       "microphoneSystemDefault": "시스템 기본값",
@@ -2550,36 +2549,6 @@
         },
         "manualDownload": "수동 다운로드"
       }
-    },
-    "smartMic": {
-      "enabledLabel": "스마트 마이크 사용",
-      "enabledDesc": "한 컴퓨터에 여러 방이나 여러 마이크를 연결한 환경용입니다. 끄면 기본 단일 마이크 녹음이 유지됩니다.",
-      "scopeTitle": "수음 범위 및 개인정보",
-      "scopeBody": "참여 마이크는 사용자가 직접 녹음할 때만 동시에 열리며 대기 중에는 켜지지 않습니다. 선별은 로컬에서 실시간으로 처리되고 선택된 음성만 인식·저장됩니다. 선택되지 않은 트랙은 저장되거나 업로드되지 않습니다.",
-      "fallbackTitle": "자동 폴백",
-      "fallbackBody": "참여 마이크가 1대뿐이거나 녹음 중 마이크가 끊기면 남은 정상 마이크 또는 기본 단일 마이크 모드로 자동 전환됩니다.",
-      "statusTitle": "현재 상태",
-      "statusOff": "스마트 마이크가 꺼져 있습니다. 기본 단일 마이크 녹음이 사용됩니다.",
-      "statusRecording": "수음 중: {{device}} ({{healthy}}/{{total}}대 활성)",
-      "statusLastSession": "마지막 녹음에 사용된 마이크: {{device}}.",
-      "statusReadyMulti": "준비 완료: 녹음 시작 시 마이크 {{count}}대가 자동 선택에 참여합니다.",
-      "statusReadySingle": "사용 가능한 참여 마이크가 1대뿐입니다. 다른 마이크를 연결할 때까지 단일 마이크 모드로 폴백됩니다.",
-      "statusReadyNone": "활성화된 참여 마이크가 없습니다. 녹음 시 기본/선호 마이크로 폴백됩니다.",
-      "devicesTitle": "자동 전환 참여 마이크",
-      "devicesDesc": "녹음 시 자동 선택에 참여할 입력 장치를 고르세요. 가상 오디오 장치나 사용하지 않는 마이크는 꺼두는 것이 좋습니다.",
-      "deviceDefaultTag": "시스템 기본",
-      "devicePreferredTag": "우선 폴백",
-      "deviceActiveTag": "수음 중",
-      "devicesEmpty": "입력 장치가 감지되지 않았습니다. 마이크를 연결한 뒤 새로고침하세요.",
-      "permissionNeeded": "참여 마이크를 확인하고 설정하려면 마이크 권한을 허용하세요.",
-      "fallbackReason": {
-        "singleDevice": "단일 마이크 폴백: 사용 가능한 참여 마이크가 1대뿐입니다.",
-        "partialOpenFailed": "일부 마이크를 열지 못해 {{healthy}}/{{total}}대로 녹음을 계속합니다.",
-        "deviceDisconnected": "녹음 중 마이크가 끊겨 {{device}}(으)로 자동 전환되었습니다.",
-        "fallbackToDefault": "다중 마이크 시작에 실패해 기본 단일 마이크 녹음으로 폴백되었습니다."
-      },
-      "recordingBanner": "스마트 마이크(실험적)가 켜져 있습니다. 녹음 중 참여 마이크 간 자동 전환되며 위 기본 마이크는 초기 우선 및 폴백용으로 쓰입니다.",
-      "manageLink": "스마트 마이크 설정"
     }
   },
   "startup": {
@@ -2628,8 +2597,7 @@
       "debug": "디버그 녹음을 보관하고 커서 문맥을 확인하며 로그를 내보냅니다.",
       "voiceEnhancement": "고급 오디오 처리, 소음 감소, 재생 에코 억제를 설정합니다.",
       "cursorContext": "커서 문맥, 수정 학습과 표현 습관을 관리합니다.",
-      "startupDiagnostics": "시작 시간, 백엔드 연결, 지연 검사를 확인합니다.",
-      "smartMicrophone": "녹음 중 연결된 여러 마이크에서 가장 선명한 음성을 자동으로 선택합니다."
+      "startupDiagnostics": "시작 시간, 백엔드 연결, 지연 검사를 확인합니다."
     },
     "descriptions": {
       "general": "마이크 모니터링, 캡슐 스타일, 텍스트 삽입, 원격 입력.",
@@ -3401,11 +3369,6 @@
     "sendRequest": "신뢰하는 기기로 요청을 보내세요. 기기 코드 전체를 대조하고 받은 승인 확인서를 여기에 붙여 넣으세요."
   },
   "desktop": {
-    "smartMicBadgeFallback": "폴백",
-    "smartMicBadgeUnavailable": "일부 사용 불가",
-    "smartMicBadgeDisconnected": "연결 끊김",
-    "smartMicBadgeLost": "모든 마이크 연결 끊김",
-    "smartMicBadgeSingle": "단일 마이크",
     "archiveWarning": "이번 입력이 기록에 저장되었는지 확인할 수 없습니다.",
     "temporaryCopy": "입력란을 확인한 뒤 복사하세요. 저장되지 않은 최근 4개 항목은 최대 10분간 보관되며 앱을 종료하면 사라집니다.",
     "copyOriginal": "원문 복사",
