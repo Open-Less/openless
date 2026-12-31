@@ -117,6 +117,8 @@ check_ui() {
   for size in 32x32 64x64 128x128 256x256 512x512; do
     test -s "$root/usr/share/icons/hicolor/$size/apps/openless.png"
   done
+  test -s "$root/usr/share/gnome-shell/extensions/openless@openless.top/metadata.json"
+  test -s "$root/usr/share/gnome-shell/extensions/openless@openless.top/extension.js"
   desktop-file-validate "$root/usr/share/applications/openless.desktop"
   appstreamcli validate --no-net "$root/usr/share/metainfo/top.openless.OpenLess.metainfo.xml"
   check_elf "$root$plugin"

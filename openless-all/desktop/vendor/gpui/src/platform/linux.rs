@@ -16,6 +16,10 @@ mod xdg_desktop_portal;
 pub(crate) static REDUCED_MOTION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(feature = "wayland")]
+pub(crate) static SHELL_OVERLAYS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) use dispatcher::*;
 pub(crate) use headless::*;
 pub(crate) use keyboard::*;

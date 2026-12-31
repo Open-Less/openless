@@ -22,6 +22,7 @@ mod commit_epoch;
 pub mod foreign_toplevel;
 #[cfg(target_os = "linux")]
 pub mod audio_devices;
+pub mod gnome_overlay;
 pub mod ibus;
 pub mod remote_desktop;
 pub mod session_lifecycle;

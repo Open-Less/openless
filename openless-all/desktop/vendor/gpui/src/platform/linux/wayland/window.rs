@@ -309,10 +309,13 @@ impl WaylandWindow {
         output: Option<Output>,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let overlay = params.kind == WindowKind::PopUp && !params.focus;
-        // OpenLess: GNOME has no layer-shell and focuses every new xdg toplevel, which
-        // takes the keyboard away from the app that is waiting for the dictated text.
+        // OpenLess: without layer-shell, GNOME gives every xdg toplevel the keyboard and the
+        // dictated text would have nowhere to go. Only the OpenLess GNOME Shell extension can
+        // prevent that, so do not open a popup without it.
         anyhow::ensure!(
-            !overlay || globals.layer_shell.is_some(),
+            !overlay
+                || globals.layer_shell.is_some()
+                || super::super::SHELL_OVERLAYS.load(std::sync::atomic::Ordering::Relaxed),
             "this compositor cannot show a popup without giving it keyboard focus"
         );
         let surface = globals.compositor.create_surface(&globals.qh, ());
@@ -355,6 +358,10 @@ impl WaylandWindow {
                 .wm_base
                 .get_xdg_surface(&surface, &globals.qh, surface.id());
             let toplevel = shell.get_toplevel(&globals.qh, surface.id());
+            if overlay {
+                // The extension recognises and places the popup by this title.
+                toplevel.set_title(shell_overlay_title(params.bounds, output.as_ref()));
+            }
             if params.kind == WindowKind::Floating {
                 toplevel.set_parent(parent.as_ref());
             }
@@ -401,6 +408,23 @@ impl WaylandWindow {
 
         Ok((this, surface.id()))
     }
+}
+
+/// `openless-overlay:<connector>:<"center" or right gap>:<bottom gap>`, read by the extension in
+/// `openless-all/linux/gnome-shell`. A Wayland client cannot place its own toplevel.
+fn shell_overlay_title(bounds: Bounds<Pixels>, output: Option<&Output>) -> String {
+    let mut connector = "";
+    let mut right = "center".to_owned();
+    let mut bottom = 0;
+    if let Some(output) = output {
+        connector = output.name.as_deref().unwrap_or_default();
+        let screen = output.bounds.to_pixels(output.scale.max(1) as f32);
+        bottom = (screen.bottom() - bounds.bottom()).0.max(0.).round() as i32;
+        if (screen.center().x - bounds.center().x).0.abs() > 1. {
+            right = ((screen.right() - bounds.right()).0.max(0.).round() as i32).to_string();
+        }
+    }
+    format!("openless-overlay:{connector}:{right}:{bottom}")
 }
 
 impl WaylandWindowStatePtr {

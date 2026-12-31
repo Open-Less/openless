@@ -142,6 +142,7 @@ try {
       'usr/lib/openless/openless',
       'fcitx5/libopenless.so',
       'applications/openless.desktop',
+      'extensions/openless@openless.top/extension.js',
     ]) {
       assert.ok(uiFiles.includes(path), path);
     }

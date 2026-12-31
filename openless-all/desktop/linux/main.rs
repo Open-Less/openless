@@ -160,6 +160,7 @@ fn render(
             }
         }
     });
+    openless_linux_host::gnome_overlay::watch(openless_ui::set_shell_overlays);
     let result = openless_ui::run(Desktop {
         core: session.core.clone(),
         platform: Arc::new(Linux(session, uuid::Uuid::new_v4())),

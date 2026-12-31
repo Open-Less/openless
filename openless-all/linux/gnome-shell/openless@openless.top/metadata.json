@@ -1,0 +1,8 @@
+{
+  "uuid": "openless@openless.top",
+  "name": "OpenLess Recording Capsule",
+  "description": "Shows the OpenLess recording capsule above other windows without taking keyboard focus. The capsule itself is drawn by OpenLess.",
+  "shell-version": ["49", "50"],
+  "url": "https://github.com/Open-Less/openless",
+  "version-name": "1"
+}

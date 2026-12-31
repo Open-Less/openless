@@ -715,6 +715,12 @@ fn application(sender: async_channel::Sender<HostMessage>) -> Application {
     app
 }
 
+/// Whether the GNOME Shell extension that keeps the capsule on top is running.
+#[cfg(target_os = "linux")]
+pub fn set_shell_overlays(ready: bool) {
+    gpui::set_linux_shell_overlays(ready);
+}
+
 pub fn run(desktop: Desktop) -> Result<()> {
     startup::mark(startup::Step::Host);
     application(desktop.messages.clone()).run(move |cx| {

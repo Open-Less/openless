@@ -145,6 +145,11 @@ if [ "$edition" = ui ]; then
 install -Dm755 "$PLUGIN_ROOT/libopenless.so" \
   "$DEB_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so"
 install -Dm644 "$PLUGIN_ROOT/openless.conf" "$DEB_ROOT/usr/share/fcitx5/addon/openless.conf"
+# Off until the user turns it on in OpenLess or the GNOME Extensions app.
+for file in metadata.json extension.js; do
+  install -Dm644 "$APP_ROOT/../linux/gnome-shell/openless@openless.top/$file" \
+    "$DEB_ROOT/usr/share/gnome-shell/extensions/openless@openless.top/$file"
+done
 install -d "$DEB_ROOT/usr/share/openless"
 printf 'openless %s fcitx5-addon-sha256 %s\n' "$VERSION" \
   "$(sha256sum "$DEB_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so" | cut -d' ' -f1)" \
@@ -228,6 +233,7 @@ EOF
 /usr/share/doc/openless
 /usr/share/metainfo/top.openless.OpenLess.metainfo.xml
 /usr/share/openless/fcitx5-addon.sha256
+/usr/share/gnome-shell/extensions/openless@openless.top
 EOF
   fi
   if rpmbuild --define "_topdir $WORK/$edition/rpmtop" --define "_rpmdir $WORK/$edition/rpmout" -bb \

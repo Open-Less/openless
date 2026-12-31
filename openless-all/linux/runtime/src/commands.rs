@@ -2127,6 +2127,15 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             openless_linux_host::ibus::disable();
             Ok(Value::Null)
         }
+        "get_linux_gnome_overlay_status" => Ok(openless_linux_host::gnome_overlay::status()),
+        "enable_linux_gnome_overlay" => {
+            openless_linux_host::gnome_overlay::enable()?;
+            Ok(openless_linux_host::gnome_overlay::status())
+        }
+        "disable_linux_gnome_overlay" => {
+            openless_linux_host::gnome_overlay::disable()?;
+            Ok(openless_linux_host::gnome_overlay::status())
+        }
         "get_linux_window_inventory" => Ok(json_value(openless_linux_host::window_inventory())),
         "get_linux_text_access_status" => Ok(host.text_access.status()),
         "enable_linux_text_access" => {

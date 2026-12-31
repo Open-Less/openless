@@ -64,6 +64,8 @@ pub struct Overlay {
     selection_pending: Option<SessionId>,
     windows: Vec<WindowHandle<Panel>>,
     open_failed: bool,
+    #[cfg(target_os = "linux")]
+    extension_offered: bool,
     owner: Option<SessionId>,
     pub(crate) audio: Option<SessionId>,
     frame: Option<Rc<Frame>>,
@@ -339,6 +341,43 @@ fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Fra
 }
 
 impl Workspace {
+    /// GNOME shows the capsule only through the bundled extension, which the user turns on.
+    #[cfg(target_os = "linux")]
+    fn offer_gnome_extension(&mut self, cx: &mut Context<Self>) {
+        use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
+        let platform = self.desktop.platform.clone();
+        self.work(
+            cx,
+            async move { tokio::task::spawn_blocking(move || platform.linux_input(None)).await? },
+            |s, state, cx| {
+                let gnome = state.map(|mut v| v["gnome"].take()).unwrap_or_default();
+                if gnome["available"] != true
+                    || gnome["enabled"] == true
+                    || gnome["waitingForLogin"] == true
+                {
+                    return;
+                }
+                let spec = NotificationSpec::new(
+                    s.t("desktop.linuxGnome"),
+                    s.t("desktop.linuxGnomeHint"),
+                    NotifKind::Info,
+                )
+                .key("gnome-capsule")
+                .decision()
+                .action(NotifAction::primary(
+                    s.t("settings.shortcuts.enable"),
+                    Rc::new(|s, _, cx| {
+                        s.resolve_notification("gnome-capsule", cx);
+                        // Opening the page refreshes its state, so send the change first.
+                        s.update_linux_input(Some(("gnome", true)), cx);
+                        s.go(crate::shell::Page::Settings, cx);
+                        s.route_settings("privacy", "", cx);
+                    }),
+                ));
+                s.notify(spec, cx);
+            },
+        );
+    }
     fn dismiss_after(&mut self, ms: u64, cx: &mut Context<Self>) {
         self.overlay.epoch += 1;
         let epoch = self.overlay.epoch;
@@ -529,6 +568,11 @@ impl Workspace {
         self.overlay.epoch += 1;
         self.overlay
             .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+        #[cfg(target_os = "linux")]
+        if self.overlay.open_failed && !std::mem::replace(&mut self.overlay.extension_offered, true)
+        {
+            self.offer_gnome_extension(cx);
+        }
         match state {
             Phase::Error => self.dismiss_after(3200, cx),
             Phase::Done => self.dismiss_after(2500, cx),

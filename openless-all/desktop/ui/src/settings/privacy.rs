@@ -631,7 +631,11 @@ impl Workspace {
 
 #[cfg(target_os = "linux")]
 impl Workspace {
-    fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+    pub(crate) fn update_linux_input(
+        &mut self,
+        change: Option<(&'static str, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings.privacy.updating {
             return;
         }
@@ -644,6 +648,10 @@ impl Workspace {
                 s.settings.privacy.updating = false;
                 match result {
                     Ok(state) => {
+                        let gnome = &state["gnome"];
+                        if gnome["enabled"] == true || gnome["waitingForLogin"] == true {
+                            s.resolve_notification("gnome-capsule", cx);
+                        }
                         s.settings.privacy.system = state;
                         s.settings.privacy.error = None;
                     }
@@ -693,7 +701,12 @@ impl Workspace {
             ("text", "desktop.linuxText", "desktop.linuxTextHint"),
             ("ibus", "desktop.linuxIbus", "desktop.linuxIbusHint"),
             ("portal", "desktop.linuxPortal", "desktop.linuxPortalHint"),
+            ("gnome", "desktop.linuxGnome", "desktop.linuxGnomeHint"),
         ] {
+            // Other desktops show the capsule without an extension.
+            if id == "gnome" && data[id]["available"] != true {
+                continue;
+            }
             let active = data[id][if id == "ibus" {
                 "registered"
             } else {
@@ -701,6 +714,8 @@ impl Workspace {
             }] == true;
             let title = if data[id].is_null() {
                 "settings.permissions.checking"
+            } else if data[id]["waitingForLogin"] == true {
+                "desktop.gnomeWait"
             } else if !active {
                 "settings.channels.disabled"
             } else if id == "ibus" && data[id]["selected"] != true {

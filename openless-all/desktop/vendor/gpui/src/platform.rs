@@ -80,6 +80,12 @@ pub(crate) use linux::*;
 pub fn linux_reduced_motion() -> bool {
     linux::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+/// OpenLess: whether a desktop shell keeps marked popups on top without focusing them.
+/// Compositors with layer-shell do not need this.
+pub fn set_linux_shell_overlays(ready: bool) {
+    linux::SHELL_OVERLAYS.store(ready, std::sync::atomic::Ordering::Relaxed);
+}
 #[cfg(target_os = "macos")]
 pub(crate) use mac::*;
 pub use semantic_version::SemanticVersion;
