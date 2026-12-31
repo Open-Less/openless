@@ -309,8 +309,9 @@ impl WaylandWindow {
         output: Option<Output>,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let overlay = params.kind == WindowKind::PopUp && !params.focus;
-        // OpenLess: GNOME has no layer-shell and focuses every new xdg toplevel, which
-        // takes the keyboard away from the app that is waiting for the dictated text.
+        // OpenLess: without layer-shell these popups go through XWayland (`xwayland.rs`).
+        // If that is missing too, an xdg toplevel would take the keyboard away from the
+        // app that is waiting for the dictated text, so do not open one.
         anyhow::ensure!(
             !overlay || globals.layer_shell.is_some(),
             "this compositor cannot show a popup without giving it keyboard focus"

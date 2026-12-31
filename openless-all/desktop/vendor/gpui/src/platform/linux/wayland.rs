@@ -4,6 +4,8 @@ mod cursor;
 mod display;
 mod serial;
 mod window;
+#[cfg(feature = "x11")]
+mod xwayland;
 
 pub(crate) use client::*;
 
