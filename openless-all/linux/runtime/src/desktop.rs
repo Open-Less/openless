@@ -101,6 +101,8 @@ impl DesktopSession {
                 ("portal", false) => "disable_linux_remote_desktop",
                 ("ibus", true) => "enable_linux_ibus",
                 ("ibus", false) => "disable_linux_ibus",
+                ("gnome", true) => "enable_linux_gnome_overlay",
+                ("gnome", false) => "disable_linux_gnome_overlay",
                 _ => return Err("Unknown input feature".into()),
             };
             crate::dispatch(&self.host, command, &serde_json::Value::Null)?;
@@ -114,6 +116,7 @@ impl DesktopSession {
             "fcitx":openless_linux_host::plugin_diagnostics(),
             "portal":openless_linux_host::remote_desktop::status(),
             "ibus":openless_linux_host::ibus::status(),
+            "gnome":openless_linux_host::gnome_overlay::status(),
         }))
     }
     pub fn monitor(
