@@ -88,7 +88,9 @@ impl Platform for Linux {
         })
     }
     fn export_log(&self, destination: &std::path::Path) -> anyhow::Result<()> {
-        openless_linux_host::export_error_logs(self.0.core.data_dir(), destination)
+        let state_dir = openless_linux_runtime::state_dir()
+            .ok_or_else(|| anyhow::anyhow!("XDG state directory unavailable"))?;
+        openless_linux_host::export_error_logs(&state_dir, destination)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
     fn reveal_file(&self, path: &std::path::Path) -> anyhow::Result<()> {

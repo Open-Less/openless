@@ -17,12 +17,11 @@ pub struct InstanceGuard {
     _data_lock: File,
 }
 
-pub fn runtime_socket_path(runtime: Option<&std::ffi::OsStr>, uid: u32) -> PathBuf {
-    runtime
-        .filter(|value| !value.is_empty())
-        .map(|value| PathBuf::from(value).join("openless"))
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("openless-{uid}")))
-        .join("openless-web.sock")
+/// The instance socket always lives inside the resolved runtime directory, so
+/// every `openless-web.sock` consumer shares one layout with the control
+/// socket.
+pub fn web_socket_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("openless-web.sock")
 }
 
 fn repair_default_data_permissions(directory: &Path) -> io::Result<bool> {
@@ -120,21 +119,6 @@ fn lock_data_directory(directory: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-fn validate_runtime_parent(directory: &Path) -> io::Result<()> {
-    let metadata = std::fs::symlink_metadata(directory)?;
-    if !directory.is_absolute()
-        || !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o022 != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Unsafe XDG_RUNTIME_DIR owner, type or write permissions",
-        ));
-    }
-    Ok(())
-}
-
 fn reject_live_legacy_instance(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.uid() == unsafe { libc::geteuid() } => {
@@ -155,25 +139,30 @@ fn reject_live_legacy_instance(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn claim_single_instance(directory: &Path) -> io::Result<InstanceGuard> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty());
-    if let Some(runtime) = runtime.as_deref() {
-        validate_runtime_parent(Path::new(runtime))?;
-    }
-    let legacy = runtime
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+pub fn claim_single_instance(paths: &crate::paths::LinuxPaths) -> io::Result<InstanceGuard> {
+    // Older versions bound directly in XDG_RUNTIME_DIR / TMPDIR; refuse to
+    // start while such a backend is still alive.
+    let legacy = crate::paths::xdg_runtime_dir(std::env::var("XDG_RUNTIME_DIR").ok().as_deref())
+        .unwrap_or_else(|| {
+            crate::paths::fallback_runtime_dir(
+                std::env::var("TMPDIR").ok().as_deref(),
+                unsafe { libc::geteuid() },
+            )
+        })
         .join("openless-web.sock");
     reject_live_legacy_instance(&legacy)?;
-    let path = runtime_socket_path(runtime.as_deref(), unsafe { libc::geteuid() });
+    // Create and harden the TMPDIR fallback directory before binding; a
+    // trusted XDG_RUNTIME_DIR needs no preparation (its `openless` child is
+    // created 0700 by `transport::bind`).
+    crate::paths::prepare_runtime_dir(paths)?;
+    let path = web_socket_path(&paths.runtime_dir);
     let (listener, lease) = crate::ctl::transport::bind(&path)?;
     if std::env::var_os("OPENLESS_DATA_DIR").is_none()
-        && repair_default_data_permissions(directory)?
+        && repair_default_data_permissions(&paths.data_dir)?
     {
         eprintln!("[linux] repaired this user's default data directory permissions to 0700; child files were not changed");
     }
-    let data_lock = lock_data_directory(directory)?;
+    let data_lock = lock_data_directory(&paths.data_dir)?;
     Ok(InstanceGuard {
         _listener: listener,
         _lease: lease,
@@ -198,35 +187,64 @@ mod tests {
 
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use crate::paths::{EnvSnapshot, RuntimeDirProbe};
     #[test]
-    fn fallback_runtime_is_per_uid() {
+    fn fallback_runtime_is_per_uid_and_socket_lives_inside_it() {
         assert_ne!(
-            runtime_socket_path(None, 1000),
-            runtime_socket_path(None, 1001)
+            crate::paths::fallback_runtime_dir(None, 1000),
+            crate::paths::fallback_runtime_dir(None, 1001)
         );
         assert_eq!(
-            runtime_socket_path(Some(std::ffi::OsStr::new("/run/user/1000")), 1000),
+            web_socket_path(&crate::paths::fallback_runtime_dir(
+                Some("/run/user/1000"),
+                1000
+            )),
+            PathBuf::from("/run/user/1000/openless-1000/openless-web.sock")
+        );
+        assert_eq!(
+            web_socket_path(Path::new("/run/user/1000/openless")),
             PathBuf::from("/run/user/1000/openless/openless-web.sock")
         );
     }
     #[test]
-    fn traversable_runtime_parent_uses_a_private_child_without_chmod() {
+    fn traversable_runtime_parent_is_rejected_and_falls_back_without_chmod() {
+        let uid = unsafe { libc::geteuid() };
         let root =
             std::env::temp_dir().join(format!("openless-runtime-parent-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711)).unwrap();
-        validate_runtime_parent(&root).unwrap();
-        let path = runtime_socket_path(Some(root.as_os_str()), unsafe { libc::geteuid() });
-        let (listener, lease) = crate::ctl::transport::bind(&path).unwrap();
-        assert_eq!(std::fs::metadata(&root).unwrap().mode() & 0o777, 0o711);
+        let metadata = std::fs::symlink_metadata(&root).unwrap();
+        let env = EnvSnapshot {
+            home: Some(root.to_string_lossy().to_string()),
+            xdg_runtime: Some(root.to_string_lossy().to_string()),
+            tmp: Some(root.join("tmp").to_string_lossy().to_string()),
+            euid: uid,
+            runtime_probe: Some(RuntimeDirProbe {
+                is_symlink: metadata.file_type().is_symlink(),
+                is_dir: metadata.is_dir(),
+                uid: metadata.uid(),
+                mode: metadata.mode(),
+            }),
+            ..EnvSnapshot::default()
+        };
+        let paths = crate::paths::LinuxPaths::from_probe(&env).unwrap();
+        assert!(paths.uses_fallback_runtime, "0711 XDG_RUNTIME_DIR is not trusted");
+        assert_ne!(paths.runtime_dir, root.join("openless"));
         assert_eq!(
-            std::fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
-            0o700
+            std::fs::metadata(&root).unwrap().mode() & 0o777,
+            0o711,
+            "the parent directory's permissions are never changed"
         );
+        crate::paths::prepare_runtime_dir(&paths).unwrap();
+        assert_eq!(
+            std::fs::metadata(&paths.runtime_dir).unwrap().mode() & 0o777,
+            0o700,
+            "the fallback directory itself is private"
+        );
+        let (listener, lease) = crate::ctl::transport::bind(&web_socket_path(&paths.runtime_dir))
+            .unwrap();
         drop(listener);
         drop(lease);
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(validate_runtime_parent(&root).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -6,18 +6,9 @@ fn backend_slot() -> &'static Mutex<std::sync::Weak<openless_core::OpenLessBacke
     BACKEND.get_or_init(Default::default)
 }
 pub(crate) fn bind_backend(backend: &Arc<openless_core::OpenLessBackend>) { *backend_slot().lock().unwrap() = Arc::downgrade(backend); }
-fn reference_root(home: Option<PathBuf>, data: &Path) -> Option<PathBuf> {
-    let base = home.filter(|p| p.is_absolute())
-        .or_else(|| data.is_absolute().then(|| data.to_path_buf()))?;
-    Some(base.join(".openless").join("copy"))
-}
-pub fn initialize(data: &Path) {
+pub fn initialize(references_root: &Path) {
     STORE.get_or_init(|| {
-        let Some(root) = reference_root(std::env::var_os("HOME").map(PathBuf::from), data) else {
-            log::warn!("[references] absolute user directory unavailable");
-            return None;
-        };
-        ReferenceStore::for_process(root)
+        ReferenceStore::for_process(references_root.to_path_buf())
             .map_err(|e| log::warn!("[references] startup: {e}")).ok()
     });
 }
@@ -130,11 +121,13 @@ mod reference_root_tests {
     use super::*;
 
     #[test]
-    fn service_without_home_uses_only_an_absolute_private_data_root() {
-        let data = Path::new("/srv/openless");
-        assert_eq!(reference_root(None, data).unwrap(), data.join(".openless/copy"));
-        assert_eq!(reference_root(Some(".".into()), data), reference_root(None, data));
-        assert_eq!(reference_root(Some("/home/user".into()), data).unwrap(), Path::new("/home/user/.openless/copy"));
-        assert!(reference_root(None, Path::new(".")).is_none());
+    fn reference_store_opens_injected_cache_root_without_touching_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("references");
+        let store = ReferenceStore::for_process(root.clone()).unwrap();
+        drop(store);
+        assert!(root.join(".openless-copy.json").is_file());
+        assert!(root.join(".leases").is_dir());
+        assert!(ReferenceStore::for_process(PathBuf::from("relative/copy")).is_err());
     }
 }

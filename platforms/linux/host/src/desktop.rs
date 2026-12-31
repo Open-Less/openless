@@ -64,18 +64,10 @@ impl AutostartManager {
     }
 
     pub fn detect(executable: PathBuf) -> Result<Self, DesktopError> {
-        let config_home = match std::env::var_os("XDG_CONFIG_HOME") {
-            Some(path) if !path.is_empty() => PathBuf::from(path),
-            _ => std::env::var_os("HOME")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-                .map(|home| home.join(".config"))
-                .ok_or_else(|| {
-                    DesktopError::InvalidInput(
-                        "neither XDG_CONFIG_HOME nor HOME is available".into(),
-                    )
-                })?,
-        };
+        let config_home = autostart_config_home(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )?;
         Self::new(
             config_home.join("autostart").join(AUTOSTART_FILE),
             executable,
@@ -173,6 +165,24 @@ fn validate_executable(executable: &Path) -> Result<(), DesktopError> {
     Ok(())
 }
 
+/// Pure XDG autostart config-home resolution: empty or relative
+/// `XDG_CONFIG_HOME` is ignored in favor of `$HOME/.config`; a relative or
+/// missing `HOME` fails closed.
+fn autostart_config_home(
+    xdg_config: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, DesktopError> {
+    if let Some(path) = xdg_config.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Ok(path);
+    }
+    let home = home.map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| {
+        DesktopError::InvalidInput(
+            "neither an absolute XDG_CONFIG_HOME nor an absolute HOME is available".into(),
+        )
+    })?;
+    Ok(home.join(".config"))
+}
+
 fn desktop_entry(executable: &Path, minimized: bool) -> Result<String, DesktopError> {
     validate_executable(executable)?;
     let escaped = executable
@@ -181,10 +191,16 @@ fn desktop_entry(executable: &Path, minimized: bool) -> Result<String, DesktopEr
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('`', "\\`")
-        .replace('$', "\\$");
+        .replace('$', "\\$")
+        // Desktop Entry field codes: a literal `%` in the Exec line (including
+        // inside the executable path itself) must be written as `%%`.
+        .replace('%', "%%");
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=OpenLess\nComment=Start OpenLess in the background\nExec=\"{escaped}\"{}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        if minimized { " --minimized" } else { "" }
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=OpenLess\nComment=Start OpenLess in the background\nExec=\"{escaped}\"{}\nTryExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        if minimized { " --minimized" } else { "" },
+        // TryExec takes the raw absolute path; it is a plain value, not a
+        // command line, so it needs neither quoting nor field-code escaping.
+        executable.display()
     ))
 }
 
@@ -455,10 +471,45 @@ mod tests {
         assert!(manager.is_enabled().unwrap());
         let text = fs::read_to_string(&entry).unwrap();
         assert!(text.contains("Exec=\"/opt/Open Less/openless\" --minimized"));
+        assert!(text.contains("TryExec=/opt/Open Less/openless"));
         assert_eq!(text.matches("[Desktop Entry]").count(), 1);
         manager.set_enabled(false).unwrap();
         assert!(!manager.is_enabled().unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_entry_escapes_field_codes_but_keeps_tryexec_raw() {
+        let entry = desktop_entry(Path::new("/opt/50% off/openless"), true).unwrap();
+        assert!(
+            entry.contains("Exec=\"/opt/50%% off/openless\" --minimized"),
+            "field codes must be doubled in Exec: {entry}"
+        );
+        assert!(entry.contains("TryExec=/opt/50% off/openless"), "{entry}");
+        assert!(!entry.contains("TryExec=/opt/50%%"), "{entry}");
+    }
+
+    #[test]
+    fn autostart_config_home_ignores_empty_or_relative_xdg_and_fails_closed_without_absolute_home() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            autostart_config_home(Some(OsStr::new("/xdg/config")), Some(OsStr::new("/home/u"))).unwrap(),
+            PathBuf::from("/xdg/config")
+        );
+        for xdg in [None, Some(OsStr::new("")), Some(OsStr::new("relative/config"))] {
+            assert_eq!(
+                autostart_config_home(xdg, Some(OsStr::new("/home/u"))).unwrap(),
+                PathBuf::from("/home/u/.config")
+            );
+        }
+        for (xdg, home) in [
+            (None, None),
+            (None, Some(OsStr::new(""))),
+            (None, Some(OsStr::new("relative/home"))),
+            (Some(OsStr::new("relative/config")), Some(OsStr::new("relative/home"))),
+        ] {
+            assert!(autostart_config_home(xdg, home).is_err());
+        }
     }
 
     #[cfg(unix)]

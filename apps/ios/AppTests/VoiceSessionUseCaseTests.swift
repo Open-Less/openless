@@ -1216,6 +1216,7 @@ nonisolated struct VoiceSessionUseCaseTests {
   func aSuspendedRecordingCannotAuthorizeAnonymousTextInAnotherField() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
+    let defaults = MemoryPreferenceStore()
     let mailbox = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
     let context = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil)
     let liveness = ToggleableMockLiveness()

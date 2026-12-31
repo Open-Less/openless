@@ -304,7 +304,7 @@ impl LinuxBackendBuilder {
         };
         let repositories =
             BackendRepositories::open(&self.config.data_dir, &self.config.platform_profile)?;
-        crate::dictation_references::initialize(&self.config.data_dir);
+        crate::dictation_references::initialize(&self.config.cache_dir.join("references"));
         let backend_slot = LinuxBackendSlot::default();
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {

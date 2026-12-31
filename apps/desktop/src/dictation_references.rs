@@ -104,32 +104,30 @@ pub(crate) fn bind_target(id: SessionId) -> Arc<TargetLease> {
     lease
 }
 
-#[cfg(not(windows))]
+/// The dictation-reference copy root is the resolved `references_dir`.
+fn copy_root(paths: &crate::persistence::layout::AppPaths) -> PathBuf {
+    paths.references_dir.clone()
+}
+
 fn copy_root_dir() -> Option<PathBuf> {
-    copy_root_from_home(std::env::var_os("HOME").map(PathBuf::from))
-}
-
-#[cfg(not(windows))]
-fn copy_root_from_home(home: Option<PathBuf>) -> Option<PathBuf> {
-    home.filter(|home| home.is_absolute() && home.parent().is_some())
-        .filter(|home| !home.components().any(|c| c == std::path::Component::ParentDir))
-        .map(|home| home.join(".openless").join("copy"))
-}
-
-#[cfg(all(test, not(windows)))]
-#[test]
-fn references_require_a_non_root_absolute_home() {
-    for home in [None, Some(PathBuf::new()), Some("relative".into()), Some("/".into()), Some("/a/..".into())] {
-        assert!(copy_root_from_home(home).is_none());
+    let references = copy_root(crate::persistence::app_paths());
+    #[cfg(windows)]
+    {
+        windows::copy_root(&references).ok()
     }
-    let home = std::env::temp_dir().join("example home");
-    assert_eq!(copy_root_from_home(Some(home.clone())), Some(home.join(".openless").join("copy")));
+    #[cfg(not(windows))]
+    {
+        Some(references)
+    }
 }
 
-#[cfg(windows)]
-fn copy_root_dir() -> Option<PathBuf> {
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    windows::copy_root(&local).ok()
+#[cfg(test)]
+#[test]
+fn references_copy_root_comes_from_the_resolved_references_directory() {
+    let root = std::env::temp_dir().join(format!("references-root-{}", uuid::Uuid::new_v4()));
+    let paths = crate::persistence::layout::AppPaths::for_test(&root);
+    assert_eq!(copy_root(&paths), paths.references_dir.clone());
+    assert_eq!(copy_root(&paths), root.join("cache").join("References"));
 }
 
 fn store() -> Option<ReferenceStore> {

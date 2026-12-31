@@ -12,9 +12,16 @@ use std::{
 };
 
 fn configure_cli<'a>(cmd: &'a mut Command, root: &Path) -> &'a mut Command {
+    // Every XDG root points inside the isolated home so the child can never
+    // write into the real ~/.cache, ~/.local or ~/.config, and XDG_RUNTIME_DIR
+    // is created 0700 by prepare_isolated_dirs as the spec requires.
     cmd.env("OPENLESS_DATA_DIR", root.join("data"))
         .env("XDG_RUNTIME_DIR", root.join("run"))
         .env("HOME", root.join("home"))
+        .env("XDG_DATA_HOME", root.join("home/data"))
+        .env("XDG_CACHE_HOME", root.join("home/cache"))
+        .env("XDG_STATE_HOME", root.join("home/state"))
+        .env("XDG_CONFIG_HOME", root.join("home/config"))
         .env_remove("OPENLESS_CTL_SOCKET")
         .env_remove("OPENLESS_EDITION")
         .env_remove("DISPLAY")

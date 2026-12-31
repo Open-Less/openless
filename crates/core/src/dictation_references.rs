@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use crate::fs_ops as fs;
 use std::{collections::{BTreeMap, HashSet}, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
 
-pub const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_REFERENCES: usize = 64;
@@ -183,7 +182,7 @@ impl Collector {
             ClipboardContent::Image(bytes, ext) => {
                 if bytes.len() as u64 > MAX_BYTES || self.bytes.saturating_add(bytes.len() as u64) > MAX_SESSION_BYTES { return Some("tooLarge".into()); }
                 let n = self.references.len() as u32 + 1;
-                let Ok(path) = ReferenceStore::store_bytes(dir, n, ext, &bytes, false) else { return Some("captureFailed".into()); };
+                let Ok(path) = ReferenceStore::store_bytes(dir, n, ext, &bytes) else { return Some("captureFailed".into()); };
                 self.copies.push((path.clone(), fingerprint(&bytes)));
                 vec![Reference { kind: ReferenceKind::ClipboardImage, elapsed_ms, sequence: 0, path, source: "clipboard".into(),
                     size: bytes.len() as u64, name: format!("Copied image {n}"), original_url: None, inline: None, transcript_chars: None, original_only: false }]
@@ -323,6 +322,192 @@ fn available_copy_name(dir: &Path, sequence: u32, extension: &str) -> io::Result
     }
 }
 
+/// Strict dot-prefixed `.copy<n>.<alnum ext>` rule for scanning legacy directories
+/// (on-disk staging files created by `available_copy_name` always start with `.`).
+fn is_flat_copy_name(name: &str) -> bool {
+    let Some(leaf) = name.strip_prefix('.') else { return false; };
+    let Some((stem, ext)) = leaf.split_once('.') else { return false; };
+    let Some(n) = stem.strip_prefix("copy").and_then(|s| s.parse::<u32>().ok()) else { return false; };
+    stem == format!("copy{n}") && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+const LEGACY_COPY_IGNORED_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+
+fn is_core_lease_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix("run-"))
+        .and_then(|rest| rest.strip_suffix(".lease"))
+        .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
+        .is_some()
+}
+
+fn legacy_manifest_owner_matches(root: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct OwnerOnly {
+        owner: String,
+    }
+    fs::read(root.join(COPY_MANIFEST))
+        .ok()
+        .filter(|bytes| bytes.len() <= 512 * 1024)
+        .and_then(|bytes| serde_json::from_slice::<OwnerOnly>(&bytes).ok())
+        .is_some_and(|manifest| manifest.owner == OWNER)
+}
+
+/// One-time safe cleanup of a legacy reference `copy` root left by older
+/// releases. Shared by desktop and Linux so format ownership and lock rules
+/// live in one place.
+///
+/// Safety contract:
+/// - Returns `Ok(None)` when cleaned (or absent), `Ok(Some(reason))` when skipped.
+/// - Never follows or deletes symbolic links; rejects a symlink root or entry.
+/// - Without a valid `OWNER` manifest, any unknown entry skips the directory.
+/// - Even with a valid manifest, ONLY known `.copy<n>.<ext>` files, locked lease
+///   files and the manifest itself are ever unlinked. Unknown files (including
+///   `credentials.json` or `.DS_Store`) are never deleted.
+/// - Holds an exclusive flock on every lease file AND on `.startup.lock` (via
+///   non-blocking `try_lock`) BEFORE deleting anything and until after unlink,
+///   so mutual exclusion can never split. `.startup.lock` itself is NEVER
+///   unlinked (permanent lock anchor); `remove_dir` only removes empty dirs and
+///   `~/.openless` is only removed via `remove_dir` when completely empty.
+pub fn cleanup_legacy_copy_root(root: &Path) -> io::Result<Option<&'static str>> {
+    use std::ffi::OsStr;
+    use std::path::Component;
+
+    if !root.is_absolute() || root.components().any(|c| c == Component::ParentDir) {
+        return Ok(Some("unsafe path"));
+    }
+    let meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Ok(Some("not a real directory"));
+    }
+
+    let mut names: Vec<(String, bool)> = Vec::new();
+    let mut has_manifest = false;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Ok(Some("symbolic link entry"));
+        }
+        let name = entry.file_name();
+        if name == OsStr::new(COPY_LEASES_DIR) {
+            if !kind.is_dir() {
+                return Ok(Some("leases entry is not a directory"));
+            }
+        } else if name == OsStr::new(".startup.lock") {
+            if !kind.is_file() {
+                return Ok(Some("startup lock is not a regular file"));
+            }
+        } else if name == OsStr::new(COPY_MANIFEST) {
+            if !kind.is_file() {
+                return Ok(Some("manifest is not a regular file"));
+            }
+            has_manifest = true;
+        } else {
+            names.push((name.to_string_lossy().into_owned(), kind.is_file()));
+        }
+    }
+
+    if has_manifest {
+        if !legacy_manifest_owner_matches(root) {
+            return Ok(Some("manifest unreadable or foreign"));
+        }
+    } else {
+        for (name, is_file) in &names {
+            if LEGACY_COPY_IGNORED_FILES.contains(&name.as_str()) {
+                continue;
+            }
+            if !(*is_file && is_flat_copy_name(name)) {
+                return Ok(Some("unknown staging entry"));
+            }
+        }
+    }
+
+    // Lock every lease before deleting anything; keep guards alive until unlink.
+    let leases_dir = root.join(COPY_LEASES_DIR);
+    let mut locked_leases: Vec<(PathBuf, fs::File)> = Vec::new();
+    match fs::read_dir(&leases_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_symlink() {
+                    return Ok(Some("symbolic link lease"));
+                }
+                if !is_core_lease_name(&entry.file_name()) {
+                    continue;
+                }
+                if !kind.is_file() {
+                    return Ok(Some("lease is not a regular file"));
+                }
+                let Ok(file) = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(entry.path())
+                else {
+                    return Ok(Some("lease not openable"));
+                };
+                if file.try_lock().is_err() {
+                    return Ok(Some("active lease"));
+                }
+                locked_leases.push((entry.path(), file));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    // Also serialize against an in-flight `for_process` / flat write holding
+    // `.startup.lock`. Held until end of function; never unlinked.
+    let startup_lock_path = root.join(".startup.lock");
+    let _startup_guard = match fs::symlink_metadata(&startup_lock_path) {
+        Ok(lock_meta) if lock_meta.is_file() => {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&startup_lock_path)?;
+            if file.try_lock().is_err() {
+                return Ok(Some("startup lock busy"));
+            }
+            Some(file)
+        }
+        _ => None,
+    };
+
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let is_copy_file = entry.file_type().is_ok_and(|kind| kind.is_file())
+                && is_flat_copy_name(&entry.file_name().to_string_lossy());
+            if is_copy_file {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    for (path, _guard) in &locked_leases {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir(&leases_dir);
+    if has_manifest {
+        let _ = fs::remove_file(root.join(COPY_MANIFEST));
+    }
+    let removed_root = fs::remove_dir(root).is_ok();
+    if removed_root {
+        if let Some(parent) = root
+            .parent()
+            .filter(|p| p.file_name() == Some(OsStr::new(".openless")))
+        {
+            // Non-recursive: ~/.openless with credentials.json is never removed.
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    Ok(None)
+}
+
 fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> usize {
     let mut removed = 0;
     for (name, hash) in &manifest.temporary {
@@ -369,13 +554,21 @@ impl ReferenceStore {
         let leases = store.root.join(COPY_LEASES_DIR);
         check_directory(&leases, true)?;
         let live = other_process(&leases, None)?;
+        let manifest_path = store.root.join(COPY_MANIFEST);
+        let manifest_exists = fs::symlink_metadata(&manifest_path).is_ok();
         let existing = read_copy_manifest(&store.root);
-        if !live || existing.is_none() {
-            let durable_sequence = existing.as_ref().map_or(0, |manifest| manifest.durable_sequence);
-            if let Some(manifest) = existing { clear_flat_owned_files(&store.root, &manifest); }
+        if manifest_exists && existing.is_none() {
+            // 损坏或非本应用的 manifest：不覆盖它，也不清理其中任何文件
+            return Err(invalid_store());
+        }
+        if !live {
+            if let Some(manifest) = existing.as_ref() {
+                clear_flat_owned_files(&store.root, manifest);
+            }
             write_copy_manifest(&store.root, &CopyManifest {
                 owner: OWNER.into(), created_ms: now_epoch_ms(),
-                next_sequence: durable_sequence.max(1), durable_sequence, temporary: BTreeMap::new(),
+                next_sequence: existing.as_ref().map_or(1, |m| m.next_sequence.max(1)),
+                durable_sequence: 0, temporary: BTreeMap::new(),
             })?;
         }
         let id = uuid::Uuid::new_v4();
@@ -401,9 +594,9 @@ impl ReferenceStore {
         Ok(dir)
     }
     pub fn write_bytes(dir: &Path, sequence: u32, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-        Self::store_bytes(dir, sequence, extension, bytes, true)
+        Self::store_bytes(dir, sequence, extension, bytes)
     }
-    fn store_bytes(dir: &Path, sequence: u32, extension: &str, bytes: &[u8], temporary: bool) -> io::Result<PathBuf> {
+    fn store_bytes(dir: &Path, sequence: u32, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
         check_directory(dir, false)?;
         if bytes.len() as u64 > MAX_BYTES || extension.is_empty() || !extension.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or invalid extension"));
@@ -426,13 +619,8 @@ impl ReferenceStore {
                 match create_hidden_copy(&path) {
                     Ok(mut file) => {
                         manifest.next_sequence = n.saturating_add(1);
-                        // Images and file attachments can outlive OpenLess as editor URLs.
-                        if temporary {
-                            manifest.temporary.insert(filename, fingerprint(bytes));
-                        } else {
-                            manifest.temporary.remove(&filename);
-                            manifest.durable_sequence = manifest.next_sequence;
-                        }
+                        // 一次性暂存缓存：所有扁平自有暂存文件在下次进程启动（无其他活跃进程租约时）统一按哈希清理。
+                        manifest.temporary.insert(filename, fingerprint(bytes));
                         // Record ownership before filling the exclusive reservation so a
                         // restart can reclaim completed temporary writes after a crash.
                         if let Err(error) = write_copy_manifest(dir, &manifest) {
@@ -473,7 +661,7 @@ impl ReferenceStore {
         let mut bytes = Vec::new();
         fs::open_file(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         let ext = source.extension().and_then(|v| v.to_str()).filter(|v| v.bytes().all(|c| c.is_ascii_alphanumeric())).unwrap_or("bin");
-        let copy = Self::store_bytes(dir, sequence, ext, &bytes, false)?;
+        let copy = Self::store_bytes(dir, sequence, ext, &bytes)?;
         Ok((copy, fingerprint(&bytes)))
     }
     pub fn save_references(dir: &Path, references: &[Reference]) -> io::Result<()> {
@@ -490,41 +678,6 @@ impl ReferenceStore {
         if marker.owner != OWNER { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess reference directory")); }
         fs::atomic_write(&dir.join(format!(".{}.next", uuid::Uuid::new_v4())),
             &dir.join("references.json"), &serde_json::to_vec(references)?)
-    }
-    pub fn cleanup(&self, now_ms: u64, retention_ms: u64, active: &HashSet<String>) -> io::Result<usize> {
-        if let Some((own, _)) = &self.lease {
-            if !active.is_empty() { return Ok(0); }
-            let _lock = store_lock(&self.root)?;
-            if other_process(&self.root.join(COPY_LEASES_DIR), Some(own))? { return Ok(0); }
-            let Some(manifest) = read_copy_manifest(&self.root) else { return Ok(0); };
-            if now_ms.saturating_sub(manifest.created_ms) < retention_ms {
-                return Ok(0);
-            }
-            let removed = clear_flat_owned_files(&self.root, &manifest);
-            write_copy_manifest(&self.root, &CopyManifest {
-                owner: OWNER.into(),
-                created_ms: now_ms,
-                next_sequence: manifest.durable_sequence.max(1),
-                durable_sequence: manifest.durable_sequence,
-                temporary: BTreeMap::new(),
-            })?;
-            return Ok(removed);
-        }
-        check_directory(&self.root, false)?;
-        let mut removed = 0;
-        for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() || active.contains(&entry.file_name().to_string_lossy().into_owned()) { continue; }
-            if check_directory(&entry.path(), false).is_err() { continue; }
-            let marker = entry.path().join(MARKER);
-            if fs::symlink_metadata(&marker).map(|m| !m.is_file() || m.file_type().is_symlink()).unwrap_or(true) { continue; }
-            let manifest = fs::read(&marker).ok().filter(|b| b.len() < 4096).and_then(|b| serde_json::from_slice::<Manifest>(&b).ok());
-            if manifest.is_some_and(|m| m.owner == OWNER && now_ms.saturating_sub(m.created_ms) >= retention_ms) {
-                fs::remove_dir_all(entry.path())?;
-                removed += 1;
-            }
-        }
-        Ok(removed)
     }
 }
 
@@ -1148,19 +1301,24 @@ mod tests {
         let foreign = root.join(".leases").join("notes.txt");
         fs::write(&foreign, b"private").unwrap();
         let concurrent = ReferenceStore::for_process(root.clone()).unwrap();
-        assert_eq!(first.cleanup(u64::MAX, 0, &HashSet::new()).unwrap(), 0);
+        for path in collector.references.iter().map(|r| &r.path).chain(std::iter::once(&changed)) {
+            assert!(path.exists(), "a live other process lease blocks the sweep");
+        }
         drop((first, concurrent));
         let restarted = ReferenceStore::for_process(root.clone()).unwrap();
         assert!(!collector.references[0].path.exists());
-        for (url, bytes) in urls.iter().zip([b"image".as_slice(), b"file".as_slice()]) {
+        for url in &urls {
             assert!(url.starts_with("file:///") && url.contains("%23") && url.contains("%25"));
             assert!(url.contains("%20") && url.contains("%E7%B4%A0%E6%9D%90") && url.contains("/.copy"));
             let path = url::Url::parse(url).unwrap().to_file_path().unwrap();
-            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert!(!path.exists(), "flat image and file copies are one-shot staging cleared on restart");
         }
         assert_eq!(fs::read(changed).unwrap(), b"user edit");
         assert_eq!(fs::read(original).unwrap(), b"file");
         assert_eq!(fs::read(foreign).unwrap(), b"private");
+        let manifest = read_copy_manifest(&root).unwrap();
+        assert!(manifest.temporary.is_empty(), "only the externally edited copy survives and it is no longer owned");
+        assert!(manifest.next_sequence >= 5, "sequence numbers never rewind below used ones");
         drop(restarted);
         fs::remove_dir_all(base).unwrap();
     }
@@ -1176,6 +1334,14 @@ mod tests {
                 manifest.temporary.insert(name.into(), fingerprint(b"original"));
             }
         }
+        let mut symlink_target: Option<PathBuf> = None;
+        if fs::test_adapter::supports_symlinks() {
+            let outside = std::env::temp_dir().join(format!("refs-symlink-{}", uuid::Uuid::new_v4()));
+            fs::write(&outside, b"outside").unwrap();
+            fs::test_adapter::symlink(&outside, root.join(".copy6.txt")).unwrap();
+            manifest.temporary.insert(".copy6.txt".into(), fingerprint(b"outside"));
+            symlink_target = Some(outside);
+        }
         write_copy_manifest(&root, &manifest).unwrap();
         fs::write(root.join("copy4.txt"), b"edited").unwrap();
         let new = ReferenceStore::write_bytes(&root, 1, "txt", b"new").unwrap();
@@ -1186,6 +1352,11 @@ mod tests {
         assert_eq!(fs::read(root.join(".copy2.txt")).unwrap(), b"original");
         assert_eq!(fs::read(root.join("copy4.txt")).unwrap(), b"edited");
         assert_eq!(fs::read(root.join("..copy5.txt")).unwrap(), b"original");
+        if let Some(outside) = &symlink_target {
+            assert!(root.join(".copy6.txt").exists(), "symlinked manifest entries are never followed or removed");
+            assert_eq!(fs::read(outside).unwrap(), b"outside");
+            fs::remove_file(outside).unwrap();
+        }
         drop(restarted);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1210,16 +1381,19 @@ mod tests {
     }
 
     #[test]
-    fn references_durable_reuse_cancels_stale_temporary_ownership() {
+    fn references_registered_stale_temporary_ownership_is_reclaimed_on_restart() {
         let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::for_process(root.clone()).unwrap();
         let mut manifest = read_copy_manifest(&root).unwrap();
         manifest.temporary.insert(".copy1.png".into(), fingerprint(b"same"));
         write_copy_manifest(&root, &manifest).unwrap();
-        let path = ReferenceStore::store_bytes(&root, 1, "png", b"same", false).unwrap();
+        let path = ReferenceStore::store_bytes(&root, 1, "png", b"same").unwrap();
         drop(store);
         let restarted = ReferenceStore::for_process(root.clone()).unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"same");
+        assert!(!path.exists(), "registered stale temporary ownership is reclaimed on restart, not preserved");
+        let manifest = read_copy_manifest(&root).unwrap();
+        assert!(manifest.temporary.is_empty());
+        assert!(manifest.next_sequence >= 2);
         drop(restarted);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1241,6 +1415,25 @@ mod tests {
             assert!(!base.join("copy").exists());
         }
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn references_foreign_or_corrupt_manifest_never_drives_cleaning() {
+        let root = std::env::temp_dir().join(format!("refs-foreign-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let owned = root.join(".copy1.png");
+        fs::write(&owned, b"important").unwrap();
+        let manifest = format!(
+            r#"{{"owner":"someone.else.v1","createdMs":0,"nextSequence":1,"temporary":{{".copy1.png":"{}"}}}}"#,
+            fingerprint(b"important")
+        );
+        fs::write(root.join(COPY_MANIFEST), manifest).unwrap();
+        assert!(ReferenceStore::for_process(root.clone()).is_err(), "a foreign owner cannot authorize sweeping");
+        assert_eq!(fs::read(&owned).unwrap(), b"important");
+        fs::write(root.join(COPY_MANIFEST), b"{corrupt").unwrap();
+        assert!(ReferenceStore::for_process(root.clone()).is_err());
+        assert_eq!(fs::read(&owned).unwrap(), b"important");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1269,18 +1462,20 @@ mod tests {
         assert!(!copy2.exists(), "restart clears prior owned copies");
         let restarted = next_launch.begin("restarted", 0).unwrap();
         let fresh = ReferenceStore::write_bytes(&restarted, 1, "png", b"fresh").unwrap();
-        assert_eq!(fresh.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
-        assert_eq!(next_launch.cleanup(now_epoch_ms().saturating_add(RETENTION_MS), RETENTION_MS, &HashSet::new()).unwrap(), 1);
-        assert!(!fresh.exists());
-        let after_expiry = ReferenceStore::write_bytes(&restarted, 1, "png", b"after expiry").unwrap();
-        assert_eq!(after_expiry.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
+        assert_eq!(fresh.file_name().and_then(|v| v.to_str()), Some(".copy3.png"), "sequence numbers stay monotonic across restarts");
+        drop(next_launch);
+        let sweep = ReferenceStore::for_process(root.clone()).unwrap();
+        assert!(!fresh.exists(), "the next restart sweeps prior owned copies without a timed cleanup");
+        assert!(read_copy_manifest(&root).unwrap().temporary.is_empty());
+        let after_restart = ReferenceStore::write_bytes(&sweep.begin("again", 0).unwrap(), 1, "png", b"after restart").unwrap();
+        assert_eq!(after_restart.file_name().and_then(|v| v.to_str()), Some(".copy4.png"));
         assert!(foreign.join("original.pdf").exists());
         assert!(legacy.exists(), "unknown legacy process ownership cannot authorize deletion");
-        drop(next_launch);
+        drop(sweep);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn references_storage_cleanup_expiry_and_original_ownership() {
+    fn references_session_subdirectories_persist_without_flat_clearing() {
         let root = std::env::temp_dir().join(format!("openless-refs-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
         let old = store.begin("old", 0).unwrap();
@@ -1289,16 +1484,21 @@ mod tests {
         fs::create_dir(&foreign).unwrap();
         fs::write(foreign.join("user.txt"), b"user original").unwrap();
         let path = ReferenceStore::write_bytes(&old, 1, "txt", b"copy").unwrap();
-        let mut r = reference(1, 0); r.path = path; r.original_only = false;
+        let mut r = reference(1, 0); r.path = path.clone(); r.original_only = false;
         ReferenceStore::save_references(&old, &[r.clone()]).unwrap();
         let restored: Vec<Reference> = serde_json::from_slice(&fs::read(old.join("references.json")).unwrap()).unwrap();
         assert_eq!(restored[0].path, r.path);
         assert!(!expired(&r));
-        assert_eq!(store.cleanup(RETENTION_MS - 1, RETENTION_MS, &HashSet::new()).unwrap(), 0);
-        assert_eq!(store.cleanup(RETENTION_MS, RETENTION_MS, &HashSet::from(["busy".into()])).unwrap(), 1);
-        assert!(expired(&r)); assert!(render(&r).contains("expired"));
+        let mut gone = reference(2, 0); gone.original_only = false;
+        assert!(expired(&gone)); assert!(render(&gone).contains("expired"));
+        // Session subdirectories are never owned by the flat copy manifest, so a
+        // process restart sweeps nothing inside them and leaves them in place.
+        drop(store);
+        let process = ReferenceStore::for_process(root.clone()).unwrap();
+        assert!(path.exists(), "flat restart clearing must not touch session subdirectories");
         assert!(busy.exists()); assert!(foreign.join("user.txt").exists());
-        assert!(store.begin("../bad", 1).is_err());
+        assert!(process.begin("../bad", 1).is_err());
+        drop(process);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1533,5 +1733,249 @@ mod tests {
         let (restored_link, restored_ok) = link_prepared.reconcile_output("请使用这个图标库。".into(), 1500);
         assert!(restored_ok);
         assert!(restored_link.contains("https://icons.kubai.design/zh/"));
+    }
+
+    mod legacy_cleanup_tests {
+        use super::*;
+        const LEASE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+        fn temp_dir(tag: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("ol-legacy-copy-{tag}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn write_file(path: &Path, bytes: &[u8]) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+
+        fn lease_path(root: &Path) -> PathBuf {
+            root.join(COPY_LEASES_DIR).join(format!("run-{LEASE_UUID}.lease"))
+        }
+
+        fn write_owned_manifest(root: &Path) {
+            write_file(
+                &root.join(COPY_MANIFEST),
+                format!(r#"{{"owner":"{OWNER}","created_ms":1}}"#).as_bytes(),
+            );
+        }
+
+        #[test]
+        fn cleans_known_staging_leases_and_manifest_but_keeps_startup_lock_anchor() {
+            let base = temp_dir("clean");
+            let root = base.join("copy");
+            std::fs::create_dir_all(root.join(COPY_LEASES_DIR)).unwrap();
+            write_file(&root.join(".copy1.png"), b"png");
+            write_file(&lease_path(&root), LEASE_UUID.as_bytes());
+            write_file(&root.join(".startup.lock"), b"");
+            write_owned_manifest(&root);
+
+            assert_eq!(cleanup_legacy_copy_root(&root).unwrap(), None);
+            assert!(!root.join(".copy1.png").exists());
+            assert!(!root.join(COPY_LEASES_DIR).exists());
+            assert!(!root.join(COPY_MANIFEST).exists());
+            assert!(root.join(".startup.lock").is_file(), "startup lock anchor never unlinked");
+            assert!(root.is_dir(), "remove_dir leaves dir holding the lock anchor");
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn missing_or_unsafe_roots_are_reported_without_writes() {
+            let base = temp_dir("missing");
+            let missing = base.join("never-existed");
+            assert_eq!(cleanup_legacy_copy_root(&missing).unwrap(), None);
+            assert!(!missing.exists());
+            assert_eq!(
+                cleanup_legacy_copy_root(Path::new("relative/copy")).unwrap(),
+                Some("unsafe path")
+            );
+            assert_eq!(
+                cleanup_legacy_copy_root(&base.join("a/../b")).unwrap(),
+                Some("unsafe path")
+            );
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn removes_empty_copy_and_openless_parent_only_when_truly_empty() {
+            let base = temp_dir("empty-openless");
+            let openless = base.join(".openless");
+            let copy = openless.join("copy");
+            std::fs::create_dir_all(&copy).unwrap();
+            write_file(&copy.join(".copy7.txt"), b"hello");
+
+            assert_eq!(cleanup_legacy_copy_root(&copy).unwrap(), None);
+            assert!(!copy.exists(), "empty copy removed when no lock anchor remains");
+            assert!(!openless.exists(), "empty ~/.openless removed via remove_dir");
+            assert!(base.is_dir());
+
+            // With credentials.json in ~/.openless parent is never removed.
+            let openless2 = base.join(".openless");
+            let copy2 = openless2.join("copy");
+            std::fs::create_dir_all(&copy2).unwrap();
+            write_file(&openless2.join("credentials.json"), b"secret");
+            write_file(&copy2.join(".copy1.png"), b"png");
+            assert_eq!(cleanup_legacy_copy_root(&copy2).unwrap(), None);
+            assert!(!copy2.exists());
+            assert_eq!(std::fs::read(openless2.join("credentials.json")).unwrap(), b"secret");
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn active_lease_blocks_all_deletions_until_released() {
+            let base = temp_dir("live-lease");
+            let root = base.join("copy");
+            std::fs::create_dir_all(&root).unwrap();
+            write_file(&root.join(".copy1.png"), b"png");
+            write_file(&lease_path(&root), LEASE_UUID.as_bytes());
+
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lease_path(&root))
+                .unwrap();
+            held.try_lock().unwrap();
+
+            assert_eq!(cleanup_legacy_copy_root(&root).unwrap(), Some("active lease"));
+            assert_eq!(std::fs::read(root.join(".copy1.png")).unwrap(), b"png");
+            assert!(lease_path(&root).is_file());
+
+            drop(held);
+            assert_eq!(cleanup_legacy_copy_root(&root).unwrap(), None);
+            assert!(!root.join(".copy1.png").exists());
+            assert!(!lease_path(&root).exists());
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn busy_startup_lock_skips_cleanup() {
+            let base = temp_dir("busy-startup");
+            let root = base.join("copy");
+            std::fs::create_dir_all(&root).unwrap();
+            write_file(&root.join(".copy1.png"), b"png");
+            write_file(&root.join(".startup.lock"), b"");
+
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(root.join(".startup.lock"))
+                .unwrap();
+            held.try_lock().unwrap();
+
+            assert_eq!(cleanup_legacy_copy_root(&root).unwrap(), Some("startup lock busy"));
+            assert_eq!(std::fs::read(root.join(".copy1.png")).unwrap(), b"png");
+            drop(held);
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn unknown_files_skip_without_manifest_and_survive_even_with_manifest() {
+            let base = temp_dir("unknown");
+            let without = base.join("without");
+            std::fs::create_dir_all(&without).unwrap();
+            write_file(&without.join(".copy1.png"), b"png");
+            write_file(&without.join("credentials.json"), b"foreign");
+            assert_eq!(cleanup_legacy_copy_root(&without).unwrap(), Some("unknown staging entry"));
+            assert_eq!(std::fs::read(without.join(".copy1.png")).unwrap(), b"png");
+            assert!(without.join("credentials.json").is_file());
+
+            let with = base.join("with");
+            std::fs::create_dir_all(&with).unwrap();
+            write_file(&with.join(".copy2.png"), b"png");
+            write_file(&with.join("notes.txt"), b"keep me");
+            write_owned_manifest(&with);
+            assert_eq!(cleanup_legacy_copy_root(&with).unwrap(), None);
+            assert!(!with.join(".copy2.png").exists());
+            assert!(!with.join(COPY_MANIFEST).exists());
+            assert_eq!(std::fs::read(with.join("notes.txt")).unwrap(), b"keep me");
+            assert!(with.is_dir());
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn foreign_or_corrupt_manifest_skips_untouched() {
+            let base = temp_dir("foreign");
+            let root = base.join("copy");
+            std::fs::create_dir_all(&root).unwrap();
+            write_file(&root.join(".copy1.png"), b"png");
+            write_file(&root.join(COPY_MANIFEST), br#"{"owner":"someone.else"}"#);
+            assert_eq!(
+                cleanup_legacy_copy_root(&root).unwrap(),
+                Some("manifest unreadable or foreign")
+            );
+            write_file(&root.join(COPY_MANIFEST), b"{not json");
+            assert_eq!(
+                cleanup_legacy_copy_root(&root).unwrap(),
+                Some("manifest unreadable or foreign")
+            );
+            assert_eq!(std::fs::read(root.join(".copy1.png")).unwrap(), b"png");
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn explorer_files_survive_and_keep_dir() {
+            let base = temp_dir("dsstore");
+            let root = base.join("copy");
+            std::fs::create_dir_all(&root).unwrap();
+            write_file(&root.join(".copy1.png"), b"png");
+            write_file(&root.join(".DS_Store"), b"ds");
+            assert_eq!(cleanup_legacy_copy_root(&root).unwrap(), None);
+            assert!(!root.join(".copy1.png").exists());
+            assert_eq!(std::fs::read(root.join(".DS_Store")).unwrap(), b"ds");
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn symlinks_in_root_entry_lease_or_root_itself_skip() {
+            use std::os::unix::fs::symlink;
+            let base = temp_dir("symlinks");
+            let outside = base.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            write_file(&outside.join(".copy1.png"), b"keep");
+
+            let root_link = base.join("root-link");
+            symlink(&outside, &root_link).unwrap();
+            assert_eq!(
+                cleanup_legacy_copy_root(&root_link).unwrap(),
+                Some("not a real directory")
+            );
+
+            let entry_link_root = base.join("entry-link");
+            std::fs::create_dir_all(&entry_link_root).unwrap();
+            symlink(outside.join(".copy1.png"), entry_link_root.join(".copy1.png")).unwrap();
+            assert_eq!(
+                cleanup_legacy_copy_root(&entry_link_root).unwrap(),
+                Some("symbolic link entry")
+            );
+            assert!(outside.join(".copy1.png").is_file());
+
+            let lease_link_root = base.join("lease-link");
+            std::fs::create_dir_all(&lease_link_root).unwrap();
+            write_file(&lease_link_root.join(".copy2.png"), b"png");
+            symlink(&outside, lease_link_root.join(COPY_LEASES_DIR)).unwrap();
+            assert_eq!(
+                cleanup_legacy_copy_root(&lease_link_root).unwrap(),
+                Some("symbolic link entry")
+            );
+            assert!(lease_link_root.join(".copy2.png").is_file());
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn flat_copy_and_lease_name_predicates_match_store_format() {
+            assert!(is_flat_copy_name(".copy1.png"));
+            assert!(is_flat_copy_name(".copy42.txt"));
+            assert!(!is_flat_copy_name("copy1.txt"));
+            assert!(!is_flat_copy_name(".copy01.txt"));
+            assert!(!is_flat_copy_name(".copy.txt"));
+            assert!(!is_flat_copy_name(".copyx.txt"));
+            assert!(!is_flat_copy_name(".copy1."));
+            assert!(!is_flat_copy_name(".copy1.png!"));
+            assert!(is_core_lease_name(std::ffi::OsStr::new(&format!("run-{LEASE_UUID}.lease"))));
+            assert!(!is_core_lease_name(std::ffi::OsStr::new("run-.lease")));
+            assert!(!is_core_lease_name(std::ffi::OsStr::new("run-not-a-uuid.lease")));
+        }
     }
 }

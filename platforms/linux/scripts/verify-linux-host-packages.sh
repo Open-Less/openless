@@ -160,6 +160,9 @@ for deb in "${debs[@]}"; do
     test ! -e "$root/control/postrm"
   else
     grep -Fq 'fcitx5' <<< "$DEB_DEPENDS"
+    # IBus Python bindings are hard dependencies of the UI package, never weak ones.
+    dpkg-deb --field "$deb" Depends | grep -Fq 'gir1.2-ibus-1.0'
+    dpkg-deb --field "$deb" Depends | grep -Fq 'python3-gi'
     grep -Fq 'libvulkan1' <<< "$DEB_DEPENDS"
     reject_matches 'webengine|webkit|layershellqt' "$DEB_DEPENDS"
     check_ui "$root/deb" "$LINUX_DEB_PLUGIN"
@@ -195,6 +198,8 @@ for rpm_file in "${rpms[@]}"; do
   else
     grep -Fq 'fcitx5' <<< "$RPM_DEPENDS"
     grep -Fq 'vulkan-loader' <<< "$RPM_DEPENDS"
+    grep -Fq 'ibus-libs' <<< "$RPM_DEPENDS"
+    grep -Fq 'python3-gobject' <<< "$RPM_DEPENDS"
     reject_matches 'webengine|webkit|layershellqt' "$RPM_DEPENDS"
     check_ui "$root/rpm" "$LINUX_RPM_PLUGIN"
   fi

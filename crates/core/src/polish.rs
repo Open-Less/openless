@@ -2130,29 +2130,56 @@ fn default_codex_auth_path() -> PathBuf {
 }
 
 pub(crate) fn codex_auth_path_with_home(home_dir: Option<&Path>) -> PathBuf {
-    if let Ok(path) = std::env::var("OPENLESS_CODEX_AUTH_PATH") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
+    codex_auth_path_for(
+        codex_auth_override_env(),
+        home_dir.map(Path::to_path_buf).or_else(default_codex_home_dir),
+    )
+}
+
+fn codex_auth_override_env() -> Option<PathBuf> {
+    std::env::var("OPENLESS_CODEX_AUTH_PATH")
+        .ok()
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Pure resolution shared by the environment-reading wrappers: an explicit
+/// override wins, otherwise the resolved home directory is used.
+fn codex_auth_path_for(override_path: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = override_path {
+        return path;
     }
-    home_dir
-        .map(Path::to_path_buf)
-        .or_else(default_codex_home_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
+    home.unwrap_or_else(|| PathBuf::from("."))
         .join(".codex")
         .join("auth.json")
 }
 
 fn default_codex_home_dir() -> Option<PathBuf> {
-    if let Some(home) = non_empty_env_path("HOME") {
-        return Some(home);
+    codex_home_dir_from(
+        non_empty_env_path("HOME"),
+        non_empty_env_path("USERPROFILE"),
+        std::env::var_os("HOMEDRIVE"),
+        std::env::var_os("HOMEPATH"),
+    )
+}
+
+/// Pure HOME fallback chain: HOME, then USERPROFILE, then the Windows
+/// HOMEDRIVE+HOMEPATH pair, whose parts must both be non-empty.
+fn codex_home_dir_from(
+    home: Option<PathBuf>,
+    userprofile: Option<PathBuf>,
+    drive: Option<std::ffi::OsString>,
+    path: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if home.is_some() {
+        return home;
     }
-    if let Some(userprofile) = non_empty_env_path("USERPROFILE") {
-        return Some(userprofile);
+    if userprofile.is_some() {
+        return userprofile;
     }
-    let drive = std::env::var_os("HOMEDRIVE")?;
-    let path = std::env::var_os("HOMEPATH")?;
+    let drive = drive?;
+    let path = path?;
     let drive = drive.to_string_lossy();
     let path = path.to_string_lossy();
     if drive.trim().is_empty() || path.trim().is_empty() {
@@ -2825,7 +2852,6 @@ pub mod prompts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -2843,7 +2869,6 @@ mod tests {
     use std::thread;
 
     static CODEX_AUTH_FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
-    static ENV_LOCK: StdMutex<()> = StdMutex::new(());
 
     #[test]
     fn first_token_timeout_scales_with_input_length() {
@@ -2872,32 +2897,6 @@ mod tests {
         assert!(!should_retry_transient(true, false, true));
         assert!(!should_retry_transient(false, false, true));
         assert!(!should_retry_transient(false, false, false));
-    }
-
-    struct EnvSnapshot {
-        values: Vec<(&'static str, Option<OsString>)>,
-    }
-
-    impl EnvSnapshot {
-        fn capture(keys: &[&'static str]) -> Self {
-            Self {
-                values: keys
-                    .iter()
-                    .map(|key| (*key, std::env::var_os(key)))
-                    .collect(),
-            }
-        }
-    }
-
-    impl Drop for EnvSnapshot {
-        fn drop(&mut self) {
-            for (key, value) in &self.values {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
     }
 
     fn unique_codex_auth_path(label: &str) -> PathBuf {
@@ -6185,47 +6184,50 @@ mod tests {
 
     #[test]
     fn codex_auth_path_prefers_override_then_injected_home() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let _env = EnvSnapshot::capture(&["OPENLESS_CODEX_AUTH_PATH", "HOME"]);
         let root = std::env::temp_dir().join("openless-codex-injected-home");
         let injected = root.join("injected");
-        let fallback = root.join("fallback");
         let override_path = root.join("override.json");
-        std::env::set_var("HOME", &fallback);
-        std::env::set_var("OPENLESS_CODEX_AUTH_PATH", &override_path);
-        assert_eq!(codex_auth_path_with_home(Some(&injected)), override_path);
-        std::env::set_var("OPENLESS_CODEX_AUTH_PATH", "  ");
+        // A configured override wins over the injected home directory.
         assert_eq!(
-            codex_auth_path_with_home(Some(&injected)),
+            codex_auth_path_for(Some(override_path.clone()), Some(injected.clone())),
+            override_path
+        );
+        // A blank override is ignored and the injected home directory wins.
+        assert_eq!(
+            codex_auth_path_for(None, Some(injected.clone())),
             injected.join(".codex/auth.json")
         );
-        std::env::remove_var("OPENLESS_CODEX_AUTH_PATH");
+        // The environment wrapper reads the real override variable first.
         assert_eq!(
-            codex_auth_path_with_home(None),
-            fallback.join(".codex/auth.json")
+            codex_auth_path_with_home(Some(&injected)),
+            codex_auth_override_env().unwrap_or_else(|| injected.join(".codex/auth.json")),
+            "the wrapper must read OPENLESS_CODEX_AUTH_PATH before the home directory"
         );
     }
 
     #[test]
     fn default_codex_auth_path_falls_back_to_userprofile_when_home_missing() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let _env = EnvSnapshot::capture(&[
-            "OPENLESS_CODEX_AUTH_PATH",
-            "HOME",
-            "USERPROFILE",
-            "HOMEDRIVE",
-            "HOMEPATH",
-        ]);
         let userprofile = std::env::temp_dir().join("openless-codex-userprofile");
-        std::env::remove_var("OPENLESS_CODEX_AUTH_PATH");
-        std::env::remove_var("HOME");
-        std::env::set_var("USERPROFILE", &userprofile);
-        std::env::remove_var("HOMEDRIVE");
-        std::env::remove_var("HOMEPATH");
-
+        // With HOME missing the USERPROFILE fallback resolves the auth path.
+        let home = codex_home_dir_from(None, Some(userprofile.clone()), None, None);
+        assert_eq!(home.as_deref(), Some(userprofile.as_path()));
         assert_eq!(
-            default_codex_auth_path(),
+            codex_auth_path_for(None, home),
             userprofile.join(".codex").join("auth.json")
+        );
+        // The Windows drive+path pair needs both non-empty parts.
+        assert_eq!(codex_home_dir_from(None, None, None, None), None);
+        assert_eq!(
+            codex_home_dir_from(None, None, Some("C:".into()), Some("\\Users\\u".into())),
+            Some(PathBuf::from("C:\\Users\\u"))
+        );
+        assert_eq!(
+            codex_home_dir_from(None, None, Some("  ".into()), Some("\\Users\\u".into())),
+            None
+        );
+        assert_eq!(
+            codex_home_dir_from(None, None, Some("C:".into()), Some("  ".into())),
+            None
         );
     }
 

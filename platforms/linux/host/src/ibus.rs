@@ -134,7 +134,16 @@ pub fn enable() -> Result<Value, BackendError> {
     *state = None;
     *status_slot().write().unwrap() = disabled_status();
     static GENERATION: AtomicU64 = AtomicU64::new(1);
-    let mut child = Command::new("/usr/bin/python3")
+    // Check the interpreter explicitly so a missing python3 fails with a clear
+    // package hint instead of an opaque spawn failure.
+    let python = std::path::Path::new("/usr/bin/python3");
+    if !python.is_file() {
+        return Err(BackendError::new(
+            BackendErrorCode::Platform,
+            "IBus requires /usr/bin/python3 with IBus GI bindings (install python3-gi and gir1.2-ibus-1.0 on Debian/Ubuntu, or python3-gobject and ibus-libs on Fedora)",
+        ));
+    }
+    let mut child = Command::new(python)
         .args(["-u", "-c", SCRIPT])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

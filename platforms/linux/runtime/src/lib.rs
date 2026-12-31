@@ -14,6 +14,7 @@ mod host;
 mod hotkeys;
 mod lifecycle;
 mod local_asr;
+mod paths;
 mod recording_events;
 mod shortcut_capture;
 mod sync_commands;
@@ -106,7 +107,14 @@ pub fn run(renderer: Option<Renderer>) {
         std::process::exit(2);
     }
 
-    let _instance_guard = match host::claim_single_instance(&data_dir()) {
+    let lpaths = match paths::LinuxPaths::current() {
+        Ok(paths) => paths,
+        Err(error) => {
+            eprintln!("[linux] invalid XDG/HOME paths: {error}");
+            std::process::exit(1);
+        }
+    };
+    let _instance_guard = match host::claim_single_instance(&lpaths) {
         Ok(guard) => guard,
         Err(error)
             if (requested_intent.is_some() || (renderer.is_some() && !cli_headless))
@@ -130,9 +138,10 @@ pub fn run(renderer: Option<Renderer>) {
     if requested_intent == Some(openless_core::CliIntent::CancelDictation) {
         return;
     }
-    initialize_logging(&data_dir());
+    initialize_logging(&lpaths);
+    cleanup_legacy_reference_roots(&lpaths);
     let (sender, inbox) = mpsc::channel(256);
-    let host = std::sync::Arc::new(init_host(cli_headless, sender));
+    let host = std::sync::Arc::new(init_host(cli_headless, &lpaths, sender));
     let startup_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let service_error = if cli_headless && requested_intent.is_some() {
         if host.runtime.is_none() {
@@ -299,12 +308,29 @@ pub fn run(renderer: Option<Renderer>) {
     }
 }
 
-fn initialize_logging(dir: &Path) {
-    if let Err(error) = openless_linux_host::init_file_logger(dir) {
+fn initialize_logging(lpaths: &paths::LinuxPaths) {
+    // Logs moved from `<data_dir>/logs` to `<state_dir>/logs`; carry the old
+    // files over before the file logger opens its destination.
+    if let Err(error) =
+        paths::migrate_legacy_logs(&lpaths.data_dir.join("logs"), &lpaths.logs_dir)
+    {
+        eprintln!("[linux] legacy log migration skipped: {error}");
+    }
+    if let Err(error) = openless_linux_host::init_file_logger(&lpaths.state_dir) {
         eprintln!("[linux] file logger unavailable: {error}");
         static LOGGER: StderrLogger = StderrLogger;
         if log::set_logger(&LOGGER).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
+        }
+    }
+}
+
+fn cleanup_legacy_reference_roots(lpaths: &paths::LinuxPaths) {
+    for root in paths::legacy_reference_copy_roots(&lpaths.home_dir, &lpaths.data_dir) {
+        match openless_core::dictation_references::cleanup_legacy_copy_root(&root) {
+            Ok(Some(reason)) => log::info!("[references] legacy copy {root:?} skipped: {reason}"),
+            Ok(None) => {}
+            Err(error) => log::warn!("[references] legacy copy cleanup {root:?}: {error}"),
         }
     }
 }
@@ -494,15 +520,15 @@ fn spawn_platform_watchers(host: &std::sync::Arc<Host>) {
 }
 
 fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OPENLESS_DATA_DIR") {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share")
-        });
-    home.join(openless_linux_host::INSTALL_DIRECTORY)
+    // Pure environment resolution (XDG + `OPENLESS_DATA_DIR` override); no
+    // filesystem access, and an untrustworthy HOME degrades to an empty path.
+    paths::data_dir_from_env()
+}
+
+/// The resolved log/state directory, for callers outside this crate (e.g. the
+/// desktop shell exporting error logs). `None` when HOME/XDG are unusable.
+pub fn state_dir() -> Option<PathBuf> {
+    paths::LinuxPaths::current().ok().map(|paths| paths.state_dir)
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -511,7 +537,11 @@ fn read_json(path: &Path) -> Option<Value> {
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
+fn init_host(
+    headless: bool,
+    lpaths: &paths::LinuxPaths,
+    host_events: mpsc::Sender<DesktopEvent>,
+) -> Host {
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
     let mut host = Host {
         headless,
@@ -542,7 +572,8 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
             return host;
         }
     };
-    let home_dir = std::env::var("HOME").ok().map(PathBuf::from);
+    // `lpaths` already validated HOME as a non-empty absolute path.
+    let home_dir = Some(lpaths.home_dir.clone());
     let profile = if headless {
         openless_linux_host::default_linux_platform_profile()
     } else {
@@ -553,7 +584,8 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         )
     };
     let config = openless_core::BackendConfig {
-        data_dir: data_dir(),
+        data_dir: lpaths.data_dir.clone(),
+        cache_dir: lpaths.cache_dir.clone(),
         home_dir,
         ..openless_core::BackendConfig::for_profile(profile)
     };
@@ -1292,14 +1324,23 @@ mod runtime_tests {
         }
         let dir =
             std::env::temp_dir().join(format!("openless-runtime-log-{}", uuid::Uuid::new_v4()));
-        initialize_logging(&dir);
+        let state_dir = dir.join("state");
+        // Fixture keeps data_dir/state_dir explicit so the test never reads
+        // the real HOME or XDG_* environment.
+        let lpaths = paths::LinuxPaths::fixture(&dir);
+        initialize_logging(&lpaths);
         log::info!("runtime-log-probe");
         let error = sensitive_error();
         log::error!("{}", startup_failure_log(&error));
         log::logger().flush();
-        assert!(openless_linux_host::log_path(&dir).is_file());
+        assert!(openless_linux_host::log_path(&state_dir).is_file());
+        assert_eq!(
+            openless_linux_host::log_path(&state_dir),
+            state_dir.join("logs/openless.log"),
+            "logs must live under the state directory"
+        );
         let destination = dir.join("export.log");
-        openless_linux_host::export_error_logs(&dir, &destination).unwrap();
+        openless_linux_host::export_error_logs(&state_dir, &destination).unwrap();
         let exported = std::fs::read_to_string(destination).unwrap();
         assert!(exported.contains("runtime-log-probe"));
         assert!(exported.contains("backend startup failed: stage=backend.start code=Provider"));

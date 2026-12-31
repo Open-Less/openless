@@ -8,16 +8,16 @@ const ROTATE_KEEP: usize = 3;
 const DEFAULT_LEVEL: log::LevelFilter = log::LevelFilter::Info;
 const LEVEL_FILE_NAME: &str = "level";
 
-pub fn log_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("logs").join("openless.log")
+pub fn log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("logs").join("openless.log")
 }
 
 const ENV_KEYS: [&str; 2] = ["OPENLESS_LOG", "RUST_LOG"];
 
-pub fn init_file_logger(data_dir: &Path) -> Result<PathBuf, String> {
+pub fn init_file_logger(state_dir: &Path) -> Result<PathBuf, String> {
     use simplelog::{ColorChoice, SharedLogger, TermLogger, TerminalMode, WriteLogger};
 
-    let path = log_path(data_dir);
+    let path = log_path(state_dir);
     let parent = path.parent().ok_or("log path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let rotated = rotate_if_needed(&path).map_err(|error| error.to_string())?;
@@ -27,7 +27,7 @@ pub fn init_file_logger(data_dir: &Path) -> Result<PathBuf, String> {
         .open(&path)
         .map_err(|error| error.to_string())?;
 
-    let filter = FilterSpec::resolve(data_dir);
+    let filter = FilterSpec::resolve(state_dir);
     let config = base_config();
     let sinks: Vec<Box<dyn SharedLogger>> = vec![
         TermLogger::new(
@@ -74,7 +74,7 @@ struct FilterSpec {
 }
 
 impl FilterSpec {
-    fn resolve(data_dir: &Path) -> Self {
+    fn resolve(state_dir: &Path) -> Self {
         for key in ENV_KEYS {
             if let Ok(value) = std::env::var(key) {
                 return Self::parse(&value).unwrap_or(Self {
@@ -83,7 +83,7 @@ impl FilterSpec {
                 });
             }
         }
-        if let Some(level) = read_log_level(data_dir) {
+        if let Some(level) = read_log_level(state_dir) {
             return Self {
                 default: level,
                 overrides: Vec::new(),
@@ -169,20 +169,20 @@ fn parse_level(value: &str) -> Option<log::LevelFilter> {
     }
 }
 
-pub fn read_log_level(data_dir: &Path) -> Option<log::LevelFilter> {
-    let path = data_dir.join("logs").join(LEVEL_FILE_NAME);
+pub fn read_log_level(state_dir: &Path) -> Option<log::LevelFilter> {
+    let path = state_dir.join("logs").join(LEVEL_FILE_NAME);
     let raw = std::fs::read_to_string(path).ok()?;
     parse_level(raw.trim())
 }
 
-pub fn write_log_level(data_dir: &Path, level: &str) -> std::io::Result<log::LevelFilter> {
+pub fn write_log_level(state_dir: &Path, level: &str) -> std::io::Result<log::LevelFilter> {
     let Some(parsed) = parse_level(level) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("unknown log level: {level}"),
         ));
     };
-    let dir = data_dir.join("logs");
+    let dir = state_dir.join("logs");
     std::fs::create_dir_all(&dir)?;
     crate::atomic_save(&dir.join(LEVEL_FILE_NAME), level_name(parsed).as_bytes())
         .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -254,8 +254,8 @@ fn rotate_if_needed(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-pub fn export_error_logs(data_dir: &Path, destination: &Path) -> Result<(), crate::DesktopError> {
-    let current = log_path(data_dir);
+pub fn export_error_logs(state_dir: &Path, destination: &Path) -> Result<(), crate::DesktopError> {
+    let current = log_path(state_dir);
     let mut out = String::new();
     out.push_str("# OpenLess Linux diagnostics\n");
     out.push_str(&format!("version: {}\n", env!("OPENLESS_APP_VERSION")));
@@ -621,10 +621,7 @@ mod tests {
             spec.level_for("openless_core::asr"),
             log::LevelFilter::Debug
         );
-        assert_eq!(
-            spec.level_for("openless_linux_UI"),
-            log::LevelFilter::Info
-        );
+        assert_eq!(spec.level_for("openless_linux_UI"), log::LevelFilter::Info);
 
         let spec = FilterSpec::parse("openless_core=debug,openless_core::asr=warn").unwrap();
         assert_eq!(

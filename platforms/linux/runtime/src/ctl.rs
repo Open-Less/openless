@@ -1,7 +1,7 @@
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,21 +11,24 @@ use serde_json::{json, Value};
 mod terminal_capture;
 pub(super) mod transport;
 
+/// Explicit `OPENLESS_CTL_SOCKET` overrides only when non-empty and absolute;
+/// otherwise the control socket shares the resolved runtime directory with
+/// the instance socket so both always live side by side.
 pub fn ctl_socket_path() -> PathBuf {
     if let Ok(explicit) = std::env::var("OPENLESS_CTL_SOCKET") {
-        if !explicit.trim().is_empty() {
+        if Path::new(&explicit).is_absolute() {
             return PathBuf::from(explicit);
         }
     }
-    let dir = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| PathBuf::from(value).join("openless"))
-        .unwrap_or_else(|| {
-            let uid = unsafe { libc::geteuid() };
-            std::env::temp_dir().join(format!("openless-{uid}"))
-        });
-    dir.join("openless-ctl.sock")
+    crate::paths::LinuxPaths::current()
+        .map(|paths| paths.runtime_dir.join("openless-ctl.sock"))
+        .unwrap_or_else(|_| {
+            crate::paths::fallback_runtime_dir(
+                std::env::var("TMPDIR").ok().as_deref(),
+                unsafe { libc::geteuid() },
+            )
+            .join("openless-ctl.sock")
+        })
 }
 
 pub(crate) fn spawn_server(host: Arc<crate::Host>) -> Option<Arc<transport::SocketLease>> {

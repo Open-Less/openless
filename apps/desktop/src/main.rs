@@ -101,7 +101,8 @@ fn main() -> anyhow::Result<()> {
     diagnostics::init()?;
     filesystem::install();
     openless_remote_tls::install_tls_crypto_provider();
-    let root = persistence::data_dir()?;
+    let app_paths = persistence::layout::app_paths();
+    let root = app_paths.data_dir.clone();
     std::fs::create_dir_all(&root)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("openless-worker")
@@ -117,11 +118,28 @@ fn main() -> anyhow::Result<()> {
     if requested == Some(openless_core::CliIntent::CancelDictation) {
         return Ok(());
     }
+    // Storage migration and legacy cache/copy cleanup run only after holding the
+    // single-instance lock and before local store, repositories or logs open.
+    let data_root = persistence::migration::prepare_desktop_storage(app_paths)?;
+    let _fallback_data_lock = if data_root != root {
+        // Migration fell back to the legacy data root: hold its flock without
+        // re-creating the single-instance endpoint/window a second time.
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(data_root.join("desktop.lock"))?;
+        file.try_lock()
+            .map_err(|error| anyhow::anyhow!("legacy data root is locked: {error}"))?;
+        Some(file)
+    } else {
+        None
+    };
     let main_thread = std::thread::current().id();
     let sender = messages.clone();
     let result = openless_ui::bootstrap(messages, requested, move || {
         let _entered = desktop_host::runtime::handle().enter();
-        connect(root, main_thread, sender, inbox)
+        connect(data_root, main_thread, sender, inbox)
     });
     crate::insertion::flush_pending_clipboard_restore();
     drop(_enter);
@@ -137,11 +155,11 @@ fn connect(
 ) -> anyhow::Result<Desktop> {
     openless_host_profiles::platform_policy::install()?;
     let profile = build_identity::platform_profile();
+    let app_paths = persistence::layout::app_paths();
     let config = BackendConfig {
         data_dir: root.clone(),
-        cache_dir: root.join("cache"),
-        home_dir: std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(Into::into),
+        cache_dir: app_paths.cache_dir.clone(),
+        home_dir: Some(app_paths.home_dir.clone()),
         platform_profile: profile.clone(),
         locale: openless_ui::system_language(),
         resource_dir: None,

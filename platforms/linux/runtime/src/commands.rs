@@ -1007,7 +1007,10 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             std::fs::create_dir_all(&downloads)
                 .map_err(|error| format!("创建 Downloads 目录失败：{error}"))?;
             let destination = downloads.join(file_name);
-            let dir = data_dir();
+            // Logs live under the state directory now, not the data directory.
+            let dir = crate::paths::LinuxPaths::current()
+                .map(|paths| paths.state_dir)
+                .map_err(|error| format!("OpenLess log directory unavailable: {error}"))?;
             openless_linux_host::export_error_logs(&dir, &destination)
                 .map_err(|error| format!("{error}"))?;
             Ok(json!({ "written": destination.display().to_string() }))

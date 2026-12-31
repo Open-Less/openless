@@ -126,10 +126,10 @@ for edition in "${editions[@]}"; do
 PKG_NAME=openless
 ARTIFACT_NAME=$(linux_package_basename "$edition" "$VERSION")
 CONFLICTS=openless-cli
-DEB_DEPENDS='fcitx5, fcitx5-module-dbus, libfcitx5core7, libfcitx5config6, libfcitx5utils2, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libpulse0, libssl3t64 | libssl3, libvulkan1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-xfixes0, libxcb-shape0, libx11-6, libwayland-client0, libwayland-cursor0'
-DEB_RECOMMENDS='Recommends: python3-gi, gir1.2-ibus-1.0, pavucontrol, mesa-vulkan-drivers, fonts-noto-core, fonts-noto-cjk'
-RPM_DEPENDS='fcitx5, alsa-lib, dbus-libs, pipewire-libs, pulseaudio-libs, vulkan-loader, libxkbcommon-x11, libxcb, libX11, libwayland-client, libwayland-cursor, fontconfig'
-RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, mesa-vulkan-drivers'
+DEB_DEPENDS='fcitx5, fcitx5-module-dbus, libfcitx5core7, libfcitx5config6, libfcitx5utils2, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libpulse0, libssl3t64 | libssl3, libvulkan1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-xfixes0, libxcb-shape0, libx11-6, libwayland-client0, libwayland-cursor0, python3-gi, gir1.2-ibus-1.0'
+DEB_RECOMMENDS='Recommends: pavucontrol, mesa-vulkan-drivers, fonts-noto-core, fonts-noto-cjk'
+RPM_DEPENDS='fcitx5, alsa-lib, dbus-libs, pipewire-libs, pulseaudio-libs, vulkan-loader, libxkbcommon-x11, libxcb, libX11, libwayland-client, libwayland-cursor, fontconfig, python3-gobject, ibus-libs'
+RPM_RECOMMENDS='Recommends: mesa-vulkan-drivers'
 if [ "$edition" = cli ]; then
   PKG_NAME=openless-cli
   CONFLICTS=openless

@@ -39,8 +39,8 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
     ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>> {
         let app = self.app_handle();
         Box::pin(async move {
-            let directory = desktop_host::config_dir(&app?)
-                .map_err(|e| BackendError::new(BackendErrorCode::Persistence, e.to_string()))?;
+            app?;
+            let directory = crate::persistence::app_paths().remote_input_dir.clone();
             openless_desktop_host::remote_server::browser::load_pairings(directory).await
         })
     }
@@ -51,8 +51,8 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let app = self.app_handle();
         Box::pin(async move {
-            let directory = desktop_host::config_dir(&app?)
-                .map_err(|e| BackendError::new(BackendErrorCode::Persistence, e.to_string()))?;
+            app?;
+            let directory = crate::persistence::app_paths().remote_input_dir.clone();
             openless_desktop_host::remote_server::browser::save_pairings(directory, devices).await
         })
     }
@@ -74,7 +74,6 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
             let handle = crate::remote_server::start(crate::remote_server::RemoteServerConfig {
                 port: config.port,
                 backend,
-                app,
             })
             .await
             .map_err(|message| BackendError::new(BackendErrorCode::Platform, message))?;
