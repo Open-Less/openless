@@ -86,6 +86,22 @@ impl Clipboard {
         )
     }
 
+    pub(crate) fn for_dictation(&self, original: Option<u64>) -> DictationClipboard {
+        DictationClipboard {
+            owner: self.clone(),
+            original,
+        }
+    }
+}
+
+/// Deferred insertion must use the revision captured with the recording target.
+#[derive(Clone)]
+pub(crate) struct DictationClipboard {
+    owner: Clipboard,
+    original: Option<u64>,
+}
+
+impl DictationClipboard {
     /// Core requests this copy after a settled stream or a verified rollback.
     /// Manual clipboard actions use the explicit-copy path.
     pub(crate) fn preserve_transcript(
@@ -128,7 +144,8 @@ impl Clipboard {
     ) -> Result<(), openless_core::BackendError> {
         use openless_core::{BackendError, BackendErrorCode};
         let copied = self
-            .copy(text, CopyMode::Recovery, || {
+            .owner
+            .copy(text, CopyMode::Recovery(self.original), || {
                 !cancelled() && !crate::selection::secure_input_focused()
             })
             .map_err(|error| BackendError::new(BackendErrorCode::Platform, error))?;
@@ -151,11 +168,21 @@ impl Clipboard {
         text: &str,
         restore: bool,
         shortcut: PasteShortcut,
-        mode: PasteMode,
         check: impl FnMut() -> Permission,
     ) -> PasteResult {
-        let mut clipboard = NativeClipboardDelivery::new(self, shortcut, target);
-        clipboard_delivery::paste(&mut clipboard, text, restore, mode, check, None)
+        self.owner.paste(
+            target,
+            text,
+            restore,
+            shortcut,
+            PasteMode::Dictation(self.original),
+            check,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn session(&self) -> clipboard_delivery::ClipboardSession {
+        self.owner.session()
     }
 
     pub(crate) fn paste_materials(
@@ -166,8 +193,23 @@ impl Clipboard {
         shortcut: PasteShortcut,
         target: impl material_delivery::MaterialTarget,
     ) -> material_delivery::DeliveryResult {
-        let mut clipboard = NativeClipboardDelivery::new(self, shortcut, destination);
+        let mut clipboard = NativeClipboardDelivery::new(&self.owner, shortcut, destination);
         material_delivery::deliver(&mut clipboard, plan, restore, target)
+    }
+}
+
+impl Clipboard {
+    pub(crate) fn paste(
+        &self,
+        target: Option<&SelectionInsertionTarget>,
+        text: &str,
+        restore: bool,
+        shortcut: PasteShortcut,
+        mode: PasteMode,
+        check: impl FnMut() -> Permission,
+    ) -> PasteResult {
+        let mut clipboard = NativeClipboardDelivery::new(self, shortcut, target);
+        clipboard_delivery::paste(&mut clipboard, text, restore, mode, check, None)
     }
 
     pub(crate) fn capture_selection(
@@ -183,6 +225,7 @@ impl Clipboard {
 
         let mut capture = SelectionCopy {
             target,
+            original: *target.original_clipboard.lock(),
             writes: &self.references.writes,
             restored_sequence: None,
         };
@@ -194,6 +237,7 @@ impl Clipboard {
             return Err("failed to dispatch copy shortcut".into());
         }
         let text = match outcome {
+            ClipboardPollOutcome::Unchanged => return Ok((None, capture.original)),
             ClipboardPollOutcome::Captured(text) if !text.is_empty() => Some(text),
             _ => None,
         };
@@ -366,6 +410,7 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery<'_> {
 
 struct SelectionCopy<'a> {
     target: &'a SelectionInsertionTarget,
+    original: Option<u64>,
     writes: &'a ClipboardWrites,
     restored_sequence: Option<u64>,
 }
@@ -374,7 +419,12 @@ impl openless_core::text_delivery::clipboard_capture::ClipboardCapture for Selec
     type Error = String;
 
     fn backup(&mut self) -> Result<(ClipboardSnapshot, u64), Self::Error> {
-        owned_clipboard::snapshot().map_err(|error| error.to_string())
+        let (snapshot, revision) = owned_clipboard::snapshot().map_err(|error| error.to_string())?;
+        // Only a restore of the captured original can advance the selection's revision.
+        if self.original != Some(revision) {
+            return Err("insert_clipboard_protected".into());
+        }
+        Ok((snapshot, revision))
     }
 
     fn copy_selection(

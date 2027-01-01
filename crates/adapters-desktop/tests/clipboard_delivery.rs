@@ -1247,7 +1247,7 @@ fn none_revision_refuses_blind_writes_and_user_copy_after_backup_aborts_cleanly(
         clipboard_delivery::copy(
             &mut no_rev,
             "blind",
-            clipboard_delivery::CopyMode::Recovery,
+            clipboard_delivery::CopyMode::Recovery(None),
             || true
         )
         .unwrap_err(),
@@ -1825,12 +1825,13 @@ fn dictation_only_offers_owned_text_and_never_reissues_an_uncertain_paste() {
         let board = Arc::new(Mutex::new(Board::default()));
         external_copy(&board, "original");
         let mut clipboard = Clipboard::new(&board);
+        let captured = PasteMode::Dictation(clipboard.sequence());
         clipboard.dispatch_error = dispatch;
         let actual = clipboard_delivery::paste(
             &mut clipboard,
             "speech",
             true,
-            PasteMode::Dictation,
+            captured,
             || Permission::Allowed,
             None,
         );
@@ -1862,11 +1863,12 @@ fn late_guards_restore_on_cancellation_and_never_clobber_a_newer_copy() {
                 let board = Arc::new(Mutex::new(Board::default()));
                 external_copy(&board, "original");
                 let mut clipboard = Clipboard::new(&board);
+                let captured = PasteMode::Dictation(clipboard.sequence());
                 let result = clipboard_delivery::paste(
                     &mut clipboard,
                     "speech",
                     restore,
-                    PasteMode::Dictation,
+                    captured,
                     || {
                         if board.lock().unwrap().revision == 1 {
                             return Permission::Allowed;
@@ -1912,11 +1914,12 @@ fn a_missing_field_allows_one_guarded_copy_but_protected_or_newer_data_wins() {
                 ..Default::default()
             }));
             let mut clipboard = RichClipboard::new(&board, true);
+            let captured = PasteMode::Dictation(clipboard.sequence());
             let result = clipboard_delivery::paste(
                 &mut clipboard,
                 "speech",
                 restore,
-                PasteMode::Dictation,
+                captured,
                 || permission,
                 None,
             );
@@ -1929,12 +1932,13 @@ fn a_missing_field_allows_one_guarded_copy_but_protected_or_newer_data_wins() {
         let board = Arc::new(Mutex::new(Board::default()));
         external_copy(&board, "old");
         let mut clipboard = Clipboard::new(&board);
+        let captured = PasteMode::Dictation(clipboard.sequence());
         assert_eq!(
             clipboard_delivery::paste(
                 &mut clipboard,
                 "speech",
                 restore,
-                PasteMode::Dictation,
+                captured,
                 || Permission::Moved,
                 None
             ),
@@ -1952,11 +1956,12 @@ fn empty_dictation_cannot_create_a_copied_card() {
     use clipboard_delivery::{PasteMode, PasteResult};
     let board = Arc::new(Mutex::new(Board::default()));
     let mut clipboard = Clipboard::new(&board);
+    let captured = PasteMode::Dictation(clipboard.sequence());
     let result = clipboard_delivery::paste(
         &mut clipboard,
         "",
         true,
-        PasteMode::Dictation,
+        captured,
         || panic!("empty"),
         None,
     );
@@ -1973,8 +1978,8 @@ fn recovery_copy_never_replaces_protected_or_changed_data() {
             ..Default::default()
         }));
         let mut clipboard = RichClipboard::new(&board, true);
-        let result =
-            clipboard_delivery::copy(&mut clipboard, "speech", CopyMode::Recovery, || true);
+        let captured = CopyMode::Recovery(clipboard.sequence());
+        let result = clipboard_delivery::copy(&mut clipboard, "speech", captured, || true);
         if protected {
             assert_eq!(result.unwrap_err(), "insert_clipboard_protected");
             assert_eq!(board.lock().unwrap().state, RichState::NonText);
@@ -1990,7 +1995,8 @@ fn recovery_copy_never_replaces_protected_or_changed_data() {
     let board = Arc::new(Mutex::new(Board::default()));
     external_copy(&board, "original");
     let mut clipboard = Clipboard::new(&board);
-    let result = clipboard_delivery::copy(&mut clipboard, "speech", CopyMode::Recovery, || {
+    let captured = CopyMode::Recovery(clipboard.sequence());
+    let result = clipboard_delivery::copy(&mut clipboard, "speech", captured, || {
         external_copy(&board, "new");
         true
     })
@@ -2010,6 +2016,7 @@ fn event_creation_failure_during_cancellation_restores_without_a_copy_receipt() 
         let board = Arc::new(Mutex::new(Board::default()));
         external_copy(&board, "original");
         let mut clipboard = Clipboard::new(&board);
+        let captured = PasteMode::Dictation(clipboard.sequence());
         clipboard.dispatch_error = Some(DispatchError::NotSent);
         let unavailable = Arc::new(AtomicBool::new(false));
         let after = unavailable.clone();
@@ -2019,7 +2026,7 @@ fn event_creation_failure_during_cancellation_restores_without_a_copy_receipt() 
                 &mut clipboard,
                 "private",
                 false,
-                PasteMode::Dictation,
+                captured,
                 || if unavailable.load(Ordering::Acquire) {
                     permission
                 } else {
@@ -2043,12 +2050,13 @@ fn a_newer_clipboard_wins_between_the_snapshot_and_the_only_publication() {
         let board = Arc::new(Mutex::new(Board::default()));
         external_copy(&board, "original");
         let mut clipboard = Clipboard::new(&board);
+        let captured = PasteMode::Dictation(clipboard.sequence());
         let mut checks = 0;
         let result = clipboard_delivery::paste(
             &mut clipboard,
             "speech",
             true,
-            PasteMode::Dictation,
+            captured,
             || {
                 checks += 1;
                 if checks == 2 {
@@ -2067,6 +2075,167 @@ fn a_newer_clipboard_wins_between_the_snapshot_and_the_only_publication() {
         assert_eq!(state.text.as_deref(), Some("user copy"));
         assert_eq!(state.revision, 2);
         assert!(state.dispatched.is_empty() && state.consumed.is_empty());
+    }
+}
+
+#[test]
+fn recognition_cannot_authorize_replacing_a_later_copy_even_of_the_same_bytes() {
+    use clipboard_delivery::{CopyMode, PasteMode, PasteResult};
+    for captured in [Some(1), None] {
+        for current in ["old", "new"] {
+            let board = Arc::new(Mutex::new(Board::default()));
+            external_copy(&board, "old");
+            let mut clipboard = Clipboard::new(&board);
+            external_copy(&board, current);
+            assert_eq!(
+                clipboard_delivery::copy(
+                    &mut clipboard,
+                    "speech",
+                    CopyMode::Recovery(captured),
+                    || true
+                )
+                .unwrap_err(),
+                "insert_clipboard_protected"
+            );
+            assert_eq!(
+                clipboard_delivery::paste(
+                    &mut clipboard,
+                    "speech",
+                    false,
+                    PasteMode::Dictation(captured),
+                    || Permission::Moved,
+                    None
+                ),
+                PasteResult::Protected
+            );
+            let state = board.lock().unwrap();
+            assert_eq!(state.revision, 2);
+            assert_eq!(state.text.as_deref(), Some(current));
+            assert!(state.dispatched.is_empty() && state.consumed.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_later_copy_is_only_borrowed_and_cannot_become_a_manual_paste() {
+    use clipboard_delivery::{PasteMode, PasteResult};
+    for restore in [false, true] {
+        for (dispatch, result, sent) in [
+            (None, PasteResult::Sent, 1),
+            (Some(DispatchError::NotSent), PasteResult::Protected, 0),
+            (
+                Some(DispatchError::OutcomeUnknown),
+                PasteResult::Uncertain,
+                1,
+            ),
+        ] {
+            let board = Arc::new(Mutex::new(Board::default()));
+            external_copy(&board, "old");
+            let mut clipboard = Clipboard::new(&board);
+            let mode = PasteMode::Dictation(clipboard.sequence());
+            external_copy(&board, "copied during recognition");
+            clipboard.dispatch_error = dispatch;
+            assert_eq!(
+                clipboard_delivery::paste(
+                    &mut clipboard,
+                    "speech",
+                    restore,
+                    mode,
+                    || Permission::Allowed,
+                    None
+                ),
+                result
+            );
+            let state = board.lock().unwrap();
+            assert_eq!(state.text.as_deref(), Some("copied during recognition"));
+            assert_eq!(state.revision, 4);
+            assert_eq!(state.dispatched.len(), sent);
+            assert_eq!(state.consumed.len(), sent);
+        }
+    }
+}
+
+#[test]
+fn late_target_loss_respects_the_loan_and_any_copy_after_publication() {
+    use clipboard_delivery::{PasteMode, PasteResult};
+    for user_copies_again in [false, true] {
+        let board = Arc::new(Mutex::new(Board::default()));
+        let mut clipboard = Clipboard::new(&board);
+        let mode = PasteMode::Dictation(clipboard.sequence());
+        external_copy(&board, "during recognition");
+        let changed = Arc::clone(&board);
+        clipboard.during_preparation = Some(Box::new(move || {
+            if user_copies_again {
+                external_copy(&changed, "during dispatch");
+            }
+        }));
+        assert_eq!(
+            clipboard_delivery::paste(
+                &mut clipboard,
+                "speech",
+                false,
+                mode,
+                || if board.lock().unwrap().revision > 1 {
+                    Permission::Moved
+                } else {
+                    Permission::Allowed
+                },
+                None
+            ),
+            PasteResult::Protected
+        );
+        let state = board.lock().unwrap();
+        assert!(state.dispatched.is_empty());
+        assert_eq!(state.revision, 3);
+        assert_eq!(
+            state.text.as_deref(),
+            Some(if user_copies_again {
+                "during dispatch"
+            } else {
+                "during recognition"
+            })
+        );
+    }
+}
+
+#[test]
+fn deferred_consumption_restores_a_later_user_copy_even_without_confirmation() {
+    use clipboard_delivery::{PasteMode, PasteResult};
+    use openless_core::text_delivery::lease::{LeaseCoordinator, WriteIntent};
+    for verify in [false, true] {
+        let board = Arc::new(Mutex::new(RichBoard {
+            state: RichState::Text("mine".into()),
+            revision: Some(6),
+            ..Default::default()
+        }));
+        let leases = LeaseCoordinator::new(Arc::new(RichLeaseBackend(Arc::clone(&board))));
+        let mut clipboard = RichClipboard::with_coordinator(&board, &leases, Duration::ZERO);
+        let mut unconfirmed = || false;
+        let result = clipboard_delivery::paste(
+            &mut clipboard,
+            "speech",
+            false,
+            PasteMode::Dictation(Some(5)),
+            || Permission::Allowed,
+            if verify { Some(&mut unconfirmed) } else { None },
+        );
+        assert_eq!(
+            result,
+            if verify {
+                PasteResult::Unconfirmed { retained: false }
+            } else {
+                PasteResult::Sent
+            }
+        );
+        leases.flush_on_exit();
+        let state = board.lock().unwrap();
+        assert_eq!(state.dispatched, ["speech"]);
+        assert_eq!(
+            state.intents,
+            [WriteIntent::Transient, WriteIntent::Restore]
+        );
+        assert_eq!(state.state, RichState::Text("mine".into()));
+        assert_eq!(state.revision, Some(8));
     }
 }
 

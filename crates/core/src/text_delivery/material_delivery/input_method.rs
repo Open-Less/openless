@@ -16,6 +16,8 @@ pub trait InputMethod {
     fn commit(&mut self, text: &str) -> Result<Receipt, BackendError>;
     /// None is allowed only before an image shortcut could have been dispatched.
     fn paste_image(&mut self, path: &Path) -> Result<Option<Receipt>, BackendError>;
+    /// The revision actually borrowed for the first image, before publication.
+    fn borrowed_revision(&self) -> Option<u64>;
     fn restore_if_owned(&mut self) -> Result<(), BackendError>;
 }
 
@@ -24,10 +26,14 @@ pub fn deliver(
     input: &mut impl InputMethod,
     parts: &[DeliveryPart],
     restore: bool,
+    captured: Option<u64>,
 ) -> Result<InsertOutcome, BackendError> {
     let _delivery = session.settled();
     let result = submit(input, parts);
-    if restore || result.is_err() {
+    let newer = input.borrowed_revision().is_some_and(|revision| {
+        !super::clipboard_delivery::revision_matches(captured, Some(revision))
+    });
+    if restore || newer || result.is_err() {
         if let Err(error) = input.restore_if_owned() {
             log::warn!("[insertion] material restore failed: {:?}", error.code);
         }
@@ -79,6 +85,7 @@ mod tests {
     struct Editor {
         image: Result<Option<Receipt>, BackendError>,
         effects: Vec<String>,
+        borrowed: Option<u64>,
     }
     impl InputMethod for Editor {
         fn commit(&mut self, text: &str) -> Result<Receipt, BackendError> {
@@ -88,6 +95,9 @@ mod tests {
         fn paste_image(&mut self, _: &Path) -> Result<Option<Receipt>, BackendError> {
             self.effects.push("offer".into());
             self.image.clone()
+        }
+        fn borrowed_revision(&self) -> Option<u64> {
+            self.borrowed
         }
         fn restore_if_owned(&mut self) -> Result<(), BackendError> {
             self.effects.push("restore".into());
@@ -126,14 +136,39 @@ mod tests {
             let mut editor = Editor {
                 image: Ok(image),
                 effects: vec![],
+                borrowed: None,
             };
             assert_eq!(
-                deliver(&Default::default(), &mut editor, &parts(), true).unwrap(),
+                deliver(&Default::default(), &mut editor, &parts(), true, None).unwrap(),
                 result
             );
             assert_eq!(editor.effects, effects);
         }
     }
+    #[test]
+    fn image_loan_protects_the_copy_made_during_recognition_even_when_restore_is_off() {
+        for (captured, borrowed, restore) in [
+            (Some(5), Some(5), false),
+            (Some(5), Some(6), true),
+            (None, Some(6), true),
+        ] {
+            let mut editor = Editor {
+                image: Ok(Some(Receipt::Dispatched)),
+                effects: vec![],
+                borrowed,
+            };
+            let mut expected = vec!["first", "offer", "last"];
+            if restore {
+                expected.push("restore");
+            }
+            assert_eq!(
+                deliver(&Default::default(), &mut editor, &parts(), false, captured).unwrap(),
+                InsertOutcome::PasteSent
+            );
+            assert_eq!(editor.effects, expected);
+        }
+    }
+
     #[test]
     fn an_interrupted_prefix_is_not_repeated_or_copied_into_a_new_target() {
         for code in [
@@ -143,9 +178,10 @@ mod tests {
             let mut editor = Editor {
                 image: Err(BackendError::new(code, "stopped")),
                 effects: vec![],
+                borrowed: None,
             };
             assert_eq!(
-                deliver(&Default::default(), &mut editor, &parts(), false)
+                deliver(&Default::default(), &mut editor, &parts(), false, None)
                     .unwrap_err()
                     .code,
                 BackendErrorCode::OutcomeUnknown
@@ -153,7 +189,7 @@ mod tests {
             assert_eq!(editor.effects, ["first", "offer", "restore"]);
             editor.effects.clear();
             assert_eq!(
-                deliver(&Default::default(), &mut editor, &parts()[1..], false)
+                deliver(&Default::default(), &mut editor, &parts()[1..], false, None)
                     .unwrap_err()
                     .code,
                 code

@@ -14,7 +14,12 @@ pub(super) struct FcitxMaterials<'a> {
     ticket: &'a str,
     cancelled: &'a std::sync::Arc<AtomicBool>,
     clipboard: &'a LinuxClipboard,
-    image: Option<(ClipboardSnapshot, Offer)>,
+    image: Option<ImageOffer>,
+}
+
+struct ImageOffer {
+    original: (ClipboardSnapshot, u64),
+    receipt: Offer,
 }
 
 fn revoked() -> BackendError {
@@ -74,10 +79,10 @@ impl InputMethod for FcitxMaterials<'_> {
             return Err(revoked());
         }
         let (previous, guard) = match &self.image {
-            Some((_, receipt)) => (None, WriteGuard::Owned(receipt.clone())),
-            None => match self.clipboard.backup() {
+            Some(image) => (None, WriteGuard::Owned(image.receipt.clone())),
+            None => match self.clipboard.backup(None) {
                 Ok((backup, revision)) => (
-                    Some(backup),
+                    Some((backup, revision)),
                     WriteGuard::Revision(revision, Some(self.cancelled.clone())),
                 ),
                 Err(error) => {
@@ -94,9 +99,12 @@ impl InputMethod for FcitxMaterials<'_> {
             Err(error) => return Err(error),
         };
         let original = previous
-            .or_else(|| self.image.take().map(|(snapshot, _)| snapshot))
+            .or_else(|| self.image.take().map(|image| image.original))
             .expect("every image offer has a backup");
-        self.image = Some((original, receipt.clone()));
+        self.image = Some(ImageOffer {
+            original,
+            receipt: receipt.clone(),
+        });
         if !self.clipboard.owns(&receipt) {
             return Err(revoked());
         }
@@ -117,9 +125,14 @@ impl InputMethod for FcitxMaterials<'_> {
         }))
     }
 
+    fn borrowed_revision(&self) -> Option<u64> {
+        self.image.as_ref().map(|image| image.original.1)
+    }
+
     fn restore_if_owned(&mut self) -> Result<(), BackendError> {
-        if let Some((previous, receipt)) = self.image.take() {
-            self.clipboard.restore_if_owned(previous, &receipt)?;
+        if let Some(image) = self.image.take() {
+            self.clipboard
+                .restore_if_owned(image.original.0, &image.receipt)?;
         }
         Ok(())
     }

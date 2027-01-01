@@ -1,8 +1,5 @@
 use super::*;
-use openless_core::text_delivery::{
-    clipboard_delivery::{PasteMode, PasteResult},
-    Destination,
-};
+use openless_core::text_delivery::{clipboard_delivery::PasteResult, Destination};
 
 pub(super) fn retire_models(model_store: Option<&openless_core::ModelStore>) {
     if let Some(store) = model_store {
@@ -293,6 +290,7 @@ impl FrozenNativeInsertionParams {
 #[derive(Clone)]
 pub(crate) struct NativeTextInserter {
     clipboard: crate::insertion::Clipboard,
+    clipboard_revision: Option<u64>,
     references: Option<Arc<crate::dictation_references::TargetLease>>,
     app: AppHandleSlot,
     document_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -332,6 +330,7 @@ impl NativeTextInserter {
     ) -> Self {
         Self {
             clipboard,
+            clipboard_revision: None,
             app,
             document_allowed,
             insertion_target: None,
@@ -667,6 +666,7 @@ impl NativeTextInserter {
         session_id: Option<SessionId>,
         preferences: Option<&crate::types::UserPreferences>,
     ) -> Option<CapturedTextTarget> {
+        let clipboard_revision = crate::insertion::clipboard_sequence();
         // An optional document context belongs to the recording. It must not
         // become an input-field requirement when following the current caret.
         let follow = preferences.is_some_and(|prefs| prefs.insert_at_current_cursor);
@@ -684,6 +684,7 @@ impl NativeTextInserter {
             .map(|id| self.clipboard.references.bind_target(id));
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
+                clipboard_revision,
                 insertion_target: Some(insertion_target.clone()),
                 references,
                 frozen_params: frozen,
@@ -811,7 +812,7 @@ impl CoreTextInserter for NativeTextInserter {
         let app = Arc::clone(&self.app);
         let insertion_target = self.insertion_target.clone();
         let references = self.references.clone();
-        let clipboard = self.clipboard.clone();
+        let clipboard = self.clipboard.for_dictation(self.clipboard_revision);
         let frozen_params = self.native_params(&context);
 
         Box::pin(async move {
@@ -934,7 +935,7 @@ impl CoreTextInserter for NativeTextInserter {
 #[derive(Clone)]
 struct NativeTextInsertionSession {
     can_post: fn() -> bool,
-    clipboard: crate::insertion::Clipboard,
+    clipboard: crate::insertion::DictationClipboard,
     references: Option<Arc<crate::dictation_references::TargetLease>>,
     session_id: SessionId,
     insertion_target: crate::selection::SelectionInsertionTarget,
@@ -965,7 +966,8 @@ pub(crate) async fn finish_live_fixture_twice(
         // Private test pasteboards are not the board consumed by Cmd+V.
         // Exercise the real AX setter without sending global events.
         can_post: || false,
-        clipboard: crate::insertion::Clipboard::new(),
+        clipboard: crate::insertion::Clipboard::new()
+            .for_dictation(crate::insertion::clipboard_sequence()),
         session_id: SessionId::new(),
         references: None,
         insertion_target,
@@ -1150,7 +1152,6 @@ impl NativeTextInsertionSession {
             text,
             params.restore_clipboard_after_paste,
             params.paste_shortcut,
-            PasteMode::Dictation,
             check,
         );
         let allow_return = params.auto_enter_after_insert

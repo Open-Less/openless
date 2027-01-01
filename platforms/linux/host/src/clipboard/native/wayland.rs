@@ -29,7 +29,7 @@ impl Clipboard {
         if state.finished { return None; }
         Some(Self { connection, queue, state, manager, device, source: None })
     }
-    pub fn pump(&mut self) -> bool {
+    pub(super) fn observed_revision(&mut self) -> Option<u64> {
         if let Some(reader) = self.queue.prepare_read() {
             let mut fd = libc::pollfd { fd: reader.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
@@ -39,7 +39,7 @@ impl Clipboard {
             }
         }
         if self.queue.dispatch_pending(&mut self.state).is_err() || self.connection.flush().is_err() { self.state.finished = true; }
-        !self.state.finished
+        (!self.state.finished).then_some(self.state.revision)
     }
     pub fn revision(&mut self) -> Option<u64> {
         self.queue.roundtrip(&mut self.state).ok()?;

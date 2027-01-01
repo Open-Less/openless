@@ -66,9 +66,10 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
         target: &crate::selection::SelectionInsertionTarget,
         text: &str,
     ) -> Result<(), BackendError> {
+        let original = *target.original_clipboard.lock();
         let revision = self
             .clipboard
-            .copy(text, CopyMode::Recovery, || {
+            .copy(text, CopyMode::Recovery(original), || {
                 !selection::selection_insertion_target_is_cancelled(target)
                     && !selection::secure_input_focused()
             })
@@ -95,7 +96,9 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
         ),
         BackendError,
     > {
+        let original = crate::insertion::clipboard_sequence();
         let mut target = crate::selection::capture_selection_insertion_target();
+        *target.original_clipboard.lock() = original;
         if !crate::selection::selection_insertion_target_is_captured(&target)
             || !crate::selection::capture_is_current(&target)
         {
@@ -115,7 +118,6 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
         let text = match text {
             Some(text) if !text.is_empty() => text,
             _ if allow_caret && crate::selection::verified_caret(&target) => {
-                *target.original_clipboard.lock() = crate::insertion::clipboard_sequence();
                 String::new()
             }
             _ => {

@@ -57,7 +57,7 @@ impl Clipboard {
             source: None,
         })
     }
-    pub fn pump(&mut self) -> bool {
+    pub(super) fn observed_revision(&mut self) -> Option<u64> {
         if let Some(reader) = self.queue.prepare_read() {
             let mut fd = libc::pollfd {
                 fd: reader.connection_fd().as_raw_fd(),
@@ -77,7 +77,7 @@ impl Clipboard {
         {
             self.state.finished = true;
         }
-        !self.state.finished
+        (!self.state.finished).then_some(self.state.revision)
     }
     pub fn revision(&mut self) -> Option<u64> {
         self.queue.roundtrip(&mut self.state).ok()?;

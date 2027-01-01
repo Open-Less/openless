@@ -1,6 +1,8 @@
 """Verify the installed DMG on fresh and synthetic Beta.2 profiles on a disposable Mac."""
+from base64 import b64decode
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import uuid4
 import wave
 
 
@@ -66,6 +69,59 @@ def verify_preserved(db, fixture):
         for key, value in expected.items():
             assert stored[key] == value, f"upgrade changed {key}"
     assert recording.read_bytes() == original, "recording changed during upgrade"
+
+
+def reference_manifest(folder, sequence):
+    path = folder / ".openless-copy.json"
+    assert folder.resolve(strict=True) == folder, f"redirected reference directory: {folder}"
+    assert path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+    manifest = json.loads(path.read_bytes())
+    assert manifest["owner"] == "openless.dictation-references.v1"
+    assert type(manifest["created_ms"]) is int and manifest["created_ms"] > 0
+    assert type(manifest["next_sequence"]) is int and manifest["next_sequence"] == sequence, folder
+    assert manifest["temporary"] == {}, folder
+    return manifest
+
+
+def seed_references(copies, attachments):
+    # Require the installed app to have initialized both stores before staging any files.
+    cache = reference_manifest(copies, 1)
+    durable = reference_manifest(attachments, 1)
+    text = copies / f".copy1-{uuid4().hex}.txt"
+    image = copies / f".copy2-{uuid4().hex}.png"
+    edited = copies / f".copy3-{uuid4().hex}.txt"
+    unknown = copies / f".copy4-{uuid4().hex}.txt"
+    attachment = attachments / ".copy1.txt"
+    original = {
+        text: b"temporary text",
+        image: b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+        edited: b"original",
+    }
+    keep = {edited: b"modified", unknown: b"untracked", attachment: b"attachment"}
+    for path, content in {**original, **keep}.items():
+        with path.open("xb") as out:
+            out.write(content)
+        assert path.read_bytes() == content, path.name
+
+    # The receipt predates the same-length edit. Attachments never enter the temporary map.
+    cache["temporary"] = {path.name: sha256(content).hexdigest() for path, content in original.items()}
+    cache["next_sequence"] = 4
+    durable["next_sequence"] = 2
+    for folder, manifest in [(copies, cache), (attachments, durable)]:
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as staged:
+            staged.write(json.dumps(manifest).encode())
+        os.replace(staged.name, folder / ".openless-copy.json")
+
+    def verify():
+        reference_manifest(copies, 4)
+        reference_manifest(attachments, 2)
+        for path in (text, image):
+            assert not os.path.lexists(path), f"temporary copy survived startup: {path.name}"
+        for path, expected in keep.items():
+            assert path.is_file() and not path.is_symlink() and path.read_bytes() == expected, path.name
+        print("PASS: restart cleared temporary text and image, retained edited and untracked copies and attachment")
+
+    return verify
 
 
 def fixture_partitions(executable):
@@ -189,7 +245,7 @@ def process_sample(pid):
     return int(row[0]), seconds
 
 
-def launch(executable, log, database, verify_credentials):
+def launch(executable, log, database, verify_credentials, verify_references):
     assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
     env = dict(os.environ, RUST_LOG="warn,openless_core::startup=debug,openless::persistence::credentials=info")
     started = time.monotonic()
@@ -234,6 +290,11 @@ def launch(executable, log, database, verify_credentials):
             "idle_sample_s": round(elapsed, 3),
             "single_core_cpu_percent": round(100 * (cpu_end - cpu_start) / elapsed, 2),
         }))
+        assert database.resolve(strict=True) == database, "redirected application database"
+        assert b"[references] startup:" not in log.read_bytes(), "reference store failed to initialize"
+        assert not os.path.lexists(Path.home() / ".openless"), "startup created legacy OpenLess files"
+        if verify_references:
+            verify_references()
         for _ in range(5):
             subprocess.run([executable, "--cancel-dictation"], check=True, timeout=10)
             assert process.poll() is None, "the owning process exited during intent transfer"
@@ -255,15 +316,21 @@ def main(executable, root):
     # Keep that home intact and start each case without any OpenLess profile.
     home = Path.home()
     data = home / "Library/Application Support/OpenLess"
-    assert not (home / ".openless").exists(), "this login already contains legacy OpenLess files"
+    copies = home / "Library/Caches/OpenLess/copy"
+    assert not os.path.lexists(home / ".openless"), "this login already contains legacy OpenLess files"
     for profile in ("fresh", "beta2"):
+        for folder in (data, copies):
+            assert folder.resolve() == folder, f"redirected application directory: {folder}"
         assert not os.path.lexists(data), "this login already contains OpenLess data"
+        assert not os.path.lexists(copies), "this login already contains OpenLess clipboard copies"
+        verify_references = None
         database = data / "openless.sqlite3"
         fixture = seed(database) if profile == "beta2" else None
         with test_keychain(executable, home, bool(fixture)) as verify_credentials:
             for turn in range(2):
                 log = root / f"{profile}-{turn}.log"
-                launch(executable, log, database, verify_credentials)
+                launch(executable, log, database, verify_credentials, verify_references)
+                assert not os.path.lexists(home / ".openless"), "installed DMG created legacy OpenLess files"
                 if fixture:
                     assert startup_state(log)["single_item"], "application did not load the synthetic item"
                 assert verify_credentials(), "retired credential selection returned after exit"
@@ -274,10 +341,13 @@ def main(executable, root):
                     assert not db.execute("PRAGMA foreign_key_check").fetchall()
                     if fixture:
                         verify_preserved(db, fixture)
+                if turn == 0:
+                    verify_references = seed_references(copies, data / "References")
                 print(f"PASS: installed DMG {profile} launch {turn + 1}, five single-instance cancellations, intact SQLite")
         if fixture:
             print("PASS: synthetic Beta.2 history, preferences, dictionary and recording preserved")
             print("PASS: isolated macOS Keychain migration removed the retired ASR selection and retained the synthetic credential")
+        copies.rename(root / f"{profile}-copies")
         data.rename(root / profile)
 
 

@@ -289,11 +289,11 @@ pub(crate) fn capture_selection_text(
     }
 
     match clipboard.capture_selection(target) {
-        Ok((Some(text), _)) if !text.is_empty() => {
-            target.captured_via_clipboard = true;
-            Ok(Some(text))
+        Ok((text, revision)) => {
+            *target.original_clipboard.lock() = revision;
+            target.captured_via_clipboard = text.is_some();
+            Ok(text)
         }
-        Ok(_) => Ok(None),
         Err(error) => {
             log::warn!("[selection] macOS clipboard selection capture failed: {error}");
             Err(openless_core::BackendError::new(

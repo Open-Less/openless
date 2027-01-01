@@ -1,7 +1,5 @@
 use super::*;
-use openless_core::text_delivery::{
-    clipboard_delivery::PasteMode, needs_receipt, verified_delivery_outcome, Destination,
-};
+use openless_core::text_delivery::{needs_receipt, verified_delivery_outcome, Destination};
 
 use openless_core::{
     TextStreamChunk, TextStreamSink, TranscriptOutput, TranscriptionSession,
@@ -1888,6 +1886,7 @@ impl FrozenNativeInsertionParams {
 #[derive(Clone)]
 pub(crate) struct NativeTextInserter {
     clipboard: crate::insertion::Clipboard,
+    clipboard_revision: Option<u64>,
     references: Option<Arc<crate::dictation_references::TargetLease>>,
     app: AppHandleSlot,
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
@@ -2013,6 +2012,7 @@ impl NativeTextInserter {
     fn new(app: AppHandleSlot, clipboard: crate::insertion::Clipboard) -> Self {
         Self {
             clipboard,
+            clipboard_revision: None,
             app,
             insertion_target: None,
             references: None,
@@ -2187,6 +2187,7 @@ impl NativeTextInserter {
         session_id: Option<SessionId>,
         preferences: Option<&crate::types::UserPreferences>,
     ) -> Option<CapturedTextTarget> {
+        let clipboard_revision = crate::insertion::clipboard_sequence();
         let follow_cursor =
             session_id.is_some() && preferences.is_some_and(|prefs| prefs.insert_at_current_cursor);
         let context_target =
@@ -2213,6 +2214,7 @@ impl NativeTextInserter {
         let ime_target = insertion_target.ime_submit_target();
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
+                clipboard_revision,
                 insertion_target: Some(insertion_target),
                 references,
                 frozen_params: frozen,
@@ -2338,7 +2340,7 @@ impl CoreTextInserter for NativeTextInserter {
         let app = Arc::clone(&self.app);
         let insertion_target = self.insertion_target.clone();
         let references = self.references.clone();
-        let clipboard = self.clipboard.clone();
+        let clipboard = self.clipboard.for_dictation(self.clipboard_revision);
         let frozen_params = self.native_params(&context);
         let ime_target = self.ime_target;
         Box::pin(async move {
@@ -2445,7 +2447,7 @@ type ReturnTarget = (crate::selection::SelectionInsertionTarget, u64);
 
 #[derive(Clone)]
 struct NativeTextInsertionSession {
-    clipboard: crate::insertion::Clipboard,
+    clipboard: crate::insertion::DictationClipboard,
     references: Option<Arc<crate::dictation_references::TargetLease>>,
     session_id: SessionId,
     context: Arc<DictationContext>,
@@ -3797,7 +3799,7 @@ fn can_arm_post_insert_return(
 }
 
 fn windows_clipboard_paste(
-    clipboard: &crate::insertion::Clipboard,
+    clipboard: &crate::insertion::DictationClipboard,
     params: &FrozenNativeInsertionParams,
     target: &crate::selection::SelectionInsertionTarget,
     cancelled: &AtomicBool,
@@ -3815,7 +3817,6 @@ fn windows_clipboard_paste(
             text,
             params.restore_clipboard_after_paste,
             params.paste_shortcut,
-            PasteMode::Dictation,
             || {
                 destination.check(
                     || {
@@ -3835,7 +3836,7 @@ fn windows_clipboard_paste(
 }
 
 fn windows_checked_delivery(
-    clipboard: &crate::insertion::Clipboard,
+    clipboard: &crate::insertion::DictationClipboard,
     params: &FrozenNativeInsertionParams,
     target: &crate::selection::SelectionInsertionTarget,
     cancelled: &AtomicBool,
@@ -3889,7 +3890,7 @@ fn windows_prewrite_rejection(
 }
 
 fn windows_whole_text_sendinput(
-    clipboard: &crate::insertion::Clipboard,
+    clipboard: &crate::insertion::DictationClipboard,
     params: &FrozenNativeInsertionParams,
     active_target: &crate::selection::SelectionInsertionTarget,
     explicitly_cancelled: &AtomicBool,

@@ -446,7 +446,7 @@ impl TextInserter for Frozen {
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = KeyboardSession {
-            clipboard: self.clipboard.clone(),
+            clipboard: self.clipboard.for_dictation(),
             live: self.live.clone(),
             target: self.target.clone(),
             auto_enter_after_insert: context.insertion.auto_enter_after_insert,
@@ -458,7 +458,7 @@ impl TextInserter for Frozen {
     }
 }
 struct KeyboardSession {
-    clipboard: crate::LinuxClipboard,
+    clipboard: crate::clipboard::DictationClipboard,
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
     auto_enter_after_insert: bool,

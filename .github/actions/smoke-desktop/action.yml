@@ -90,7 +90,7 @@ runs:
         xcompmgr -n >/dev/null 2>&1 &
         pulseaudio --start --exit-idle-time=-1
         wait_for_fixture_desktop
-        OPENLESS_PREVIEW_CAPSULE=classic "$APP" > /tmp/openless-native.log 2>&1 &
+        GPUI_X11_SCALE_FACTOR=1 OPENLESS_PREVIEW_CAPSULE=classic "$APP" > /tmp/openless-native.log 2>&1 &
         app=$!
         trap 'cat /tmp/openless-native.log' EXIT
         wait_for_desktop_control "$APP" "$app" 36
@@ -100,8 +100,8 @@ runs:
         def query(*args):
             return subprocess.check_output(['xdotool', *args], text=True).strip()
         width, height = map(int, query('getdisplaygeometry').split())
-        # The fresh profile starts at 110%. CapsuleMetrics rounds each stage dimension up.
-        expected = tuple((n * 110 + 99) // 100 for n in (460, 172))
+        # At 1x the native window must match the desktop's 100% stage exactly.
+        expected = (460, 172)
         end = time.monotonic() + 10
         seen = set()
         while time.monotonic() < end:

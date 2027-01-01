@@ -841,7 +841,7 @@ impl TextInserter for Fcitx5TextInserter {
         }
         let clipboard_fallback = self.clipboard_fallback;
         let references = self.references.clone();
-        let clipboard = self.clipboard.clone();
+        let clipboard = self.clipboard.for_dictation();
         let bound = self.bound.clone();
         #[cfg(target_os = "linux")]
         let access = self.access.clone();
@@ -879,7 +879,7 @@ impl TextInserter for Fcitx5TextInserter {
 #[derive(Clone)]
 struct Fcitx5InsertionSession {
     references: crate::dictation_references::Registry,
-    clipboard: crate::LinuxClipboard,
+    clipboard: crate::clipboard::DictationClipboard,
     clipboard_fallback: bool,
     ticket: String,
     target: std::sync::Arc<FcitxTargetLease>,
@@ -1004,9 +1004,9 @@ impl Fcitx5InsertionSession {
                         ));
                     }
                     if let Some(parts) = plan {
-                        let mut method = materials::FcitxMaterials::begin(&ticket, &cancelled, &clipboard)?;
+                        let mut method = materials::FcitxMaterials::begin(&ticket, &cancelled, &clipboard.board)?;
                         return openless_core::text_delivery::material_delivery::input_method::deliver(
-                            &clipboard.session, &mut method, &parts, restore,
+                            &clipboard.board.session, &mut method, &parts, restore, clipboard.expected,
                         );
                     }
                     let outcome = commit_dictation_target(&ticket, &insertion_text)?;
@@ -2088,7 +2088,7 @@ mod tests {
             let target = Arc::new(lease);
             Fcitx5InsertionSession {
                 references: Default::default(),
-                clipboard: Default::default(),
+                clipboard: crate::LinuxClipboard::default().for_dictation(),
                 clipboard_fallback: true,
                 ticket: target.ticket.clone(),
                 target,

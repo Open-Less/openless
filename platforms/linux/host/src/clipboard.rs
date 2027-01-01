@@ -1,5 +1,6 @@
 use openless_core::{
-    dictation_references::ClipboardContent, text_delivery::lease::ClipboardSnapshot,
+    dictation_references::ClipboardContent,
+    text_delivery::{clipboard_delivery::revision_matches, lease::ClipboardSnapshot},
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -101,7 +102,7 @@ enum Offer {
 }
 enum Request {
     Read(mpsc::Sender<Option<Snapshot>>),
-    Backup(mpsc::Sender<Option<(ClipboardSnapshot, u64)>>),
+    Backup(Option<u64>, mpsc::Sender<Option<(ClipboardSnapshot, u64)>>),
     Publish(
         Offer,
         WriteGuard,
@@ -114,6 +115,7 @@ enum Request {
     Owns(Receipt, mpsc::Sender<bool>),
 }
 struct Service {
+    revision: Arc<AtomicU64>,
     tx: mpsc::Sender<Request>,
     live: Arc<AtomicBool>,
 }
@@ -177,6 +179,8 @@ fn start_service() -> Option<Service> {
     let (ready, result) = mpsc::channel();
     let live = Arc::new(AtomicBool::new(false));
     let worker_live = live.clone();
+    let revision = Arc::new(AtomicU64::new(0));
+    let worker_revision = revision.clone();
     std::thread::Builder::new()
         .name("openless-clipboard".into())
         .spawn(move || {
@@ -187,13 +191,17 @@ fn start_service() -> Option<Service> {
                     let _ = ready.send(false);
                     return;
                 };
-                worker_live.store(true, Ordering::Release);
-                let _ = ready.send(true);
-                let mut clock = RevisionClock::default();
+                let mut clock = RevisionClock {
+                    raw: None,
+                    stamp: worker_revision,
+                };
                 let mut published_text = None;
-                loop {
-                    if !native.pump() {
-                        break;
+                while let Some(raw) = native.observed_revision() {
+                    // Use the existing event pump, without asking the owner for data.
+                    clock.observe(raw, &REVISION);
+                    if !worker_live.load(Ordering::Relaxed) {
+                        worker_live.store(true, Ordering::Release);
+                        let _ = ready.send(true);
                     }
                     match rx.recv_timeout(Duration::from_millis(30)) {
                         Ok(Request::Read(reply)) => {
@@ -202,7 +210,12 @@ fn start_service() -> Option<Service> {
                                 snapshot
                             }));
                         }
-                        Ok(Request::Backup(reply)) => {
+                        Ok(Request::Backup(expected, reply)) => {
+                            // An already superseded recovery must not request the new owner's data.
+                            if expected.is_some_and(|stamp| !clock.matches(stamp, native.observed_revision())) {
+                                let _ = reply.send(None);
+                                continue;
+                            }
                             let value = native.read().and_then(|snapshot| {
                                 snapshot.backup_for_write(published_text.as_ref(), |r| {
                                     native.text_bytes(r)
@@ -248,7 +261,7 @@ fn start_service() -> Option<Service> {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (rx, ready.send(false), generation);
+                let _ = (rx, ready.send(false), generation, worker_revision);
             }
         })
         .ok()?;
@@ -256,30 +269,63 @@ fn start_service() -> Option<Service> {
         .recv_timeout(Duration::from_secs(2))
         .ok()
         .filter(|ok| *ok)
-        .map(|_| Service { tx, live })
+        .map(|_| Service { tx, live, revision })
 }
 #[derive(Default)]
 struct RevisionClock {
     raw: Option<u64>,
-    stamp: u64,
+    stamp: Arc<AtomicU64>,
 }
 impl RevisionClock {
     fn matches(&self, stamp: u64, raw: Option<u64>) -> bool {
-        raw.is_some() && self.raw == raw && self.stamp == stamp
+        raw.is_some() && self.raw == raw && self.stamp.load(Ordering::Acquire) == stamp
     }
 
     fn observe(&mut self, raw: u64, sequence: &AtomicU64) -> u64 {
         if self.raw != Some(raw) {
             self.raw = Some(raw);
-            self.stamp = sequence.fetch_add(1, Ordering::AcqRel);
+            self.stamp
+                .store(sequence.fetch_add(1, Ordering::AcqRel), Ordering::Release);
         }
-        self.stamp
+        self.stamp.load(Ordering::Acquire)
     }
 }
 #[derive(Clone, Default)]
 pub struct LinuxClipboard {
     recovery: Arc<Mutex<Recovery>>,
     pub(crate) session: openless_core::text_delivery::clipboard_delivery::ClipboardSession,
+}
+
+#[derive(Clone)]
+pub(crate) struct DictationClipboard {
+    pub(crate) board: LinuxClipboard,
+    pub(crate) expected: Option<u64>,
+}
+
+impl DictationClipboard {
+    pub(crate) async fn recover_text(
+        self,
+        text: String,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(), openless_core::BackendError> {
+        tokio::task::spawn_blocking(move || {
+            self.board.preserve(&text, self.expected, Some(cancelled)).map(drop)
+        })
+        .await
+        .map_err(|_| {
+            openless_core::BackendError::new(
+                openless_core::BackendErrorCode::OutcomeUnknown,
+                "clipboard recovery interrupted",
+            )
+        })?
+    }
+}
+
+fn protected_clipboard() -> openless_core::BackendError {
+    openless_core::BackendError::new(
+        openless_core::BackendErrorCode::Platform,
+        "insert_clipboard_protected",
+    )
 }
 
 impl std::fmt::Debug for LinuxClipboard {
@@ -296,6 +342,29 @@ impl LinuxClipboard {
             .lock()
             .unwrap()
             .get(Instant::now(), start_service)
+    }
+
+    // Never wait for connection setup or an in-flight clipboard read on the recording path.
+    pub(crate) fn observed_revision(&self) -> Option<u64> {
+        let recovery = self.recovery.try_lock().ok()?;
+        if let Some(service) = recovery.current.as_ref().filter(|s| s.supported()) {
+            return Some(service.revision.load(Ordering::Acquire));
+        }
+        // A new service may serve later sessions, never the one missing its baseline.
+        if recovery.retry_at.is_none_or(|until| Instant::now() >= until) {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let clipboard = self.clone();
+                runtime.spawn_blocking(move || clipboard.service());
+            }
+        }
+        None
+    }
+
+    pub(crate) fn for_dictation(&self) -> DictationClipboard {
+        DictationClipboard {
+            board: self.clone(),
+            expected: self.observed_revision(),
+        }
     }
 
     pub(crate) fn supported(&self) -> bool {
@@ -319,18 +388,18 @@ impl LinuxClipboard {
             .flatten()
     }
 
-    pub(crate) fn backup(&self) -> Result<(ClipboardSnapshot, u64), openless_core::BackendError> {
-        self.request_read(Request::Backup).ok_or_else(|| {
-            openless_core::BackendError::new(
-                openless_core::BackendErrorCode::Platform,
-                "insert_clipboard_protected",
-            )
-        })
+    pub(crate) fn backup(
+        &self,
+        expected: Option<u64>,
+    ) -> Result<(ClipboardSnapshot, u64), openless_core::BackendError> {
+        self.request_read(|reply| Request::Backup(expected, reply))
+            .ok_or_else(protected_clipboard)
     }
 
     pub(crate) fn preserve(
         &self,
         text: &str,
+        expected: Option<u64>,
         cancelled: Option<Arc<AtomicBool>>,
     ) -> Result<Receipt, openless_core::BackendError> {
         use openless_core::{BackendError, BackendErrorCode};
@@ -342,26 +411,13 @@ impl LinuxClipboard {
             ));
         }
         check_recovery(cancelled.as_deref())?;
-        let (_, revision) = self.backup()?;
-        self.write_text(text, WriteGuard::Revision(revision, cancelled))?
-            .ok_or_else(|| {
-                BackendError::new(BackendErrorCode::Platform, "insert_clipboard_protected")
-            })
-    }
-
-    pub(crate) async fn recover_text(
-        self,
-        text: String,
-        cancelled: Arc<AtomicBool>,
-    ) -> Result<(), openless_core::BackendError> {
-        tokio::task::spawn_blocking(move || self.preserve(&text, Some(cancelled)).map(drop))
-            .await
-            .map_err(|_| {
-                openless_core::BackendError::new(
-                    openless_core::BackendErrorCode::OutcomeUnknown,
-                    "clipboard recovery interrupted",
-                )
-            })?
+        let expected = expected.ok_or_else(protected_clipboard)?;
+        let (_, revision) = self.backup(Some(expected))?;
+        if !revision_matches(Some(expected), Some(revision)) {
+            return Err(protected_clipboard());
+        }
+        self.write_text(text, WriteGuard::Revision(expected, cancelled))?
+            .ok_or_else(protected_clipboard)
     }
 
     pub(crate) fn write_text(
@@ -504,6 +560,29 @@ mod lifecycle_tests {
         assert_eq!(check_recovery(cancel.as_deref()).unwrap_err().code,
             openless_core::BackendErrorCode::Cancelled);
     }
+    #[tokio::test]
+    async fn a_missing_dictation_baseline_cannot_be_replaced_after_reconnection() {
+        let clipboard = LinuxClipboard::default();
+        let (tx, rx) = mpsc::channel();
+        let pending = {
+            let mut recovery = clipboard.recovery.lock().unwrap();
+            let pending = clipboard.for_dictation();
+            recovery.current = Some(Arc::new(Service {
+                revision: Arc::new(AtomicU64::new(7)),
+                live: Arc::new(AtomicBool::new(true)),
+                tx,
+            }));
+            pending
+        };
+        assert_eq!(clipboard.for_dictation().expected, Some(7));
+        let error = pending
+            .recover_text("speech".into(), Arc::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "insert_clipboard_protected");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
     #[test]
     fn another_recovery_can_back_up_a_restored_or_manually_published_text() {
         for (revision, text) in [(8, "restored 📝"), (9, "recovered twice")] {
@@ -541,6 +620,7 @@ mod lifecycle_tests {
         let make = || {
             let (tx, _rx) = mpsc::channel();
             Some(Service {
+                revision: Arc::default(),
                 tx,
                 live: Arc::new(AtomicBool::new(true)),
             })
@@ -593,6 +673,7 @@ mod lifecycle_tests {
         let (tx, _rx) = mpsc::channel();
         let live = Arc::new(AtomicBool::new(true));
         let service = Service {
+            revision: Arc::default(),
             tx,
             live: live.clone(),
         };
@@ -658,12 +739,12 @@ mod native {
                 None
             }
         }
-        pub fn pump(&mut self) -> bool {
+        pub fn observed_revision(&mut self) -> Option<u64> {
             match self {
-                Self::Ext(c) => c.pump(),
-                Self::Wayland(c) => c.pump(),
+                Self::Ext(c) => c.observed_revision(),
+                Self::Wayland(c) => c.observed_revision(),
                 #[cfg(feature = "x11-clipboard")]
-                Self::X11(c) => c.pump(),
+                Self::X11(c) => c.observed_revision(),
             }
         }
         pub fn read(&mut self) -> Option<Snapshot> {

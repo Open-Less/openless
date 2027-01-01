@@ -196,7 +196,8 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
 }
 
 enum SelectionDelivery {
-    Pending(Option<crate::clipboard::Receipt>),
+    Captured(Option<u64>),
+    Original(crate::clipboard::Receipt),
     Applied(InsertOutcome),
     Uncertain(BackendError),
 }
@@ -215,7 +216,8 @@ impl LinuxSelectionTarget {
         copy: impl FnOnce(&crate::clipboard::Receipt) -> Result<(), BackendError>,
     ) -> Result<InsertOutcome, BackendError> {
         let receipt = match &self.delivery {
-            SelectionDelivery::Pending(receipt) => receipt,
+            SelectionDelivery::Captured(_) => None,
+            SelectionDelivery::Original(receipt) => Some(receipt),
             SelectionDelivery::Uncertain(error) => return Err(error.clone()),
             SelectionDelivery::Applied(_) => {
                 return Err(BackendError::new(
@@ -353,12 +355,13 @@ impl LinuxSelectionRuntime {
             self.bridge.cancel_target(active.session_id)?;
             *target = None;
         }
+        let captured = self.clipboard.observed_revision();
         self.bridge.transfer_qa_target(from, to)?;
         *target = Some(LinuxSelectionTarget {
             voice: true,
             session_id: to,
             source_text,
-            delivery: SelectionDelivery::Pending(None),
+            delivery: SelectionDelivery::Captured(captured),
         });
         Ok(())
     }
@@ -387,6 +390,7 @@ impl LinuxSelectionRuntime {
     ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
         let bridge = Arc::clone(&self.bridge);
         let target = Arc::clone(&self.target);
+        let captured = self.clipboard.observed_revision();
         Box::pin(async move {
             if supplied_text.is_some() {
                 return Err(BackendError::new(
@@ -438,7 +442,7 @@ impl LinuxSelectionRuntime {
                     voice,
                     session_id,
                     source_text: text.clone(),
-                    delivery: SelectionDelivery::Pending(None),
+                    delivery: SelectionDelivery::Captured(captured),
                 });
                 Ok(SelectionCapture { text, source_app })
             })
@@ -488,23 +492,24 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                                 "selection protection expired",
                             )
                         })?;
-                    if !matches!(active.delivery, SelectionDelivery::Pending(None))
-                        || crate::session_lifecycle::capture_blocked()
-                    {
+                    let SelectionDelivery::Captured(captured) = active.delivery else {
                         return Err(BackendError::new(
                             BackendErrorCode::Cancelled,
                             "selection protection revoked",
                         ));
-                    }
-                    let receipt = clipboard.preserve(&text, None).map_err(|error| {
-                        if error.code == BackendErrorCode::OutcomeUnknown {
+                    };
+                    let receipt = clipboard.preserve(&text, captured, None).map_err(|error| {
+                        if matches!(
+                            error.code,
+                            BackendErrorCode::Cancelled | BackendErrorCode::OutcomeUnknown
+                        ) {
                             return error;
                         }
                         log::warn!("[selection] Linux protect_original failed: {error}");
                         BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
                     })?;
                     let revision = receipt.revision;
-                    active.delivery = SelectionDelivery::Pending(Some(receipt));
+                    active.delivery = SelectionDelivery::Original(receipt);
                     Ok(Some(revision))
                 })
                 .await
@@ -633,7 +638,7 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                 }
                 match &active.delivery {
                     SelectionDelivery::Uncertain(error) => return Err(error.clone()),
-                    SelectionDelivery::Pending(_) => {
+                    SelectionDelivery::Captured(_) | SelectionDelivery::Original(_) => {
                         return Err(BackendError::new(
                             BackendErrorCode::InvalidState,
                             "the Linux selection has not been applied",
@@ -741,7 +746,10 @@ mod tests {
             voice: false,
             session_id: SessionId::new(),
             source_text: "source".into(),
-            delivery: SelectionDelivery::Pending(proof),
+            delivery: match proof {
+                Some(receipt) => SelectionDelivery::Original(receipt),
+                None => SelectionDelivery::Captured(None),
+            },
         };
         let rejected = || Err(BackendError::new(BackendErrorCode::InvalidState, "changed"));
         let mut target = pending(Some(receipt.clone()));

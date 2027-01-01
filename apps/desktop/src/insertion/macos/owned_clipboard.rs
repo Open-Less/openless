@@ -395,6 +395,42 @@ mod receipt_tests {
     }
 
     #[test]
+    fn dictation_fallback_respects_new_copies_on_the_private_pasteboard() {
+        use crate::insertion::{Clipboard, DictationClipboard};
+        use crate::types::PasteShortcut;
+        use openless_core::text_delivery::{clipboard_delivery::PasteResult, Permission};
+
+        let clipboard = Clipboard::new();
+        let target = crate::selection::SelectionInsertionTarget::default();
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let moved = |session: &DictationClipboard| {
+            session.paste(None, "transcript", false, PasteShortcut::CtrlV, || {
+                Permission::Moved
+            })
+        };
+
+        external_copy("A");
+        let first = clipboard.for_dictation(sequence());
+        external_copy("B");
+        let second = clipboard.for_dictation(sequence());
+        external_copy("B");
+        let latest = sequence().unwrap();
+        let current = clipboard.for_dictation(Some(latest));
+        for session in [first, second, clipboard.for_dictation(None)] {
+            let error = session
+                .recover_text("transcript", &target, &cancelled)
+                .unwrap_err();
+            assert_eq!(error.code, openless_core::BackendErrorCode::Platform);
+            assert_eq!(error.message, "insert_clipboard_protected");
+            assert_eq!(moved(&session), PasteResult::Protected);
+            assert_eq!(sequence(), Some(latest));
+            assert_eq!(read_text().unwrap().as_deref(), Some("B"));
+        }
+        assert_eq!(moved(&current), PasteResult::Copied);
+        assert_eq!(read_text().unwrap().as_deref(), Some("transcript"));
+    }
+
+    #[test]
     fn native_snapshot_distinguishes_empty_text_rich_text_image_and_file_urls() {
         external_clear();
         let (snap, rev) = snapshot().unwrap();

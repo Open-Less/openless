@@ -342,6 +342,8 @@ impl LinuxBackendBuilder {
                 )
             }
         };
+        // Start observing selection changes before the first dictation. No content is read.
+        let _ = self.clipboard.observed_revision();
         let settings_runtime = self.settings_runtime.unwrap_or(default_settings_runtime);
         let interactive = self.platform_state.as_ref().is_some_and(|state| !state.headless);
         let platform_api = match self.platform_state {

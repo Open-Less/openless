@@ -208,8 +208,8 @@ impl PasteResult {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PasteMode {
-    /// Keep an owned, unsent transcript available for one manual paste.
-    Dictation,
+    /// A manual fallback may replace only the revision captured at recording start.
+    Dictation(Option<u64>),
     /// A selection operation can only replace its own expected revision.
     Guarded(Option<u64>),
 }
@@ -226,7 +226,7 @@ impl PasteMode {
 pub enum CopyMode {
     Explicit,
     /// Automatic recovery must preserve protected data and a newer copy.
-    Recovery,
+    Recovery(Option<u64>),
     IfCurrent(Option<u64>),
 }
 
@@ -234,6 +234,7 @@ struct ClipboardRestorePlan<'a> {
     inserted_text: &'a str,
     previous: Option<ClipboardSnapshot>,
     sequence: u64,
+    protect_newer: bool,
 }
 
 pub fn revision_matches(expected: Option<u64>, current: Option<u64>) -> bool {
@@ -250,8 +251,9 @@ pub fn copy(
     let _delivery = session.settled();
     let (previous, expected) = match mode {
         CopyMode::Explicit => (None, None),
-        CopyMode::Recovery if text.is_empty() => return Ok(None),
-        CopyMode::Recovery => backup(&session, clipboard, true, None)
+        CopyMode::Recovery(_) if text.is_empty() => return Ok(None),
+        CopyMode::Recovery(None) => return Err("insert_clipboard_protected".into()),
+        CopyMode::Recovery(expected) => backup(&session, clipboard, true, expected)
             .map_err(|_| "insert_clipboard_protected".to_string())?,
         CopyMode::IfCurrent(None) => return Ok(None),
         CopyMode::IfCurrent(Some(revision)) => {
@@ -397,12 +399,16 @@ fn finish_unsent(
         }
         Permission::Moved | Permission::Allowed => {}
     }
-    if mode != PasteMode::Dictation && restore_after_paste {
+    if plan.protect_newer {
+        restore(clipboard, plan);
+        return PasteResult::Protected;
+    }
+    if matches!(mode, PasteMode::Guarded(_)) && restore_after_paste {
         restore(clipboard, plan);
     }
     if owns(clipboard, plan) {
         PasteResult::Copied
-    } else if mode == PasteMode::Dictation {
+    } else if matches!(mode, PasteMode::Dictation(_)) {
         PasteResult::Protected
     } else {
         PasteResult::Skipped
@@ -468,13 +474,14 @@ pub fn paste(
     }
     let session = clipboard.session();
     let delivery = session.settled();
+    let dictation = matches!(mode, PasteMode::Dictation(_));
     let expected = match mode {
-        PasteMode::Dictation => None,
+        PasteMode::Dictation(_) => None,
         PasteMode::Guarded(revision) => revision,
     };
     let permitted = |permission| match permission {
         Permission::Allowed => Ok(false),
-        Permission::Moved if mode == PasteMode::Dictation => Ok(true),
+        Permission::Moved if dictation => Ok(true),
         Permission::Cancelled => Err(PasteResult::Cancelled),
         Permission::Secure => Err(PasteResult::Secure),
         _ => Err(PasteResult::Skipped),
@@ -483,7 +490,7 @@ pub fn paste(
         Ok(value) => value,
         Err(status) => return status,
     };
-    let required = mode == PasteMode::Dictation
+    let required = dictation
         || expected.is_some()
         || restore_after_paste
         || clipboard.requires_rollback_snapshot();
@@ -497,6 +504,15 @@ pub fn paste(
             Err(status) => return status,
         }
     }
+    // A newer user copy may be borrowed for the shortcut, never kept as a fallback.
+    let protect_newer = matches!(
+        mode,
+        PasteMode::Dictation(captured) if !revision_matches(captured, write_expected)
+    );
+    if copy_only && protect_newer {
+        return PasteResult::Protected;
+    }
+    let restore_after_paste = restore_after_paste || protect_newer;
     let intent = if restore_after_paste && !copy_only {
         WriteIntent::Transient
     } else {
@@ -508,7 +524,7 @@ pub fn paste(
                 leases.clear_lease();
             }
         }
-        Ok(false) if mode == PasteMode::Dictation => return PasteResult::Protected,
+        Ok(false) if dictation => return PasteResult::Protected,
         Ok(false) => return PasteResult::Skipped,
         Err(error) => {
             log::warn!("[insertion] clipboard write failed: {error}");
@@ -523,6 +539,7 @@ pub fn paste(
         inserted_text: text,
         previous,
         sequence,
+        protect_newer,
     };
     if copy_only {
         return finish_unsent(clipboard, &plan, mode, check(), restore_after_paste);
@@ -552,27 +569,18 @@ pub fn paste(
             .cloned(),
         window: DEFAULT_CONSUMPTION_WINDOW,
     };
-    if clipboard.handoff_deferred_lease(lease) {
+    let (confirmed, _delivery) = if clipboard.handoff_deferred_lease(lease) {
         drop(delivery);
         let Some(confirm) = confirm else {
             return status;
         };
         clipboard.wait_for_consumption();
-        if !confirm() {
-            let _delivery = session.lock();
-            return PasteResult::Unconfirmed {
-                retained: owns(clipboard, &plan),
-            };
-        }
-        if restore_after_paste {
-            let _delivery = session.lock();
-            restore(clipboard, &plan);
-        }
-        return PasteResult::Confirmed;
-    }
-    clipboard.wait_for_consumption();
-    let confirmed = confirm.map(|check| check());
-    if restore_after_paste && confirmed != Some(false) {
+        (Some(confirm()), session.lock())
+    } else {
+        clipboard.wait_for_consumption();
+        (confirm.map(|check| check()), delivery)
+    };
+    if protect_newer || (restore_after_paste && confirmed != Some(false)) {
         restore(clipboard, &plan);
     }
     match confirmed {

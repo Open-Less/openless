@@ -167,7 +167,7 @@ impl TextInserter for FrozenInserter {
 }
 #[derive(Clone)]
 struct AccessibilitySession {
-    clipboard: crate::LinuxClipboard,
+    clipboard: crate::clipboard::DictationClipboard,
     target: Option<Arc<InsertionTarget>>,
     closed: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
@@ -177,7 +177,7 @@ impl AccessibilitySession {
     fn new(target: Option<Arc<InsertionTarget>>, clipboard: crate::LinuxClipboard) -> Self {
         Self {
             target,
-            clipboard,
+            clipboard: clipboard.for_dictation(),
             closed: Arc::default(),
             finished: Arc::default(),
             delivery: Arc::default(),

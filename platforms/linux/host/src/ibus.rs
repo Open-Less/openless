@@ -255,7 +255,7 @@ impl TextInserter for Frozen {
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = Session {
             ticket: self.0.clone(),
-            clipboard: self.1.clone(),
+            clipboard: self.1.for_dictation(),
             auto_enter_after_insert: context.insertion.auto_enter_after_insert,
             pending_return: Arc::default(),
             cancelled: Arc::default(),
@@ -265,7 +265,7 @@ impl TextInserter for Frozen {
     }
 }
 struct Session {
-    clipboard: crate::LinuxClipboard,
+    clipboard: crate::clipboard::DictationClipboard,
     ticket: Arc<Ticket>,
     auto_enter_after_insert: bool,
     pending_return: Arc<AtomicBool>,

@@ -241,7 +241,7 @@ impl Clipboard {
         })
     }
 
-    fn observed_revision(&mut self) -> Option<u64> {
+    pub(super) fn observed_revision(&mut self) -> Option<u64> {
         self.pump().then_some(self.revision)
     }
 
@@ -347,6 +347,68 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    #[tokio::test]
+    #[ignore = "requires the dedicated Xvfb and xclip cloud fixture"]
+    async fn references_x11_dictation_only_recovers_over_the_original_selection() {
+        use openless_core::{
+            text_delivery::recover_rejected, BackendError, BackendErrorCode, InsertOutcome,
+        };
+
+        let clipboard = LinuxClipboard::default();
+        assert!(clipboard.supported());
+        let mut observer = Clipboard::connect().unwrap();
+        let publish = |bytes: &[u8]| {
+            let before = clipboard.observed_revision().expect("worker is ready");
+            let user = user_copy("UTF8_STRING", bytes);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while clipboard.observed_revision().is_none_or(|now| now == before) {
+                assert!(Instant::now() < deadline, "selection change was not observed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            user
+        };
+        let reject = |session: DictationClipboard| async move {
+            recover_rejected(
+                Err(BackendError::new(BackendErrorCode::Unsupported, "no captured text target")),
+                true,
+                || session.recover_text("answer".into(), Arc::default()),
+            )
+            .await
+        };
+
+        let mut users = vec![publish(b"original")];
+        let first = wait_external(&mut observer);
+        let unchanged = clipboard.for_dictation();
+        assert_eq!(reject(unchanged).await.unwrap(), InsertOutcome::CopiedFallback);
+        assert_ne!(observer.revision(), Some(first.revision));
+        assert_eq!(
+            clipboard.backup(None).unwrap().0,
+            ClipboardSnapshot::Text("answer".into())
+        );
+
+        // The second owner publishes identical bytes. Only the revision distinguishes it.
+        for _ in 0..2 {
+            let session = clipboard.for_dictation();
+            users.push(publish(b"user copy"));
+            let current = wait_external(&mut observer);
+            assert_eq!(
+                reject(session).await.unwrap_err().message,
+                "insert_clipboard_protected"
+            );
+            let retained = wait_external(&mut observer);
+            assert_eq!(retained.revision, current.revision);
+            assert!(matches!(
+                retained.content,
+                Some(ClipboardContent::Text(ref body)) if body == "user copy"
+            ));
+        }
+        clipboard.copy_text("manual").unwrap();
+        assert_eq!(
+            clipboard.backup(None).unwrap().0,
+            ClipboardSnapshot::Text("manual".into())
+        );
+    }
+
     fn abandon_incremental(board: &mut Clipboard, client: &x11rb::rust_connection::RustConnection) -> u32 {
         let window = client.generate_id().unwrap();
         client.create_window(x11rb::COPY_DEPTH_FROM_PARENT, window, client.setup().roots[0].root,

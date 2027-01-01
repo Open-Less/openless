@@ -254,10 +254,10 @@ class Asr(BaseHTTPRequestHandler):
         index = self.server.calls
         self.server.calls += 1
         Path("requests").write_text(str(self.server.calls))
-        if self.server.calls == 8:
-            Path("transcribing").touch()
+        if self.server.calls in (7, 8):
+            Path(f"transcribing-{self.server.calls}").touch()
             for _ in range(250):
-                if Path("deliver").exists():
+                if Path(f"deliver-{self.server.calls}").exists():
                     break
                 time.sleep(0.04)
             else:
@@ -327,8 +327,10 @@ assert len({entry["id"] for entry in entries}) == n, "duplicate history session"
 for i, entry in enumerate(reversed(entries), 1):
     answer = Path(f"answer{i}").read_text()
     assert entry["finalText"] == answer, f"history changed transcript {i}"
-    expected = "inserted" if i <= 5 else "failed"
+    expected = {6: "copiedFallback", 7: "failed"}.get(i, "inserted")
     assert entry["insertStatus"] == expected, (i, entry["insertStatus"])
+    if i == 7:
+        assert entry["errorCode"] == "insertClipboardProtected", entry["errorCode"]
     if i == n == 5:
         assert len(answer) > 8192
         print(f"PASS long prompt: {len(answer)} characters, {len(answer.splitlines())} lines in history")
@@ -394,7 +396,26 @@ focus_editor "opening History"
 kill -0 "$monitor"
 grep -F "$(printf '0x%x' "$main")" activation.log >/dev/null
 echo "PASS History cleared the target before the first GTK dictation"
-printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
+publish_text() {
+  local i
+  printf '%s' "$1" | xclip -i -selection clipboard 2>>clipboard.log
+  for i in {1..50}; do
+    if [[ "$(xclip -o -selection clipboard)" == "$1" ]]; then return; fi
+    sleep .02
+  done
+  echo "X11 did not expose the test copy" >&2
+  return 1
+}
+copy_during_asr() {
+  local request=$1 i
+  for i in {1..100}; do
+    if [[ -f transcribing-$request ]]; then break; fi
+    sleep .05
+  done
+  test -f "transcribing-$request"
+  publish_text 'clipboard sentinel'
+}
+publish_text 'clipboard sentinel'
 stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >focus.log &
 edit_monitor=$!
 for i in {1..50}; do
@@ -541,11 +562,21 @@ for round in 6 7; do
   fi
   sleep .55
   xdotool keyup F9
+  if (( round == 7 )); then
+    copy_during_asr 7
+    touch deliver-7
+  fi
   wait_phase Idle
   check_history "$round"
   check_visible_history "$round"
   test "$(xdotool getactivewindow)" = "$expected_window"
-  test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+  if (( round == 6 )); then
+    xclip -o -selection clipboard | cmp answer6 -
+    echo "PASS rejected target preserved one exact manual copy"
+  else
+    test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+    echo "PASS new X11 copy during transcription survived the rejected target"
+  fi
   cmp expected5 editor
   test ! -e misdirected
   test "$(cat requests)" = "$round"
@@ -574,6 +605,7 @@ ARCHIVE
 }
 call update_setting_fields <<<'{"edits":{"/chineseScriptPreference":"traditional"}}' >/dev/null
 archive_fixture refuse
+publish_text 'before delayed recognition'
 focus_editor "archive fault"
 xdotool keydown F9
 wait_phase Recording
@@ -581,17 +613,13 @@ sleep .55
 xdotool keyup F9
 # Switch between two windows of one GTK process after the passive grab
 # has expired, then return before the ASR server releases its response.
-for i in {1..100}; do
-  if test -f transcribing; then break; fi
-  sleep .05
-done
-test -f transcribing
+copy_during_asr 8
 sleep .2
 timeout 5 xdotool windowactivate --sync "$second"
 test "$(xdotool getactivewindow)" = "$second"
 sleep .2
 focus_editor "return during transcription"
-touch deliver
+touch deliver-8
 wait_phase Idle
 test "$(cat requests)" = 8
 test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
