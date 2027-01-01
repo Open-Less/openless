@@ -138,7 +138,9 @@ if [[ "$SDK_NAME" == iphoneos ]]; then
     TESTING_PLUGINS="$(dirname "$SWIFTC")/../lib/swift/host/plugins/testing"
     "$SWIFTC" -target arm64-apple-ios17.0 "${SWIFT_FLAGS[@]:2}" "${IMPORTS[@]}" "${APP_FLAGS[@]}" \
       -F "$PLATFORM_DIR/Developer/Library/Frameworks" -I "$PLATFORM_DIR/Developer/usr/lib" -plugin-path "$TESTING_PLUGINS" \
-      -module-name OpenLessAppTests AppTests/*.swift Keyboard/TranslationArcView.swift \
+      -module-name OpenLessAppTests AppTests/*.swift \
+      Packages/OpenLessShared/Tests/OpenLessSharedTests/MemoryDefaults.swift \
+      Keyboard/TranslationArcView.swift \
       Keyboard/Application/KeyboardVoiceCoordinator.swift || status=1
   fi
 else

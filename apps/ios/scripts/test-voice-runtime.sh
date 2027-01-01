@@ -13,7 +13,8 @@ ln -s "$root/Packages" "$work/Packages"
 for file in App/Adapters/{MailboxApplicationAdapter,SharedStagedAudioAdapter}.swift Keyboard/Application/KeyboardVoiceCoordinator.swift App/Application/{AccountSyncUseCase,ApplicationPorts,VoiceSessionUseCase,StagedAudioRecovery,CoreHostEventDispatcher}.swift App/Domain/*.swift App/Speech/*.swift App/{AccountSettingsDTO,DeveloperSettings}.swift; do
   ln -s "$root/$file" "$work/Sources/OpenLess/"
 done
-for file in AppTests/{AccountSyncTests,MockApplicationPorts,NativeSpeechAndEventDispatchTests,VoiceSessionUseCaseTests}.swift; do
+for file in AppTests/{AccountSyncTests,MockApplicationPorts,NativeSpeechAndEventDispatchTests,VoiceSessionUseCaseTests}.swift \
+  Packages/OpenLessShared/Tests/OpenLessSharedTests/MemoryDefaults.swift; do
   ln -s "$root/$file" "$work/Tests/OpenLessTests/"
 done
 cat > "$work/Package.swift" <<'SWIFT'
