@@ -310,14 +310,9 @@ impl WindowProbe {
         !self.anchor.announced() && (hint == 0 || (!self.cleared && hint == self.anchor.active))
     }
 
-    fn observe(
-        &mut self,
-        mut read: impl FnMut() -> Option<X11Focus>,
-        focused: impl FnOnce() -> bool,
-    ) -> Observation {
-        let Some(first) = read() else {
-            return Observation::Changed;
-        };
+    // A clear of the previous WM owner can race either initial or idle sampling.
+    // Record it only while the keyboard receiver and its ancestor stay fixed.
+    fn track_publication(&mut self, first: X11Focus) -> bool {
         if first.keyboard != self.anchor.keyboard
             || first.client != self.anchor.client
             || first.pid.is_some_and(|pid| pid != self.pid)
@@ -326,13 +321,27 @@ impl WindowProbe {
                 .is_some_and(|prior| !self.accepts_hint(prior))
             || (!first.announced() && !self.accepts_hint(first.active))
         {
-            return Observation::Changed;
+            return false;
         }
         if self.anchor.pid.is_some() && first.pid.is_none() {
-            return Observation::Changed;
+            return false;
         }
         if self.anchor.active != 0 && (first.active == 0 || first.previous == Some(0)) {
             self.cleared = true;
+        }
+        true
+    }
+
+    fn observe(
+        &mut self,
+        mut read: impl FnMut() -> Option<X11Focus>,
+        focused: impl FnOnce() -> bool,
+    ) -> Observation {
+        let Some(first) = read() else {
+            return Observation::Changed;
+        };
+        if !self.track_publication(first) {
+            return Observation::Changed;
         }
         if first.owner().is_none() {
             return Observation::Missing;
@@ -399,8 +408,47 @@ impl TextAccess {
         let Some(first) = read() else {
             return reject();
         };
-        // The pre-marker sample pins the receiver but cannot prove focus.
-        // Only missing metadata may settle, never a different widget or PID.
+        // A completed sample still needs an uninterrupted proof. An unpublished
+        // receiver may advance only through the bounded, read-only WM probe.
+        let publishing = !signal.held
+            && !seed.announced()
+            && (first.previous.is_some()
+                || self.window_generation.load(Ordering::Acquire) != epoch.window);
+        if !signal.held && (first.owner().is_none() || publishing) {
+            let current = self.target.lock().unwrap();
+            // A zero already drained by the marker leaves only one publication.
+            // Only a witnessed post-marker clear can justify a second notification.
+            let mut pending = seed.settled();
+            if !seed.announced()
+                && signal.window != epoch.window
+                && first.previous.unwrap_or(first.active) == 0
+            {
+                pending.active = 0;
+            }
+            let Some(mut probe) =
+                WindowProbe::for_incomplete_focus(pid, Some(pending), Some(epoch), Some(epoch))
+            else {
+                return rejected(current);
+            };
+            probe.started = started;
+            if !probe.track_publication(first)
+                || probe.delay(Instant::now(), self.probe_epoch()).is_none()
+            {
+                return rejected(current);
+            }
+            let mut client = anchor;
+            if !seed.announced() {
+                client.publication_started = Some(started);
+                client.awaiting_notification = Some(pending.active);
+            }
+            return InitialFocus {
+                current,
+                observed: Some(pending),
+                client: Some(client),
+                probe: Some(probe),
+                deferred: None,
+            };
+        }
         if first.previous.is_some()
             || first.keyboard != seed.keyboard
             || first.client != seed.client
@@ -411,7 +459,7 @@ impl TextAccess {
         {
             return reject();
         }
-        if signal.held || first.owner().is_none() {
+        if signal.held {
             let current = self.target.lock().unwrap();
             let Some(now) = self.signal_epoch() else {
                 return rejected(current);
@@ -422,25 +470,9 @@ impl TextAccess {
             {
                 return rejected(current);
             }
-            if signal.held {
-                return InitialFocus {
-                    deferred: DeferredFocus::anchor(pid, Some(first), now, started + LIMIT),
-                    ..rejected(current)
-                };
-            }
-            let probe =
-                WindowProbe::for_incomplete_focus(pid, Some(first), Some(epoch), Some(epoch))
-                    .map(|probe| WindowProbe { started, ..probe });
-            let mut client = KeyboardClient::track(pid, Some(first), epoch.window);
-            if let Some(binding) = client.as_mut().filter(|_| !first.announced()) {
-                binding.publication_started = Some(started);
-            }
             return InitialFocus {
-                current,
-                observed: Some(first),
-                client,
-                probe,
-                deferred: None,
+                deferred: DeferredFocus::anchor(pid, Some(first), now, started + LIMIT),
+                ..rejected(current)
             };
         }
         let verified = self.verify_receiver(anchor.expected, epoch, started, first, read, focused);

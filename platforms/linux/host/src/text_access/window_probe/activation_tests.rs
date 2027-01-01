@@ -855,3 +855,204 @@ fn announced_window_can_gain_its_pid_at_60ms_without_a_root_event() {
         )
         .is_none());
 }
+
+#[test]
+fn notification_during_registration_keeps_only_a_read_only_probe() {
+    use super::{Observation, LIMIT};
+
+    let old = X11Focus {
+        active: 99,
+        ..EDITOR
+    };
+    let clear = X11Focus {
+        active: 0,
+        ..EDITOR
+    };
+    let crossing = X11Focus {
+        previous: Some(99),
+        ..clear
+    };
+    for (sample, changes, later) in [
+        (old, 1, 0),
+        (crossing, 0, 2),
+        (crossing, 1, 1),
+        (crossing, 2, 0),
+        (clear, 1, 1),
+        (
+            X11Focus {
+                previous: Some(0),
+                ..EDITOR
+            },
+            2,
+            0,
+        ),
+        (
+            X11Focus {
+                previous: Some(99),
+                ..EDITOR
+            },
+            1,
+            0,
+        ),
+    ] {
+        let access = TextAccess::default();
+        let mut count = 0;
+        let focus = access.initial_keyboard_focus(
+            71,
+            access.signal_epoch(),
+            || {
+                count += 1;
+                if count == 1 {
+                    return Some(old);
+                }
+                for _ in 0..changes {
+                    access.active_window_changed();
+                }
+                Some(sample)
+            },
+            || panic!("publication cannot prove the field"),
+        );
+        assert_eq!(count, 2);
+        let mut probe = focus.probe.unwrap();
+        assert!(focus.observed.and_then(X11Focus::owner).is_none());
+        assert!(!focus.client.unwrap().is_published(changes, EDITOR.owner()));
+        drop(focus);
+        for _ in 0..later {
+            access.active_window_changed();
+        }
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_some());
+        assert!(probe
+            .delay(probe.started + LIMIT, access.probe_epoch())
+            .is_none());
+        let mut fresh = [Some(EDITOR), Some(EDITOR)].into_iter();
+        assert!(matches!(
+            probe.observe(|| fresh.next().unwrap(), || true),
+            Observation::Verified(value) if value == EDITOR
+        ));
+        assert_eq!(fresh.len(), 0);
+        access.active_window_changed();
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_none());
+    }
+}
+
+#[test]
+fn a_registration_race_never_reanchors_a_different_receiver() {
+    let old = X11Focus {
+        active: 99,
+        ..EDITOR
+    };
+    let clear = X11Focus {
+        active: 0,
+        previous: Some(99),
+        ..EDITOR
+    };
+    for (sample, changes, press) in [
+        (X11Focus { pid: None, ..clear }, 1, false),
+        (
+            X11Focus {
+                pid: Some(72),
+                ..clear
+            },
+            1,
+            false,
+        ),
+        (
+            X11Focus {
+                keyboard: 34,
+                ..clear
+            },
+            1,
+            false,
+        ),
+        (
+            X11Focus {
+                client: 42,
+                ..clear
+            },
+            1,
+            false,
+        ),
+        (
+            X11Focus {
+                previous: Some(77),
+                ..clear
+            },
+            1,
+            false,
+        ),
+        (old, 2, false),
+        (clear, 3, false),
+        (clear, 1, true),
+    ] {
+        let access = TextAccess::default();
+        let mut initial = true;
+        let focus = access.initial_keyboard_focus(
+            71,
+            access.signal_epoch(),
+            || {
+                if std::mem::take(&mut initial) {
+                    return Some(old);
+                }
+                for _ in 0..changes {
+                    access.active_window_changed();
+                }
+                if press {
+                    access.note_x11_grab(8);
+                    access.finish_x11_grab(8);
+                }
+                Some(sample)
+            },
+            || panic!("conflicting receiver"),
+        );
+        assert!(focus.probe.is_none() && focus.client.is_none() && focus.observed.is_none());
+    }
+}
+
+#[test]
+fn a_clear_already_drained_by_the_marker_cannot_fund_a_later_switch() {
+    use super::Observation;
+    let history = X11Focus {
+        active: 99,
+        ..EDITOR
+    };
+    let clear = X11Focus {
+        active: 0,
+        ..EDITOR
+    };
+    for registration in [
+        clear,
+        X11Focus {
+            previous: Some(0),
+            ..EDITOR
+        },
+    ] {
+        let access = TextAccess::default();
+        let mut initial = true;
+        let focus = access.initial_keyboard_focus(
+            71,
+            access.signal_epoch(),
+            || {
+                if std::mem::take(&mut initial) {
+                    access.active_window_changed();
+                    Some(history)
+                } else {
+                    Some(registration)
+                }
+            },
+            || panic!("unpublished receiver"),
+        );
+        let mut probe = focus.probe.unwrap();
+        assert!(focus.observed.and_then(X11Focus::owner).is_none());
+        drop(focus);
+        if registration == clear {
+            assert!(matches!(
+                probe.observe(|| Some(clear), || panic!("still no owner")),
+                Observation::Missing
+            ));
+        }
+        access.active_window_changed();
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_some());
+        access.active_window_changed();
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_none());
+    }
+}

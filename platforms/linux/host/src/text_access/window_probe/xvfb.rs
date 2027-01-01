@@ -948,11 +948,12 @@ fn openbox_probe(
     use x11rb::protocol::Event;
     let pid = std::process::id();
     let bus = Arc::new(dbus::blocking::SyncConnection::new_session().unwrap());
-    for (destination, third) in [
-        (history, None),
-        (editor, Some(0)),
-        (editor, Some(history)),
-        (editor, None),
+    for (destination, third, clear_during_registration) in [
+        (history, None, false),
+        (editor, Some(0), false),
+        (editor, Some(history), false),
+        (editor, None, false),
+        (editor, None, true),
     ] {
         publish(history);
         let access = TextAccess::default();
@@ -985,12 +986,37 @@ fn openbox_probe(
             }
         };
         let (field, probe) = std::thread::scope(|scope| {
+            // Deliver the real clear between the two WM reads of sample two.
+            let (sampled, request) = std::sync::mpsc::channel();
+            let (cleared, ready) = std::sync::mpsc::channel();
+            let mut initial_read = true;
+            let sample = move || {
+                if !clear_during_registration || std::mem::take(&mut initial_read) {
+                    return x11_focus();
+                }
+                let (client, _) = x11rb::connect(None).unwrap();
+                let top =
+                    read_window_property(&client, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(top, history);
+                sampled.send(()).unwrap();
+                ready.recv_timeout(Duration::from_secs(2)).unwrap();
+                read_keyboard_client(&client, root, top)
+            };
             let worker = scope.spawn(|| {
                 let mut initial =
-                    access.initial_keyboard_focus(pid, signal, x11_focus, || panic!("stale"));
+                    access.initial_keyboard_focus(pid, signal, sample, || panic!("stale"));
                 let probe = initial.probe.unwrap();
                 assert_eq!(probe.epoch.window, generation);
-                let client = initial.client.unwrap();
+                let client = initial
+                    .client
+                    .unwrap()
+                    .at_generation(
+                        access.window_generation.load(Ordering::Acquire),
+                        Instant::now(),
+                    )
+                    .unwrap();
                 let mut field = editor_field(
                     &access,
                     bus.clone(),
@@ -1003,18 +1029,27 @@ fn openbox_probe(
                 (field, probe)
             });
             pump(1);
+            if clear_during_registration {
+                request.recv_timeout(Duration::from_secs(2)).unwrap();
+                change(0);
+                cleared.send(()).unwrap();
+            }
             worker.join().unwrap()
         });
         assert!(access.capture_insertion().is_err());
-        change(0);
+        if !clear_during_registration {
+            change(0);
+        }
         let cleared = read_keyboard_client(conn, root, history).unwrap();
         assert_eq!((cleared.previous, cleared.active), (Some(history), 0));
         assert!(cleared.owner().is_none());
         assert!(read_keyboard_client(conn, root, editor).is_none());
-        std::thread::scope(|scope| {
-            scope.spawn(|| access.verify_probe(&field, probe, || panic!("only a clear")));
-            pump(1);
-        });
+        if !clear_during_registration {
+            std::thread::scope(|scope| {
+                scope.spawn(|| access.verify_probe(&field, probe, || panic!("only a clear")));
+                pump(1);
+            });
+        }
         assert_eq!(access.status()["targetAvailable"], false);
         let pending = access
             .target
@@ -1082,4 +1117,5 @@ fn openbox_probe(
         publish(editor);
     }
     println!("PASS X11 Openbox clear then editor during initial focus and idle probe, foreign and third events rejected");
+    println!("PASS X11 clear during the second keyboard sample preserved only a read-only probe");
 }
