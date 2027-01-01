@@ -4,6 +4,9 @@ outputs:
   cache-hit:
     description: Whether the exact device library and licenses were restored
     value: ${{ steps.restore.outputs.cache-hit }}
+  paths:
+    description: Paths restored and eligible for saving after device validation
+    value: ${{ steps.inputs.outputs.paths }}
   key:
     description: Key for publishing the completed compilation
     value: ${{ steps.restore.outputs.cache-primary-key }}
@@ -15,15 +18,21 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        cat <<'PATHS' >> "$GITHUB_OUTPUT"
+        paths<<END_PATHS
+        apps/ios/Frameworks/device/libOpenLessCore.a
+        apps/ios/Resources/Licenses/Rust
+        END_PATHS
+        PATHS
         {
-          git ls-tree -z HEAD -- .cargo .gitattributes openless-all/app/.cargo openless-all/app/Cargo.toml \
-            openless-all/app/Cargo.lock openless-all/app/crates openless-all/app/contract openless-all/app/assets \
-            openless-all/app/vendor openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh \
+          git ls-tree -z HEAD -- .cargo .gitattributes Cargo.toml \
+            Cargo.lock crates platforms shared/contract shared/assets \
+            vendor platforms/macos/scripts/rustc-macos-proc-macro-wrapper.sh \
             .github/actions/cache-ios-core .github/actions/setup-rust scripts/cicd/lib/toolchain.mjs \
-            scripts/cicd/lib/platforms/ios.mjs
-          git ls-tree -z HEAD -- openless-all/ios/CoreHost openless-all/ios/scripts/build-core.sh \
-            openless-all/ios/scripts/prepare-core.py openless-all/ios/scripts/collect-rust-licenses.py \
-            openless-all/ios/scripts/validate-deployment.py openless-all/ios/Resources/Licenses
+            scripts/cicd/lib/platforms/ios.mjs scripts/rust-deps.mjs scripts/read-cargo-toml.py rust-toolchain.toml
+          git ls-tree -z HEAD -- apps/ios/scripts/build-core.sh \
+            apps/ios/scripts/prepare-core.py apps/ios/scripts/collect-rust-licenses.py \
+            apps/ios/scripts/validate-deployment.py apps/ios/Resources/Licenses
           rustc -vV
           cargo -V
           xcodebuild -version
@@ -36,6 +45,4 @@ runs:
       id: restore
       with:
         key: ${{ format('ios-device-core-v1-{0}', steps.inputs.outputs.digest) }}
-        path: |
-          openless-all/ios/Frameworks/device/libOpenLessCore.a
-          openless-all/ios/Resources/Licenses/Rust
+        path: ${{ steps.inputs.outputs.paths }}

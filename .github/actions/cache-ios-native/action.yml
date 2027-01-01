@@ -1,46 +1,70 @@
 name: Cache iOS native dependencies
-description: Share native device dependencies across CI and IPA workflows for the same Xcode and inputs.
+description: Cache shared host dependencies and device artifacts separately for matching Xcode and inputs.
 inputs:
   xcode-version:
     description: Xcode version and build identifier
     required: true
+  include-device:
+    description: Restore and maintain packaging-only dependencies
+    required: false
+    default: 'true'
+  save-on-push:
+    description: Also allow this workflow's configured push branches to populate the cache
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
-    - name: Resolve native cache paths and key
+    - name: Resolve separate host and device cache identities
       id: cache
       shell: bash
       env:
         XCODE_VERSION: ${{ inputs.xcode-version }}
-        INPUTS_HASH: ${{ hashFiles('openless-all/ios/scripts/bootstrap.sh', 'openless-all/ios/scripts/bootstrap-local-speech.sh', 'openless-all/ios/scripts/build-rime.sh', 'openless-all/ios/scripts/build-predictions.py', 'openless-all/ios/Resources/Rime/*.yaml') }}
+        HOST_HASH: ${{ hashFiles('apps/ios/scripts/bootstrap.sh', 'apps/ios/scripts/bootstrap-local-speech.sh', 'apps/ios/scripts/build-rime.sh', 'apps/ios/scripts/build-predictions.py', 'apps/ios/Resources/Rime/*.yaml') }}
+        DEVICE_HASH: ${{ hashFiles('apps/ios/scripts/bootstrap.sh', 'apps/ios/scripts/build-rime.sh', 'apps/ios/scripts/validate-deployment.py') }}
+        SAVE_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' || (github.event_name == 'push' && inputs.save-on-push == 'true'))) }}
       run: |
-        echo "key=ios-native-v6-$RUNNER_ARCH-$XCODE_VERSION-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+        set -euo pipefail
+        # The host install can contain dylib load paths tied to the build workspace.
+        host_workspace="$(printf '%s' "$GITHUB_WORKSPACE" | shasum -a 256 | cut -d' ' -f1)"
+        echo "host-key=ios-native-v7-host-$RUNNER_ARCH-$XCODE_VERSION-$HOST_HASH-$host_workspace" >> "$GITHUB_OUTPUT"
+        echo "device-key=ios-native-v7-device-$RUNNER_ARCH-$XCODE_VERSION-$DEVICE_HASH" >> "$GITHUB_OUTPUT"
+        echo "save=$SAVE_ALLOWED" >> "$GITHUB_OUTPUT"
         cat <<'PATHS' >> "$GITHUB_OUTPUT"
-        paths<<END_PATHS
-        openless-all/ios/.build-tools/XcodeGen/.build/release/xcodegen
-        openless-all/ios/.build-tools/XcodeGen/SettingPresets
-        openless-all/ios/.vendor/librime/src
-        openless-all/ios/Packages/LocalSpeech/Frameworks
-        openless-all/ios/.vendor/prediction-sources
-        openless-all/ios/Frameworks/device/libOpenLessRime.a
-        openless-all/ios/Resources/Rime/build
-        END_PATHS
+        host-paths<<END_HOST_PATHS
+        apps/ios/.build/rime-host/install
+        apps/ios/.vendor/librime/src
+        apps/ios/Packages/LocalSpeech/Frameworks
+        apps/ios/.vendor/prediction-sources
+        apps/ios/Resources/Rime/build
+        END_HOST_PATHS
+        device-paths<<END_DEVICE_PATHS
+        apps/ios/.build-tools/XcodeGen/.build/release/xcodegen
+        apps/ios/.build-tools/XcodeGen/SettingPresets
+        apps/ios/Frameworks/device/libOpenLessRime.a
+        END_DEVICE_PATHS
         PATHS
 
     - uses: actions/cache/restore@v5
-      if: >-
-        github.event_name == 'pull_request' ||
-        (github.event_name != 'workflow_dispatch' &&
-         github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
+      if: steps.cache.outputs.save != 'true'
       with:
-        path: ${{ steps.cache.outputs.paths }}
-        key: ${{ steps.cache.outputs.key }}
+        path: ${{ steps.cache.outputs.host-paths }}
+        key: ${{ steps.cache.outputs.host-key }}
 
     - uses: actions/cache@v5
-      if: >-
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name != 'pull_request' &&
-         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta'))
+      if: steps.cache.outputs.save == 'true'
       with:
-        path: ${{ steps.cache.outputs.paths }}
-        key: ${{ steps.cache.outputs.key }}
+        path: ${{ steps.cache.outputs.host-paths }}
+        key: ${{ steps.cache.outputs.host-key }}
+
+    - uses: actions/cache/restore@v5
+      if: inputs.include-device == 'true' && steps.cache.outputs.save != 'true'
+      with:
+        path: ${{ steps.cache.outputs.device-paths }}
+        key: ${{ steps.cache.outputs.device-key }}
+
+    - uses: actions/cache@v5
+      if: inputs.include-device == 'true' && steps.cache.outputs.save == 'true'
+      with:
+        path: ${{ steps.cache.outputs.device-paths }}
+        key: ${{ steps.cache.outputs.device-key }}

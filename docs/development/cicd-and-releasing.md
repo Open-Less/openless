@@ -1,211 +1,83 @@
-# Build, CI and release guide
+# CI and releases
 
-Local builds and GitHub Actions call [the same CLI](../../scripts/cicd/cli.mjs). Run commands from the repository root. Windows users can use `build.cmd`.
+Run commands at the repository root. See the [English](building.md) or [Chinese](building.zh.md) build guide for local setup and package formats. The [CLI](../../scripts/cicd/cli.mjs) and the workflows share the same platform checks.
 
-> Android and HarmonyOS are temporarily isolated from routine CI, packaging, cache warming, release promotion, and mirror distribution. Sources, shared host profiles, and manual host tests remain in the repository.
+## Checks
 
-## Command map
+Run `./build impact --base WORKTREE --jobs` to see which areas your edits affect. The [planner](../../scripts/cicd/lib/impact.mjs) reads Cargo's dependency graph and maps non-Rust inputs to the jobs that use them. A missing base revision requires the full plan. For a PR, check **Plan & Version Gate** first, then the first failing job in [CI](../../.github/workflows/ci.yml).
 
-| Goal | Command | Output |
-| --- | --- | --- |
-| Fast host build for daily iteration | `./build local` | host binary in target cache |
-| Run host platform checks + build its artifact | `./build test <platform>` or `./build test-<platform>` | `artifacts/<platform>/` |
-| Build one platform package locally | `./build <platform>` | `artifacts/<platform>/` |
-| Build all platform folders on GitHub Actions | `./build all` or `./build artifacts` | `artifacts/macos`, `windows`, `linux`, `ios` |
-| Run quality/unit/contract checks only | `./build check <area>` | terminal result |
-| Change and sync versions | `./build version set <version>` / `version sync` | `version.json` + derived files |
-| Complete release from the current commit | `./build release all` | GitHub Release (+ OSS for Beta) |
-| Inspect or prune local build cache | `./build cache local [report\|prune]` | local cache report (30 GiB automatic cap) |
+| Local command | What it checks |
+| --- | --- |
+| `./build version check` | Derived versions against [version.json](../../version.json). |
+| `./build check contracts` | [Repository and platform contracts](../../scripts/contracts/). Installs the locked Node dependencies when needed. The [runner](../../scripts/cicd/lib/contracts.mjs) also runs the speech worker protocol and Harmony packaging tests on Linux and macOS with Python 3 and OpenSSL. |
+| `./build check arch --structural-only` | The [resolved dependency graph](../../scripts/cicd/lib/dependencies.mjs), [Rust syntax checks](../../crates/build-support/tests/architecture/main.rs), repository layout and imported sources. The first run needs the locked crates for all targets. |
+| `./build check arch` | The structural checks, [cargo-deny policy](../../deny.toml) and strict Clippy on packages for the current host. Install cargo-deny first. |
+| `./build check core` | Shared business rules, file imports, Ask attachments, mobile Rust hosts and two measured dictation fixtures. |
+| `bash scripts/cicd/lib/acceptance/portable-storage.sh` | Sync client, two local devices and interop vectors. Requires Node 26. Also runs server tests when the pinned server is checked out. |
+| `./build check capsule` | Standalone recording overlay, the picker and the desktop renderer. |
+| `node scripts/filesystem-native-crosscheck.mjs` | Storage adapter tests, Core contracts and the Rust targets listed in [the script](../../scripts/filesystem-native-crosscheck.mjs). Use `--host-only` for the first two checks. |
 
-Use `--dry-run` with any build, test, or release command to inspect the resolved commands without executing them.
+The plan supplies the same job list to the individual jobs and **CI Gate**. A missing, cancelled, skipped or failed required job blocks the gate. The gate runs even if planning fails. Select **CI Gate** as a required status in branch rules.
 
-## Local workflow
+For the full loopback check, run `git submodule update --init --depth 1 -- services/cloud-sync`, then `bash scripts/cicd/lib/acceptance/portable-storage.sh --with-server`. CI uses this path. It requires the pinned service revision, stages a release in a temporary directory and exercises login renewal, lost acknowledgements, conflict resolution, restart and revocation. Only the identity broker is simulated.
 
-See [the build guide](../../openless-all/README.md) for dependencies, isolated profiles and output paths.
+For a manual workflow run, select **CI**, **Run workflow**, then the branch and area. The default `auto` uses the available change set. `all` selects every active area. `desktop` targets macOS, Windows, Linux and the recording overlay.
 
-```sh
-./build local                    # fast host desktop build (debug, no packaging)
-./build local --run              # build and launch with an isolated local identity
-./build local ios                # iOS Simulator build (no IPA)
-./build version check
-./build impact --base WORKTREE
-./build check macos
-./build check windows
-./build check linux --no-package
-./build check ios
-./build check capsule
-```
+For desktop event checks, follow the [isolated verification recipes](../../.agents/skills/verify-openless/SKILL.md). The Linux job runs all nine GPUI journeys under Xvfb with Noto CJK fonts. An unavailable window fails the run. Keep evidence of native device access separate.
 
-Run platform checks on the corresponding OS. The desktop checks build the GPUI binary from the locked Cargo dependency graph. [The desktop build gate](../../scripts/cicd/lib/platforms/desktop.mjs) rejects legacy renderers linked to that binary. The separate capsule check compiles the shared renderer and runs the common behavior checks.
+Linux Host Contracts runs the [GTK editor](../../platforms/linux/scripts/test-real-gtk-field.sh) and [audio inventory](../../platforms/linux/scripts/test-input-inventory.sh) probes on private servers. The X11-only dispatch keeps the X11 checks. Use the package list and command in [CI](../../.github/workflows/ci.yml) on a Linux host. The private wallet test starts a temporary D-Bus session and clears its environment before using the temporary keyring.
 
-### Local build cache
+### Apple runners
 
-Local builds keep a project-local cache budget of **30 GiB** across `desktop/target`, `desktop/linux/target`, `app/node_modules`, `desktop/packaging/node_modules`, `app/dist`, `app/target`, `ios/.build`, `ios/DerivedData*`, `ios/CoreHost/target`, `ios/Packages/*/.build`, `linux/fcitx5-plugin/build`, and `app/.cache`. Source trees, `artifacts/` deliverables, and bootstrapped iOS dependencies (`.vendor`, `.build-tools`) are never pruned.
+The iOS app and keyboard require Xcode 27. Inspect the runner label and the job steps before diagnosing a failure. A hosted runner acquisition error with zero steps means the suite never started. Rerunning a job reuses its event and image. A desktop runner choice cannot move iOS to an image without the required SDK.
 
-After a successful local `./build local`, `./build test`, `./build check`, or `./build <platform>` run, the CLI measures this cache and automatically removes the least-recently-used entries when the total exceeds 30 GiB; the cache just built is preserved. `--dry-run` and CI runs skip cleanup, and `--no-cache-cleanup` disables it for one command. Set `OPENLESS_LOCAL_CACHE_LIMIT_GB` or pass `--limit-gb <n>` to override the limit.
+Desktop checks default to `macos-latest`. A same-repository pull request can select `ci:macos-15`, `ci:macos-latest` or `ci:xcode-27`, in that order of precedence. The last option shares the iOS host when both suites apply. Forks retain the standalone desktop checks. Their iOS SDK suite requires a trusted run. Android and HarmonyOS Rust host tests run without enabling package distribution.
 
-```sh
-./build cache local report            # show current local cache entries and limit
-./build cache local prune             # prune down to 30 GiB
-./build cache local prune --limit-gb 20
-./build cache local prune --dry-run   # show what would be removed
-```
+A combined Apple job must report separate successful results for iOS and macOS. A standalone macOS job must report its own desktop result. Keep the [macOS check](../../.github/actions/check-macos-desktop/action.yml) on Apple Silicon for pull requests. Use the job logs to diagnose failures that occur after the runner starts.
 
-The implementation lives in [local.mjs](../../scripts/cicd/lib/cache/local.mjs). GitHub Actions caches have a separate budget managed by `./build cache report|prune` (default 8 GiB) and the scheduled `distribute.yml` job.
+The [iOS host check](../../scripts/cicd/lib/platforms/ios.mjs) verifies the SDK, SwiftPM packages, Rust host, Rime, audio and speech. Host and device caches use independent keys. A pull request can restore iOS native dependencies. A validated build can save the device Core and licenses together.
 
-### Single-parameter platform tests
+### Local cache
 
-Each platform test is a single argument that runs that platform's checks and then builds and stages the platform artifact folder. Omit `<platform>` to use the host platform, or use the one-token `test-<platform>` shorthand:
+`./build cache local report` lists rebuildable caches. Inspect proposed deletions with `./build cache local prune --dry-run`. Remove `--dry-run` to apply the plan.
 
-```sh
-./build test macos                # checks + DMG/updater bundle -> artifacts/macos
-./build test windows              # checks + NSIS/MSI/provenance -> artifacts/windows
-./build test linux                # checks + DEB/RPM/checksums -> artifacts/linux
-./build test ios                  # checks + unsigned device IPA -> artifacts/ios
-./build test frontend             # frontend contracts + dist -> artifacts/frontend
-./build test-macos                # same as ./build test macos
-```
-
-Platform test artifacts are staged into `artifacts/<platform>/` locally. CI jobs keep writing to their target paths for `actions/upload-artifact` and skip the local copy unless `OPENLESS_STAGE_ARTIFACTS=1` is set.
-
-### Local package builds
-
-The package commands also work locally and stage into `artifacts/<platform>/`:
-
-```sh
-./build macos --mode fast --smoke
-./build windows --mode fast --smoke
-./build linux
-./build ios
-```
+The [local policy](../../scripts/cicd/lib/cache/local.mjs) defaults to 30 GiB. Eligible local builds preserve the active output and remove older entries above budget. Override the budget with `--limit-gb` or `OPENLESS_LOCAL_CACHE_LIMIT_GB`. Use `--no-cache-cleanup` for one command. GitHub's cache has a separate budget and a separate `./build cache report` command.
 
 ## Artifact folders
 
-`artifacts/` is untracked and uses one folder per platform. Local builds and cloud downloads share the same layout:
+Local packages and downloaded workflow artifacts go under `artifacts/`, grouped by platform. In CI, the CLI leaves packages in the workflow's upload directories unless `OPENLESS_STAGE_ARTIFACTS=1`.
 
-```text
-artifacts/
-  macos/       DMG, DMG signature, updater app tarball + signature
-  windows/     NSIS/MSI installers + signatures, provenance JSON, PDB, TSF IME DLLs
-  linux/       DEB, RPM, SHA256SUMS, SHA256SUMS-linux, direct-download aliases
-  ios/         unsigned device IPA and SHA256SUMS
-  frontend/    built frontend dist/
-  manifests/   updater manifests when present
-  release/     non-platform release metadata when present
-```
+These commands dispatch GitHub Actions. They require a remote branch and an authenticated GitHub CLI. Use `--ref` to select a different remote revision.
 
-The organizer is implemented in [artifacts.mjs](../../scripts/cicd/lib/artifacts.mjs). `./build all` and `./build artifacts [platform|all]` dispatch GitHub Actions, wait for completion, download the run artifacts into a temporary staging directory, and normalize them into the folders above:
+| Command | Result |
+| --- | --- |
+| `./build all` or `./build artifacts` | Build all active packages in fast mode, wait and download into `artifacts/`. |
+| `./build artifacts macos` | Download the macOS packages only. |
+| `./build all --mode release --download ./out` | Use the release profile and a different output root. |
+| `./build linux --cloud --reuse --wait` | Reuse a successful build for the same revision when its artifacts are still available. |
 
-```sh
-./build all                       # all platform artifact folders in ./artifacts
-./build artifacts                 # same folders-only cloud entry point
-./build artifacts macos           # one platform folder
-./build all --mode release        # production profile
-./build all --download ./out      # custom artifact root
-./build all --ref beta            # explicit branch/tag ref
-```
-
-`./build all` defaults to `fast` cloud mode, waits for the run, and downloads into `artifacts/`. Pass `--no-wait` or `--no-download` to opt out.
-
-## Full release
-
-`./build release all` is the simple end-to-end release command. It runs in this order:
-
-1. Optionally updates the single version source and commits the synced files when a version or bump flag is passed.
-2. Verifies `version.json` against every derived platform file.
-3. Creates the `v<version>-tauri` tag at `HEAD` (or verifies an existing tag points at `HEAD`; tags are never moved) and pushes the current branch and tag.
-4. Runs [release.yml](../../.github/workflows/release.yml), correlating the tag-push workflow run; when needed it dispatches `release.yml` explicitly (for example to publish a full Beta or repair an existing tag).
-5. Downloads the published/draft release assets into platform folders under `artifacts/`.
-6. Publishes the final release:
-   - **Beta**: `release.yml` seals the signed inventory, activates it to GitHub and OSS, and verifies public readback.
-   - **Stable**: `release.yml` uploads verified assets to a draft; `release all` promotes the verified draft to a published, latest, non-prerelease release.
-
-```sh
-./build release all                               # release the current version/tag
-./build release all 2.0.6-Beta.1 --bump-revision --bump-ios
-                                                  # bump version, sync, commit, tag, push, release
-./build release all --draft                       # stop at a draft
-./build release all --dry-run                     # print the plan
-./build release all --no-push                     # skip git pushes
-./build release all --download ./artifacts        # custom artifact root
-```
-
-The implementation lives in [full-release.mjs](../../scripts/cicd/lib/release/full-release.mjs). The release workflow uses `skip_candidate=true` when a full Beta is dispatched so it rebuilds from the tagged sources instead of reusing older candidate artifacts.
-
-### Manual release building blocks
-
-For repairs or partial runs, the underlying release subcommands remain available:
-
-```sh
-./build release prepare <vX.Y.Z-tauri>
-./build release publish <tag> --artifacts-dir <dir> --stage-dir <dir> --updater-dir <dir>
-./build release manifest --target darwin --arch aarch64 --bundle-dir <dir>
-./build release homebrew <tag> [--pr]
-./build release mirror --channel all
-./build release find-candidate <sha> --tag <tag>
-```
-
-## Branch verification and cloud packages
-
-The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS are isolated from routine CI and packaging. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. Shared Core tests and lints, Linux host contracts, and iOS checks run as separate parallel jobs when their inputs are affected; the frontend bundle and its contract suite share one job.
-
-```sh
-gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
-./build macos-aarch64 --cloud --wait --download ./artifacts
-./build macos-x86_64 --cloud --smoke
-./build windows --cloud --smoke
-./build linux --cloud --reuse --wait
-./build ios --cloud
-```
-
-Cloud builds use the current remote branch unless `--ref` is supplied. Linux reuse selects a successful run for the same commit with downloadable packages. A manual branch build produces workflow artifacts and leaves public releases unchanged.
-
-The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) uses the executable built by the job. Linux exercises the installed DEB in private X11 and Wayland sessions, including AT-SPI, disabled-Ask focus rejection, window restoration and capsule focus. Windows checks the rendered confirmation control, monitor work area and onboarding through UI Automation. macOS assembles and verifies an application bundle. For DMG or installer validation, request a [Build](../../.github/workflows/build.yml) with smoke checks.
+Use `--no-download` or `--no-wait` with `./build all` to omit those steps. Android and HarmonyOS distribution remain paused. See [mobile build requirements](future-platforms.md).
 
 ## Versions
 
-[version.json](../../version.json) is the single centralized version source:
+Use `./build version show` to inspect the version, Linux package revision and iOS build number. Edit [version.json](../../version.json) and run `./build version sync`, or run `./build version set <version> --bump-revision --bump-ios`. Verify the derived files with `./build version check`. Review the resulting diff before committing.
 
-```json
-{
-  "version": "2.0.5-Beta.2",
-  "revision": 244,
-  "iosBuildNumber": 30
-}
-```
+## Full release
 
-- `version`: SemVer plus channel (`X.Y.Z`, `X.Y.Z-Beta.N`, optional `+build.*`).
-- `revision`: Linux/Android/Harmony package revision and Windows/Linux package revision suffix.
-- `iosBuildNumber`: iOS `CURRENT_PROJECT_VERSION`.
+**Publication changes remote state.** Start with a clean worktree and the intended commit. Review the [release workflow](../../.github/workflows/release.yml), the tag and the signing configuration. `./build release all --dry-run` previews the full command. Do not assume that other subcommands accept this flag.
 
-[Version tooling](../../scripts/cicd/lib/version.mjs) derives and verifies every remaining version file: [VERSION](../../VERSION), npm `package.json`/`package-lock.json`, Tauri config, app/desktop Cargo manifests and lockfiles, [package-revision](../../openless-all/linux/host/package-revision), the runtime revision mirror, [Version.xcconfig](../../openless-all/ios/Config/Version.xcconfig), and the Harmony `app.json5` version fields.
+1. Run `./build release all` for the current version. Supplying a new version or bump flags also writes and commits derived version files.
+2. The CLI creates or verifies `v<version>-tauri` at HEAD. It pushes the branch and tag unless you pass `--no-push`. Existing tags cannot move. Disabling the push does not disable workflow dispatch.
+3. The CLI locates the tag workflow or dispatches Release. A candidate must match the exact source commit. Check [candidate selection](../../scripts/cicd/lib/release/candidate.mjs) before reusing artifacts.
+4. Verify installer signatures, target architectures, checksums, updater metadata, Windows provenance and matching symbols. A local ad hoc signature does not establish macOS notarization.
+5. Beta publication verifies the signed inventory on GitHub and OSS. Stable publication promotes a verified draft to the latest release. `--draft` suppresses CLI promotion. Check `OPENLESS_AUTO_PUBLISH_BETA` before pushing a Beta tag, as the push can trigger publication independently.
 
-```sh
-./build version check             # verify every derived copy matches version.json
-./build version sync              # propagate version.json -> all derived files
-./build version set 2.0.6-Beta.1 --bump-revision --bump-ios
-./build version show              # print every resolved version value
-```
+The final [Build gate](../../scripts/cicd/lib/release/acceptance.mjs) checks the plan, required build and installation jobs, and uploaded packages before recording a reusable candidate. The receipt covers the tag, commit, run attempt, artifact IDs and digests. Unsigned Beta drafts and partial builds cannot create one. A missing or changed inventory forces a fresh build during automatic selection. Explicit reuse fails before draft preparation. The [release verifier](../../scripts/cicd/lib/release/github-release.mjs) checks package names and updater signatures. For each accepted Linux package, the versioned file and its direct download must match the digest in `SHA256SUMS-linux`.
 
-Edit only `version.json` (or use `version set`), then run `version sync`; do not hand-edit derived version files. `./scripts/bump-version.sh` is a thin wrapper around the same CLI. Existing tags retain the `v<version>-tauri` format for channel and updater compatibility.
+For repairs, use the individual `prepare`, `publish`, `manifest`, `find-candidate`, `mirror` and `homebrew` operations in [the release dispatcher](../../scripts/cicd/cli.mjs). A build run alone does not publish a release.
 
-## Workflows
+### Homebrew
 
-| Workflow | Responsibility |
-| --- | --- |
-| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected desktop/frontend/iOS jobs, validate Linux host and shared Core contracts, and enforce the final gate (Android and HarmonyOS paused). |
-| [Build](../../.github/workflows/build.yml) | Build selected desktop or iOS branch packages, warm desktop caches and supply artifacts to release jobs. |
-| [Linux packages](../../.github/workflows/linux-packages.yml) | Produce and verify Ubuntu DEB and Fedora RPM payloads and checksums. CI validation packages compile unoptimized while published builds keep the full release profile. |
-| [Release](../../.github/workflows/release.yml) | Validate the immutable tag and source ancestry, prepare the draft, verify desktop signatures, assemble release assets, and publish/mirror verified releases. |
-| [Distribute](../../.github/workflows/distribute.yml) | Mirror published desktop releases, update the Homebrew cask and maintain caches. |
-| [iOS development](../../.github/workflows/ios-dev-ipa.yml) | Run iOS tests and package the unsigned device IPA. |
+[Distribute & Maintenance](../../.github/workflows/distribute.yml) follows published releases, successful Release runs and a schedule. It checks both macOS architectures and the SHA-256 digests before updating a recipe. Stable follows the latest release. Beta follows the highest published Beta tag. Drafts are excluded.
 
-## Integrity and caching
-
-- The [Rust action](../../.github/actions/setup-rust/action.yml) separates the desktop workspace, Linux audio workspace and iOS targets. Node dependency caches use a lockfile hash that excludes the root application version. Signing credentials remain outside dependency caches.
-- Local rebuildable caches are capped at 30 GiB and pruned least-recently-used first after local builds; GitHub Actions cache storage uses the separate GitHub budget (8 GiB target enforced by `distribute.yml`).
-- Desktop installers use the existing bundle identifiers, installer metadata and per-platform version conventions. The [native notice generator](../../openless-all/desktop/scripts/notices.mjs) collects licenses from the selected target's locked runtime graph.
-- Local macOS bundles may use ad hoc signing. A successful local signature check does not establish Developer ID notarization. Distribution uses the release signing configuration and verifies the app and disk image.
-- Windows builds include the x64 and x86 TSF libraries. NSIS carries desktop updates. Eligible stable versions also produce MSI packages. Keep executable provenance and matching symbols with the build.
-- iOS sideload builds validate deployment floors, App Group alignment, extension boundaries, SenseVoice SHA-256 and ZIP permissions before packaging the unsigned `.ipa`.
-- Release promotion with `reuse_run_id` requires a completed Build for the exact tag commit and rejects paused Android/HarmonyOS package assets. Verify the installer set, updater signatures, target architectures and checksums against that commit before publication.
+For a manual repair, select `homebrew-cask` and the channel. An explicit tag must still be current. Locally, `./build release homebrew latest --channel stable` updates the working copy. Adding `--pr` can push changes and open a PR. When repository settings restrict PR creation, the workflow can use `HOMEBREW_CASK_PR_TOKEN` or print a comparison link. Tap users receive the recipe after merge. See [installation and update reminders](../guides/homebrew.md).

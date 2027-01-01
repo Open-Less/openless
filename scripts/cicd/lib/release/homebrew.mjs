@@ -1,17 +1,28 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, ensureScratchDir, resolveRepository, runCommand, writeStepSummary } from '../context.mjs';
+import { parseReleaseTag } from '../version.mjs';
 import { sha256File } from './manifest.mjs';
 
-const caskFile = 'Casks/openless.rb';
-const prBranch = 'automation/homebrew-cask';
+const channels = {
+  stable: { caskFile: 'Casks/openless.rb', prBranch: 'automation/homebrew-cask' },
+  beta: { caskFile: 'Casks/openless@beta.rb', prBranch: 'automation/homebrew-cask-beta' },
+};
+
+function channelFor(tag) {
+  if (!/^v\d+\.\d+\.\d+(?:-Beta\.\d+)?-tauri$/.test(tag)) return null;
+  return parseReleaseTag(tag).channel;
+}
+
+export function latestBetaTag(tags) {
+  const beta = tags.filter(tag => channelFor(tag) === 'beta');
+  // GitHub orders by creation time. An older Beta can be republished later.
+  return beta.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
+}
 
 export function resolveCaskVersionFromDmgs(tag, filenames) {
-  const match = /^v(\d+\.\d+\.\d+)-tauri$/.exec(tag);
-  if (!match) {
-    throw new Error(`Homebrew cask requires a stable vX.Y.Z-tauri tag (got "${tag}").`);
-  }
-  const base = match[1];
+  if (!channelFor(tag)) throw new Error(`Unsupported Homebrew release tag "${tag}".`);
+  const base = parseReleaseTag(tag).releaseCore;
   const versions = ['aarch64', 'x64'].map((arch) => {
     const suffix = `_${arch}.dmg`;
     const hits = filenames.filter(
@@ -33,7 +44,7 @@ export function resolveCaskVersionFromDmgs(tag, filenames) {
     extra.length > 0 ||
     (metadata !== undefined && !/^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/.test(metadata))
   ) {
-    throw new Error(`DMG version "${fullVersion}" does not match stable tag "${tag}"`);
+    throw new Error(`DMG version "${fullVersion}" does not match tag "${tag}"`);
   }
   return fullVersion;
 }
@@ -56,19 +67,16 @@ export function renderUpdatedCask(caskSource, { version, armSha256, intelSha256 
   return updated;
 }
 
-function isLatestRelease(tag, repository, env) {
-  const { stdout } = runCommand(
-    'gh',
-    ['api', `repos/${repository}/releases/latest`, '--jq', '.tag_name'],
-    { capture: true, env },
-  );
-  const latest = stdout.trim();
-  if (latest === tag) return true;
-  process.stdout.write(`[homebrew] skipping ${tag}: latest stable release is ${latest}.\n`);
-  return false;
+function latestTag(channel, repository, env, run) {
+  const args = channel === 'beta'
+    ? ['api', '--paginate', `repos/${repository}/releases?per_page=100`, '--jq',
+      '.[] | select(.draft == false and .prerelease == true) | .tag_name']
+    : ['api', `repos/${repository}/releases/latest`, '--jq', '.tag_name'];
+  const output = run('gh', args, { capture: true, env }).stdout.trim();
+  return channel === 'beta' ? latestBetaTag(output.split(/\r?\n/)) : output;
 }
 
-function updateCaskBranch(api, baseCommit, nextCask, message) {
+function updateCaskBranch(api, baseCommit, nextCask, message, { caskFile, prBranch }) {
   // Rebuild the proposal from the current default branch, changing only the cask.
   const tree = api('/git/trees', 'POST', {
     base_tree: baseCommit.commit.tree.sha,
@@ -109,7 +117,8 @@ export function openCaskPullRequest(api, proposal, compare, env) {
   }
 }
 
-function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, intelSha256 }) {
+function proposeCaskUpdate({ repository, env, dmgDir, tag, channel, version, armSha256, intelSha256, run }) {
+  const { caskFile, prBranch } = channels[channel];
   const requestPath = join(dmgDir, 'github-request.json');
   function api(path, method = 'GET', body) {
     const args = ['api', `repos/${repository}${path}`, '--method', method];
@@ -117,7 +126,7 @@ function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, i
       writeFileSync(requestPath, JSON.stringify(body));
       args.push('--input', requestPath);
     }
-    return JSON.parse(runCommand('gh', args, { capture: true, env }).stdout);
+    return JSON.parse(run('gh', args, { capture: true, env }).stdout);
   }
 
   const base = api('').default_branch;
@@ -129,7 +138,9 @@ function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, i
   const head = `${repository.split('/')[0]}:${prBranch}`;
   const query = new URLSearchParams({ state: 'open', head, base });
   const pr = api(`/pulls?${query}`).find((pull) => pull.head.repo?.id === pull.base.repo.id);
-  if (!isLatestRelease(tag, repository, env)) return { skipped: true, reason: 'not-latest-stable' };
+  if (latestTag(channel, repository, env, run) !== tag) {
+    return { skipped: true, reason: `not-latest-${channel}` };
+  }
 
   if (next === current) {
     if (pr) api(`/pulls/${pr.number}`, 'PATCH', { state: 'closed' });
@@ -138,7 +149,7 @@ function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, i
   }
 
   const title = `chore(homebrew): 更新配方至 ${version}`;
-  updateCaskBranch(api, commit, next, title);
+  updateCaskBranch(api, commit, next, title, channels[channel]);
   const body = `同步 [${tag}](https://github.com/${repository}/releases/tag/${tag}) 的 macOS 安装包版本和 SHA-256。`;
   let url = pr?.html_url;
   if (!pr) {
@@ -155,75 +166,70 @@ function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, i
 
 export function syncHomebrewCask({
   tag,
+  channel = tag === 'latest' ? 'stable' : channelFor(tag),
   repository = resolveRepository(),
   repoRoot = REPO_ROOT,
   commitAndPush = false,
   createPullRequest = commitAndPush,
   dryRun = false,
   env = process.env,
+  run = runCommand,
 }) {
-  if (!/^v\d+\.\d+\.\d+-tauri$/.test(tag)) {
-    process.stdout.write(`[homebrew] skipping non-stable tag ${tag}\n`);
-    return { skipped: true, reason: 'non-stable-tag' };
+  if (tag !== 'latest' && !channelFor(tag)) {
+    process.stdout.write(`[homebrew] skipping unsupported tag ${tag}\n`);
+    return { skipped: true, reason: 'unsupported-tag' };
   }
-
+  if (!Object.hasOwn(channels, channel) || (tag !== 'latest' && channelFor(tag) !== channel)) {
+    throw new Error(`Invalid Homebrew channel ${channel} for ${tag}`);
+  }
   if (dryRun) {
-    process.stdout.write(`[dry-run] syncHomebrewCask(${tag})\n`);
+    process.stdout.write(`[dry-run] syncHomebrewCask(${tag}, ${channel})\n`);
     return { dryRun: true };
   }
 
-  const relRes = runCommand(
-    'gh',
-    ['release', 'view', tag, '--repo', repository, '--json', 'isDraft,isPrerelease'],
-    { capture: true, env },
-  );
-  const relMeta = JSON.parse(relRes.stdout);
-  if (relMeta.isDraft || relMeta.isPrerelease) {
-    process.stdout.write(`[homebrew] skipping ${tag}: ${relMeta.isDraft ? 'draft' : 'prerelease'}.\n`);
-    return { skipped: true, reason: 'not-latest-stable' };
-  }
-  if (!isLatestRelease(tag, repository, env)) {
-    return { skipped: true, reason: 'not-latest-stable' };
+  const latest = latestTag(channel, repository, env, run);
+  if (tag === 'latest') tag = latest;
+  if (!tag || latest !== tag || channelFor(tag) !== channel) {
+    process.stdout.write(`[homebrew] skipping ${tag}: latest ${channel} release is ${latest}.\n`);
+    return { skipped: true, reason: `not-latest-${channel}` };
   }
 
+  const release = JSON.parse(run('gh', ['api', `repos/${repository}/releases/tags/${tag}`],
+    { capture: true, env }).stdout);
+  if (release.tag_name !== tag || release.draft !== false || release.prerelease !== (channel === 'beta')) {
+    throw new Error(`Expected a published ${channel} release for ${tag}`);
+  }
+  const assets = release.assets.filter(asset => asset.state === 'uploaded');
+  const version = resolveCaskVersionFromDmgs(tag, assets.map(asset => asset.name));
   const dmgDir = ensureScratchDir('openless-cask-dmg-');
-  runCommand(
-    'gh',
-    [
-      'release',
-      'download',
-      tag,
-      '--repo',
-      repository,
-      '--dir',
-      dmgDir,
-      '--pattern',
-      'OpenLess_[0-9]*_aarch64.dmg',
-      '--pattern',
-      'OpenLess_[0-9]*_x64.dmg',
-    ],
-    { env, title: `Download stable macOS DMGs from ${tag}` },
-  );
-
-  const filenames = readdirSync(dmgDir);
-  const version = resolveCaskVersionFromDmgs(tag, filenames);
-  const armSha256 = sha256File(join(dmgDir, `OpenLess_${version}_aarch64.dmg`));
-  const intelSha256 = sha256File(join(dmgDir, `OpenLess_${version}_x64.dmg`));
-
-  if (createPullRequest) {
-    return proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, intelSha256 });
+  try {
+    const names = ['aarch64', 'x64'].map(arch => `OpenLess_${version}_${arch}.dmg`);
+    run('gh', ['release', 'download', tag, '--repo', repository, '--dir', dmgDir,
+      ...names.flatMap(name => ['--pattern', name])],
+    { env, title: `Download ${channel} macOS DMGs from ${tag}` });
+    const files = readdirSync(dmgDir);
+    if (resolveCaskVersionFromDmgs(tag, files) !== version) throw new Error('Downloaded DMG version changed');
+    const [armSha256, intelSha256] = names.map(name => {
+      const digest = sha256File(join(dmgDir, name));
+      const asset = assets.find(item => item.name === name);
+      if (asset.digest && asset.digest !== `sha256:${digest}`) throw new Error(`Digest mismatch for ${name}`);
+      return digest;
+    });
+    const update = { version, armSha256, intelSha256 };
+    if (createPullRequest) {
+      return proposeCaskUpdate({ repository, env, dmgDir, tag, channel, ...update, run });
+    }
+    const caskPath = join(repoRoot, channels[channel].caskFile);
+    const current = readFileSync(caskPath, 'utf8');
+    const next = renderUpdatedCask(current, update);
+    if (next === current) {
+      process.stdout.write(`[homebrew] ${channels[channel].caskFile} already at ${version}\n`);
+      return { updated: false, version };
+    }
+    writeFileSync(caskPath, next, 'utf8');
+    process.stdout.write(`[homebrew] updated ${channels[channel].caskFile} -> ${version}\n`);
+    return { updated: true, pushed: false, ...update };
+  } finally {
+    rmSync(dmgDir, { recursive: true, force: true });
   }
-
-  const caskPath = join(repoRoot, caskFile);
-  const currentCask = readFileSync(caskPath, 'utf8');
-  const nextCask = renderUpdatedCask(currentCask, { version, armSha256, intelSha256 });
-
-  if (nextCask === currentCask) {
-    process.stdout.write(`[homebrew] Casks/openless.rb already at ${version}\n`);
-    return { updated: false, version };
-  }
-
-  writeFileSync(caskPath, nextCask, 'utf8');
-  process.stdout.write(`[homebrew] updated Casks/openless.rb -> ${version}\n`);
-  return { updated: true, pushed: false, version, armSha256, intelSha256 };
 }

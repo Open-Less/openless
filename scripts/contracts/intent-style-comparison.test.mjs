@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { comparisonTemplate, renderComparison } from '../../scripts/intent-style-comparison.mjs';
+
+const report = comparisonTemplate();
+assert.equal(report.cases.length, 16);
+assert.equal(report.baselineVersion, '1.3.0');
+assert.equal(report.candidateVersion, '2.2.0');
+const correction = report.cases.find((entry) => entry.id === 'partial-correction');
+assert.ok(correction.mustPreserve.includes('启用自动保存的最终肯定要求'));
+assert.ok(correction.mustRemove.includes('不要启用自动保存的已撤回禁止'));
+const constraints = report.cases.find((entry) => entry.id === 'local-constraint');
+assert.ok(constraints.mustPreserve.includes('访客禁止删除'));
+assert.ok(constraints.mustPreserve.includes('管理员仅在备份成功后允许删除'));
+assert.ok(report.cases.every((entry) => entry.old === null && entry.new === null));
+const pending = renderComparison(report);
+assert.equal(pending.match(/Pending real model run/g).length, 32);
+assert.ok(pending.includes('pending human review'));
+report.cases[0].old = { text: '<old> | before\nsecond', elapsedMs: 12 };
+report.cases[0].new = { text: 'after', sourceText: '源文', elapsedMs: 15 };
+report.credentials = { 'ark.api_key': 'must-never-render' };
+const rendered = renderComparison(report);
+assert.ok(rendered.includes('&lt;old&gt; &#124; before<br>second'));
+assert.ok(rendered.includes('Source: 源文<br><br>after'));
+assert.ok(rendered.includes('12 ms'));
+assert.ok(!rendered.includes(report.credentials['ark.api_key']));
+assert.ok(!rendered.includes('credentials'));
+assert.ok(!rendered.includes('ark.api_key'));
+report.cases[0].old = { errorCode: 'Provider' };
+assert.ok(renderComparison(report).includes('Request failed: Provider'));
+assert.throws(() => renderComparison({ schemaVersion: 2, cases: [] }));
+const root = new URL('../../crates/core/src/builtin_styles/', import.meta.url);
+const previous = JSON.parse(readFileSync(new URL('releases/intent-reconstruction-2.1.0.json', root), 'utf8'));
+assert.equal(previous.version, '2.1.0');
+assert.equal(previous.prompt, previous.selectionPrompt);
+const catalog = JSON.parse(readFileSync(new URL('catalog.json', root), 'utf8'));
+const pack = catalog.find((style) => style.id === previous.id);
+assert.equal(pack.version, report.candidateVersion);
+assert.equal(pack.originPackId, previous.originPackId);
+assert.equal(pack.originAuthorLogin, previous.originAuthorLogin);
+assert.equal(catalog.length, 5);
+for (const style of catalog) {
+  assert.ok(style.prompt.startsWith('# 风格：' + style.name));
+  assert.equal(style.selectionPrompt, undefined);
+  assert.ok(style.examples.length);
+  assert.doesNotMatch(style.prompt, /输出红线|语音识别|ASR|改口|保真|撤回|上下文|<recent>|原意|纠错/);
+}
+console.log('intent-style-comparison.test.mjs passed');

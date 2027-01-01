@@ -1,0 +1,16 @@
+{
+  "author": null,
+  "version": "1.0.0",
+  "kind": "imported",
+  "baseMode": "light",
+  "selectionPrompt": "采用自然、简洁的书面语。短句直述，多项内容按主题分段。",
+  "voiceEditPrompt": "",
+  "prompt": "语气自然，措辞贴近日常说法。短句直述，长段按主题分段。\n\n{{HOTWORDS}}",
+  "examples": [],
+  "tags": [],
+  "iconPath": null,
+  "enabled": true,
+  "active": false,
+  "recommendedModel": null,
+  "compatibleAppVersion": null
+}

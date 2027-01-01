@@ -1,37 +1,34 @@
-# OpenLess 文档总目录
+# OpenLess 文档 · Documentation
 
-从你的目标直接进入对应文档。面向用户的在线手册持续维护于 **OpenLess 官网文档**：<https://openless.top/zh/docs/>（English: <https://openless.top/en/docs/>）。
+[官网手册](https://openless.top/zh/docs/) · [Online manual](https://openless.top/en/docs/) · [下载与更新记录 · Releases](https://github.com/Open-Less/openless/releases)
 
-## 上手与使用 OpenLess
+## 安装与使用 · Get started
 
-| 想做什么 | 文档入口 |
+| 任务 | 中文 | English |
+| --- | --- | --- |
+| 产品与平台 | [OpenLess 简介](../README.zh.md) | [Overview](../README.md) |
+| 安装、权限与听写 | [使用指南](../USAGE.zh.md) | [User guide](../USAGE.md) |
+| 配置模型、取得密钥与试录 | [首次配置](guides/first-time-setup.zh.md) | [First dictation](guides/first-time-setup.md) |
+| Windows 触屏输入 | [触屏听写](../USAGE.zh.md#windows-触屏听写) | [Touchscreen dictation](../USAGE.md#windows-touchscreen-dictation) |
+| 纠正识别结果 | [纠正规则](guides/correction-rules.zh.md) | [Correction rules](guides/correction-rules.md) |
+
+- [手机浏览器远程输入 · Phone input](guides/remote-input.md)
+- [macOS 安装与更新提醒 · Homebrew](guides/homebrew.md)
+- [实时语音设置 · Realtime voice typing](native-realtime.md)
+- [润色示例 · Polishing examples](references/polish-reference-examples.sample.jsonl)
+- [设备配对与撤销 · Device recovery](../crates/sync-client/README.md)
+
+## 开发与验证 · Develop and verify
+
+| 任务 | 入口 |
 | --- | --- |
-| 了解 OpenLess、平台支持、功能亮点与路线图 | [中文 README](../README.zh.md) · [English README](../README.md) · [官网文档](https://openless.top/zh/docs/) |
-| 下载各平台安装包与查看更新记录 | [官网下载与安装](https://openless.top/zh/docs/installation/) · [GitHub Releases](https://github.com/Open-Less/openless/releases) |
-| 安装、授予系统权限、听写、风格包、词典与云同步 | [中文使用指南](../USAGE.zh.md) · [English User Guide](../USAGE.md) |
-| 配置语音识别（ASR）、语言模型（LLM）、多模态或 DeepSeek 大统一 | [官网配置入门](https://openless.top/zh/docs/setup/) · [仓库入口说明](guides/speech-services.md) |
-| 查看润色、口述改口与 Prompt 结构化参考样例 | [润色参考样例（JSONL）](references/polish-reference-examples.sample.jsonl) · [官网语音输入与润色](https://openless.top/zh/docs/voice-input/) |
-| 在 Windows 平板上用 OpenLess Dock 听写、退格和回车 | [触屏听写指南](../USAGE.zh.md#windows-触屏听写) · [English guide](../USAGE.md#windows-touchscreen-dictation) |
-| 用手机浏览器录音并把文字输入到电脑 | [手机远程输入指南](guides/remote-input.md) |
-| 为 macOS Homebrew 安装的 OpenLess 开启更新提醒 | [Homebrew 更新提醒](guides/homebrew.md) |
+| 业务术语和职责 | [Glossary](../GLOSSARY.md) · [启动、听写和界面职责](development/desktop-boundaries.zh.md) · [Workspace](../Cargo.toml) |
+| 构建和发布 | [构建指南](development/building.zh.md) · [Build guide](development/building.md) · [CI and releases](development/cicd-and-releasing.md) |
+| Linux | [命令行、本地识别与桌面适配 · Linux CLI](linux-cli-and-fallbacks.md) |
+| macOS | [听写验收步骤与历史测量](development/dictation-verification.zh.md) |
+| iOS | [交互演示 · Design](design/ios-iphone-duo-design.html) · [键盘来源](../apps/ios/KEYBOARD.md) · [外部材料](../apps/ios/MATERIALS.md) |
+| Android 与 HarmonyOS | [Build and upgrade](development/future-platforms.md) · [Android 中文](../platforms/android/README.zh.md) · [English](../platforms/android/README.md) · [HarmonyOS 中文](../platforms/harmony/README.zh.md) · [English](../platforms/harmony/README.md) |
+| 移动输入法 | [中文](../platforms/mobile-ime/README.zh.md) · [Mobile IME](../platforms/mobile-ime/README.md) |
+| 持久化和恢复 | [File system contract](../crates/core/tests/filesystem_port_contract.rs) · [SQLite recovery](development/core-sqlite-store.md) |
 
-## 开发、构建与架构
-
-先阅读 [架构与模块说明](architecture.md) 了解客户端与核心边界及数据流，再按 [开发者全平台构建指南](../openless-all/README.zh.md) 搭建本地环境。
-
-| 主题 | 文档入口 |
-| --- | --- |
-| GPUI 桌面架构、全平台客户端形态与模块索引 | [架构、全平台形态与模块索引](architecture.md) |
-| 开发者全平台构建指南（macOS / Windows / Linux / Android / HarmonyOS / iOS） | [中文全平台构建指南](../openless-all/README.zh.md) · [English Build Guide](../openless-all/README.md) |
-| 统一构建入口（`./build`）、单参数平台测试、全平台产物目录、版本集中管理、缓存策略与完整发布流程 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
-| Linux CLI 模式、多协议回退与宿主说明 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
-| iOS 架构索引、键盘规格与外部材料清单 | [iOS 架构与原型索引](design/ios-ui-architecture-redesign.md) · [键盘规格](../openless-all/ios/KEYBOARD.md) · [外部材料清单](../openless-all/ios/MATERIALS.md) |
-| Android 构建与输入法说明 | [Android 中文说明](../openless-all/android/README.zh.md) · [Android English Guide](../openless-all/android/README.md) |
-| 移动端共享输入法核心（Android / HarmonyOS） | [Mobile IME 中文说明](../openless-all/app/mobile-ime/README.zh.md) · [Mobile IME English](../openless-all/app/mobile-ime/README.md) |
-
-## 发布、署名与许可
-
-| 主题 | 文档入口 |
-| --- | --- |
-| 第三方 UI 组件署名 | [组件署名说明](ATTRIBUTION.md) |
-| 开源许可证（OpenLess 2.0 为 AGPL-3.0-only；已发布 1.x 为 MIT） | [LICENSE](../LICENSE) |
+[贡献流程 · Contributing](../CONTRIBUTING.md) · [第三方署名 · Attribution](ATTRIBUTION.md) · [许可证 · License](../LICENSE)

@@ -53,6 +53,11 @@ on:
         default: false
 
   workflow_call:
+    outputs:
+      artifact_ids:
+        value: ${{ jobs.accept.outputs.artifact_ids }}
+      accepted_sha:
+        value: ${{ jobs.accept.outputs.accepted_sha }}
     inputs:
       platform:
         type: string
@@ -112,6 +117,9 @@ jobs:
       build_ios: ${{ steps.resolve.outputs.build_ios }}
       build_linux: ${{ steps.resolve.outputs.build_linux }}
       release_signing: ${{ steps.resolve.outputs.release_signing }}
+      smoke: ${{ steps.resolve.outputs.smoke }}
+      verify_install: ${{ steps.resolve.outputs.smoke == 'true' && steps.resolve.outputs.cache_only != 'true' && (github.event_name == 'workflow_dispatch' || steps.resolve.outputs.release_signing == 'true') }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -128,7 +136,8 @@ jobs:
         env:
           INPUT_PLATFORM: ${{ github.event_name == 'schedule' && 'release-cache' || inputs.platform || 'macos' }}
           INPUT_MODE: ${{ (github.event_name == 'schedule' || inputs.warm_release_cache) && 'release' || inputs.mode || 'fast' }}
-          CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache }}
+          CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache == true }}
+          INPUT_SMOKE: ${{ inputs.smoke == true }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
           INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER || 'macos-15-intel' }}
@@ -173,6 +182,13 @@ jobs:
             INPUT_MODE=release
             release_signing=true
           fi
+          if [ "$release_signing" = true ]; then
+            INPUT_SMOKE=true
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch &&
+                  ( "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/v*-tauri ) ]]; then
+              echo '::error::Signed builds require a release tag or manual dispatch.'; exit 1
+            fi
+          fi
           case "$p" in
             macos) macos_arm=true; macos_x64=true ;;
             release-cache) macos_arm=true; macos_x64=true; windows=true ;;
@@ -194,7 +210,7 @@ jobs:
               ;;
           esac
           if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION &&
-             [ -f openless-all/ios/scripts/build.sh ]; then ios=true; fi
+             [ -f apps/ios/scripts/build.sh ]; then ios=true; fi
           if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$linux" = true ]; }; then
             echo '::error::Release cache warming supports macOS and Windows only.'
             exit 1
@@ -224,18 +240,13 @@ jobs:
             echo "build_ios=$ios"
             echo "build_linux=$linux"
             echo "release_signing=$release_signing"
+            echo "smoke=$INPUT_SMOKE"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Mark protected release candidate configuration
-        if: inputs.platform == 'release-candidate' || (inputs.release_signing && inputs.platform == 'all' && inputs.smoke && inputs.mode == 'release')
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-candidate-v1
-          path: VERSION
-          retention-days: 14
-          if-no-files-found: error
-
   macos:
+    outputs:
+      aarch64_id: ${{ matrix.arch == 'aarch64' && steps.upload.outputs.artifact-id || '' }}
+      x86_64_id: ${{ matrix.arch == 'x86_64' && steps.upload.outputs.artifact-id || '' }}
     name: Build macOS (${{ matrix.arch }})
     needs: [plan]
     if: needs.plan.outputs.build_macos == 'true'
@@ -256,18 +267,19 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: openless-all/desktop/packaging/package-lock.json
+          cache-dependency-path: packaging/desktop/package-lock.json
 
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
           targets: ${{ matrix.rust_target }}
           cache-key: gpui-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          registry-key: darwin-cargo-registry
           profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && matrix.arch == 'aarch64' && runner.environment == 'self-hosted' && vars.OPENLESS_MACOS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
@@ -282,7 +294,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET_ARCH: ${{ matrix.arch }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ needs.plan.outputs.smoke == 'true' && '--smoke' || '' }}
           REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
         run: |
           set -euo pipefail
@@ -290,6 +302,20 @@ jobs:
           args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE")
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
+
+      - name: Measure release UI rendering and capsule reuse on an isolated Mac
+        if: >-
+          needs.plan.outputs.smoke == 'true' && matrix.arch == 'aarch64' && runner.environment == 'github-hosted' &&
+          needs.plan.outputs.cache_only != 'true' && needs.plan.outputs.mode == 'release'
+        timeout-minutes: 20
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+          OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p openless-desktop --features perf-bench --example gpui_bench
+          /usr/bin/time -l "$CARGO_TARGET_DIR/release/examples/gpui_bench"
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -300,6 +326,7 @@ jobs:
 
       - name: Upload macOS package artifacts (${{ matrix.arch }})
         if: needs.plan.outputs.cache_only != 'true'
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-macos-${{ matrix.arch }}
@@ -307,11 +334,37 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/desktop/target/release/bundle/dmg/*.dmg
-            openless-all/desktop/target/release/bundle/macos/*.app.tar.gz
-            openless-all/desktop/target/release/bundle/macos/*.app.tar.gz.sig
+            apps/desktop/target/release/bundle/dmg/*.dmg
+            apps/desktop/target/release/bundle/macos/*.app.tar.gz
+            apps/desktop/target/release/bundle/macos/*.app.tar.gz.sig
+
+  verify-macos-dmg:
+    name: Install and launch the downloaded Apple silicon DMG
+    needs: [plan, macos]
+    if: >-
+      needs.plan.outputs.verify_install == 'true' && needs.plan.outputs.build_macos == 'true' &&
+      contains(needs.plan.outputs.macos_matrix, 'aarch64')
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.macos.outputs.aarch64_id || 'missing' }}
+          path: ${{ runner.temp }}/original
+          digest-mismatch: error
+      - name: Verify the disk image, installed application and restart
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        run: bash scripts/cicd/lib/acceptance/macos-dmg.sh "$RUNNER_TEMP/original" "$EXPECTED_VERSION"
 
   windows:
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id || steps.diagnostics.outputs.artifact-id }}
     name: Build Windows (x64)
     needs: [plan]
     if: needs.plan.outputs.build_windows == 'true'
@@ -328,7 +381,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: openless-all/desktop/packaging/package-lock.json
+          cache-dependency-path: packaging/desktop/package-lock.json
 
       - uses: actions/setup-python@v6
         with:
@@ -339,16 +392,18 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           cache-key: gpui-windows-x64-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          registry-key: windows-cargo-registry
           profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - uses: ./.github/actions/build-windows-ime
         if: needs.plan.outputs.cache_only != 'true' && hashFiles('.github/actions/build-windows-ime/action.yml') != ''
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
+        id: windows_package
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
         shell: bash
         env:
@@ -357,7 +412,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ needs.plan.outputs.smoke == 'true' && '--smoke' || '' }}
           REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
           DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
@@ -368,6 +423,20 @@ jobs:
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - name: Retain the exact installer for a failed manual smoke check
+        if: >-
+          failure() && steps.windows_package.outcome == 'failure' &&
+          github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' &&
+          inputs.smoke && needs.plan.outputs.release_signing != 'true'
+        id: diagnostics
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-install-diagnostics
+          path: apps/desktop/target/release/bundle/nsis/*.exe
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
+
       - uses: ./.github/actions/save-rust-target-cache
         with:
           hit: ${{ steps.rust.outputs.target-cache-hit }}
@@ -377,6 +446,7 @@ jobs:
 
       - name: Upload Windows package & diagnostic symbol artifacts
         if: needs.plan.outputs.cache_only != 'true'
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-windows-x64
@@ -384,14 +454,16 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/desktop/target/release/bundle/nsis/*.exe
-            openless-all/desktop/target/release/bundle/nsis/*.exe.sig
-            openless-all/desktop/target/release/bundle/msi/*.msi
-            openless-all/desktop/target/release/bundle/msi/*.msi.sig
-            openless-all/desktop/target/release/openless.pdb
-            openless-all/desktop/target/release/bundle/provenance/*.json
+            apps/desktop/target/release/bundle/nsis/*.exe
+            apps/desktop/target/release/bundle/nsis/*.exe.sig
+            apps/desktop/target/release/bundle/msi/*.msi
+            apps/desktop/target/release/bundle/msi/*.msi.sig
+            apps/desktop/target/release/openless.pdb
+            apps/desktop/target/release/bundle/provenance/*.json
 
   ios:
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     name: Build iOS ${{ (inputs.full_beta || inputs.platform == 'release-candidate') && 'Signed' || 'Unsigned' }} IPA
     needs: [plan]
     if: needs.plan.outputs.build_ios == 'true'
@@ -409,7 +481,7 @@ jobs:
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
+        run: python3 apps/ios/scripts/prepare-core.py
 
       - uses: ./.github/actions/cache-ios-native
         with:
@@ -420,10 +492,12 @@ jobs:
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
+          registry-key: darwin-cargo-registry
           profile: release
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_IOS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
-          workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
+          workspaces: . -> apps/ios/.build/core-ios16
+          source-workspaces: platforms/ios-host -> target
 
       - uses: ./.github/actions/cache-ios-core
         id: ios_core
@@ -467,7 +541,7 @@ jobs:
           IOS_KEYBOARD_PROFILE_BASE64: ${{ secrets.IOS_KEYBOARD_PROFILE_BASE64 }}
         run: |
           python3 scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos/OpenLess.app" \
-            "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" openless-all/ios/scripts/validate-product.py
+            "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" apps/ios/scripts/validate-product.py
 
       - name: Verify delivered IPA version and build
         env:
@@ -483,6 +557,7 @@ jobs:
           PY
 
       - name: Upload iOS IPA
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-ios-arm64
@@ -496,9 +571,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           key: ${{ steps.ios_core.outputs.key }}
-          path: |
-            openless-all/ios/Frameworks/device/libOpenLessCore.a
-            openless-all/ios/Resources/Licenses/Rust
+          path: ${{ steps.ios_core.outputs.paths }}
 
   linux:
     name: Build Linux Packages (.deb & .rpm)
@@ -509,3 +582,170 @@ jobs:
       source_sha: ${{ needs.plan.outputs.source_sha }}
       mode: ${{ needs.plan.outputs.mode }}
       remote_objects: ${{ inputs.full_beta || vars.OPENLESS_LINUX_REMOTE_OBJECTS == 'true' }}
+
+  verify-windows-install:
+    name: Install the downloaded Windows packages and verify TSF on Server 2022
+    needs: [plan, windows]
+    if: >-
+      !cancelled() && needs.plan.outputs.verify_install == 'true' && needs.plan.outputs.build_windows == 'true' &&
+      (needs.windows.result == 'success' ||
+       (inputs.platform == 'windows' && needs.windows.result == 'failure' &&
+        needs.plan.outputs.release_signing != 'true'))
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact_id || 'missing' }}
+          path: ${{ needs.windows.result == 'success' && format('{0}/original', runner.temp) || format('{0}/original/bundle/nsis', runner.temp) }}
+          digest-mismatch: error
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify the installers selected by this release channel on a fresh runner
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          VERIFY_DIAGNOSTIC_NSIS: ${{ needs.windows.result == 'failure' }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { windowsInstallerPaths } from './scripts/cicd/lib/artifacts.mjs';
+          import { runWindowsInstallerSmoke } from './scripts/cicd/lib/platforms/windows.mjs';
+          const releaseRoot = join(process.env.RUNNER_TEMP, 'original');
+          const bundles = process.env.VERIFY_DIAGNOSTIC_NSIS === 'true' ? 'nsis' : 'all';
+          const installers = windowsInstallerPaths({ releaseRoot, version: process.env.EXPECTED_VERSION, bundles });
+          for (const { kind, path } of installers) {
+            console.log(kind, 'SHA256', createHash('sha256').update(readFileSync(path)).digest('hex'));
+          }
+          runWindowsInstallerSmoke({ installers });
+          JS
+
+  verify-linux-install:
+    name: Install the downloaded Linux package and test dictation
+    needs: [plan, linux]
+    if: needs.plan.outputs.verify_install == 'true' && needs.plan.outputs.build_linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.linux.outputs.artifact_id || 'missing' }}
+          path: ${{ runner.temp }}/original
+          digest-mismatch: error
+      - name: Verify published bytes and run the installed application
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="$RUNNER_TEMP/original"
+          (cd "$packages" && sha256sum --check --strict SHA256SUMS && sha256sum ./*.deb ./*.rpm)
+          deb=("$packages"/OpenLess-Linux-*.deb)
+          test "${#deb[@]}" -eq 1
+          test "$(dpkg-deb -f "${deb[0]}" Package)" = openless
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y "${deb[0]}" \
+            mesa-vulkan-drivers xvfb xauth openbox dbus-x11 xdotool x11-utils xclip \
+            pulseaudio pulseaudio-utils gnome-keyring python3-gi python3-dbus \
+            gir1.2-gtk-3.0 at-spi2-core python3-pyatspi libglib2.0-bin fontconfig fonts-noto-cjk imagemagick
+          export PATH="/usr/bin:$PATH"
+          dpkg-deb -x "${deb[0]}" "$RUNNER_TEMP/payload"
+          cmp "$RUNNER_TEMP/payload/usr/bin/openless" /usr/bin/openless
+          sha256sum /usr/bin/openless
+          timeout 90 bash platforms/linux/scripts/test-launch-focus.sh /usr/bin/openless
+          # Each run owns a fresh display, bus, profile and editor. All three
+          # must pass. A single failure stops the acceptance job immediately.
+          for session in 1 2 3; do
+            evidence="$RUNNER_TEMP/linux-install-evidence/session-$session"
+            mkdir -p "$evidence"
+            OPENLESS_HISTORY_EVIDENCE="$evidence" \
+              bash platforms/linux/scripts/test-desktop-dictation.sh /usr/bin/openless \
+              2>&1 | tee "$evidence/dictation.log"
+            grep -F 'PASS History cleared the target before the first GTK dictation' "$evidence/dictation.log"
+            grep -F 'PASS 12 History to GTK returns with fresh text access' "$evidence/dictation.log"
+            grep -F 'PASS 12 GTK reactivations with a cleared target outside the editor' "$evidence/dictation.log"
+            grep -F 'PASS Linux desktop persisted Auto' "$evidence/dictation.log"
+            test -s "$evidence/native-history-activation.log"
+            test -s "$evidence/native-history-focus.log"
+            echo "PASS isolated installed dictation session $session/3"
+          done
+          sudo apt-get remove -y openless
+          test ! -e /usr/bin/openless
+
+      - name: Retain each isolated editor run
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: linux-install-evidence
+          path: ${{ runner.temp }}/linux-install-evidence
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Measure synthetic dictation tokens against the Beta.3 source
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3-pip python3-requests
+          qa=scripts/cicd/lib/acceptance
+          curl -fsSL --retry 3 --max-time 30 -o "$RUNNER_TEMP/beta3-prompts.rs" \
+            https://raw.githubusercontent.com/Open-Less/openless/70f6ca08393d30f78e549a96101a720b715ebf51/crates/core/src/prompts.rs
+          /usr/bin/python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: \
+            --require-hashes --no-deps --target "$RUNNER_TEMP/tokenizer" -r "$qa/tokenizer-requirements.txt"
+          PYTHONPATH="$RUNNER_TEMP/tokenizer" TIKTOKEN_CACHE_DIR="$RUNNER_TEMP/tokenizer-cache" \
+            /usr/bin/python3 "$qa/prompt-budget.py" "$RUNNER_TEMP/beta3-prompts.rs"
+
+  accept:
+    name: Require signed package acceptance
+    needs: [plan, macos, windows, linux, ios, verify-macos-dmg, verify-windows-install, verify-linux-install]
+    if: "!cancelled() && (inputs.release_signing || inputs.platform == 'release-candidate')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_ids: ${{ steps.accept.outputs.artifact_ids }}
+      accepted_sha: ${{ steps.accept.outputs.accepted_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Match required results to the immutable package inventory
+        id: accept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          BUILD_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module <<'JS'
+          import { recordAcceptance } from './scripts/cicd/lib/release/candidate.mjs';
+          recordAcceptance();
+          JS
+      - name: Record acceptance for this complete package set
+        # A draft Beta may contain an unsigned IPA. Only a signed set is reusable.
+        if: >-
+          inputs.platform == 'release-candidate' ||
+          (inputs.platform == 'all' && (inputs.full_beta || needs.plan.outputs.channel == 'stable'))
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.accept.outputs.receipt }}
+          path: ${{ runner.temp }}/release-acceptance.json
+          retention-days: 14
+          if-no-files-found: error

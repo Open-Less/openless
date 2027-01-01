@@ -12,10 +12,9 @@ import {
   runCommand,
   writeGithubOutput,
 } from './lib/context.mjs';
-import { computeImpact } from './lib/impact.mjs';
-import { ANDROID_ABI_MATRIX, buildAndroid, checkAndroid, parseAndroidAbis } from './lib/platforms/android.mjs';
-import { ensureFrontendDist, runFrontendChecks } from './lib/platforms/frontend.mjs';
-import { buildHarmony, checkHarmony } from './lib/platforms/harmony.mjs';
+import { requireCargoTests } from './lib/toolchain.mjs';
+import { computeImpact, planChecks } from './lib/impact.mjs';
+import { runContractChecks } from './lib/contracts.mjs';
 import { buildIos, checkIos } from './lib/platforms/ios.mjs';
 import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
 import { buildLocal } from './lib/platforms/local.mjs';
@@ -108,7 +107,7 @@ Usage:
   ./build cloud <platform> [options]        Trigger a cloud build on GitHub Actions (default ref: current/beta)
   ./build check [area] [options]            Run quality, unit, contract, and integration checks
   ./build version <check|sync|set <ver>|show|npm-hash>
-  ./build impact [options]                  Compute affected CI areas from Cargo & platform dependency graph
+  ./build impact [--base WORKTREE] [--jobs] Show affected areas and planned CI jobs
   ./build release <all|prepare|publish|...> Complete release, staging, signing, OSS mirror & Homebrew sync
   ./build cache <report|prune> [options]    Inspect or enforce the GitHub Actions cache budget
   ./build cache local [report|prune]        Inspect or prune local build cache (30 GiB automatic cap)
@@ -124,7 +123,6 @@ Single-parameter tests (checks + artifact folder):
   ./build test windows                      Build & stage artifacts/windows
   ./build test linux                        Build & stage artifacts/linux
   ./build test ios                          Build & stage artifacts/ios (unsigned device IPA)
-  ./build test frontend                     Run frontend contracts & stage artifacts/frontend
   ./build test-<platform>                   One-token shorthand (e.g. ./build test-macos)
 
 All-platform folders and full release:
@@ -135,10 +133,10 @@ All-platform folders and full release:
                                             Change the single version.json source and sync every platform
 
 Platforms:
-  frontend | macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
+  macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
 
-Native checks:
-  check macos | check windows | check linux --no-package | check capsule
+Checks:
+  check core | check contracts | check arch [--structural-only] | check version | check macos | check windows | check linux --no-package | check ios | check capsule
 
 Common Options:
   --mode <debug|fast|release>   Build optimization profile (local default: debug; package default: release; cloud: fast)
@@ -188,18 +186,8 @@ async function handlePlatformBuild(platformArg, flags) {
     throw new Error(`Unsupported build mode "${mode}". Expected debug, fast, or release.`);
   }
   const smoke = asBool(flags.smoke);
-  const prebuiltDist =
-    typeof flags['prebuilt-dist'] === 'string'
-      ? flags['prebuilt-dist']
-      : process.env.OPENLESS_PREBUILT_DIST || '';
 
   switch (platformArg) {
-    case 'frontend':
-      return ensureFrontendDist({
-        prebuiltDist,
-        forceRebuild: !prebuiltDist,
-        dryRun,
-      });
     case 'macos':
     case 'macos-aarch64':
     case 'macos-x86_64':
@@ -226,16 +214,6 @@ async function handlePlatformBuild(platformArg, flags) {
         format: flags.format ?? 'all',
         dryRun,
       });
-    case 'android':
-      return buildAndroid({
-        abis: String(flags.abis || flags.abi || process.env.OPENLESS_ANDROID_TARGETS || 'aarch64'),
-        mode: typeof flags.mode === 'string' ? flags.mode : 'auto',
-        signMode: typeof flags.sign === 'string' ? flags.sign : 'auto',
-        outputDir: typeof flags['output-dir'] === 'string' ? flags['output-dir'] : '',
-        label: typeof flags.label === 'string' ? flags.label : 'build',
-        prebuiltDist,
-        dryRun,
-      });
     case 'ios':
       return buildIos({
         target: typeof flags.target === 'string' ? flags.target : 'device',
@@ -243,12 +221,6 @@ async function handlePlatformBuild(platformArg, flags) {
         signing: typeof flags.signing === 'string' ? flags.signing : 'unsigned',
         packageIpa: !asBool(flags['no-ipa']),
         outputDir: typeof flags['output-dir'] === 'string' ? flags['output-dir'] : '',
-        dryRun,
-      });
-    case 'harmony':
-      return buildHarmony({
-        channel: typeof flags.channel === 'string' ? flags.channel : 'none',
-        uploadAppGallery: asBool(flags['upload-appgallery']),
         dryRun,
       });
     default:
@@ -284,22 +256,8 @@ async function handleTest(platformArg, flags) {
   if (!['debug', 'fast', 'release'].includes(mode)) {
     throw new Error(`Unsupported test build mode "${mode}". Expected debug, fast, or release.`);
   }
-  const prebuiltDist =
-    typeof flags['prebuilt-dist'] === 'string'
-      ? flags['prebuilt-dist']
-      : process.env.OPENLESS_PREBUILT_DIST || '';
 
   switch (platform) {
-    case 'frontend':
-      await runFrontendChecks({
-        platformOnly: typeof flags['platform-only'] === 'string' ? flags['platform-only'] : '',
-        prebuiltDist,
-        dryRun,
-      });
-      if (dryRun) {
-        process.stdout.write(`[artifacts] frontend outputs: ${join(REPO_ROOT, 'artifacts', 'frontend')}\n`);
-      }
-      return { platform, artifactsDir: join(REPO_ROOT, 'artifacts', 'frontend') };
     case 'macos':
     case 'macos-aarch64':
     case 'macos-x86_64':
@@ -341,8 +299,31 @@ async function handleTest(platformArg, flags) {
       return checkCapsule({ dryRun, sharedOnly: asBool(flags['shared-only']) });
     default:
       throw new Error(
-        `Unknown test platform "${platform}". Expected frontend, macos, windows, linux, ios, or capsule.`,
+        `Unknown test platform "${platform}". Expected macos, windows, linux, ios, or capsule.`,
       );
+  }
+}
+
+// Test the feature set shipped by the desktop without linking the renderer.
+// Mobile host tests use local Rust fixtures, not platform packaging or signing.
+function checkCore(dryRun) {
+  const packages = [
+    'openless-core', 'openless-ask-host', 'openless-domain', 'openless-application',
+    'openless-adapters-storage', 'openless-build-support', 'openless-host-profiles',
+    'openless-asr-supervisor', 'openless-sherpa-engine', 'micyou-dsp', 'micyou-infer',
+    'openless-mobile-sync', 'openless-android-host', 'openless-harmony-host',
+  ];
+  const args = [
+    ...packages.flatMap(name => ['--package', name]),
+    '--features', 'openless-core/vocabulary-files,openless-ask-host/attachments',
+  ];
+  runCommand('cargo', ['test', '--locked', ...args, '--no-fail-fast'], { dryRun, title: 'Run Core and portable host tests' });
+  // A renamed test filter makes Cargo exit successfully without the measurement.
+  for (const [target, name] of [
+    [['--test', 'prompt_contract'], 'report_dictation_request_sizes'],
+    [['--lib'], 'dictation_engine::tests::stable_capture_spills_only_when_archive_matches_processed_pcm'],
+  ]) {
+    requireCargoTests([...args, ...target, name, '--', '--exact'], [name], { dryRun });
   }
 }
 
@@ -350,10 +331,6 @@ async function handleCheck(areaArg, flags) {
   const dryRun = asBool(flags['dry-run']);
   const area = areaArg || detectHostPlatform();
   requireActivePlatform(area);
-  const prebuiltDist =
-    typeof flags['prebuilt-dist'] === 'string'
-      ? flags['prebuilt-dist']
-      : process.env.OPENLESS_PREBUILT_DIST || '';
 
   switch (area) {
     case 'version': {
@@ -366,12 +343,21 @@ async function handleCheck(areaArg, flags) {
       process.stdout.write(`[version] OK: all synced version files match ${res.version}\n`);
       return;
     }
-    case 'frontend':
-      return runFrontendChecks({
+    case 'core':
+      return checkCore(dryRun);
+    case 'contracts':
+      return runContractChecks({
         platformOnly: typeof flags['platform-only'] === 'string' ? flags['platform-only'] : '',
-        prebuiltDist,
+        concurrency: flags.concurrency,
         dryRun,
       });
+    case 'arch': {
+      const { runArchitectureChecks } = await import('./lib/arch.mjs');
+      return runArchitectureChecks({
+        structuralOnly: asBool(flags['structural-only']),
+        dryRun,
+      });
+    }
     case 'macos':
       return checkMacos({
         dryRun,
@@ -387,16 +373,8 @@ async function handleCheck(areaArg, flags) {
         contractsOnly: asBool(flags['contracts-only']),
         buildOnly: asBool(flags['build-only']),
       });
-    case 'android':
-      return checkAndroid({
-        runEmulator: asBool(flags.emulator),
-        prebuiltDist,
-        dryRun,
-      });
     case 'ios':
       return checkIos({ dryRun, skipCoreTests: asBool(flags['skip-core-tests']) });
-    case 'harmony':
-      return checkHarmony({ dryRun });
     case 'capsule':
       return checkCapsule({ dryRun, sharedOnly: asBool(flags['shared-only']) });
     default:
@@ -490,8 +468,13 @@ function handleImpact(flags) {
     pausedPlatforms,
   });
 
+  const plan = planChecks(impact, {
+    platform: platformFilter,
+    runner: flags['macos-runner'] || 'macos-latest',
+    allowIos: asBool(flags['allow-ios'], true),
+  });
   if (asBool(flags['github-output'])) {
-    const out = {};
+    const out = { ...plan, checks: JSON.stringify(plan.checks) };
     for (const [k, v] of Object.entries(impact)) {
       if (typeof v === 'boolean' || typeof v === 'string') {
         out[k] = String(v);
@@ -499,7 +482,8 @@ function handleImpact(flags) {
     }
     writeGithubOutput(out);
   }
-  process.stdout.write(`${JSON.stringify(impact, null, 2)}\n`);
+  const summary = asBool(flags.jobs) ? { ...impact, ...plan } : impact;
+  process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
 }
 
 function handleRelease(positionals, flags) {
@@ -605,9 +589,10 @@ function handleRelease(positionals, flags) {
   }
   if (sub === 'homebrew') {
     const tag = positionals[1] || flags.tag;
-    if (!tag) throw new Error('Usage: ./build release homebrew <vX.Y.Z-tauri> [--pr]');
+    if (!tag) throw new Error('Usage: ./build release homebrew <tag|latest> [--channel stable|beta] [--pr]');
     syncHomebrewCask({
       tag,
+      channel: flags.channel,
       // Published tags can still invoke the older workflow with --push.
       createPullRequest: asBool(flags.pr) || asBool(flags.push),
       dryRun,
@@ -629,28 +614,8 @@ function handleRelease(positionals, flags) {
     );
     return;
   }
-  if (sub === 'android-matrix') {
-    const raw = positionals[1] || flags.abis || 'aarch64';
-    const entries =
-      raw === 'all'
-        ? ANDROID_ABI_MATRIX
-        : parseAndroidAbis(raw, { defaultAbis: ['aarch64'] });
-    const matrix = JSON.stringify(
-      entries.map((e) => ({
-        abi: e.abi,
-        rust_target: e.rustTarget,
-        gradle_abi: e.gradleAbi,
-        output_key: e.outputKey,
-      })),
-    );
-    if (asBool(flags['github-output'])) {
-      writeGithubOutput({ matrix });
-    }
-    process.stdout.write(`${matrix}\n`);
-    return;
-  }
   throw new Error(
-    `Unknown release subcommand "${sub}". Expected all, prepare, publish, manifest, homebrew, mirror, or android-matrix.`,
+    `Unknown release subcommand "${sub}". Expected all, prepare, publish, manifest, homebrew, or mirror.`,
   );
 }
 
@@ -674,26 +639,28 @@ function localCachePreservePaths({ command, platformArg, flags, result }) {
   }
 
   const isDesktop = ['macos', 'macos-aarch64', 'macos-x86_64', 'windows', 'linux'].includes(platform);
-  if (platform === 'frontend') {
-    add('openless-all/app/dist');
+  if (platform === 'contracts' || platform === 'version') {
+    return paths;
+  }
+  if (platform === 'arch' || platform === 'core') {
+    add(`target/${profileDir}`);
     return paths;
   }
   if (platform === 'ios') {
-    add('openless-all/ios/.build/DerivedData');
-    add('openless-all/ios/.build/core-ios16');
-    add('openless-all/ios/.build/artifacts');
-    add('openless-all/ios/CoreHost/target');
-    add('openless-all/ios/Frameworks');
-    add('openless-all/app/target');
+    add('apps/ios/.build/DerivedData');
+    add('apps/ios/.build/core-ios16');
+    add('apps/ios/.build/artifacts');
+    add('apps/ios/Frameworks');
+    add('target');
     return paths;
   }
   if (platform === 'capsule') {
-    add(`openless-all/desktop/${process.platform === 'linux' ? 'linux/' : ''}target/debug`);
+    add(`apps/desktop/${process.platform === 'linux' ? 'linux/' : ''}target/debug`);
     return paths;
   }
   if (isDesktop) {
-    if (platform === 'linux') add(`openless-all/desktop/linux/target/${profileDir}`);
-    else add(`openless-all/desktop/target/${profileDir}`);
+    if (platform === 'linux') add(`apps/desktop/linux/target/${profileDir}`);
+    else add(`apps/desktop/target/${profileDir}`);
   }
   return paths;
 }
@@ -733,7 +700,8 @@ async function main() {
     case 'check': {
       const platform = positionals[1] || flags.platform || detectHostPlatform();
       await handleCheck(positionals[1] || flags.platform, flags);
-      enforceLocalCache = true;
+      enforceLocalCache = !['contracts', 'version'].includes(platform) &&
+        !(platform === 'arch' && asBool(flags['structural-only']));
       localCacheContext = { command, platformArg: platform, flags };
       break;
     }
@@ -756,7 +724,7 @@ async function main() {
           );
         }
         const rawLimit = flags['limit-gb'];
-        pruneLocalCaches({
+        const result = pruneLocalCaches({
           prune: localAction === 'prune',
           limitGb:
             rawLimit === undefined
@@ -767,6 +735,7 @@ async function main() {
           dryRun: asBool(flags['dry-run']),
           verbose: asBool(flags.verbose),
         });
+        if (result.failedCount) throw new Error('Some local caches changed or could not be removed.');
       } else {
         manageCaches({
           prune: sub === 'prune',

@@ -2,6 +2,7 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import {
   DEFAULT_CDN_BASE_URL,
   DESKTOP_ROOT,
@@ -17,14 +18,16 @@ import {
   resolveRepository,
   runCommand,
 } from '../context.mjs';
-import { checkVersionConsistency, parseReleaseTag } from '../version.mjs';
-import { candidatePackages } from './candidate.mjs';
+import { checkVersionConsistency, parseReleaseTag, parseVersion, readPackageRevision } from '../version.mjs';
+import { windowsInstallerPaths } from '../artifacts.mjs';
+import { candidatePackages } from './acceptance.mjs';
 import {
   SHA256SUMS_NAME,
   SIGNATURE_INDEX_NAME,
   buildSignatureIndex,
   decodeMinisignCommentVersion,
   parseSha256Sums,
+  sha256File,
   stageCompatibilityAliases,
   writeSha256Sums,
   writeUpdaterManifest,
@@ -133,16 +136,19 @@ export function prepareDraftRelease({
 function collectFilesRecursive(root) {
   const results = [];
   if (!existsSync(root)) return results;
+  if (lstatSync(root).isSymbolicLink()) throw new Error('Artifact root is a symbolic link');
   const stack = [root];
   while (stack.length > 0) {
     const current = stack.pop();
-    for (const entry of readdirSync(current)) {
-      const full = join(current, entry);
-      const st = statSync(full);
-      if (st.isDirectory()) {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
+      if (entry.isSymbolicLink()) throw new Error('Symbolic link in release artifacts: ' + full);
+      if (entry.isDirectory()) {
         stack.push(full);
-      } else if (st.isFile()) {
+      } else if (entry.isFile()) {
         results.push(full);
+      } else {
+        throw new Error('Expected a regular file in release artifacts: ' + full);
       }
     }
   }
@@ -180,27 +186,68 @@ function rejectPausedAssets(names) {
   if (paused) throw new Error(`Release contains a paused mobile package: ${paused}`);
 }
 
-function verifyCandidateSignatures(directory, names, tagInfo, env) {
-  const version = tagInfo.version;
-  const payloads = [
-    'OpenLess_aarch64.app.tar.gz', 'OpenLess_x86_64.app.tar.gz',
-    `OpenLess_${version}_x64-setup.exe`,
-  ];
-  const installers = [`OpenLess_${version}_aarch64.dmg`, `OpenLess_${version}_x64.dmg`];
-  if (!tagInfo.isPrerelease) installers.push(`OpenLess_${version}_x64_en-US.msi`);
-  if (tagInfo.channel === 'beta') {
-    const prefix = `OpenLess_${version}_ios_arm64-`;
-    const fullBeta = env.OPENLESS_FULL_BETA === 'true';
-    const ipas = names.filter(name => name.startsWith(prefix) &&
-      (fullBeta ? /^[0-9a-f]{8}-signed\.ipa$/ : /^[0-9a-f]{8}-(?:unsigned|signed)\.ipa$/).test(name.slice(prefix.length)));
-    if (ipas.length !== 1) {
-      throw new Error(`Expected one versioned ${fullBeta ? 'signed ' : ''}iOS device IPA for Beta ${version}`);
+function verifyAcceptedFiles(files, root, packages, tagInfo, env) {
+  const version = env.RELEASE_VERSION || tagInfo.version;
+  if (parseVersion(version).releaseTag !== tagInfo.tag) throw new Error('Package version does not match release tag');
+  const expected = new Map();
+  const signatures = [];
+  const expect = (owner, name, signed = false) => {
+    if (!packages.includes(owner)) return;
+    expected.set(name, owner);
+    if (signed) {
+      expected.set(name + '.sig', owner);
+      signatures.push(name);
+    }
+  };
+  for (const arch of ['aarch64', 'x86_64']) {
+    const owner = 'openless-macos-' + arch;
+    expect(owner, 'OpenLess_' + arch + '.app.tar.gz', true);
+    expect(owner, `OpenLess_${version}_${arch === 'aarch64' ? arch : 'x64'}.dmg`);
+  }
+  for (const { kind, path } of windowsInstallerPaths({ releaseRoot: root, version })) {
+    expect('openless-windows-x64', basename(path), kind === 'nsis');
+  }
+  if (packages.includes('openless-ios-arm64')) {
+    if (!/^[0-9a-f]{40}$/.test(env.RELEASE_SOURCE_SHA)) throw new Error('Missing release source SHA');
+    const hash = env.RELEASE_SOURCE_SHA.slice(0, 8);
+    const signed = env.OPENLESS_FULL_BETA === 'true' || env.REQUIRE_SIGNED_CANDIDATE === 'true';
+    const name = signed ? `${version}_ios_arm64-${hash}-signed` : `${tagInfo.baseVersion}_ios_arm64-${hash}-unsigned`;
+    expect('openless-ios-arm64', 'OpenLess_' + name + '.ipa');
+  }
+  const linuxDownloads = new Map();
+  if (packages.includes('openless-linux-x86_64') && env.LINUX_ACCEPTED_RELEASE_TAG === tagInfo.tag) {
+    const revision = env.RELEASE_REVISION || readPackageRevision();
+    for (const ext of ['deb', 'rpm']) {
+      const name = `OpenLess-Linux-${tagInfo.releaseCore}-${revision}-x86_64.${ext}`;
+      const alias = `OpenLess_linux_x86_64.${ext}`;
+      expect('openless-linux-x86_64', name);
+      expect('openless-linux-x86_64', alias);
+      linuxDownloads.set(name, alias);
+    }
+    expect('openless-linux-x86_64', 'SHA256SUMS-linux');
+  }
+
+  // Accept one exact package per architecture, including on a partial repair.
+  for (const [name, path] of files) {
+    const owner = packages.length === 1 ? packages[0] : relative(root, path).split(sep)[0];
+    if (expected.get(name) !== owner) throw new Error('Unexpected release asset: ' + name);
+  }
+  for (const name of expected.keys()) {
+    if (files.has(name)) continue;
+    if (name.endsWith('.sig')) throw new Error('Incomplete signed release payload: ' + name);
+    throw new Error('Release is missing ' + name);
+  }
+  if (linuxDownloads.size) {
+    const sums = parseSha256Sums(readFileSync(files.get('SHA256SUMS-linux'), 'utf8'));
+    if (sums.size !== linuxDownloads.size) throw new Error('Unexpected Linux checksum inventory');
+    for (const [name, alias] of linuxDownloads) {
+      const digest = sha256File(files.get(name));
+      if (digest !== sums.get(name) || digest !== sha256File(files.get(alias))) {
+        throw new Error('Linux package mismatch: ' + name);
+      }
     }
   }
-  for (const name of [...installers, ...payloads]) {
-    if (!names.includes(name)) throw new Error(`Release candidate is missing ${name}`);
-  }
-  const signatures = new Set([...payloads, ...names.filter(name => name.endsWith('.sig')).map(name => name.slice(0, -4))]);
+  if (signatures.length === 0) return;
   const scratch = ensureScratchDir('openless-verify-candidate-');
   try {
     const publicKey = readFileSync(join(DESKTOP_ROOT, 'updater.pub'), 'utf8').trim();
@@ -208,8 +255,8 @@ function verifyCandidateSignatures(directory, names, tagInfo, env) {
     const signature = join(scratch, 'payload.minisig');
     writeFileSync(key, Buffer.from(publicKey, 'base64'));
     for (const name of signatures) {
-      const payload = join(directory, name);
-      const encoded = readFileSync(`${payload}.sig`, 'utf8').trim();
+      const payload = files.get(name);
+      const encoded = readFileSync(files.get(`${name}.sig`), 'utf8').trim();
       writeFileSync(signature, Buffer.from(encoded, 'base64'));
       runCommand('minisign', ['-Vm', payload, '-p', key, '-x', signature, '-q'], { env });
       const fields = decodeMinisignCommentVersion(encoded);
@@ -246,16 +293,24 @@ export function publishReleaseAssets({
 
   const candidate = env.REQUIRE_SIGNED_CANDIDATE === 'true';
   const raw = resolve(artifactsDir);
-  if (candidate) {
-    for (const name of candidatePackages(tag)) {
-      if (!statSync(join(raw, name), { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error(`Missing downloaded candidate artifact: ${name}`);
+  const accepted = candidate || env.REQUIRE_ACCEPTED_PACKAGES === 'true';
+  const packages = accepted ? candidatePackages(tag, candidate ? 'all' : expectedPlatforms || 'all') : [];
+  if (accepted) {
+    if (lstatSync(resolvedStage).isSymbolicLink() ||
+        readdirSync(resolvedStage, { withFileTypes: true }).some(entry => !entry.isFile())) {
+      throw new Error('Unverified files in release stage');
+    }
+    // Single-artifact downloads can be extracted directly to the destination.
+    if (packages.length > 1) {
+      for (const name of packages) {
+        if (!statSync(join(raw, name), { throwIfNoEntry: false })?.isDirectory()) {
+          throw new Error(`Missing downloaded ${candidate ? 'candidate' : 'release'} artifact: ${name}`);
+        }
       }
     }
   }
   const allFiles = collectFilesRecursive(raw);
   const seenBasenames = new Map();
-  let stagedCount = 0;
   for (const srcPath of allFiles) {
     const name = basename(srcPath);
     // Apply the same device-acceptance gate to fresh and promoted Linux packages.
@@ -271,6 +326,17 @@ export function publishReleaseAssets({
       );
     }
     seenBasenames.set(name, srcPath);
+  }
+
+  if (accepted) {
+    const version = candidate ? checkVersionConsistency({ releaseTag: tag }) : null;
+    if (version && !version.ok) throw new Error(`Candidate version mismatch: ${version.mismatches.join(', ')}`);
+    verifyAcceptedFiles(seenBasenames, raw, packages, { ...tagInfo, version: version?.version || tagInfo.version }, env);
+  }
+  const selected = candidate ? candidatePackages(tag, expectedPlatforms || 'all') : null;
+  let stagedCount = 0;
+  for (const [name, srcPath] of seenBasenames) {
+    if (selected && !selected.includes(relative(raw, srcPath).split(sep)[0])) continue;
     copyFileSync(srcPath, join(resolvedStage, name), constants.COPYFILE_FICLONE);
     stagedCount += 1;
   }
@@ -281,12 +347,7 @@ export function publishReleaseAssets({
 
   const currentNames = readdirSync(resolvedStage);
   rejectPausedAssets(currentNames);
-
-  if (candidate) {
-    const sourceVersion = checkVersionConsistency({ releaseTag: tag });
-    if (!sourceVersion.ok) throw new Error(`Candidate version mismatch: ${sourceVersion.mismatches.join(', ')}`);
-    verifyCandidateSignatures(resolvedStage, currentNames, { ...tagInfo, version: sourceVersion.version }, env);
-  }
+  if (accepted && currentNames.length !== stagedCount) throw new Error('Unverified files in release stage');
 
   if (!fullBeta && !dryRun && (candidate || env.TAURI_SIGNING_PRIVATE_KEY || currentNames.some(name => name.endsWith('.sig')))) {
     const versionMatch =

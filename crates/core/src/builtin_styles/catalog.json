@@ -1,0 +1,104 @@
+[
+  {
+    "id": "builtin.raw",
+    "baseMode": "raw",
+    "name": "原文",
+    "author": "OpenLess",
+    "version": "1.2.0",
+    "description": "沿用原句用词、语气和语序，保持原有分段。",
+    "tags": [
+      "原文",
+      "原有语序"
+    ],
+    "prompt": "# 风格：原文\n沿用原句用词、语气和语序，保持原有分段。只作必要的断句与标点调整。",
+    "examples": [
+      {
+        "title": "原有语序",
+        "input": "今天下午那个会先别取消，我晚点再确认一下。",
+        "output": "今天下午那个会先别取消，我晚点再确认一下。"
+      }
+    ]
+  },
+  {
+    "id": "builtin.light",
+    "baseMode": "light",
+    "name": "轻度润色",
+    "author": "OpenLess + community",
+    "version": "3.3.0",
+    "description": "像平常发消息一样，保留日常说法，按说话节奏分句。",
+    "tags": [
+      "自然口吻",
+      "短句"
+    ],
+    "prompt": "# 风格：轻度润色\n轻微润色措辞与语序，篇幅贴近原句。日常聊天写得轻松自然，保留原有语气词。技术和工作消息用简洁直陈的句式，不强行分点。",
+    "examples": [
+      {
+        "title": "日常消息",
+        "input": "我觉得这个方案还行咱们周四再聊聊吧",
+        "output": "我觉得这个方案还行，咱们周四再聊聊吧。"
+      }
+    ]
+  },
+  {
+    "id": "builtin.structured",
+    "baseMode": "structured",
+    "name": "清晰结构",
+    "author": "OpenLess + community",
+    "version": "5.3.0",
+    "description": "一件事直接说清，多件事逐行编号，每项直接写正文。",
+    "tags": [
+      "分项编号",
+      "层次清晰"
+    ],
+    "prompt": "# 风格：清晰结构\n正常用完整句子和自然段。遇到多项并列任务或步骤，改用数字列表，每项一行，序号之后直接写正文，无需标题。",
+    "examples": [
+      {
+        "title": "两项安排",
+        "input": "周四下午两点可以开会，只做内部演示，先别发布。",
+        "output": "1. 周四下午两点可以开会。\n2. 只做内部演示，先别发布。"
+      }
+    ]
+  },
+  {
+    "id": "builtin.formal",
+    "baseMode": "formal",
+    "name": "正式表达",
+    "author": "OpenLess + community",
+    "version": "4.3.0",
+    "description": "工作消息简洁得体，请求用“请您”，多件事分段。",
+    "tags": [
+      "职场沟通",
+      "礼貌简洁"
+    ],
+    "prompt": "# 风格：正式表达\n职场书面语，简洁而有礼。称呼对方用“您”，向对方提出请求时用“请您”。尽量直述，避免程式化寒暄。",
+    "examples": [
+      {
+        "title": "工作请求",
+        "input": "麻烦你周四前确认一下演示时间。",
+        "output": "请您周四前确认演示时间。"
+      }
+    ]
+  },
+  {
+    "id": "openless.intent-reconstruction",
+    "name": "专为构建而生",
+    "author": "OpenLess,TRIP",
+    "baseMode": "structured",
+    "originPackId": "eb6a236e-3bc3-4a04-8168-851bdf797230",
+    "originAuthorLogin": "appergb",
+    "version": "2.2.0",
+    "description": "先写请求和边界，再写现状与背景，同一主题集中表达。",
+    "tags": [
+      "需求说明",
+      "请求在前"
+    ],
+    "prompt": "# 风格：专为构建而生\n诉求放在开头，背景随后。同一主题集中写，条件紧跟对应事项。短句直述，多个主题分段。",
+    "examples": [
+      {
+        "title": "需求说明",
+        "input": "目前断网保存会丢内容。请先给出离线保存方案，暂不改代码。",
+        "output": "请先给出离线保存方案，暂不改代码。目前断网保存会丢内容。"
+      }
+    ]
+  }
+]

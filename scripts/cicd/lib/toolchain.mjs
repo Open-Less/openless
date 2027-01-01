@@ -1,11 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
   MACOS_ROOT,
-  PINNED_ANDROID_NDK,
-  TAURI_ROOT,
   isCi,
+  runCommand,
 } from './context.mjs';
 
 const OPTIONAL_SIGNING_ENV_KEYS = [
@@ -21,23 +20,6 @@ const OPTIONAL_SIGNING_ENV_KEYS = [
   'APPLE_API_KEY_PATH',
   'TAURI_SIGNING_PRIVATE_KEY',
   'TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
-  'ANDROID_KEYSTORE_BASE64',
-  'ANDROID_KEYSTORE_PASSWORD',
-  'ANDROID_KEY_ALIAS',
-  'ANDROID_KEY_PASSWORD',
-  'HARMONY_RELEASE_CERT_BASE64',
-  'HARMONY_RELEASE_PROFILE_BASE64',
-  'HARMONY_RELEASE_KEYSTORE_BASE64',
-  'HARMONY_RELEASE_KEYSTORE_PASSWORD',
-  'HARMONY_RELEASE_KEY_PASSWORD',
-  'HARMONY_TEST_CERT_BASE64',
-  'HARMONY_TEST_PROFILE_BASE64',
-  'HARMONY_TEST_KEYSTORE_BASE64',
-  'HARMONY_TEST_KEYSTORE_PASSWORD',
-  'HARMONY_TEST_KEY_PASSWORD',
-  'APPGALLERY_CLIENT_ID',
-  'APPGALLERY_CLIENT_SECRET',
-  'APPGALLERY_APP_ID',
 ];
 
 export function sanitizeSigningEnv(baseEnv = process.env) {
@@ -112,69 +94,17 @@ export function buildCargoEnv({
   return env;
 }
 
-export function resolveAndroidNdkEnv(baseEnv = process.env) {
-  const androidHome =
-    baseEnv.ANDROID_HOME ||
-    baseEnv.ANDROID_SDK_ROOT ||
-    (process.platform === 'darwin'
-      ? join(baseEnv.HOME ?? '', 'Library/Android/sdk')
-      : join(baseEnv.HOME ?? '', 'Android/Sdk'));
-
-  let ndkHome = baseEnv.ANDROID_NDK_HOME || baseEnv.NDK_HOME || '';
-  if (!ndkHome && androidHome) {
-    const pinnedCandidate = join(androidHome, 'ndk', PINNED_ANDROID_NDK);
-    if (existsSync(pinnedCandidate)) {
-      ndkHome = pinnedCandidate;
-    }
+// A successful Cargo filter can match no tests, or only ignored tests.
+export function requireCargoTests(args, names, { dryRun = false } = {}) {
+  const result = runCommand('cargo', ['test', '--locked', ...args, '--show-output', '--format', 'pretty'], {
+    dryRun, capture: true, allowFailure: true,
+  });
+  if (dryRun) return;
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  if (result.status !== 0) throw result.error ?? new Error('Cargo tests failed: ' + names.join(', '));
+  const lines = new Set(result.stdout.split(/\r?\n/));
+  for (const name of names) {
+    if (!lines.has('test ' + name + ' ... ok')) throw new Error('Required Rust test did not pass: ' + name);
   }
-  if (!ndkHome || !existsSync(ndkHome)) {
-    throw new Error(
-      `Android NDK not found. Expected ANDROID_NDK_HOME or ${join(androidHome || '<ANDROID_HOME>', 'ndk', PINNED_ANDROID_NDK)}.`,
-    );
-  }
-
-  const hostTag =
-    process.platform === 'darwin'
-      ? 'darwin-x86_64'
-      : process.platform === 'win32'
-        ? 'windows-x86_64'
-        : 'linux-x86_64';
-  const prebuiltBin = join(ndkHome, 'toolchains', 'llvm', 'prebuilt', hostTag, 'bin');
-  const ext = process.platform === 'win32' ? '.cmd' : '';
-  const arExt = process.platform === 'win32' ? '.exe' : '';
-
-  const env = {
-    ...baseEnv,
-    ANDROID_HOME: androidHome,
-    ANDROID_SDK_ROOT: androidHome,
-    ANDROID_NDK_HOME: ndkHome,
-    NDK_HOME: ndkHome,
-  };
-
-  if (existsSync(prebuiltBin)) {
-    const baseConfig = JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.conf.json'), 'utf8'));
-    const androidConfig = JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.android.conf.json'), 'utf8'));
-    // Tauri's initial build chooses this SDK for its linker. Gradle's Tauri
-    // subprocess restores the linker from the calling environment.
-    const minSdk = androidConfig.bundle?.android?.minSdkVersion ?? baseConfig.bundle.android.minSdkVersion;
-    const targetClangMap = [
-      ['aarch64_linux_android', 'aarch64-linux-android'],
-      ['armv7_linux_androideabi', 'armv7a-linux-androideabi'],
-      ['i686_linux_android', 'i686-linux-android'],
-      ['x86_64_linux_android', 'x86_64-linux-android'],
-    ];
-    for (const [ccSuffix, clangTarget] of targetClangMap) {
-      const cargoSuffix = ccSuffix.toUpperCase();
-      const clangPrefix = `${clangTarget}${minSdk}`;
-      env[`CC_${ccSuffix}`] = join(prebuiltBin, `${clangPrefix}-clang${ext}`);
-      env[`CXX_${ccSuffix}`] = join(prebuiltBin, `${clangPrefix}-clang++${ext}`);
-      env[`AR_${ccSuffix}`] = join(prebuiltBin, `llvm-ar${arExt}`);
-      env[`CARGO_TARGET_${cargoSuffix}_LINKER`] = join(
-        prebuiltBin,
-        `${clangPrefix}-clang${ext}`,
-      );
-    }
-  }
-
-  return env;
 }

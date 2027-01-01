@@ -16,6 +16,7 @@ cask "openless" do
   end
 
   auto_updates true
+  conflicts_with cask: "openless@beta"
   depends_on macos: (version.major.to_i >= 2 ? :sonoma : :monterey)
 
   app "OpenLess.app"

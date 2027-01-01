@@ -1,16 +1,9 @@
-# Core SQLite Store — Caller & Recovery Runbook
+# Offline SQLite recovery
 
-Structured local documents share `openless.sqlite3` under the profile's data directory (`Scope::DataDir`), while standalone file constructors use `<file>.sqlite3` (`Scope::File`). Implementation, schema migrations (`0001_init.sql`, `0002_source.sql`), and PRAGMA/durability assertions live in [`openless-core/src/store/`](../../openless-all/app/crates/openless-core/src/store/mod.rs) and [`store/tests.rs`](../../openless-all/app/crates/openless-core/src/store/tests.rs).
+Stop every host using the profile. Preserve the databases, WAL sidecars, migrated source and attachments together. Finish pending encrypted restore recovery before resolving a split store.
 
-## Non-Code Caller & Operator Contracts
+If `openless.sqlite3` and `preferences.json.sqlite3` disagree, inspect both payloads. Call [resolve_split_preferences](../../crates/core/src/store/split_preferences.rs) with the operator’s choice of `Shared` or `Standalone`. The operation takes the lifecycle lock. The standalone archive is `preferences.json.sqlite3.consolidated.bak*`. An unselected shared payload remains in `store_meta` as `split_preferences_previous_shared`.
 
-1. **Never mix scopes for one logical document**: Production hosts must use `BackendRepositories::open_persistent` / `PreferencesStore::at_data_dir_with_profile` rather than opening standalone `preferences.json.sqlite3` alongside `openless.sqlite3`.
-2. **Divergent split-preferences recovery**: If both `openless.sqlite3` and a legacy `preferences.json.sqlite3` contain different preference payloads, opening **fails closed** (including cloud sync publication) — no wall-clock ordering is used to guess a winner.
-   - Inspect both databases, close all open repositories (exclusive `.store-lifecycle.lock`), and finish any pending encrypted restore recovery.
-   - Explicitly call `openless_core::store::resolve_split_preferences(data_dir, SplitPreferencesChoice::Shared | SplitPreferencesChoice::Standalone)`.
-   - The standalone database and WAL sidecars are archived as `preferences.json.sqlite3.consolidated.bak*`; an unselected shared payload is retained in `store_meta` under `split_preferences_previous_shared`.
-3. **Read-only legacy JSON escape hatch**: Set `OPENLESS_STORE_BACKEND=json` **before process start** to bypass on-disk SQLite completely and read original JSON or `.migrated.bak` files strictly read-only (writes, resets, and SQLite rollbacks are refused).
-4. **Offline rollback**: Only run `store::revert_data_dir` while every host for that directory is stopped.
-5. **Intentional filesystem exclusions**: `encrypted-sync/`, downloaded local ASR models, audio recordings, `history-materials/`, style-pack binary assets, Rime/IME assets, and process-leased dictation references stay on the filesystem outside SQLite.
+For read-only diagnostics, set `OPENLESS_STORE_BACKEND=json` before starting the process. If any entry is incompatible, use a compatible client to inspect the original. A partial history view is unsafe as a restore source.
 
-> Note: Power-loss durability still depends on OS/storage honoring `fsync`; `store/tests.rs` and `store/safety_tests.rs` verify SQLite PRAGMAs, WAL durability, corruption quarantine, and concurrent import contracts.
+Run `store::revert_data_dir` offline only. [Recovery tests](../../crates/core/src/store/safety_tests.rs) cover interrupted imports and rollback.

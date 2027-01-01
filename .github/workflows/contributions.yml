@@ -1,0 +1,35 @@
+name: Contribution checks
+on:
+  pull_request:
+    branches: [beta]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
+  issues:
+    types: [opened, edited, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/cicd/lib
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check pull request title
+        if: github.event_name == 'pull_request'
+        run: node scripts/cicd/lib/contributions.mjs
+      - name: Check issue title and labels
+        if: github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/labels" --jq '.[].name' |
+            node scripts/cicd/lib/contributions.mjs

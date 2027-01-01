@@ -2,6 +2,9 @@ name: Linux packages
 
 on:
   workflow_call:
+    outputs:
+      artifact_id:
+        value: ${{ jobs.collect.outputs.artifact_id }}
     inputs:
       source_sha:
         type: string
@@ -21,6 +24,9 @@ permissions:
 
 jobs:
   package:
+    outputs:
+      deb_id: ${{ matrix.format == 'deb' && steps.upload.outputs.artifact-id || '' }}
+      rpm_id: ${{ matrix.format == 'rpm' && steps.upload.outputs.artifact-id || '' }}
     name: Build and verify ${{ matrix.format }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -44,24 +50,21 @@ jobs:
         with:
           cache-key: linux-host-packages-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           remote-objects: ${{ inputs.remote_objects }}
           profile: check
           cache-on-failure: 'false'
           source-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
-          workspaces: openless-all/app -> target
+            . -> target
+            apps/desktop/linux -> target
+          workspaces: . -> target
       - name: Compute Fedora RPM source cache identity
         if: matrix.format == 'rpm'
         id: rpm-source
         shell: bash
         env:
           INPUT_WORKSPACES: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
+            . -> target
+            apps/desktop/linux -> target
         run: |
           set -euo pipefail
           hash="$(node scripts/cicd/lib/rust-cache.mjs source-hash --workspaces "$INPUT_WORKSPACES")"
@@ -72,13 +75,13 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: |
-            openless-all/app/.cache/rpm/libdnf5
-            openless-all/app/.cache/rpm/dnf
-            openless-all/app/.cache/rpm/cargo
-            openless-all/app/.cache/rpm/rustup
-            openless-all/app/.cache/rpm/target
-            openless-all/app/.cache/rpm/fcitx5-plugin
-          key: rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-${{ hashFiles('openless-all/linux/scripts/fedora-host-packages.sh', 'openless-all/linux/scripts/package-linux.sh', 'openless-all/linux/scripts/build-linux-packages.sh') }}-${{ steps.rpm-source.outputs.hash }}
+            .cache/rpm/libdnf5
+            .cache/rpm/dnf
+            .cache/rpm/cargo
+            .cache/rpm/rustup
+            .cache/rpm/target
+            .cache/rpm/fcitx5-plugin
+          key: rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-${{ hashFiles('platforms/linux/scripts/fedora-host-packages.sh', 'platforms/linux/scripts/package-linux.sh', 'platforms/linux/scripts/build-linux-packages.sh') }}-${{ steps.rpm-source.outputs.hash }}
           restore-keys: |
             rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-
       - name: Normalize source timestamps for an exact Fedora RPM cache hit
@@ -86,8 +89,8 @@ jobs:
         shell: bash
         env:
           INPUT_WORKSPACES: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
+            . -> target
+            apps/desktop/linux -> target
         run: node scripts/cicd/lib/rust-cache.mjs touch --workspaces "$INPUT_WORKSPACES"
       - name: Build and test native package
         env:
@@ -111,24 +114,27 @@ jobs:
         continue-on-error: true
         with:
           path: |
-            openless-all/app/.cache/rpm/libdnf5
-            openless-all/app/.cache/rpm/dnf
-            openless-all/app/.cache/rpm/cargo
-            openless-all/app/.cache/rpm/rustup
-            openless-all/app/.cache/rpm/target
-            openless-all/app/.cache/rpm/fcitx5-plugin
+            .cache/rpm/libdnf5
+            .cache/rpm/dnf
+            .cache/rpm/cargo
+            .cache/rpm/rustup
+            .cache/rpm/target
+            .cache/rpm/fcitx5-plugin
           key: ${{ steps.rpm-cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@v6
+      - id: upload
+        uses: actions/upload-artifact@v6
         with:
           name: linux-${{ matrix.format }}-verified
           path: |
-            openless-all/app/target/linux-host-packages/*.${{ matrix.format }}
-            openless-all/app/target/linux-host-packages/SHA256SUMS
+            target/linux-host-packages/*.${{ matrix.format }}
+            target/linux-host-packages/SHA256SUMS
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
 
   collect:
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     name: Verify Linux checksums and collect packages
     needs: package
     runs-on: ubuntu-24.04
@@ -138,17 +144,19 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
-          pattern: linux-*-verified
+          digest-mismatch: error
+          artifact-ids: ${{ format('{0},{1}', needs.package.outputs.deb_id || 'missing', needs.package.outputs.rpm_id || 'missing') }}
           path: ${{ runner.temp }}/linux-inputs
       - name: Check packages against the native build manifests and create aliases
         run: |
           export OPENLESS_LINUX_VERSION=$(node --input-type=module -e '
             import { readLinuxPackageVersion } from "./scripts/cicd/lib/platforms/linux.mjs";
             console.log(readLinuxPackageVersion())')
-          bash openless-all/linux/scripts/build-linux-packages.sh collect "$RUNNER_TEMP/linux-inputs"
+          bash platforms/linux/scripts/build-linux-packages.sh collect "$RUNNER_TEMP/linux-inputs"
       - if: ${{ !inputs.ci }}
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: openless-linux-x86_64
@@ -156,10 +164,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           path: |
-            openless-all/app/target/linux-host-packages/*.deb
-            openless-all/app/target/linux-host-packages/*.rpm
-            openless-all/app/target/linux-host-packages/SHA256SUMS*
-            openless-all/app/target/linux-host-packages/direct-download/*
+            target/linux-host-packages/*.deb
+            target/linux-host-packages/*.rpm
+            target/linux-host-packages/SHA256SUMS*
+            target/linux-host-packages/direct-download/*
       - if: inputs.ci && github.event_name != 'push'
         uses: actions/upload-artifact@v6
         with:
@@ -167,13 +175,13 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           path: |
-            openless-all/app/target/linux-host-packages/*.deb
-            openless-all/app/target/linux-host-packages/*.rpm
-            openless-all/app/target/linux-host-packages/SHA256SUMS*
+            target/linux-host-packages/*.deb
+            target/linux-host-packages/*.rpm
+            target/linux-host-packages/SHA256SUMS*
       - if: inputs.ci && github.event_name != 'push'
         uses: actions/upload-artifact@v6
         with:
           name: openless-linux-host-direct-download
           if-no-files-found: error
           compression-level: 0
-          path: openless-all/app/target/linux-host-packages/direct-download/*
+          path: target/linux-host-packages/direct-download/*

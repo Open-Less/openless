@@ -35,6 +35,42 @@ export function hasCachedXcodeGen(iosRoot = IOS_ROOT, env = process.env) {
   return commandExists('xcodegen', env);
 }
 
+function hasInstalledIosRimeHost() {
+  return (
+    existsSync(join(IOS_ROOT, '.build/rime-host/install/lib/librime.dylib')) &&
+    existsSync(join(IOS_ROOT, '.vendor/librime/src/rime_api.h')) &&
+    existsSync(join(IOS_ROOT, 'Resources/Rime/build/pinyin_simp.table.bin'))
+  );
+}
+
+function ensureCmake({ env, dryRun }) {
+  if (dryRun || !commandExists('cmake', env)) {
+    runCommand('brew', ['install', 'cmake'], {
+      cwd: IOS_ROOT,
+      env,
+      dryRun,
+      title: 'Install CMake via Homebrew if absent',
+    });
+  }
+}
+
+function buildIosRimeHost({ env, dryRun, nativeSourcesReady = false }) {
+  if (!nativeSourcesReady) {
+    runCommand('bash', ['scripts/bootstrap.sh', '--rime-only'], {
+      cwd: IOS_ROOT,
+      env,
+      dryRun,
+      title: 'Prepare pinned librime and Boost sources for host verification',
+    });
+  }
+  runCommand('bash', ['scripts/build-rime.sh', 'host'], {
+    cwd: IOS_ROOT,
+    env: { ...env, OPENLESS_PREDICTIONS_READY: '1' },
+    dryRun,
+    title: 'Build Rime host deployer and table assets',
+  });
+}
+
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
@@ -55,18 +91,12 @@ export function buildIos({
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
-  if (!dryRun && !commandExists('cmake', cargoEnv)) {
-    runCommand('brew', ['install', 'cmake'], {
-      cwd: IOS_ROOT,
-      env: cargoEnv,
-      title: 'Install CMake via Homebrew',
-    });
-  }
-
   const rimeReady = !dryRun && hasCachedIosRime(target);
+  const rimeHostReady = !dryRun && hasInstalledIosRimeHost();
   const xcodegenReady = !dryRun && hasCachedXcodeGen(IOS_ROOT, cargoEnv);
+  const nativeSourcesReady = !rimeReady || !xcodegenReady;
 
-  if (rimeReady && xcodegenReady) {
+  if (!nativeSourcesReady) {
     process.stdout.write(
       `[ios] Reusing cached XcodeGen and prebuilt Rime (${target})\n`,
     );
@@ -99,19 +129,15 @@ export function buildIos({
     title: 'Build offline prediction lexicon',
   });
 
+  if (!rimeHostReady || !rimeReady) ensureCmake({ env: cargoEnv, dryRun });
+  if (!rimeHostReady) buildIosRimeHost({ env: cargoEnv, dryRun, nativeSourcesReady });
+  runCommand('bash', ['scripts/test-rime.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Verify Rime composition',
+  });
   if (!rimeReady) {
-    runCommand('bash', ['scripts/build-rime.sh', 'host'], {
-      cwd: IOS_ROOT,
-      env: { ...cargoEnv, OPENLESS_PREDICTIONS_READY: '1' },
-      dryRun,
-      title: 'Build Rime host deployer & table assets',
-    });
-    runCommand('bash', ['scripts/test-rime.sh'], {
-      cwd: IOS_ROOT,
-      env: cargoEnv,
-      dryRun,
-      title: 'Verify Rime composition',
-    });
     runCommand('bash', ['scripts/build-rime.sh', target], {
       cwd: IOS_ROOT,
       env: { ...cargoEnv, OPENLESS_PREDICTIONS_READY: '1', OPENLESS_RIME_TABLES_READY: '1' },
@@ -236,14 +262,34 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     title: 'Verify iOS interface localization & resource contracts',
   });
 
-  runCommand(py.command, [...py.prefixArgs, 'openless-all/ios/scripts/prepare-core.py'], {
+  runCommand(py.command, [...py.prefixArgs, 'apps/ios/scripts/prepare-core.py'], {
     cwd: REPO_ROOT,
     env: cargoEnv,
     dryRun,
     title: 'Prepare isolated iOS mobile Core',
   });
 
-  runCommand('swift', ['test', '--package-path', 'openless-all/ios/Packages/OpenLessShared'], {
+  runCommand('bash', ['scripts/bootstrap-local-speech.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Prepare local speech xcframeworks',
+  });
+  runCommand('bash', ['scripts/check-catalyst-types.sh', '--device'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Type-check the app, keyboard and tests with the iOS device SDK',
+  });
+  runCommand('swift', ['test', '--package-path', 'apps/ios/Packages/LocalSpeech'], {
+    cwd: REPO_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Run LocalSpeech SwiftPM tests',
+  });
+
+  // The Darwin probes assert wall-clock deadlines. Keep them independent of the mailbox stress suite.
+  runCommand('swift', ['test', '--package-path', 'apps/ios/Packages/OpenLessShared', '--no-parallel'], {
     cwd: REPO_ROOT,
     env: cargoEnv,
     dryRun,
@@ -255,7 +301,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     [
       'test',
       '--manifest-path',
-      'openless-all/ios/CoreHost/Cargo.toml',
+      'platforms/ios-host/Cargo.toml',
       '--lib',
       '--locked',
       '--timings',
@@ -273,7 +319,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     [
       'clippy',
       '--manifest-path',
-      'openless-all/ios/CoreHost/Cargo.toml',
+      'platforms/ios-host/Cargo.toml',
       '-p',
       'openless-ios-host',
       '--all-targets',
@@ -296,7 +342,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
       [
         'test',
         '--manifest-path',
-        'openless-all/app/Cargo.toml',
+        'Cargo.toml',
         '-p',
         'openless-core',
         '--lib',
@@ -315,7 +361,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
       [
         'clippy',
         '--manifest-path',
-        'openless-all/app/Cargo.toml',
+        'Cargo.toml',
         '-p',
         'openless-core',
         '--all-targets',
@@ -339,6 +385,22 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     dryRun,
     title: 'Build iOS prediction lexicon',
   });
+  if (dryRun || !hasInstalledIosRimeHost()) {
+    ensureCmake({ env: cargoEnv, dryRun });
+    buildIosRimeHost({ env: cargoEnv, dryRun });
+  }
+  runCommand('bash', ['scripts/test-rime.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test Rime composition',
+  });
+  runCommand('bash', ['scripts/test-rime-vocabulary.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test the Rime vocabulary bridge',
+  });
   runCommand('bash', ['scripts/test-predictions.sh'], {
     cwd: IOS_ROOT,
     env: cargoEnv,
@@ -350,5 +412,11 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     env: cargoEnv,
     dryRun,
     title: 'Test iOS native audio pipeline',
+  });
+  runCommand('bash', ['scripts/test-voice-runtime.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test native speech event ordering, cancellation and model lifetime',
   });
 }
