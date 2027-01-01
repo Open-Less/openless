@@ -14,9 +14,11 @@ class Proof:
     def invalidate(self):
         self.epoch += 1
         self.have_text = False
+    def protected(self):
+        return (self.focused and self.enabled and
+                (self.purpose is None or self.purpose in (8, 9, 10) or bool(self.hints & (2048 | 4096))))
     def ready(self):
-        return (self.focused and self.enabled and self.have_text and self.purpose is not None
-                and self.purpose not in (8, 9, 10) and not self.hints & (2048 | 4096)
+        return (self.focused and self.enabled and self.have_text and not self.protected()
                 and 0 <= self.cursor == self.anchor <= len(self.text) <= 65536)
     def snapshot(self):
         return self.epoch, self.text, self.cursor, self.anchor
@@ -39,11 +41,12 @@ def self_test():
     p.anchor = 0
     assert not p.ready()
     p.anchor = p.cursor
-    p.purpose = 8
-    assert not p.ready()
+    for purpose in (None, 8, 9, 10):
+        p.purpose = purpose
+        assert p.protected() and not p.ready()
     p.purpose = 0
     p.hints = 4096
-    assert not p.ready()
+    assert p.protected() and not p.ready()
     p.hints = 0
     p.invalidate()
     assert before != p.snapshot() and p.snapshot() != expected_after and not p.ready()
@@ -126,7 +129,9 @@ def dispatch(request):
         reply(request, {'registered': bool(registered), 'selected': any(e.proof.ready() for e in engines)})
     elif op == 'capture':
         selected = [e for e in engines if e.proof.ready()]
-        if len(selected) != 1 or len(tickets) >= 256:
+        if any(e.proof.protected() for e in engines):
+            reply(request, {'protected': True})
+        elif len(selected) != 1 or len(tickets) >= 256:
             reply(request, None)
         else:
             ticket = uuid.uuid4().hex
@@ -142,8 +147,9 @@ def dispatch(request):
         target = tickets.pop(ticket, None)  # consume BEFORE dispatch
         return_tickets.pop(ticket, None)
         text = request.get('text', '')
-        if (not target or not isinstance(text, str) or '\x00' in text or len(text) > 65536
-                or not target[0].proof.ready() or target[0].proof.snapshot() != target[1]):
+        if not target or not target[0].proof.ready() or target[0].proof.snapshot() != target[1]:
+            reply(request, 'revoked')
+        elif not isinstance(text, str) or '\x00' in text or len(text) > 65536:
             reply(request, 'not_written')
         else:
             engine, before = target

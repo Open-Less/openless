@@ -239,7 +239,6 @@
     "assigned": "Assigned",
     "noResults": "No matching commands",
     "shortcutHint": "Click a shortcut to record; press Esc to cancel. In-app conflicts are checked automatically; conflicts with other apps or browser extensions cannot be fully detected.",
-    "fontSize": "Interface size",
     "scrollbars": "Show scrollbars",
     "scrollbarsSystem": "System",
     "scrollbarsScrolling": "When scrolling",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "Raw",
-        "desc": "Only adds punctuation and natural breaks — no rewriting or expansion.",
-        "sample": "Keeps spoken cadence; fillers like 'um' or 'you know' get dropped, but sentences stay intact."
+        "desc": "Keeps the original wording, tone, word order and paragraphs.",
+        "sample": "Don’t cancel this afternoon’s meeting yet. I’ll confirm later."
       },
       "light": {
         "name": "Light polish",
-        "desc": "Drops fillers, adds punctuation, and produces sendable natural prose.",
-        "sample": "Makes the transcript flow well without sounding scripted — your tone and habits remain."
+        "desc": "Keeps your everyday expressions and follows the rhythm of your speech.",
+        "sample": "I think this could work. Let’s talk more on Thursday."
       },
       "structured": {
         "name": "Structured",
-        "desc": "Combines full structurization with AI coding support — repairs errors and outputs clear headings and numbered hierarchy.",
-        "sample": "1. Core scope and module updates\n   (a) Split execution flow...\n   (b) Preserve exact parameters..."
+        "desc": "States one point directly. For several points, each gets a numbered line without a heading.",
+        "sample": "1. We could meet at 2 pm on Thursday.\n2. Keep the demo internal and hold off on releasing it."
       },
       "formal": {
         "name": "Formal",
-        "desc": "Blends structured cleanup with courteous formal register, honorific address, and restrained workplace etiquette.",
-        "sample": "Applies polite honorific address and respectful phrasing for clear, dignified workplace communication."
+        "desc": "Uses concise, polite language for work. Requests use “please” and separate topics get separate paragraphs.",
+        "sample": "Please confirm the demo time by Thursday."
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "Show on all displays",
       "capsuleDisplayModeRestartTitle": "Restart OpenLess to apply display mode",
       "capsuleDisplayModeRestartDesc": "Switching from all-screen display requires a restart to clear the previous capsule windows. Restart now?",
-      "capsuleStyleLabel": "Capsule style",
-      "capsuleStyleSiri": "Shimmer Siri style",
-      "capsuleStyleClassic": "Default style",
       "stableTranscriptionLabel": "Stable mode (record, then transcribe)",
       "stableTranscriptionDesc": "When enabled, ASR connects only after recording stops and receives the complete audio. Results arrive later, but connection delays and network instability during recording cannot interrupt capture.",
       "lowLatencyDictationLabel": "Low-latency capture",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "Launch at login",
       "startupAtBootDesc": "Start OpenLess automatically when you sign in.",
       "startupAtBootError": "Failed to toggle launch at login: {{message}}",
-      "capsuleTranscriptStyleLabel": "Live transcript style",
-      "capsuleTranscriptStyleDesc": "Choose between the default pill and the wide Aurora strip that rises above the capsule with progressive text and a polish sweep.",
-      "capsuleTranscriptStyleDefault": "Default",
-      "capsuleTranscriptStyleAurora": "Aurora",
       "enterToFinishLabel": "Press Enter to finish recording",
       "enterToFinishDesc": "Optional. In Toggle mode only, press plain Enter while recording to finish and transcribe. Modifier+Enter, Esc to cancel, your dictation shortcut, and Enter when idle stay unchanged.",
       "enterToFinishDescMacos": "Optional. In Toggle mode only, press plain Return while recording to finish and transcribe. Requires Accessibility/Input Monitoring permission; Modifier+Return, Esc, your dictation shortcut, and idle Return stay unchanged.",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "Release notes"
     },
     "personalize": {
-      "font": "Font size",
-      "fontDesc": "Scale the entire UI font size — applies instantly.",
-      "fontSmall": "Small",
-      "fontMedium": "Medium",
-      "fontLarge": "Large",
       "blur": "Glass blur intensity",
       "blurDesc": "Affects the inner backdrop-filter strength (the macOS system frosted layer can not be tuned at runtime)."
     },
@@ -3459,7 +3446,7 @@
       "chef": "Food service & cooking"
     },
     "intentPack": "Built for Builders",
-    "intentDescription": "Turn spoken ideas into clear, well-organized requirements.",
+    "intentDescription": "Leads with the request and its limits, then gives the background. Related details stay together.",
     "intentTag": "Overall intent",
     "capsulePreview": "Preview recording capsule",
     "capsulePreviewTitle": "Preview",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "{{count}} unread",
     "notificationsTotal": "{{count}} total",
     "notificationsAllRead": "All read",
-    "polishFallbackTitle": "Polish fell back to raw text"
+    "polishFallbackTitle": "Polish fell back to raw text",
+    "styleTags": {
+      "raw": [
+        "Raw",
+        "Original order"
+      ],
+      "light": [
+        "Conversational",
+        "Short sentences"
+      ],
+      "structured": [
+        "Numbered points",
+        "Clear layout"
+      ],
+      "formal": [
+        "Work messages",
+        "Polite and concise"
+      ],
+      "intent": [
+        "Requirements",
+        "Request first"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "Only adds punctuation and natural breaks — no rewriting or expansion.",
+      "light": "Drops fillers, adds punctuation, and produces sendable natural prose.",
+      "structured": "Combines full structurization with AI coding support — repairs errors and outputs clear headings and numbered hierarchy.",
+      "formal": "Blends structured cleanup with courteous formal register, honorific address, and restrained workplace etiquette.",
+      "intent": "Turn spoken ideas into clear, well-organized requirements."
+    },
+    "intentSample": "Please propose a way to save offline first. Don’t change the code yet. Saving offline currently loses data."
   }
 }

@@ -1,4 +1,5 @@
-use super::*;
+use super::PasteReceipt;
+use openless_core::text_delivery::bound_native::{Failure, Native, TextRange};
 use std::cell::{Cell, RefCell};
 
 struct Editor {
@@ -66,6 +67,40 @@ impl Native for Editor {
 
     fn submit(&self, _: &(), _: &str) -> Result<(), Failure> {
         panic!("confirmation must never replay the edit")
+    }
+}
+
+#[test]
+fn an_empty_editor_can_drop_its_placeholder_without_authorizing_return() {
+    for after in ["工具🙂", "工具🙂\n"] {
+        let editor = Editor::new("\n", Some(span(0, 0)));
+        let proof = editor.capture("工具🙂");
+        assert!(!proof.permits_return());
+        assert!(proof.unchanged(&editor, &()));
+        editor.value.replace(after.into());
+        editor.range.set(Some(span(4, 0)));
+        assert!(proof.confirm(&editor, &(), &(), "工具🙂", || false));
+    }
+}
+
+#[test]
+fn a_placeholder_receipt_never_discards_real_context_or_accepts_a_partial_write() {
+    for (before, text, after, end) in [
+        (" ", "x", "x", 1),
+        ("\n\n", "x", "x", 1),
+        ("z", "x", "x", 1),
+        ("\n", "x", "y", 1),
+        ("\n", "abc", "ab", 2),
+        ("\n", "x", "xx", 2),
+        ("\n", "x", "x", 0),
+        ("\n", "x\n", "x\n", 2),
+        ("\n", "\n", "\n", 1),
+    ] {
+        let editor = Editor::new(before, Some(span(0, 0)));
+        let proof = editor.capture(text);
+        editor.value.replace(after.into());
+        editor.range.set(Some(span(end, 0)));
+        assert!(!proof.confirm(&editor, &(), &(), text, || false), "{before:?} -> {after:?}");
     }
 }
 
@@ -165,14 +200,6 @@ fn short_value_only_editor_can_prove_normalized_insertion_and_replacement() {
         assert_eq!(proof.confirm(&editor, &(), &(), "é\n", || false), expected);
         assert!(!proof.permits_return());
     }
-}
-
-#[test]
-fn value_only_overlap_and_duplicate_paste_are_not_receipts() {
-    assert_eq!(unique_change("aaa", "aa", "aa", "a"), None);
-    assert_eq!(unique_change("a", "abb", "", "b"), None);
-    assert_eq!(unique_change("a", "ab", "", "b"), Some(2));
-    assert_eq!(unique_change("🙂ab", "🙂b", "ab", "b"), Some(3));
 }
 
 pub(crate) fn assert_appkit_receipt(text: &str, actual: &str, location: u64, length: u64) {

@@ -408,16 +408,26 @@ fn notify(live: &Live, symbol: i32, pressed: bool) -> Result<(), BackendError> {
         );
     result.map_err(|_| failure(BackendErrorCode::OutcomeUnknown))
 }
-pub(crate) fn capture(access: &crate::TextAccess) -> Option<CapturedTextTarget> {
+pub(crate) fn capture(
+    access: &crate::TextAccess,
+    clipboard: crate::LinuxClipboard,
+) -> Option<CapturedTextTarget> {
     let live = state()
         .lock()
         .unwrap()
         .live
         .clone()
         .filter(|live| live.alive.load(Ordering::Acquire))?;
-    let target = access.capture_keyboard().ok()?;
+    let target = match access.capture_keyboard() {
+        Ok(target) => target,
+        Err(error) if error.code == BackendErrorCode::PermissionDenied => {
+            return Some(openless_core::text_delivery::refused_target(error));
+        }
+        Err(_) => return None,
+    };
     Some(CapturedTextTarget {
         inserter: Arc::new(Frozen {
+            clipboard,
             live,
             target: Arc::new(target),
         }),
@@ -425,6 +435,7 @@ pub(crate) fn capture(access: &crate::TextAccess) -> Option<CapturedTextTarget> 
     })
 }
 struct Frozen {
+    clipboard: crate::LinuxClipboard,
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
 }
@@ -435,11 +446,11 @@ impl TextInserter for Frozen {
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = KeyboardSession {
+            clipboard: self.clipboard.clone(),
             live: self.live.clone(),
             target: self.target.clone(),
             auto_enter_after_insert: context.insertion.auto_enter_after_insert,
             inserted_text: Arc::new(Mutex::new(None)),
-            return_sent: Arc::default(),
             done: Arc::default(),
             cancelled: Arc::default(),
         };
@@ -447,11 +458,11 @@ impl TextInserter for Frozen {
     }
 }
 struct KeyboardSession {
+    clipboard: crate::LinuxClipboard,
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
     auto_enter_after_insert: bool,
     inserted_text: Arc<Mutex<Option<String>>>,
-    return_sent: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
@@ -463,16 +474,16 @@ impl TextInsertionSession for KeyboardSession {
         Box::pin(async { Ok(InsertWriteResult { written_chars: 0 }) })
     }
     fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || crate::copy_to_system_clipboard(&text))
-                .await
-                .map_err(|_| failure(BackendErrorCode::OutcomeUnknown))??;
-            Ok(())
-        })
+        Box::pin(
+            self.clipboard
+                .clone()
+                .recover_text(text, self.cancelled.clone()),
+        )
     }
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let live = self.live.clone();
         let target = self.target.clone();
+        let clipboard = self.clipboard.clone();
         let auto_enter = self.auto_enter_after_insert;
         let inserted_text = self.inserted_text.clone();
         let done = self.done.clone();
@@ -481,21 +492,26 @@ impl TextInsertionSession for KeyboardSession {
             if done.swap(true, Ordering::AcqRel) {
                 return Err(failure(BackendErrorCode::InvalidState));
             }
-            let symbols = symbols(&text)?;
-            tokio::task::spawn_blocking(move || {
+            let recovery_text = text.clone();
+            let stopped = cancelled.clone();
+            let result = tokio::task::spawn_blocking(move || {
                 target.validate(&text)?;
+                let symbols = symbols(&text)?;
                 let mut dispatched = false;
                 let effect_deadline = Instant::now() + Duration::from_secs(5);
                 for symbol in symbols {
-                    if cancelled.load(Ordering::Acquire)
-                        || !live.alive.load(Ordering::Acquire)
-                        || !target.focused()
+                    let revoked = cancelled.load(Ordering::Acquire)
                         || crate::session_lifecycle::capture_blocked()
+                        || !target.focused();
+                    if revoked
+                        || !live.alive.load(Ordering::Acquire)
                         || owner(&live.connection).as_deref() != Some(&live.owner)
                         || Instant::now() >= effect_deadline
                     {
                         return Err(failure(if dispatched {
                             BackendErrorCode::OutcomeUnknown
+                        } else if revoked {
+                            BackendErrorCode::Cancelled
                         } else {
                             BackendErrorCode::InvalidState
                         }));
@@ -522,7 +538,13 @@ impl TextInsertionSession for KeyboardSession {
                 Err(failure(BackendErrorCode::OutcomeUnknown))
             })
             .await
-            .map_err(|_| failure(BackendErrorCode::OutcomeUnknown))?
+            .map_err(|_| failure(BackendErrorCode::OutcomeUnknown))?;
+            openless_core::text_delivery::recover_rejected(
+                result,
+                !stopped.load(Ordering::Acquire),
+                || clipboard.recover_text(recovery_text, stopped),
+            )
+            .await
         })
     }
     fn request_cancel(&self) {
@@ -533,17 +555,15 @@ impl TextInsertionSession for KeyboardSession {
         let target = self.target.clone();
         let auto_enter = self.auto_enter_after_insert;
         let inserted_text = self.inserted_text.clone();
-        let return_sent = self.return_sent.clone();
         let cancelled = self.cancelled.clone();
         Box::pin(async move {
             if !auto_enter
                 || cancelled.load(Ordering::Acquire)
-                || return_sent.swap(true, Ordering::AcqRel)
                 || crate::session_lifecycle::capture_blocked()
             {
                 return Ok(false);
             }
-            let Some(text) = inserted_text.lock().unwrap().clone() else {
+            let Some(text) = inserted_text.lock().unwrap().take() else {
                 return Ok(false);
             };
             tokio::task::spawn_blocking(move || {

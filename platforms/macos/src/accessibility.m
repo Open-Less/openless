@@ -5,14 +5,17 @@
 
 bool openless_observe_app_access(void) {
     @autoreleasepool {
-        if (!AXIsProcessTrusted()) return false;
-        OLNoteTrustedBuild();
-        return true;
+        return OLRecordAccess(AXIsProcessTrusted());
     }
 }
 
-void openless_prepare_access_request(void) {
-    @autoreleasepool { OLRemovePreviousGrant(NO); }
+bool openless_request_app_access(void) {
+    @autoreleasepool {
+        if (openless_observe_app_access()) return true;
+        OLRemovePreviousGrant();
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        return OLRecordAccess(AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options));
+    }
 }
 
 bool openless_app_access_scopes_available(void) {

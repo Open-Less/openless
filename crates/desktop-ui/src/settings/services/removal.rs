@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use crate::ui::{ListDeleteCollapse, Popconfirm};
 
 impl Services {
@@ -108,7 +109,7 @@ impl Workspace {
                     editor.pending = false;
                 }
                 if result.is_err() {
-                    s.toast(s.t("channelEditor.deleteFailed"), true, cx);
+                    s.toast_status(s.t("channelEditor.deleteFailed"), ToastTone::Error, cx);
                     s.refresh_channels(cx);
                     return;
                 }
@@ -136,7 +137,7 @@ impl Workspace {
                     state.directory.remove(kind, &id);
                     s.refresh_channels(cx);
                 }
-                s.toast(s.t("common.deleted"), false, cx);
+                s.toast_status(s.t("common.deleted"), ToastTone::Done, cx);
             },
         );
         cx.notify();

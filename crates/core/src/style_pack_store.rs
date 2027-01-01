@@ -1048,13 +1048,24 @@ pub fn migrate_style_packs_from_preferences(
     preferences: &UserPreferences,
 ) -> bool {
     let mut changed = false;
-    let legacy_prompts = preferences.style_system_prompts.clone();
+    let legacy_prompts = &preferences.style_system_prompts;
     for builtin in builtin_style_packs()
         .into_iter()
         .filter(|pack| builtin_mode(&pack.id).is_some())
     {
         if let Some(index) = packs.iter().position(|pack| pack.id == builtin.id) {
             let pack = &mut packs[index];
+            if !pack.prompt.trim().is_empty() {
+                let current = pack.version == builtin.version && pack.prompt == builtin.prompt;
+                if pack.base_mode != builtin.base_mode
+                    || !current
+                        && crate::style_packs::releases::released_dictation_version(pack)
+                            != Some(pack.version.as_str())
+                {
+                    // Preserve unknown revisions and an edited style's empty inheritance slot.
+                    continue;
+                }
+            }
             if pack.kind != StylePackKind::Builtin {
                 pack.kind = StylePackKind::Builtin;
                 changed = true;
@@ -1105,8 +1116,11 @@ pub fn migrate_style_packs_from_preferences(
             }
         } else {
             let mut pack = builtin;
-            pack.prompt = legacy_prompts.for_mode(pack.base_mode).to_string();
-            if let Some(version) = crate::style_packs::released_dictation_version(&pack) {
+            let legacy = legacy_prompts.for_mode(pack.base_mode);
+            if !legacy.trim().is_empty() {
+                pack.prompt = legacy.to_owned();
+            }
+            if let Some(version) = crate::style_packs::releases::released_dictation_version(&pack) {
                 pack.version = version.into();
             }
             pack.enabled = preferences.enabled_modes.contains(&pack.base_mode);
@@ -1122,48 +1136,29 @@ pub fn migrate_style_packs_from_preferences(
 }
 
 fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
-    use crate::style_packs::{
-        is_known_intent_release, normalize_synced_builtin_pack, released_dictation_version,
-        upgrade_shipped_builtin_metadata, BUILTIN_INTENT_ID,
-    };
+    use crate::style_packs::{releases, BUILTIN_INTENT_ID};
+
     let mut changed = false;
     for builtin in builtin_style_packs() {
-        let indices: Vec<usize> = packs
-            .iter()
-            .enumerate()
-            .filter(|(_, pack)| {
-                pack.id == builtin.id
-                    || builtin.id == BUILTIN_INTENT_ID && is_known_intent_release(pack)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        if !indices.is_empty() {
-            for index in indices {
-                let local = &mut packs[index];
-                let intent = builtin.id == BUILTIN_INTENT_ID;
-                let released = if intent {
-                    is_known_intent_release(local)
-                } else {
-                    local.kind == StylePackKind::Builtin
-                        && released_dictation_version(local).is_some()
-                };
-                let before_kind = local.kind;
-                normalize_synced_builtin_pack(local);
-                changed |= before_kind != local.kind;
-                if version_newer(&builtin.version, &local.version) && released {
-                    local.version = builtin.version.clone();
-                    local.prompt = builtin.prompt.clone();
-                    if intent {
-                        local.selection_prompt = builtin.selection_prompt.clone();
-                        local.kind = StylePackKind::Builtin;
-                    } else {
-                        upgrade_shipped_builtin_metadata(local, &builtin);
-                    }
-                    local.updated_at = Some(crate::timestamps::now_utc_text());
-                    changed = true;
-                }
+        let mut present = false;
+        for local in packs.iter_mut() {
+            let intent = builtin.id == BUILTIN_INTENT_ID;
+            let known_intent = intent && releases::is_known_intent_release(local);
+            if local.id != builtin.id && !known_intent {
+                continue;
             }
-        } else {
+            present = true;
+            if known_intent && local.kind == StylePackKind::Imported {
+                local.kind = StylePackKind::Builtin;
+                changed = true;
+            }
+            if let Some(mut upgraded) = releases::upgraded_builtin(local) {
+                upgraded.updated_at = Some(crate::timestamps::now_utc_text());
+                *local = upgraded;
+                changed = true;
+            }
+        }
+        if !present {
             packs.push(builtin);
             changed = true;
         }
@@ -1212,27 +1207,6 @@ fn builtin_mode(id: &str) -> Option<PolishMode> {
     ]
     .into_iter()
     .find(|mode| builtin_style_pack_id(*mode) == id)
-}
-
-fn version_newer(left: &str, right: &str) -> bool {
-    let parts = |value: &str| {
-        value
-            .split('-')
-            .next()
-            .unwrap_or(value)
-            .split('.')
-            .map(|part| part.parse::<u64>().unwrap_or(0))
-            .collect::<Vec<_>>()
-    };
-    let left = parts(left);
-    let right = parts(right);
-    (0..left.len().max(right.len()))
-        .find_map(|index| {
-            let left = left.get(index).copied().unwrap_or(0);
-            let right = right.get(index).copied().unwrap_or(0);
-            (left != right).then_some(left > right)
-        })
-        .unwrap_or(false)
 }
 
 pub fn sync_style_pack_preferences(preferences: &mut UserPreferences, packs: &[StylePack]) -> bool {

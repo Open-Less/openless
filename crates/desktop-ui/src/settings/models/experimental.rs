@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use gpui_component::Disableable;
 use openless_core::experimental_asr::{
     ExperimentalAsrModel as Model, ExperimentalAsrPhase as Phase,
@@ -26,7 +27,7 @@ impl Workspace {
         self.model_op(
             model.model_id().into(),
             async move { Ok(service.delete_model(model).await?) },
-            |s, _, cx| s.toast(s.t("common.deleted"), false, cx),
+            |s, _, cx| s.toast_status(s.t("common.deleted"), ToastTone::Done, cx),
             cx,
         );
     }

@@ -1,20 +1,33 @@
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 mod credentials;
+mod directories;
 mod paths;
+#[cfg(any(windows, test))]
+mod roaming;
 pub(crate) mod siwc;
 
 pub(crate) use credentials::*;
 pub(crate) use paths::*;
 
-pub(crate) fn data_dir() -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let root = PathBuf::from(std::env::var_os("HOME").context("HOME not set")?)
-        .join("Library/Application Support");
-    #[cfg(windows)]
-    let root = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA not set")?);
-    Ok(root.join(crate::build_identity::DIRECTORY))
+pub(crate) use directories::*;
+
+pub(crate) struct StartupStorage {
+    pub paths: openless_core::desktop_paths::DesktopPaths,
+    #[cfg(all(windows, not(test)))]
+    pub relocation: Option<roaming::Relocation>,
+}
+
+impl StartupStorage {
+    pub fn open() -> Result<Self> {
+        let paths = directories()?;
+        Ok(Self {
+            #[cfg(all(windows, not(test)))]
+            relocation: roaming::migrate_roaming(&paths)?,
+            paths,
+        })
+    }
 }
 
 fn ensure_dir(dir: &Path) -> Result<()> {

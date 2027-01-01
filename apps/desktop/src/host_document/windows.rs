@@ -1,7 +1,7 @@
 use super::EditPair;
 use crate::vocab_card_placement::{AnchorSnapshot, Rect};
 use openless_core::host_document::ObservedInsertion;
-use openless_desktop_host::selection::direct_delivery;
+use openless_core::text_delivery::{direct_delivery, DeliveryEvidence};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc, OnceLock,
@@ -26,6 +26,7 @@ use windows::Win32::{
 type Callback = Box<dyn Fn(EditPair, Option<AnchorSnapshot>) -> bool + Send + Sync>;
 
 mod edit_settle;
+mod terminal;
 use edit_settle::{can_publish, has_edit_events, EditSettle};
 
 #[cfg(test)]
@@ -51,40 +52,48 @@ fn voice_edit_target_matches(
     Ok(())
 }
 
+struct Automation {
+    api: IUIAutomation,
+    _apartment: Apartment,
+}
+
+struct Apartment(bool);
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() }
+        }
+    }
+}
+
+impl Automation {
+    fn connect() -> Result<Self> {
+        unsafe {
+            // A worker previously used by WASAPI may already be in an STA.
+            // Only balance CoInitializeEx when this call acquired ownership.
+            let status = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if status != RPC_E_CHANGED_MODE {
+                status.ok()?;
+            }
+            let apartment = Apartment(status.is_ok());
+            let api: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            let timeouts: IUIAutomation2 = api.cast()?;
+            timeouts.SetConnectionTimeout(200)?;
+            timeouts.SetTransactionTimeout(200)?;
+            Ok(Self {
+                api,
+                _apartment: apartment,
+            })
+        }
+    }
+}
+
 fn with_voice_edit_uia<T>(
     read: impl FnOnce(&IUIAutomation) -> std::result::Result<T, String>,
 ) -> std::result::Result<T, String> {
-    unsafe {
-        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let initialized_here = if hr.is_ok() {
-            true
-        } else if hr == RPC_E_CHANGED_MODE {
-            // Tokio blocking workers that previously touched WASAPI/cpal stay STA.
-            // Do not fail or call CoUninitialize(); CUIAutomation8 still succeeds here.
-            false
-        } else {
-            return Err("voiceEditTargetUnavailable".to_string());
-        };
-        struct ComGuard(bool);
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                if self.0 {
-                    unsafe { CoUninitialize() }
-                }
-            }
-        }
-        let _com = ComGuard(initialized_here);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
-            .map_err(|_| "voiceEditTargetUnavailable".to_string())?;
-        let timeouts: IUIAutomation2 = uia
-            .cast()
-            .map_err(|_| "voiceEditTargetUnavailable".to_string())?;
-        timeouts
-            .SetConnectionTimeout(200)
-            .and_then(|_| timeouts.SetTransactionTimeout(200))
-            .map_err(|_| "voiceEditTargetUnavailable".to_string())?;
-        read(&uia)
-    }
+    let automation = Automation::connect().map_err(|_| "voiceEditTargetUnavailable".to_owned())?;
+    read(&automation.api)
 }
 
 pub(crate) fn focused_input_identity() -> Option<Vec<i32>> {
@@ -727,88 +736,123 @@ unsafe fn delivery_snapshot(element: &IUIAutomationElement) -> Result<DeliverySn
     Ok(DeliverySnapshot { prefix, selected, suffix, position })
 }
 
+enum DeliveryProbe<'a> {
+    Terminal(
+        terminal::TerminalCaret,
+        openless_core::text_delivery::terminal::TerminalEcho<'a>,
+    ),
+    Editor(HWND, IUIAutomationElement, DeliverySnapshot),
+}
+
+impl<'a> DeliveryProbe<'a> {
+    fn capture(
+        uia: &IUIAutomation,
+        target: &crate::selection::SelectionInsertionTarget,
+        text: &'a str,
+        current: &impl Fn() -> bool,
+    ) -> Option<Self> {
+        if !current() {
+            return None;
+        }
+        if crate::selection::is_terminal(target) {
+            if !crate::selection::window_target_is_current(target) {
+                return None;
+            }
+            let echo = openless_core::text_delivery::terminal::TerminalEcho::new(text)?;
+            let caret = terminal::TerminalCaret::capture(uia, echo.cap())?;
+            return Some(Self::Terminal(caret, echo));
+        }
+        unsafe {
+            let window = GetForegroundWindow();
+            let element = uia.GetFocusedElement().ok()?;
+            if element.CurrentIsPassword().ok()?.as_bool()
+                || !allowed_process(&element).ok()?
+                || !crate::selection::dictation_destination_is_current(target)
+                || !target.matches_frozen_control(&runtime_id(&element).ok()?)
+            {
+                return None;
+            }
+            let before = delivery_snapshot(&element).ok()?;
+            if Some(before.position) != target.dictation_position()
+                || !crate::selection::dictation_destination_is_current(target)
+            {
+                return None;
+            }
+            Some(Self::Editor(window, element, before))
+        }
+    }
+
+    fn observe(
+        &self,
+        uia: &IUIAutomation,
+        target: &crate::selection::SelectionInsertionTarget,
+        text: &str,
+        current: &impl Fn() -> bool,
+    ) -> Option<DeliveryEvidence> {
+        let started = Instant::now();
+        let within_budget = || started.elapsed() < Duration::from_secs(1);
+        while within_budget() && current() {
+            let evidence = match self {
+                Self::Terminal(caret, echo) => {
+                    if !crate::selection::window_target_is_current(target) {
+                        return None;
+                    }
+                    let observed = zeroize::Zeroizing::new(caret.echo(uia, echo.cap())?);
+                    echo.matches(&observed).then_some(DeliveryEvidence::Text)
+                }
+                Self::Editor(window, element, before) => unsafe {
+                    if GetForegroundWindow() != *window
+                        || element.CurrentIsPassword().ok()?.as_bool()
+                        || !allowed_process(element).ok()?
+                        || !uia
+                            .CompareElements(element, &uia.GetFocusedElement().ok()?)
+                            .ok()?
+                            .as_bool()
+                        || !current()
+                    {
+                        return None;
+                    }
+                    // A provider may briefly return a torn range. Retry
+                    // observation only while the original control still owns focus.
+                    delivery_snapshot(element)
+                        .ok()
+                        .filter(|after| {
+                            before.confirms(after, text)
+                                && crate::selection::post_insert_target_is_current(
+                                    target,
+                                    after.position.0,
+                                )
+                        })
+                        .map(|after| DeliveryEvidence::EditorCaret(after.position.0))
+                },
+            };
+            if evidence.is_some() {
+                return evidence.filter(|_| current() && within_budget());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+}
+
 pub(crate) fn insert_with_delivery_check<T>(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
     still_current: impl Fn() -> bool,
     insert: impl FnOnce() -> (T, bool),
-) -> (T, Option<u64>) {
-    unsafe {
-        if !still_current() || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            return (insert().0, None);
-        }
-        struct ComGuard;
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                unsafe { CoUninitialize() }
-            }
-        }
-        let _com = ComGuard;
-        let snapshot = (|| -> Result<_> {
-            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-            let timeouts: IUIAutomation2 = uia.cast()?;
-            timeouts.SetConnectionTimeout(200)?;
-            timeouts.SetTransactionTimeout(200)?;
-            let window = GetForegroundWindow();
-            let element = uia.GetFocusedElement()?;
-            if !still_current()
-                || element.CurrentIsPassword()?.as_bool()
-                || !allowed_process(&element)?
-                || !crate::selection::dictation_destination_is_current(target)
-            {
-                return Err(windows::core::Error::from_win32());
-            }
-            if !target.matches_frozen_control(&runtime_id(&element)?) {
-                return Err(windows::core::Error::from_win32());
-            }
-            let before = delivery_snapshot(&element)?;
-            if Some(before.position) != target.dictation_position()
-                || !crate::selection::dictation_destination_is_current(target)
-            {
-                return Err(windows::core::Error::from_win32());
-            }
-            Ok((uia, element, window, before))
-        })()
-        .ok();
-        let (result, verify) = insert();
-        let Some((uia, element, window, before)) = snapshot.filter(|_| verify) else {
-            return (result, None);
-        };
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(1) && still_current() {
-            let verified = (|| -> Result<Option<u64>> {
-                if GetForegroundWindow() != window
-                    || element.CurrentIsPassword()?.as_bool()
-                    || !allowed_process(&element)?
-                    || !uia
-                        .CompareElements(&element, &uia.GetFocusedElement()?)?
-                        .as_bool()
-                {
-                    return Err(windows::core::Error::from_win32());
-                }
-                if !still_current() {
-                    return Ok(None);
-                }
-                // UIA can briefly return a torn range while updating text and
-                // selection. Re-check identity on every read-only attempt.
-                let Ok(after) = delivery_snapshot(&element) else {
-                    return Ok(None);
-                };
-                Ok((before.confirms(&after, text)
-                    && still_current()
-                    && crate::selection::post_insert_target_is_current(target, after.position.0)
-                    && started.elapsed() < Duration::from_secs(1))
-                    .then_some(after.position.0))
-            })();
-            match verified {
-                Ok(Some(position)) => return (result, Some(position)),
-                Err(_) => break,
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            }
-        }
-        (result, None)
-    }
+) -> (T, Option<DeliveryEvidence>) {
+    let automation = Automation::connect().ok();
+    let observation = automation.as_ref().and_then(|session| {
+        DeliveryProbe::capture(&session.api, target, text, &still_current)
+            .map(|probe| (&session.api, probe))
+    });
+    let (result, verify) = insert();
+    let receipt = observation
+        .filter(|_| verify)
+        .and_then(|(uia, probe)| probe.observe(uia, target, text, &still_current));
+    (result, receipt)
 }
+
 struct Request {
     text: String,
     target: crate::selection::SelectionInsertionTarget,

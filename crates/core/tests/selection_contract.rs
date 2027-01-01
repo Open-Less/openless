@@ -1180,13 +1180,15 @@ async fn normal_selection_entry_serializes_full_input_and_rejects_incomplete_str
             let system = request["messages"][0]["content"].as_str().unwrap();
             let pack = backend.get_style_pack(&selected_id).unwrap();
             assert!(system.starts_with(openless_core::prompts::selection_kernel()));
-            assert!(system.contains(&openless_core::prompt_compose::compose_system_prompt(&pack.selection_prompt, &[])));
+            assert!(system.contains(&openless_core::prompt_compose::style_instructions(&pack.selection_prompt)));
             assert!(!system.contains("本版排版约定（覆盖旧版五层及空层规则）"));
-            assert_eq!(pack.version, "2.1.0");
+            assert_eq!(pack.version, "2.2.0");
             assert_eq!(pack.prompt, pack.selection_prompt);
-            let body = openless_core::prompt_compose::compose_system_prompt(&pack.prompt, &[]);
+            let body = openless_core::prompt_compose::style_instructions(&pack.prompt);
             assert_eq!(system.matches(body.as_str()).count(), 1);
-            assert!(system.contains("内部确认最终意思"));
+            assert_eq!(system.matches(openless_core::prompts::selection_kernel()).count(), 1);
+            assert_eq!(system.matches("保留否定、限制、人称、确定程度").count(), 1);
+            assert!(!system.contains("内部确认最终意思"));
             assert!(!system.contains("输出会原样替换该选区"));
         }
         assert_eq!(request["messages"][1]["content"], openless_core::prompts::selection_user_prompt(&original));
@@ -1488,7 +1490,10 @@ async fn selection_uses_its_imported_style_despite_live_dictation_style_switches
         for context in contexts {
             assert_eq!(context.polish.style_pack_id, pack.id);
             assert_eq!(context.polish.style_system_prompt, expected);
-            assert!(context.polish.selection_input);
+            assert_eq!(
+                context.polish.input_kind,
+                openless_core::PromptInputKind::SelectedText
+            );
             assert!(!context.polish.translation_active);
         }
         assert_eq!(runtime.protected.lock().unwrap().len(), 2);
@@ -1850,7 +1855,7 @@ struct ScriptedRevisionCall {
     raw_text: String,
     system_prompt: String,
     user_prompt: String,
-    selection_input: bool,
+    input_kind: openless_core::PromptInputKind,
 }
 
 enum ScriptedRevisionOutcome {
@@ -1931,7 +1936,7 @@ impl TextPolisher for ScriptedRevisionPolisher {
                 raw_text,
                 system_prompt,
                 user_prompt,
-                selection_input: context.polish.selection_input,
+                input_kind: context.polish.input_kind,
             });
         let outcome = self
             .outcomes
@@ -2137,7 +2142,10 @@ async fn preview_revision_lifecycle_supports_undo_redo_fork_without_recapture_hi
     let calls = polisher.calls();
     assert_eq!(calls.len(), 4);
     assert_eq!(calls[1].raw_text, "V1 初稿");
-    assert!(calls[1].selection_input);
+    assert_eq!(
+        calls[1].input_kind,
+        openless_core::PromptInputKind::SelectedText
+    );
     assert!(calls[1].system_prompt.contains("<selection_instruction>"));
     assert!(calls[1]
         .system_prompt

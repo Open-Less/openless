@@ -545,8 +545,8 @@
 通用 → 录音胶囊（原始目录文案为「胶囊样式」，构建时替换）。这里有录音胶囊预览，可以直接检查字幕和样式。
 
 - **显示位置**　录音胶囊总开关。macOS 与 Windows 可选鼠标屏或所有屏，Windows 还可选主屏或前台窗口屏。Linux 隐藏多屏选项。
-- **外观与预览**　默认风格 / 流光 Siri 风格，实时预览。流式原文关闭时显示音频条，开启后显示识别文本，非流式渠道等结果返回。
-- **字幕条件项**　开启流式原文后选默认 / 极光样式、原文字号 12 / 14 / 16 / 18 / 20 px。
+- **外观与预览**　录音胶囊使用默认样式，可点击预览。关闭流式原文时显示音频条，开启后随识别进度显示文字。非流式渠道在结果返回后显示文字。
+- **原文字号**　开启流式原文后可选择 12、14、16、18 或 20 px，默认 16 px。
 
 **关联**　[录音胶囊浮窗](#capsule) · [麦克风与录音](#mic) · [回到目录](#index)
 
@@ -1133,7 +1133,7 @@ AI 与模型 → 网络。
 
 **关联**　[麦克风与录音](#mic) · [录音胶囊](#capsulestyle) · [文字插入](#insert) · [翻译](#translate) · [听写素材](#materials) · [学词、回退与未存档提醒](#cards) · [回到目录](#index)
 
-**实现**　[crates/desktop-ui/src/capsule/panel.rs](../../crates/desktop-ui/src/capsule/panel.rs) · [crates/desktop-ui/src/capsule/panel/picker.rs](../../crates/desktop-ui/src/capsule/panel/picker.rs) · [crates/desktop-ui/src/capsule/rail.rs](../../crates/desktop-ui/src/capsule/rail.rs) · [crates/desktop-ui/src/capsule/siri.rs](../../crates/desktop-ui/src/capsule/siri.rs) · [crates/desktop-ui/src/capsule/control.rs](../../crates/desktop-ui/src/capsule/control.rs)
+**实现**　[crates/desktop-ui/src/capsule/panel.rs](../../crates/desktop-ui/src/capsule/panel.rs) · [crates/desktop-ui/src/capsule/panel/picker.rs](../../crates/desktop-ui/src/capsule/panel/picker.rs) · [crates/desktop-ui/src/capsule/rail.rs](../../crates/desktop-ui/src/capsule/rail.rs) · [crates/desktop-ui/src/capsule/draw.rs](../../crates/desktop-ui/src/capsule/draw.rs) · [crates/desktop-ui/src/capsule/control.rs](../../crates/desktop-ui/src/capsule/control.rs)
 
 <a id="selection"></a>
 

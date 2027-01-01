@@ -2,7 +2,7 @@ use crate::{
     Desktop, HostMessage, MicrophonePreview, Platform, Transport,
     notifications::{NotifAction, NotifKind, NotificationSpec},
     shell::{MainShell, Page, Workspace},
-    toast::ToastTone,
+    ui::{CompletionNotice, ToastTone},
     widgets::Artwork,
 };
 use anyhow::Result;
@@ -28,19 +28,19 @@ struct TestPlatform;
 // Exercise the exact backdrop, window-close and keyboard handlers with a
 // synthetic in-flight authorization. No OAuth credentials or network are used.
 fn exercise_login_guard(ws: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) {
-    use crate::actions::{CloseGuardSpec, DialogSpec};
+    use crate::{actions::CloseGuardSpec, ui::DialogSpec};
     use std::cell::Cell;
 
     let stops = Rc::new(Cell::new(0));
     let count = stops.clone();
     ws.dialog(
-        DialogSpec::new("Sign in", "Waiting for authorization", "Open GitHub"),
+        DialogSpec::new("Sign in", "Waiting for authorization", "Open GitHub")
+            .submit_when(|_, _| false),
         w,
         cx,
         |_, _, _, _| panic!("a close attempt cannot submit the login dialog"),
     );
     let id = ws.modal_id();
-    ws.dialog_options(440., false, false);
     ws.dialog_close_guard(CloseGuardSpec {
         title: ws.t("marketplace.oauth.cancelConfirmTitle"),
         message: ws.t("marketplace.oauth.cancelConfirmBody"),
@@ -324,7 +324,7 @@ pub fn run() {
         assert_eq!(toasts_pre.read(cx).active_message(), Some("Copied"));
         assert!(toasts_pre.read(cx).has_suspended_progress());
         view.update(cx, |ws, cx| {
-            assert!(ws.finish_progress_toast(pid, "Done", ToastTone::Done, None, cx));
+            assert!(ws.finish_progress_toast(pid, CompletionNotice::inline("Done", ToastTone::Done), cx));
         });
         assert!(!toasts_pre.read(cx).has_suspended_progress());
         assert_eq!(toasts_pre.read(cx).queued_count(), 1);
@@ -332,6 +332,21 @@ pub fn run() {
             ws.toast_status("Copy failed", ToastTone::Error, cx);
         });
         assert_eq!(toasts_pre.read(cx).active_message(), Some("Copy failed"));
+
+        let completion_view = cx.new(|cx| Workspace::new(desktop.clone(), Default::default(), cx));
+        completion_view.update(cx, |ws, cx| {
+            let task = ws.start_progress_toast("Exporting", cx);
+            ws.toasts_view.update(cx, |overlay, cx| overlay.dismiss(cx));
+            assert!(!ws.finish_progress_toast(task, CompletionNotice::done("Exported".into(), "test.txt"), cx));
+            assert_eq!(ws.notifications_view.read(cx).total_count(), 1);
+            let task = ws.start_progress_toast("Installing", cx);
+            assert!(ws.finish_progress_toast(
+                task, CompletionNotice::failed("Installation".into(), "Unavailable").background(true), cx,
+            ));
+            assert_eq!(ws.notifications_view.read(cx).total_count(), 2);
+        });
+        drop(completion_view);
+        println!("PASS completion notices: dismissed and background tasks recorded once");
 
         // 6. Windowed deferred action callbacks (re-entering notifications & toasts from
         //    within overlay action callbacks). Runs on macOS/Windows and any Linux display.
@@ -627,7 +642,7 @@ pub fn run() {
                 })
                 .expect("draw progress toast frame");
             view.update(cx, |ws, cx| {
-                assert!(ws.finish_progress_toast(prog, "Uploaded", ToastTone::Done, None, cx));
+                assert!(ws.finish_progress_toast(prog, CompletionNotice::inline("Uploaded", ToastTone::Done), cx));
             });
             window
                 .update(cx, |_, w, cx| {
@@ -697,18 +712,17 @@ pub fn run() {
                     });
             }
 
-            // Exercise Aurora transcript style in Settings and headless GPUI Panel (light & dark).
+            // Exercise live transcript in Settings and headless GPUI Panel (light & dark).
             view.update(cx, |ws, cx| {
                 ws.prefs.capsule_transcript_enabled = true;
-                ws.prefs.capsule_transcript_style = openless_core::CapsuleTranscriptStyle::Aurora;
                 ws.route_settings("general", "capsule", cx);
             });
             window
                 .update(cx, |_, w, cx| w.draw(cx).clear())
-                .expect("draw Aurora capsule settings");
+                .expect("draw capsule settings");
 
             let meter = Rc::new(std::cell::Cell::new(0.42f32));
-            let aurora_frame = Rc::new(openless_capsule::Frame {
+            let caption_frame = Rc::new(openless_capsule::Frame {
                 session_id: uuid::Uuid::new_v4().to_string(),
                 sequence: 1,
                 state: openless_capsule::CapsulePopupState {
@@ -716,11 +730,10 @@ pub fn run() {
                     audio_level: Some(0.42),
                     ..Default::default()
                 },
-                transcript: "极光实时字幕 Aurora live transcript strip".into(),
+                transcript: "识别原文 Live transcript".into(),
                 show_transcript: true,
                 transcript_hidden: false,
-                transcript_font_size: 15.,
-                transcript_style: openless_capsule::TranscriptStyle::Aurora,
+                transcript_font_size: openless_core::UserPreferences::default().capsule_transcript_font_size as f32,
                 processing_count: 0,
                 processing_translation: false,
                 processing_session_id: None,
@@ -728,11 +741,11 @@ pub fn run() {
                 leaving: false,
                 interactive: true,
             });
-            if let Ok(aurora_win) = cx.open_window(
+            if let Ok(caption_win) = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         point(px(0.), px(0.)),
-                        size(px(720.), px(188.)),
+                        size(px(460.), px(172.)),
                     ))),
                     show: false,
                     focus: false,
@@ -742,71 +755,63 @@ pub fn run() {
                     cx.new(|_| {
                         crate::capsule::panel::Panel::new(
                             desktop.clone(),
-                            aurora_frame.clone(),
+                            caption_frame.clone(),
                             crate::locale::Language::new("zh-CN"),
                             meter.clone(),
                         )
                     })
                 },
             ) {
-                let aurora_any: AnyWindowHandle = aurora_win.into();
+                let caption_any: AnyWindowHandle = caption_win.into();
                 for (phase, theme) in [
                     ("recording", openless_capsule::ThemeMode::Light),
                     ("polishing", openless_capsule::ThemeMode::Light),
                     ("polishing", openless_capsule::ThemeMode::Dark),
                     ("completed", openless_capsule::ThemeMode::Dark),
                 ] {
-                    aurora_win
+                    caption_win
                         .update(cx, |panel, _, _| {
-                            let mut next = (*aurora_frame).clone();
+                            let mut next = (*caption_frame).clone();
                             next.state.phase = phase.into();
                             next.theme = theme;
                             panel.present(Rc::new(next), crate::locale::Language::new("zh-CN"));
                         })
-                        .expect("update Aurora panel frame");
-                    aurora_any
+                        .expect("update caption panel frame");
+                    caption_any
                         .update(cx, |_, w, cx| w.draw(cx).clear())
-                        .unwrap_or_else(|err| panic!("draw Aurora panel ({phase}/{theme:?}): {err}"));
+                        .unwrap_or_else(|err| panic!("draw caption panel ({phase}/{theme:?}): {err}"));
                 }
-                // Exercise Classic & Siri (#1657) capsule layouts across 0.80 / 1.00 / 1.25 scale (#1696).
-                for style in [
-                    openless_core::CapsuleStyle::Classic,
-                    openless_core::CapsuleStyle::Siri,
-                ] {
-                    for scale in [0.80_f32, 1.00, 1.25] {
-                        for (phase, warming, selection_polish, text) in [
-                            ("recording", true, false, ""),
-                            ("recording", false, false, ""),
-                            ("polishing", false, false, ""),
-                            ("error", false, false, "Network connection timed out"),
-                            ("polishing", false, true, "Polishing selection"),
-                        ] {
-                            aurora_win
-                                .update(cx, |panel, _, _| {
-                                    let mut next = (*aurora_frame).clone();
-                                    next.show_transcript = false;
-                                    next.transcript_style = openless_capsule::TranscriptStyle::Default;
-                                    next.state.phase = phase.into();
-                                    next.state.warming = warming;
-                                    next.state.selection_polish = selection_polish;
-                                    next.state.text = text.into();
-                                    next.theme = openless_capsule::ThemeMode::Dark;
-                                    panel.set_style(style);
-                                    panel.set_scale(scale);
-                                    panel.present(Rc::new(next), crate::locale::Language::new("zh-CN"));
-                                })
-                                .expect("update scaled panel frame");
-                            aurora_any
-                                .update(cx, |_, w, cx| w.draw(cx).clear())
-                                .unwrap_or_else(|err| {
-                                    panic!(
-                                        "draw scaled panel ({style:?}, scale={scale}, phase={phase}, sel={selection_polish}): {err}"
-                                    )
-                                });
-                        }
+                for scale in [0.80_f32, 1.00, 1.25] {
+                    for (phase, warming, selection_polish, text) in [
+                        ("recording", true, false, ""),
+                        ("recording", false, false, ""),
+                        ("polishing", false, false, ""),
+                        ("error", false, false, "Network connection timed out"),
+                        ("polishing", false, true, "Polishing selection"),
+                    ] {
+                        caption_win
+                            .update(cx, |panel, _, _| {
+                                let mut next = (*caption_frame).clone();
+                                next.show_transcript = false;
+                                next.state.phase = phase.into();
+                                next.state.warming = warming;
+                                next.state.selection_polish = selection_polish;
+                                next.state.text = text.into();
+                                next.theme = openless_capsule::ThemeMode::Dark;
+                                panel.set_scale(scale);
+                                panel.present(Rc::new(next), crate::locale::Language::new("zh-CN"));
+                            })
+                            .expect("update scaled panel frame");
+                        caption_any
+                            .update(cx, |_, w, cx| w.draw(cx).clear())
+                            .unwrap_or_else(|err| {
+                                panic!(
+                                    "draw scaled panel (scale={scale}, phase={phase}, sel={selection_polish}): {err}"
+                                )
+                            });
                     }
                 }
-                let _ = aurora_any.update(cx, |_, w, _| w.remove_window());
+                let _ = caption_any.update(cx, |_, w, _| w.remove_window());
             }
 
             // Actionless system Warning notifications must be dismissible via close/clear-all.
@@ -1087,7 +1092,7 @@ pub fn run() {
                     .update(cx, |_, w, cx| {
                         view.update(cx, |ws, cx| {
                             ws.dialog(
-                                crate::actions::DialogSpec::new(
+                                crate::ui::DialogSpec::new(
                                     "Editing vocab",
                                     "Keep this open",
                                     "Save",
@@ -2108,11 +2113,11 @@ mod visual_capture {
                 })
             })
         }
-        fn request_microphone_permission(&self) -> Reply<()> {
-            panic!("capture cannot request microphone access")
-        }
-        fn request_accessibility_permission(&self) -> Reply<()> {
-            panic!("capture cannot request accessibility access")
+        fn request_permission(
+            &self,
+            _: openless_core::permissions::PermissionTarget,
+        ) -> Reply<PermissionSnapshot> {
+            panic!("capture cannot prompt for permissions")
         }
         fn hotkey_status(&self) -> Reply<HotkeyStatus> {
             Box::pin(async {
@@ -2531,7 +2536,8 @@ mod visual_capture {
             );
             anyhow::ensure!(
                 image.dimensions() == (expected.0 as u32, expected.1 as u32),
-                "PNG size differs from live window"
+                "PNG size {:?} differs from live window {expected:?}",
+                image.dimensions()
             );
             let (mut n, mut sum, mut square) = (0f64, 0f64, 0f64);
             for pixel in image.pixels().step_by(13) {
@@ -2562,14 +2568,16 @@ mod visual_capture {
         .await?
     }
 
+    mod history_scroll;
+
     struct Tour {
         win: AnyWindowHandle,
         view: Entity<Workspace>,
         dir: PathBuf,
     }
 
-    const LIGHT_100: (ThemeMode, &str) = (ThemeMode::Light, "medium");
-    const DARK_110: (ThemeMode, &str) = (ThemeMode::Dark, "large");
+    const LIGHT_100: ThemeMode = ThemeMode::Light;
+    const DARK_100: ThemeMode = ThemeMode::Dark;
     const STANDARD: (f32, f32) = (1000., 700.);
 
     impl Tour {
@@ -2591,7 +2599,7 @@ mod visual_capture {
             cx: &mut AsyncApp,
             page: Page,
             (width, height): (f32, f32),
-            (theme, scale): (ThemeMode, &str),
+            theme: ThemeMode,
         ) -> Result<()> {
             self.update(cx, |s, w, cx| {
                 let wanted = size(px(width), px(height));
@@ -2599,7 +2607,6 @@ mod visual_capture {
                     w.resize(wanted);
                 }
                 s.go(page, cx);
-                s.scale = scale.into();
                 s.prefs.theme_mode = theme;
             })
         }
@@ -2756,8 +2763,8 @@ mod visual_capture {
                 transcript: String::new(),
                 show_transcript: true,
                 transcript_hidden: false,
-                transcript_font_size: 15.,
-                transcript_style: openless_capsule::TranscriptStyle::Default,
+                transcript_font_size: openless_core::UserPreferences::default()
+                    .capsule_transcript_font_size as f32,
                 processing_count: 0,
                 processing_translation: false,
                 processing_session_id: None,
@@ -2767,7 +2774,7 @@ mod visual_capture {
             };
             let overlay = cx.update(|cx| {
                 let display = cx.primary_display().unwrap();
-                let metrics = CapsuleMetrics::for_scale(1.1);
+                let metrics = CapsuleMetrics::default();
                 let desktop = self.view.read(cx).desktop.clone();
                 window_manager::open_popup_overlay(
                     display.id(),
@@ -2877,9 +2884,87 @@ mod visual_capture {
             Ok(())
         }
 
+        async fn desktop_controls(&self, cx: &mut AsyncApp) -> Result<()> {
+            use openless_core::{history::report::ReportPeriod, usage_ledger::ServicePurpose};
+
+            self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
+            self.shot(cx, "activity").await?;
+            self.click(cx, 346., 237.)?;
+            self.click(cx, 596., 237.)?;
+            self.shot(cx, "activity-30-days-characters").await?;
+            self.page(cx, Page::Usage, STANDARD, LIGHT_100)?;
+            self.shot(cx, "usage").await?;
+            self.dark_shot(cx, "usage-dark").await?;
+
+            // In the seeded Chinese ledger choose post-processing, 7 days and Purpose.
+            self.click(cx, 875., 100.)?;
+            self.click(cx, 586., 100.)?;
+            self.click(cx, 325., 100.)?;
+            self.shot(cx, "usage-purpose-7-days-postprocess").await?;
+            self.update(cx, |s, _, _| {
+                assert_eq!(
+                    s.usage.visible_filters(),
+                    (
+                        1,
+                        ReportPeriod::Last7Days,
+                        Some(ServicePurpose::DictationPostprocess)
+                    )
+                );
+            })?;
+            self.click(cx, 938., 54.)?;
+            self.update(cx, |s, _, _| {
+                assert!(s.has_dialog(), "Clear must ask first")
+            })?;
+            self.shot(cx, "confirm").await?;
+            self.escape(cx)?;
+            self.update(cx, |s, _, _| {
+                assert!(!s.has_dialog(), "Escape must dismiss confirmation");
+            })?;
+            // A hidden window has no display ticks. Paint both ends of the exit.
+            for delay in [0, crate::motion::PANEL_EXIT_MS.ceil() as u64] {
+                wait(delay).await;
+                self.win.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear();
+                })?;
+            }
+            self.click(cx, 275., 100.)?;
+            self.click(cx, 736., 100.)?;
+            self.click(cx, 654., 100.)?;
+            self.update(cx, |s, _, _| {
+                assert_eq!(
+                    s.usage.visible_filters(),
+                    (0, ReportPeriod::Last30Days, None)
+                );
+            })?;
+
+            self.page(cx, Page::Settings, STANDARD, LIGHT_100)?;
+            self.update(cx, |s, _, cx| {
+                s.route_settings("general", "", cx);
+                s.settings.section = "privacy";
+                s.check_permissions(cx);
+            })?;
+            self.shot(cx, "permissions").await?;
+            self.page(cx, Page::Usage, (740., 520.), LIGHT_100)?;
+            self.shot(cx, "usage-narrow").await?;
+            self.update(cx, |s, _, _| s.apply_locale("en".into()))?;
+            self.shot(cx, "usage-en-narrow").await?;
+            self.update(cx, |s, _, cx| {
+                s.apply_locale("zh-CN".into());
+                s.toast_status(s.t("common.copied"), ToastTone::Done, cx);
+            })?;
+            self.shot(cx, "toast").await
+        }
+
         async fn play(&self, cx: &mut AsyncApp) -> Result<()> {
             std::fs::create_dir_all(self.dir.join("evidence"))?;
             std::fs::create_dir_all(self.dir.join("supplemental"))?;
+            if std::env::var("OPENLESS_VISUAL_CAPTURE_ONLY").as_deref() == Ok("history_scroll") {
+                return self.history_scroll(cx).await;
+            }
+            if std::env::var("OPENLESS_VISUAL_CAPTURE_ONLY").as_deref() == Ok("desktop_controls") {
+                return self.desktop_controls(cx).await;
+            }
             if std::env::var("OPENLESS_VISUAL_CAPTURE_ONLY")
                 .ok()
                 .as_deref()
@@ -2975,7 +3060,7 @@ mod visual_capture {
             wait(700).await;
             self.shot(cx, "routing-app-detail-wide-light").await?;
 
-            self.page(cx, Page::Rules, (1160., 780.), DARK_110)?;
+            self.page(cx, Page::Rules, (1160., 780.), DARK_100)?;
             self.update(cx, |s, _, _| {
                 s.packs.route_selected = Some(RouteTarget::Category("coding".into()));
             })?;
@@ -3004,7 +3089,7 @@ mod visual_capture {
             self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
             wait(250).await;
             self.shot(cx, "01-overview-light").await?;
-            self.page(cx, Page::Overview, STANDARD, DARK_110)?;
+            self.page(cx, Page::Overview, STANDARD, DARK_100)?;
             wait(250).await;
             self.shot(cx, "02-overview-dark").await?;
 
@@ -3012,7 +3097,7 @@ mod visual_capture {
             self.page(cx, Page::Vocab, STANDARD, LIGHT_100)?;
             wait(300).await;
             self.shot(cx, "03-vocab-light").await?;
-            self.page(cx, Page::Vocab, STANDARD, (ThemeMode::Dark, "100%"))?;
+            self.page(cx, Page::Vocab, STANDARD, DARK_100)?;
             wait(250).await;
             self.shot(cx, "04-vocab-dark").await?;
 
@@ -3048,10 +3133,9 @@ mod visual_capture {
 
             // Exercise the full gallery, including the two-row header at minimum size.
             self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
-            self.update(cx, |s, _, cx| {
-                s.gallery.open = true;
+            self.update(cx, |s, w, cx| {
                 s.gallery.tab = 0;
-                cx.notify();
+                s.open_gallery(w, cx);
             })?;
             wait(200).await;
             self.shot(cx, "10-gallery-tokens").await?;
@@ -3067,13 +3151,10 @@ mod visual_capture {
             })?;
             wait(200).await;
             self.shot(cx, "12-gallery-controls").await?;
-            self.page(cx, Page::Overview, (760., 520.), DARK_110)?;
+            self.page(cx, Page::Overview, (760., 520.), DARK_100)?;
             self.update(cx, |s, _, _| s.gallery.tab = 3)?;
             self.shot(cx, "12-gallery-feedback-narrow").await?;
-            self.update(cx, |s, _, cx| {
-                s.gallery.open = false;
-                cx.notify();
-            })?;
+            self.update(cx, Workspace::close_gallery)?;
 
             self.page(cx, Page::Overview, STANDARD, LIGHT_100)?;
             self.update(cx, |s, _, cx| {
@@ -3109,12 +3190,12 @@ mod visual_capture {
         async fn overview_and_usage(&self, cx: &mut AsyncApp) -> Result<()> {
             self.shot(cx, "01-overview-light-1000x700").await?;
             self.update(cx, |s, _, cx| notify(s, cx))?;
-            self.page(cx, Page::Overview, STANDARD, DARK_110)?;
+            self.page(cx, Page::Overview, STANDARD, DARK_100)?;
             self.shot(cx, "02-overview-dark-1000x700").await?;
             self.page(cx, Page::Usage, STANDARD, LIGHT_100)?;
             self.dashboard(cx, "03-usage-overview-light-1000x700")
                 .await?;
-            self.page(cx, Page::Usage, STANDARD, DARK_110)?;
+            self.page(cx, Page::Usage, STANDARD, DARK_100)?;
             self.dashboard(cx, "04-usage-overview-dark-1000x700")
                 .await?;
             self.page(cx, Page::Usage, (740., 520.), LIGHT_100)?;
@@ -3229,7 +3310,7 @@ mod visual_capture {
             );
             // The language selector sits just above the 700 pt window edge.
             wait(300).await;
-            self.click(cx, 936., 665.)?;
+            self.click(cx, 936., 615.)?;
             self.shot(cx, "supplemental/S05-dropdown-upward-flip")
                 .await?;
             assert!(
@@ -3275,8 +3356,7 @@ mod visual_capture {
             self.page(cx, Page::Styles, (1240., 740.), LIGHT_100)?;
             self.scroll(cx, 1200.)?;
             self.shot(cx, "evidence/18-styles-wide").await?;
-            // At 80% the native grid fits four packs and the add tile in two rows.
-            self.page(cx, Page::Styles, STANDARD, (ThemeMode::Dark, "80%"))?;
+            self.page(cx, Page::Styles, STANDARD, DARK_100)?;
             wait(400).await;
             self.scroll(cx, 1200.)?;
             self.shot(cx, "supplemental/D09-styles-grid-dark-1000x700")
@@ -3425,7 +3505,6 @@ mod visual_capture {
                 assert!(s.styles.len() >= 2);
                 s.overview.update(history.overview);
                 s.services = core.snapshot().credentials;
-                s.scale = "medium".into();
                 s.ready = true;
                 s.defer_platform_start = true;
                 s.prefs.theme_mode = ThemeMode::Light;

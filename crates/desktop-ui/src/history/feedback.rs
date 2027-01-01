@@ -1,5 +1,6 @@
 use super::*;
-use crate::actions::Field;
+use crate::ui::Field;
+use crate::ui::{CompletionNotice, ToastTone};
 use openless_core::history::record::RepolishError;
 
 fn repolish_error(lang: &Language, error: &anyhow::Error) -> SharedString {
@@ -132,32 +133,15 @@ impl Workspace {
                             s.save_background_polish(&open_id, polished.clone());
                             let done_msg = s.t("desktop.repolishDone");
                             let text_preview: String = text.chars().take(120).collect();
-                            let open_cb: crate::toast::ToastCallback =
-                                std::rc::Rc::new(move |s, _, cx| {
-                                    s.open_polished_record(&open_id, polished.clone(), cx);
-                                });
-                            let _ = s.finish_progress_toast(
-                                progress_id,
-                                done_msg.clone(),
-                                crate::toast::ToastTone::Done,
-                                Some(crate::toast::ToastAction {
-                                    label: s.t("desktop.viewRecord"),
-                                    callback: open_cb.clone(),
-                                }),
-                                cx,
-                            );
-                            let spec = crate::notifications::NotificationSpec::new(
-                                done_msg,
-                                text_preview,
-                                crate::notifications::NotifKind::Success,
-                            )
-                            .action(
-                                crate::notifications::NotifAction::primary(
+                            let notice = CompletionNotice::done(done_msg, text_preview)
+                                .background(true)
+                                .action(
                                     s.t("desktop.viewRecord"),
-                                    open_cb,
-                                ),
-                            );
-                            s.notify(spec, cx);
+                                    std::rc::Rc::new(move |s, _, cx| {
+                                        s.open_polished_record(&open_id, polished.clone(), cx);
+                                    }),
+                                );
+                            s.finish_progress_toast(progress_id, notice, cx);
                         }
                         Err(e) => {
                             let detail = repolish_error(&s.lang, &e);
@@ -165,11 +149,12 @@ impl Workspace {
                                 "[openless:repolish] {}",
                                 openless_core::BackendError::sanitize_detail(&e.to_string())
                             );
-                            let _ = s.finish_progress_toast(
+                            s.finish_progress_toast(
                                 progress_id,
-                                s.t("emptyStates.failed.repolishTitle"),
-                                crate::toast::ToastTone::Error,
-                                None,
+                                CompletionNotice::inline(
+                                    s.t("emptyStates.failed.repolishTitle"),
+                                    ToastTone::Error,
+                                ),
                                 cx,
                             );
                             let spec = crate::notifications::NotificationSpec::new(
@@ -205,11 +190,9 @@ impl Workspace {
                             },
                         );
                         s.history.content.set_offset(Point::default());
-                        let _ = s.finish_progress_toast(
+                        s.finish_progress_toast(
                             progress_id,
-                            s.t("desktop.repolishDone"),
-                            crate::toast::ToastTone::Done,
-                            None,
+                            CompletionNotice::inline(s.t("desktop.repolishDone"), ToastTone::Done),
                             cx,
                         );
                     }
@@ -220,11 +203,12 @@ impl Workspace {
                             openless_core::BackendError::sanitize_detail(&e.to_string())
                         );
                         state.error = Some(detail);
-                        let _ = s.finish_progress_toast(
+                        s.finish_progress_toast(
                             progress_id,
-                            s.t("emptyStates.failed.repolishTitle"),
-                            crate::toast::ToastTone::Error,
-                            None,
+                            CompletionNotice::inline(
+                                s.t("emptyStates.failed.repolishTitle"),
+                                ToastTone::Error,
+                            ),
                             cx,
                         );
                     }
@@ -295,7 +279,11 @@ impl Workspace {
                                         },
                                         |s, res, cx| {
                                             if res.is_err() {
-                                                s.toast(s.t("desktop.saveFailed"), true, cx);
+                                                s.toast_status(
+                                                    s.t("desktop.saveFailed"),
+                                                    ToastTone::Error,
+                                                    cx,
+                                                );
                                             }
                                         },
                                     );
@@ -303,7 +291,7 @@ impl Workspace {
                                 cx,
                             );
                         } else {
-                            s.toast(s.t("desktop.repolishApplied"), false, cx);
+                            s.toast_status(s.t("desktop.repolishApplied"), ToastTone::Done, cx);
                         }
                     }
                     Err(error) => {
@@ -312,7 +300,7 @@ impl Workspace {
                         if let Some(state) = &mut s.history.polish {
                             state.error = Some(msg);
                         } else {
-                            s.toast(msg, true, cx);
+                            s.toast_status(msg, ToastTone::Error, cx);
                         }
                     }
                 }
@@ -328,14 +316,14 @@ impl Workspace {
         let source = match core.begin_history_learning(id) {
             Ok(v) => v,
             Err(_) => {
-                self.toast(self.t("historyLearning.unavailable"), true, cx);
+                self.toast_status(self.t("historyLearning.unavailable"), ToastTone::Error, cx);
                 return;
             }
         };
         let token = source.feedback_id.clone();
         let id = id.to_owned();
         self.dialog(
-            crate::actions::DialogSpec::new(
+            crate::ui::DialogSpec::new(
                 self.t("historyLearning.title"),
                 self.t("historyLearning.original"),
                 self.t("historyLearning.review"),
@@ -364,7 +352,11 @@ impl Workspace {
                     },
                     move |s, value, cx| {
                         if value.expression_recorded {
-                            s.toast(s.t("historyLearning.expressionRecorded"), false, cx);
+                            s.toast_status(
+                                s.t("historyLearning.expressionRecorded"),
+                                ToastTone::Done,
+                                cx,
+                            );
                         }
                         if value.candidates.is_empty() {
                             s.desktop.core.cancel_history_learning(&target);
@@ -665,9 +657,17 @@ impl Workspace {
                                                             .materials_revision
                                                             .wrapping_add(1);
                                                     }
-                                                    s.toast(s.t("common.deleted"), false, cx);
+                                                    s.toast_status(
+                                                        s.t("common.deleted"),
+                                                        ToastTone::Done,
+                                                        cx,
+                                                    );
                                                 }
-                                                Err(error) => s.toast(error.to_string(), true, cx),
+                                                Err(error) => s.toast_status(
+                                                    error.to_string(),
+                                                    ToastTone::Error,
+                                                    cx,
+                                                ),
                                             },
                                         );
                                     }),

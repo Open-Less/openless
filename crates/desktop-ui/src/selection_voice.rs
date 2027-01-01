@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 use crate::{locale::Language, shell::Workspace};
 use gpui::{Context, SharedString};
 use openless_core::{
@@ -126,7 +127,7 @@ impl Workspace {
                     Ok(Some(error)) if is_silent_cancel(&error) => s.dismiss_selection_notice(cx),
                     Ok(Some(error)) => s.selection_error(error, cx),
                     Ok(None) => {}
-                    Err(_) => s.toast(s.t("common.operationFailed"), true, cx),
+                    Err(_) => s.toast_status(s.t("common.operationFailed"), ToastTone::Error, cx),
                 }
             },
         );

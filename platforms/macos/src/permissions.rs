@@ -87,9 +87,50 @@ fn map_speech_authorization(raw: i64) -> PermissionStatus {
     }
 }
 
+async fn request_undetermined_microphone<F: std::future::Future<Output = PermissionStatus>>(
+    current: PermissionStatus,
+    request: impl FnOnce() -> F,
+) -> PermissionStatus {
+    if current == PermissionStatus::Unknown {
+        request().await
+    } else {
+        current
+    }
+}
+
+#[cfg(test)]
+mod recording_permission_tests {
+    use super::*;
+    use PermissionStatus::*;
+
+    #[tokio::test]
+    async fn only_undetermined_recordings_launch_a_prompt_and_keep_the_os_decision() {
+        for decision in [Granted, Denied, Restricted, Unknown, Unsupported] {
+            let mut requests = 0;
+            assert_eq!(
+                request_undetermined_microphone(Unknown, || {
+                    requests += 1;
+                    std::future::ready(decision)
+                })
+                .await,
+                decision
+            );
+            assert_eq!(requests, 1);
+        }
+        for existing in [Granted, Denied, Restricted, NoDevice, Unsupported] {
+            assert_eq!(
+                request_undetermined_microphone(existing, || async {
+                    panic!("a known decision must never prompt")
+                })
+                .await,
+                existing
+            );
+        }
+    }
+}
+
 mod platform {
-    use super::{PermissionStatus, Prompt};
-    use crate::event_tap::CFRelease;
+    use super::{request_undetermined_microphone, PermissionStatus, Prompt};
     use block2::RcBlock;
     use core_foundation::{base::TCFType, string::CFString};
     use dispatch2::DispatchQueue;
@@ -103,25 +144,8 @@ mod platform {
     extern "C" {
         fn openless_accessibility_allows(bundle: *const c_void) -> bool;
         fn openless_observe_app_access() -> bool;
-        fn openless_prepare_access_request();
+        fn openless_request_app_access() -> bool;
         fn openless_app_access_scopes_available() -> bool;
-        fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
-        static kAXTrustedCheckOptionPrompt: *const c_void;
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFDictionaryCreate(
-            allocator: *const c_void,
-            keys: *const *const c_void,
-            values: *const *const c_void,
-            num_values: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> *const c_void;
-        static kCFTypeDictionaryKeyCallBacks: c_void;
-        static kCFTypeDictionaryValueCallBacks: c_void;
-        static kCFBooleanTrue: *const c_void;
     }
 
     #[link(name = "AVFoundation", kind = "framework")]
@@ -161,33 +185,10 @@ mod platform {
     }
 
     pub fn request_accessibility() -> PermissionStatus {
-        unsafe {
-            if openless_observe_app_access() {
-                return PermissionStatus::Granted;
-            }
-            openless_prepare_access_request();
-            let key = kAXTrustedCheckOptionPrompt;
-            let value = kCFBooleanTrue;
-            let keys: [*const c_void; 1] = [key];
-            let values: [*const c_void; 1] = [value];
-            let dict = CFDictionaryCreate(
-                std::ptr::null(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                1,
-                &kCFTypeDictionaryKeyCallBacks as *const _,
-                &kCFTypeDictionaryValueCallBacks as *const _,
-            );
-            if dict.is_null() {
-                return PermissionStatus::Unknown;
-            }
-            let trusted = AXIsProcessTrustedWithOptions(dict);
-            CFRelease(dict);
-            if trusted {
-                PermissionStatus::Granted
-            } else {
-                PermissionStatus::Denied
-            }
+        if unsafe { openless_request_app_access() } {
+            PermissionStatus::Granted
+        } else {
+            PermissionStatus::Denied
         }
     }
 
@@ -235,16 +236,11 @@ mod platform {
         Some(super::map_capture_authorization(status))
     }
 
-    pub async fn request_microphone() -> PermissionStatus {
+    pub async fn request_microphone(current: PermissionStatus) -> PermissionStatus {
         static PROMPT: Prompt = Prompt::new();
-        PROMPT
-            .request(|reply| {
+        request_undetermined_microphone(current, || {
+            PROMPT.request(|reply| {
                 DispatchQueue::main().exec_async(move || {
-                    let current = check_microphone();
-                    if current != PermissionStatus::Unknown {
-                        let _ = reply.send(Some(current));
-                        return;
-                    }
                     let Some(cls) = AnyClass::get("AVCaptureDevice") else {
                         let _ = reply.send(Some(PermissionStatus::Unsupported));
                         return;
@@ -264,7 +260,8 @@ mod platform {
                     }
                 });
             })
-            .await
+        })
+        .await
     }
 
     pub fn speech_authorization() -> PermissionStatus {

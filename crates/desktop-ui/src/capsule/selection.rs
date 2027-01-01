@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 use crate::window_manager::ToolWindow;
 use crate::{Desktop, locale::Language, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
@@ -79,7 +80,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(snapshot) => s.selection_window(&snapshot, cx),
-                    Err(error) => s.toast(error.to_string(), true, cx),
+                    Err(error) => s.toast_status(error.to_string(), ToastTone::Error, cx),
                 }
             },
         );
@@ -167,7 +168,7 @@ impl Workspace {
                 }
             }
             Err(e) => {
-                self.toast(e.to_string(), true, cx);
+                self.toast_status(e.to_string(), ToastTone::Error, cx);
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                     let core = self.desktop.core.clone();
                     runtime.spawn(async move {

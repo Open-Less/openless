@@ -151,6 +151,7 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - AppTests
+      - Packages/OpenLessShared/Tests/OpenLessSharedTests/MemoryDefaults.swift
       - Keyboard/TranslationArcView.swift
       - Keyboard/Application/KeyboardVoiceCoordinator.swift
     settings:

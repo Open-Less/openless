@@ -42,8 +42,8 @@ pub(in crate::api) struct ActiveTextInsertion {
 struct ActiveTextInsertionState {
     corrections: openless_domain::correction::CorrectionStream,
     stream: crate::streaming_insert::StreamingInsertState,
-    /// A native write may have landed. No reconciliation or clipboard fallback is safe.
-    uncertain_write: Option<BackendError>,
+    /// Cancellation and a lost native receipt both prohibit further delivery.
+    blocked_write: Option<BackendError>,
     scheduled: bool,
     stream_closed: bool,
     /// Newest transcript partial not yet sent as a composition update.
@@ -53,6 +53,15 @@ struct ActiveTextInsertionState {
     partial_failed: bool,
     /// The dictation is finishing or cancelling; no further partials are sent.
     partial_closed: bool,
+}
+
+fn stops_delivery(error: &BackendError) -> bool {
+    matches!(
+        error.code,
+        BackendErrorCode::Cancelled
+            | BackendErrorCode::PermissionDenied
+            | BackendErrorCode::OutcomeUnknown
+    )
 }
 
 impl ActiveTextInsertion {
@@ -312,8 +321,8 @@ impl ActiveTextInsertion {
                 }
                 Err(error) => {
                     state.stream.failed = Some(error.to_string());
-                    if error.code == BackendErrorCode::OutcomeUnknown {
-                        state.uncertain_write = Some(error);
+                    if stops_delivery(&error) {
+                        state.blocked_write = Some(error);
                     }
                 }
             }
@@ -384,8 +393,8 @@ impl ActiveTextInsertion {
                 log::warn!("[insertion] composition update stopped chars={chars}: {error}");
                 let mut state = self.state.lock().expect("text insertion lock poisoned");
                 state.partial_failed = true;
-                if error.code == BackendErrorCode::OutcomeUnknown {
-                    state.uncertain_write = Some(error);
+                if stops_delivery(&error) {
+                    state.blocked_write = Some(error);
                 }
                 state.partial_pending = None;
                 state.partial_running = false;
@@ -504,16 +513,15 @@ impl ActiveTextInsertion {
         allow_auto_enter: bool,
         session_still_current: impl Fn() -> bool,
     ) -> Result<InsertOutcome, BackendError> {
-        let (uncertain_write, reconciliation, typed_empty, cancelled) = {
+        let (blocked_write, reconciliation, typed_empty) = {
             let state = self.state.lock().expect("text insertion lock poisoned");
             (
-                state.uncertain_write.clone(),
+                state.blocked_write.clone(),
                 state.stream.reconcile_final(&final_text),
                 state.stream.typed_text.is_empty(),
-                state.stream.failed.as_deref() == Some("text insertion session was cancelled"),
             )
         };
-        if let Some(error) = uncertain_write {
+        if let Some(error) = blocked_write {
             // Cancel only releases the native session; never send text or copy here.
             let _ = self.platform.cancel().await;
             return Err(error);
@@ -523,7 +531,6 @@ impl ActiveTextInsertion {
             && !self.streaming
             && !self.composition_input
             && typed_empty
-            && !cancelled
             && !final_text.trim().is_empty();
         use crate::streaming_insert::FinalReconciliation;
         match reconciliation {
@@ -541,7 +548,7 @@ impl ActiveTextInsertion {
                 let expected = tail.chars().count();
                 let written = self.write_text(tail, "tail").await;
                 if let Err(error) = &written {
-                    if error.code == BackendErrorCode::OutcomeUnknown {
+                    if stops_delivery(error) {
                         let _ = self.platform.cancel().await;
                         return Err(error.clone());
                     }
@@ -555,12 +562,9 @@ impl ActiveTextInsertion {
             }
             FinalReconciliation::Complete => self.finish_streamed(final_text).await,
             FinalReconciliation::CopyFallback(text) => {
-                if self.platform.supports_zero_typed_final_fallback() && typed_empty && !cancelled {
-                    log::info!(
-                        "[insert-diagnostics] session_id={} operation=zero_typed_stream_fallback_to_insert_final chars={}",
-                        self.session_id,
-                        text.chars().count(),
-                    );
+                // A gap in model deltas may precede the first physical write.
+                // Zero accepted characters after a dispatch is still an attempt.
+                if typed_empty && self.insert_attempts.load(Ordering::Relaxed) == 0 {
                     return self.finish_platform(text).await;
                 }
                 self.finish_with_fallback(text).await
@@ -613,7 +617,10 @@ impl ActiveTextInsertion {
 
     async fn finish_streamed(&self, text: String) -> Result<InsertOutcome, BackendError> {
         let outcome = self.finish_platform(String::new()).await?;
-        if self.save_streamed_text_to_clipboard {
+        if self.save_streamed_text_to_clipboard
+            && !self.cancel_requested.load(Ordering::Acquire)
+            && !self.cancel_token.is_cancelled()
+        {
             if let Err(error) = self.platform.copy(text).await {
                 // The optional clipboard backup is a separate write. Its missing
                 // acknowledgement cannot invalidate an editor receipt.
@@ -648,6 +655,9 @@ impl ActiveTextInsertion {
                 BackendErrorCode::OutcomeUnknown,
                 "Part of the transcript may already be in the original field. Check it before inserting again.",
             ));
+        }
+        if self.cancel_requested.load(Ordering::Acquire) || self.cancel_token.is_cancelled() {
+            return Err(VoiceCaptureLifecycle::cancelled_error());
         }
         let copied = self.platform.copy(text).await;
         log::info!(

@@ -26,6 +26,15 @@ pub struct DesktopSession {
 }
 
 impl DesktopSession {
+    pub fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>) {
+        let status = self.host.references.feedback(id);
+        (status.count, status.notice)
+    }
+
+    pub fn copy_text(&self, text: &str) -> Result<(), openless_core::BackendError> {
+        self.host.clipboard.copy_text(text).map(drop)
+    }
+
     pub fn is_headless(&self) -> bool {
         self.host.headless
     }

@@ -38,7 +38,108 @@ fn oauth_error_text(
     }
 }
 
+const CARD_GAP: f32 = 16.;
+const CARD_HEIGHT: f32 = 204.;
+const ROW_STRIDE: f32 = CARD_HEIGHT + CARD_GAP;
+
+#[derive(Clone, Copy)]
+struct CardGrid {
+    columns: usize,
+    gap: Pixels,
+    card: Size<Pixels>,
+}
+
+impl CardGrid {
+    fn new(columns: usize, width: Pixels, rem: Pixels) -> Self {
+        let gap = dp(CARD_GAP).to_pixels(rem);
+        let card = size(
+            (width + gap) / columns as f32 - gap,
+            dp(CARD_HEIGHT).to_pixels(rem),
+        );
+        Self { columns, gap, card }
+    }
+
+    fn slot(self, index: usize) -> Point<Pixels> {
+        point(
+            (self.card.width + self.gap) * (index % self.columns) as f32,
+            (self.card.height + self.gap) * (index / self.columns) as f32,
+        )
+    }
+}
+
+struct Reorder {
+    travel: Pixels,
+    visible_before: Vec<usize>,
+    origins: HashMap<String, Point<Pixels>>,
+    started: Instant,
+    duration_ms: f32,
+}
+
+impl Reorder {
+    fn begin(
+        items: &[Item],
+        grid: CardGrid,
+        scroll: Point<Pixels>,
+        height: Pixels,
+        previous: Option<&Self>,
+        now: Instant,
+    ) -> Self {
+        let pitch = grid.card.height + grid.gap;
+        // Keep partial rows intact as the last outgoing row meets the first incoming one.
+        let travel = pitch * (f32::from(height) / f32::from(pitch)).ceil();
+        let origins = items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let slot = grid.slot(index);
+                let offset = previous
+                    .map_or_else(Point::default, |motion| motion.offset(&item.id, slot, now));
+                let position = slot + offset + scroll;
+                (position.y < height && position.y + grid.card.height > px(0.))
+                    .then(|| (item.id.clone(), position))
+            })
+            .collect();
+        let cfg = crate::motion::config();
+        Self {
+            origins,
+            visible_before: Vec::new(),
+            travel,
+            started: now,
+            duration_ms: cfg.scale_ms(cfg.list_duration_ms),
+        }
+    }
+
+    fn index_visible(&mut self, items: &[Item]) {
+        self.visible_before = items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| self.origins.contains_key(&item.id).then_some(i))
+            .collect();
+    }
+
+    fn remaining(&self, now: Instant) -> f32 {
+        let t = now.duration_since(self.started).as_secs_f32() * 1000. / self.duration_ms;
+        if t >= 1. {
+            0.
+        } else {
+            1. - crate::motion::EASE_OUT_STRONG.at(t)
+        }
+    }
+
+    fn offset(&self, id: &str, target: Point<Pixels>, now: Instant) -> Point<Pixels> {
+        let remaining = self.remaining(now);
+        match self.origins.get(id) {
+            Some(from) if target.y >= self.travel => {
+                *from - target - point(px(0.), self.travel * (1. - remaining))
+            }
+            Some(from) => (*from - target) * remaining,
+            None => point(px(0.), self.travel * remaining),
+        }
+    }
+}
+
 pub struct Market {
+    reorder: Option<Reorder>,
     tab: MarketTab,
     scroll: UniformListScrollHandle,
     withdrawing: Option<String>,
@@ -71,6 +172,7 @@ impl Default for Market {
     fn default() -> Self {
         Self {
             tab: MarketTab::Popular,
+            reorder: None,
             scroll: UniformListScrollHandle::default(),
             withdrawing: None,
             withdrawn: None,
@@ -101,7 +203,36 @@ impl Default for Market {
 }
 
 impl Market {
+    fn grid(&self, columns: usize, rem: Pixels) -> CardGrid {
+        let width = self.scroll.0.borrow().base_handle.bounds().size.width;
+        CardGrid::new(columns, width, rem)
+    }
+
+    fn switch_tab(&mut self, next: MarketTab, columns: usize, rem: Pixels) {
+        let now = Instant::now();
+        use MarketTab::{Newest, Popular};
+        self.reorder = if matches!((self.tab, next), (Popular, Newest) | (Newest, Popular))
+            && !crate::capsule::reduced_motion()
+        {
+            let scroll = self.scroll.0.borrow();
+            Some(Reorder::begin(
+                &self.view,
+                self.grid(columns, rem),
+                scroll.base_handle.offset(),
+                scroll.base_handle.bounds().size.height,
+                self.reorder.as_ref(),
+                now,
+            ))
+        } else {
+            None
+        };
+        self.tab = next;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.view_key = None;
+    }
+
     fn invalidate_view(&mut self) {
+        self.reorder = None;
         self.view_key = None;
     }
 
@@ -113,6 +244,9 @@ impl Market {
             .is_none_or(|(tab, q)| self.tab != *tab || q != trimmed)
         {
             self.view = self.catalog.query(self.tab, trimmed);
+            if let Some(motion) = self.reorder.as_mut() {
+                motion.index_visible(&self.view);
+            }
             self.view_key = Some((self.tab, trimmed.to_owned()));
         }
     }
@@ -299,9 +433,9 @@ impl Workspace {
                         {
                             s.packs.market.detail_error = Some(raw.into());
                         } else if s.packs.market.detail.is_none() {
-                            s.toast(
+                            s.toast_status(
                                 s.lang.fmt("marketplace.errors.detail", &[("err", raw)]),
-                                true,
+                                ToastTone::Error,
                                 cx,
                             );
                         }
@@ -336,84 +470,45 @@ impl Workspace {
             async move { Ok(service.install(id).await?) },
             move |s, result, cx| {
                 s.packs.market.installing = None;
-                match result {
+                let background = s.page != Page::Marketplace;
+                let notice = match result {
                     Ok(pack) => {
-                        let pack_id = pack.id.clone();
-                        let msg = s.lang.fmt("marketplace.installed", &[("name", pack.name)]);
-                        let use_now = crate::toast::ToastAction {
-                            label: s.t("desktop.useNow"),
-                            callback: std::rc::Rc::new(move |s, _, cx| {
+                        let pack_id = pack.id;
+                        let message = s.lang.fmt("marketplace.installed", &[("name", pack.name)]);
+                        s.reload(cx);
+                        crate::ui::CompletionNotice::done(message, "").action(
+                            s.t("desktop.useNow"),
+                            std::rc::Rc::new(move |s, _, cx| {
                                 s.activate_style(pack_id.clone(), cx);
                             }),
-                        };
-                        let on_market = s.page == Page::Marketplace;
-                        let morphed = s.finish_progress_toast(
-                            progress_id,
-                            msg.clone(),
-                            crate::toast::ToastTone::Done,
-                            Some(use_now.clone()),
-                            cx,
-                        );
-                        if !on_market || !morphed {
-                            let spec = crate::notifications::NotificationSpec::new(
-                                msg,
-                                SharedString::default(),
-                                crate::notifications::NotifKind::Success,
-                            )
-                            .action(
-                                crate::notifications::NotifAction::primary(
-                                    use_now.label,
-                                    use_now.callback,
-                                ),
-                            );
-                            s.notify(spec, cx);
-                        }
-                        s.reload(cx);
+                        )
                     }
-                    Err(err) => {
-                        let msg = s
+                    Err(error) => {
+                        let message = s
                             .lang
-                            .fmt("marketplace.errors.install", &[("err", err.to_string())]);
-                        let retry = crate::toast::ToastAction {
-                            label: s.t("emptyStates.tryAgain"),
-                            callback: std::rc::Rc::new(move |s, _, cx| {
-                                s.install(retry_id.clone(), cx);
-                            }),
-                        };
-                        let morphed = s.finish_progress_toast(
-                            progress_id,
-                            msg.clone(),
-                            crate::toast::ToastTone::Error,
-                            Some(retry.clone()),
-                            cx,
-                        );
-                        if s.page != Page::Marketplace || !morphed {
-                            let spec = crate::notifications::NotificationSpec::new(
-                                s.t("marketplace.installBtn"),
-                                msg,
-                                crate::notifications::NotifKind::Error,
-                            )
+                            .fmt("marketplace.errors.install", &[("err", error.to_string())]);
+                        crate::ui::CompletionNotice::failed(s.t("marketplace.installBtn"), message)
                             .action(
-                                crate::notifications::NotifAction::primary(
-                                    retry.label,
-                                    retry.callback,
-                                ),
-                            );
-                            s.notify(spec, cx);
-                        }
+                                s.t("emptyStates.tryAgain"),
+                                std::rc::Rc::new(move |s, _, cx| {
+                                    s.install(retry_id.clone(), cx);
+                                }),
+                            )
                     }
-                }
+                };
+                s.finish_progress_toast(progress_id, notice.background(background), cx);
             },
         );
     }
     fn download(&self, id: String, cx: &mut Context<Self>) {
         let core = self.desktop.core.clone();
         let runtime = tokio::runtime::Handle::current();
-        self.save_to(
+        self.export_file(
             openless_core::style_packs::editing::archive_name(&id),
+            None,
             cx,
             move |path| {
-                runtime.block_on(core.download_marketplace_archive(id, &path))?;
+                runtime.block_on(core.download_marketplace_archive(id, path))?;
                 Ok(())
             },
         );
@@ -457,10 +552,10 @@ impl Workspace {
                         }
                         m.invalidate_view();
                     }
-                    Err(err) => s.toast(
+                    Err(err) => s.toast_status(
                         s.lang
                             .fmt("marketplace.errors.like", &[("err", err.to_string())]),
-                        true,
+                        ToastTone::Error,
                         cx,
                     ),
                 }
@@ -495,7 +590,6 @@ impl Workspace {
     fn oauth_error(&mut self, cancel: Option<String>, cx: &mut Context<Self>) {
         Self::cancel_oauth_request(self.desktop.core.clone(), cancel);
         self.sync_close_guard(cx);
-        self.dialog_options(440., false, true);
         cx.notify();
     }
 
@@ -611,10 +705,10 @@ impl Workspace {
                             } else {
                                 s.refresh_cloud(cx);
                             }
-                            s.toast(
+                            s.toast_status(
                                 s.lang
                                     .fmt("marketplace.oauth.successAs", &[("login", login)]),
-                                false,
+                                ToastTone::Done,
                                 cx,
                             );
                             if s.page == Page::Marketplace {
@@ -651,36 +745,18 @@ impl Workspace {
         self.packs.market.countdown_task = None;
         self.packs.market.poll_task = None;
         let service = self.desktop.core.clone();
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("marketplace.oauth.title"),
-                "",
-                self.t("marketplace.oauth.openBrowserBtn"),
-            ),
-            w,
-            cx,
-            move |s, _, w, cx| match s.packs.market.oauth.phase() {
-                OAuthPhase::Waiting { flow, .. } => {
-                    cx.open_url(&flow.verification_uri);
-                }
-                OAuthPhase::Error { .. } => {
-                    s.confirmed(cx);
-                    s.begin_sign_in(w, cx, for_sync);
-                }
-                _ => {}
-            },
-        );
-        let serial = self.modal_id();
-        self.dialog_options(440., false, false);
-        self.dialog_close_guard(crate::actions::CloseGuardSpec {
-            title: self.t("marketplace.oauth.cancelConfirmTitle"),
-            message: self.t("marketplace.oauth.cancelConfirmBody"),
-            keep_label: self.t("marketplace.oauth.cancelConfirmKeep"),
-            stop_label: self.t("marketplace.oauth.cancelConfirmStop"),
-            active: std::rc::Rc::new(|s| s.packs.market.oauth.is_active()),
-            on_stop: std::rc::Rc::new(move |s, _, cx| s.cancel_oauth_sign_in(epoch, serial, cx)),
-        });
-        self.dialog_content(move |s, cx| {
+        let spec = crate::ui::DialogSpec::new(
+            self.t("marketplace.oauth.title"),
+            "",
+            self.t("marketplace.oauth.openBrowserBtn"),
+        )
+        .submit_when(|s, _| {
+            matches!(
+                s.packs.market.oauth.phase(),
+                OAuthPhase::Waiting { .. } | OAuthPhase::Error { .. }
+            )
+        })
+        .content(move |s, cx| {
             let p = s.p;
             let inner = match s.packs.market.oauth.phase() {
                 OAuthPhase::Error { kind, message } => col()
@@ -718,7 +794,7 @@ impl Workspace {
                     let widest_countdown = s
                         .lang
                         .fmt("marketplace.oauth.expiresIn", &[("time", "8:88:88".into())]);
-                    let copy_key = format!("oauth-code:{serial}");
+                    let copy_key = format!("oauth-code:{}", s.modal_id());
                     let code_copied = s.is_copied(&copy_key);
                     col()
                         .gap(dp(12.))
@@ -758,7 +834,7 @@ impl Workspace {
                                     .on_press(s.click(
                                         cx,
                                         move |s, _, cx| {
-                                            s.copy_for(copy_key.clone(), code.clone(), cx)
+                                            s.copy_for_key(copy_key.clone(), code.clone(), cx)
                                         },
                                     )),
                                 ),
@@ -809,6 +885,27 @@ impl Workspace {
                 .justify_between()
                 .child(inner)
         });
+        self.dialog(spec, w, cx, move |s, _, w, cx| {
+            match s.packs.market.oauth.phase() {
+                OAuthPhase::Waiting { flow, .. } => {
+                    cx.open_url(&flow.verification_uri);
+                }
+                OAuthPhase::Error { .. } => {
+                    s.confirmed(cx);
+                    s.begin_sign_in(w, cx, for_sync);
+                }
+                _ => {}
+            }
+        });
+        let serial = self.modal_id();
+        self.dialog_close_guard(crate::actions::CloseGuardSpec {
+            title: self.t("marketplace.oauth.cancelConfirmTitle"),
+            message: self.t("marketplace.oauth.cancelConfirmBody"),
+            keep_label: self.t("marketplace.oauth.cancelConfirmKeep"),
+            stop_label: self.t("marketplace.oauth.cancelConfirmStop"),
+            active: std::rc::Rc::new(|s| s.packs.market.oauth.is_active()),
+            on_stop: std::rc::Rc::new(move |s, _, cx| s.cancel_oauth_sign_in(epoch, serial, cx)),
+        });
         let stop = service.clone();
         let attempt_for_drop = attempt.clone();
         self.on_cancel(move || {
@@ -835,7 +932,6 @@ impl Workspace {
                         }
                         if serial == s.modal_id() && s.ui.dialog_visible() {
                             s.sync_close_guard(cx);
-                            s.dialog_options(440., false, true);
                             cx.notify();
                         }
                     });
@@ -860,7 +956,6 @@ impl Workspace {
                     s.oauth_error(None, cx);
                     return false;
                 }
-                s.dialog_options(440., false, true);
                 if for_sync && let OAuthPhase::Waiting { flow, .. } = s.packs.market.oauth.phase() {
                     cx.open_url(&flow.verification_uri);
                 }
@@ -907,33 +1002,12 @@ impl Workspace {
             .into_iter()
             .map(|p| (p.id.clone(), format!("{} · {}", p.name, p.version)))
             .collect::<Vec<_>>();
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("marketplace.uploadTitle"),
-                self.lang.fmt("marketplace.uploadHint", &[("login", login)]),
-                self.t("marketplace.upload.confirmBtn"),
-            ),
-            w,
-            cx,
-            move |s, _, _, cx| {
-                let Some(key) = s.packs.market.upload.clone() else {
-                    return;
-                };
-                let service = s.desktop.core.services().marketplace.clone();
-                let origin = origin.clone();
-                s.save_dialog(
-                    cx,
-                    async move { Ok(service.upload(key, origin).await?) },
-                    |s, _, cx| {
-                        s.toast(s.t("marketplace.uploaded"), false, cx);
-                        if s.page == Page::Marketplace {
-                            s.market_load(cx);
-                        }
-                    },
-                );
-            },
-        );
-        self.dialog_content(move |s, cx| {
+        let spec = crate::ui::DialogSpec::new(
+            self.t("marketplace.uploadTitle"),
+            self.lang.fmt("marketplace.uploadHint", &[("login", login)]),
+            self.t("marketplace.upload.confirmBtn"),
+        )
+        .content(move |s, cx| {
             let p = s.p;
             col().child(
                 OverlayScroll::new(
@@ -971,6 +1045,23 @@ impl Workspace {
                 .max_h(dp(285.)),
             )
         });
+        self.dialog(spec, w, cx, move |s, _, _, cx| {
+            let Some(key) = s.packs.market.upload.clone() else {
+                return;
+            };
+            let service = s.desktop.core.services().marketplace.clone();
+            let origin = origin.clone();
+            s.save_dialog(
+                cx,
+                async move { Ok(service.upload(key, origin).await?) },
+                |s, _, cx| {
+                    s.toast_status(s.t("marketplace.uploaded"), ToastTone::Done, cx);
+                    if s.page == Page::Marketplace {
+                        s.market_load(cx);
+                    }
+                },
+            );
+        });
     }
     fn finish_withdrawal(&mut self, id: &str, cx: &mut Context<Self>) {
         let market = &mut self.packs.market;
@@ -1005,7 +1096,7 @@ impl Workspace {
                 let market = &mut s.packs.market;
                 market.withdrawing = None;
                 if let Err(error) = result {
-                    s.toast(error.to_string(), true, cx);
+                    s.toast_status(error.to_string(), ToastTone::Error, cx);
                     return;
                 }
                 market.detail_cache.remove(&id);
@@ -1017,7 +1108,11 @@ impl Workspace {
                     market.close_detail();
                 }
                 market.withdrawn = Some(id.clone());
-                s.toast(s.t("marketplace.detail.withdrawSuccess"), false, cx);
+                s.toast_status(
+                    s.t("marketplace.detail.withdrawSuccess"),
+                    ToastTone::Done,
+                    cx,
+                );
                 // A filtered or scrolled-out card can disappear before its last frame.
                 let duration = crate::motion::config().scale_ms(crate::motion::DURATION_MD_EXIT_MS);
                 cx.spawn(async move |view, cx| {
@@ -1189,7 +1284,6 @@ impl Workspace {
         );
         let panel = col()
             .id("market-preview-panel")
-            .occlude()
             .when_else(
                 narrow,
                 |d| d.size_full(),
@@ -1205,7 +1299,6 @@ impl Workspace {
             .p(dp(20.))
             .gap(dp(16.))
             .bg(p.bg)
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
                     .flex_shrink_0()
@@ -1282,35 +1375,18 @@ impl Workspace {
                 )
                 .flex_1(),
             );
+        let presentation = if narrow {
+            crate::ui::ModalPresentation::Pane
+        } else {
+            crate::ui::ModalPresentation::Preview(origin)
+        };
         Some(
-            row()
-                .id("market-preview-backdrop")
-                .map(crate::access::modal)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .occlude()
-                .justify_center()
-                .on_click(self.click(cx, |s, _, cx| {
-                    s.packs.market.close_detail();
-                    cx.notify();
-                }))
-                .when_else(
-                    narrow,
-                    |d| d.pl(dp(crate::shell::SIDEBAR_WIDTH_DP)),
-                    |d| d.child(layer.scrim(black().opacity(if p.dark { 0.48 } else { 0.26 }), w)),
-                )
-                .child(layer.panel.show(
-                    ("market-preview", &item.id),
-                    if narrow {
-                        crate::motion::Effect::Section(1)
-                    } else {
-                        crate::motion::Effect::Preview(f32::from(origin.x), f32::from(origin.y))
-                    },
-                    panel,
-                    w,
-                ))
-                .into_any_element(),
+            p.modal(
+                "market-preview-backdrop",
+                panel,
+                self.click(cx, |s, _, cx| s.close_preview(cx)),
+            )
+            .show(layer, ("market-preview", &item.id), presentation, w),
         )
     }
     pub fn marketplace(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1340,7 +1416,24 @@ impl Workspace {
             let me = self.prefs.marketplace_dev_login.clone();
             self.prefetch_avatar(&me, None, cx);
         }
-        let segments = p.segments();
+        let columns: u16 = if self.prefs.stacked_row_layout || self.size.width < 820. {
+            1
+        } else if self.size.width < 1140. {
+            2
+        } else {
+            3
+        };
+        let now = Instant::now();
+        if self
+            .packs
+            .market
+            .reorder
+            .as_ref()
+            .is_some_and(|motion| motion.remaining(now) == 0. || crate::capsule::reduced_motion())
+        {
+            self.packs.market.reorder = None;
+        }
+        let segments = p.segments("market-sort");
         let m = &self.packs.market;
         let login_btn = if m.catalog.signed_in {
             let login = self.prefs.marketplace_dev_login.trim().to_string();
@@ -1405,14 +1498,13 @@ impl Workspace {
                             .map(|(tab, key)| {
                                 segments
                                     .item(key, self.t(key), m.tab == tab)
-                                    .on_press(self.click(cx, move |s, _, cx| {
+                                    .on_press(self.click(cx, move |s, w, cx| {
                                         if s.packs.market.tab != tab {
-                                            s.packs.market.tab = tab;
-                                            s.packs
-                                                .market
-                                                .scroll
-                                                .scroll_to_item(0, ScrollStrategy::Top);
-                                            s.packs.market.invalidate_view();
+                                            s.packs.market.switch_tab(
+                                                tab,
+                                                columns as usize,
+                                                w.rem_size(),
+                                            );
                                             cx.notify();
                                         }
                                     }))
@@ -1420,13 +1512,6 @@ impl Workspace {
                         ),
                     ),
             );
-        let columns: u16 = if self.prefs.stacked_row_layout || self.size.width < 820. {
-            1
-        } else if self.size.width < 1140. {
-            2
-        } else {
-            3
-        };
         let refresh_error = m
             .has_cached_data()
             .then_some(m.error.as_ref())
@@ -1584,17 +1669,33 @@ impl Workspace {
                 cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
                     let p = s.p;
                     let items = &s.packs.market.view;
+                    let grid = s.packs.market.grid(cols, w.rem_size());
+                    let mut behind = Vec::new();
+                    let visible = range.start * cols..range.end * cols;
+                    let first = range.start;
                     range
                         .map(|row_idx| {
                             let start = row_idx * cols;
                             let end = (start + cols).min(items.len());
+                            // UniformList only supplies destination rows. Keep the departing
+                            // cards once, on the first visible row, until they clear the viewport.
+                            let departing = s
+                                .packs
+                                .market
+                                .reorder
+                                .as_ref()
+                                .filter(|_| row_idx == first)
+                                .into_iter()
+                                .flat_map(|motion| motion.visible_before.iter().copied())
+                                .filter(|i| !visible.contains(i));
                             div()
+                                .relative()
                                 .grid()
                                 .grid_cols(columns)
                                 .w_full()
-                                .gap(dp(16.))
-                                .pb(dp(16.))
-                                .children((start..end).map(|idx| {
+                                .gap(dp(CARD_GAP))
+                                .pb(dp(CARD_GAP))
+                                .children(departing.chain(start..end).map(|idx| {
                                     let item = &items[idx];
                                     let id = item.id.clone();
                                     let installed = item.installed_in(&s.styles);
@@ -1697,9 +1798,9 @@ impl Workspace {
                                         );
                                     let card =
                                         p.card()
-                                            .id(("market-item", idx))
+                                            .id(SharedString::from(format!("market-item-{id}")))
                                             .w_full()
-                                            .h(dp(204.))
+                                            .h(dp(CARD_HEIGHT))
                                             .min_w_0()
                                             .justify_between()
                                             .overflow_hidden()
@@ -1732,10 +1833,9 @@ impl Workspace {
                                             .on_press(s.click(cx, move |s, _, cx| {
                                                 s.marketplace_detail(&id, cx)
                                             }));
-                                    let card = crate::motion::stagger(idx, elapsed, w, card);
                                     let key = item.id.clone();
                                     let weak = cx.weak_entity();
-                                    ListDeleteCollapse::new(
+                                    let card = ListDeleteCollapse::new(
                                         SharedString::from(format!("withdraw-{key}")),
                                         s.packs.market.withdrawn.as_ref() == Some(&key),
                                         card,
@@ -1743,13 +1843,47 @@ impl Workspace {
                                             let _ = weak
                                                 .update(cx, |s, cx| s.finish_withdrawal(&key, cx));
                                         },
-                                    )
+                                    );
+                                    if let Some(motion) = &s.packs.market.reorder {
+                                        let slot = grid.slot(idx);
+                                        let offset = motion.offset(&item.id, slot, now);
+                                        let bounds = Bounds::new(slot + offset, grid.card);
+                                        let overlaps =
+                                            behind.iter().any(|other| bounds.intersects(other));
+                                        behind.push(bounds);
+                                        w.request_animation_frame();
+                                        // Move before prepaint so the list clips the moving card
+                                        // against the viewport at its current position.
+                                        div()
+                                            .relative()
+                                            .min_w_0()
+                                            .when_else(
+                                                visible.contains(&idx),
+                                                |d| d.left(offset.x).top(offset.y),
+                                                |d| {
+                                                    d.absolute()
+                                                        .w(grid.card.width)
+                                                        .h(grid.card.height)
+                                                        .left(bounds.left())
+                                                        .top(bounds.top() - grid.slot(start).y)
+                                                },
+                                            )
+                                            .when(overlaps, |d| {
+                                                d.occlude()
+                                                    .rounded(radius::card())
+                                                    .shadow(p.hint_shadow())
+                                            })
+                                            .child(card)
+                                            .into_any_element()
+                                    } else {
+                                        crate::motion::stagger(idx, elapsed, w, card)
+                                    }
                                 }))
                         })
                         .collect::<Vec<_>>()
                 }),
             )
-            .with_item_height(dp(220.).to_pixels(w.rem_size()));
+            .with_item_height(dp(ROW_STRIDE).to_pixels(w.rem_size()));
             OverlayScroll::uniform("market-scroll", p, grid, m.scroll.clone())
                 .flex_1()
                 .into_any_element()
@@ -1833,6 +1967,66 @@ mod tests {
             origin_pack_id: None,
             origin_author_login: None,
         }
+    }
+
+    #[test]
+    fn reversing_a_long_market_keeps_the_original_visible_cards_during_motion() {
+        use gpui::px;
+        let grid = super::CardGrid::new(2, px(726.), px(16.));
+        let mut items = (0..12)
+            .map(|i| pack(&format!("p{i}"), "Pack", "", i))
+            .collect::<Vec<_>>();
+        let start = std::time::Instant::now();
+        let mut motion =
+            super::Reorder::begin(&items, grid, gpui::Point::default(), px(504.), None, start);
+        motion.duration_ms = 160.;
+        items.reverse();
+        motion.index_visible(&items);
+        let departing = motion
+            .visible_before
+            .iter()
+            .map(|i| items[*i].id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(departing, ["p5", "p4", "p3", "p2", "p1", "p0"]);
+        for ms in [0, 20, 40, 80, 120, 160] {
+            let now = start + std::time::Duration::from_millis(ms);
+            let departing = grid.slot(7) + motion.offset("p4", grid.slot(7), now);
+            let incoming = grid.slot(0) + motion.offset("p11", grid.slot(0), now);
+            assert_eq!(departing.x, incoming.x);
+            assert!((incoming.y - departing.y - px(220.)).abs() < px(0.01));
+        }
+    }
+
+    #[test]
+    fn sorting_moves_the_same_card_across_rows_then_returns_it_to_its_slot() {
+        use super::{MarketTab, Reorder};
+        use gpui::{Point, point, px};
+        use std::time::{Duration, Instant};
+        let mut market = Market::default();
+        market.catalog.items = vec![
+            pack("old", "Popular", "2026-01-01T00:00:00Z", 9),
+            pack("new", "New", "2026-02-01T00:00:00Z", 2),
+        ];
+        market.sync_view("");
+        assert_eq!(market.view[0].id, "old");
+        let start = Instant::now();
+        let top = Point::default();
+        let lower = point(px(0.), px(220.));
+        let grid = super::CardGrid::new(1, px(360.), px(16.));
+        let mut motion =
+            Reorder::begin(&market.view, grid, Point::default(), px(504.), None, start);
+        motion.duration_ms = 160.;
+        market.tab = MarketTab::Newest;
+        market.sync_view("");
+        assert_eq!(market.view[0].id, "new");
+        assert_eq!(motion.offset("new", top, start), lower);
+        assert_eq!(motion.offset("old", lower, start), top - lower);
+        let moved = motion.offset("new", top, start + Duration::from_millis(40));
+        assert!(moved.y > px(0.) && moved.y < lower.y);
+        assert_eq!(
+            motion.offset("new", top, start + Duration::from_secs(5)),
+            top
+        );
     }
 
     #[test]

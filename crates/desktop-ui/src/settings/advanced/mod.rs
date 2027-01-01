@@ -1,7 +1,8 @@
+use crate::ui::ToastTone;
 mod diagnostics;
 mod dsp;
 mod search;
-use crate::{actions::Field, shell::Workspace, widgets::*};
+use crate::{shell::Workspace, ui::Field, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::Disableable;
 use openless_core::{
@@ -249,11 +250,9 @@ impl Workspace {
                 .values()
                 .map(|n| (self.lang.count(unit, n), n == value))
                 .collect();
-            let picker = self.picker(
-                field,
-                self.lang.count(unit, value),
-                options,
-                cx,
+            let picker = self.dropdown(
+                crate::ui::Dropdown::new(field, self.lang.count(unit, value), options),
+                cx.weak_entity(),
                 move |s, index, _, cx| {
                     if let Some(next) = setting.values().nth(index) {
                         s.edit(&key, next, cx);
@@ -350,7 +349,11 @@ impl Workspace {
                                             },
                                             |s, _, cx| {
                                                 s.read_expression(cx);
-                                                s.toast(s.t("common.deleted"), false, cx)
+                                                s.toast_status(
+                                                    s.t("common.deleted"),
+                                                    ToastTone::Done,
+                                                    cx,
+                                                )
                                             },
                                         );
                                     },
@@ -422,13 +425,32 @@ impl Workspace {
                                     s.prefs.polish_strategy_script.clone(),
                                 )
                                 .lines(16);
-                                s.dialog(
-                                    crate::actions::DialogSpec::new(
-                                        s.t("settings.recording.polishStrategyEditorTitle"),
-                                        "",
-                                        s.t("channelEditor.save"),
+                                let spec = crate::ui::DialogSpec::new(
+                                    s.t("settings.recording.polishStrategyEditorTitle"),
+                                    "",
+                                    s.t("channelEditor.save"),
+                                )
+                                .fields(vec![field]).width(735.)
+                                .content(|s, cx| {
+                                    let copied = s.is_copied("advanced-strategy");
+                                    col().items_start().child(
+                                        s.p.copy_button(
+                                            "copy-strategy",
+                                            s.t("settings.recording.polishStrategySkillCopy"),
+                                            copied,
+                                        )
+                                        .on_press(s.click(
+                                            cx,
+                                            |s, _, cx| {
+                                                let text = s.form_text(0, cx);
+                                                let skill = openless_core::polish_strategy::editor_prompt(&text);
+                                                s.copy_for_key("advanced-strategy", skill, cx)
+                                            },
+                                        )),
                                     )
-                                    .fields(vec![field]),
+                                });
+                                s.dialog(
+                                    spec,
                                     w,
                                     cx,
                                     |s, values, _, cx| {
@@ -445,26 +467,6 @@ impl Workspace {
                                         s.edit("/polishStrategyScript", values[0].clone(), cx)
                                     },
                                 );
-                                s.dialog_content(|s, cx| {
-                                    let copied = s.is_copied("advanced-strategy");
-                                    col().items_start().child(
-                                        s.p.copy_button(
-                                            "copy-strategy",
-                                            s.t("settings.recording.polishStrategySkillCopy"),
-                                            copied,
-                                        )
-                                        .on_press(s.click(
-                                            cx,
-                                            |s, _, cx| {
-                                                let text = s.form_text(0, cx);
-                                                let skill = openless_core::polish_strategy::editor_prompt(&text);
-                                                s.copy_for("advanced-strategy", skill, cx)
-                                            },
-                                        )),
-                                    )
-                                });
-                                s.dialog_options(735., false, true);
-                                s.protect_draft(s.t("desktop.discardHint"), cx)
                             })),
                     )
                 }),

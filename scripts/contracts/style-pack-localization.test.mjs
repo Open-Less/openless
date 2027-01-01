@@ -3,25 +3,22 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
 
-const core = readFileSync(
-  join(REPO_ROOT, 'crates/core/src/style_packs.rs'),
-  'utf8',
-);
-const desktopStyles = JSON.parse(
-  readFileSync(join(REPO_ROOT, 'crates/desktop-ui/assets/styles.json'), 'utf8'),
-);
-
-const coreDefaults = [
-  ...core.matchAll(
-    /PolishMode::(Raw|Light|Structured|Formal) => StylePack \{\s*id:[^\n]+\n\s*name: ("(?:[^"\\]|\\.)*")\.into\(\),\s*description: ("(?:[^"\\]|\\.)*")\.into\(\),/g,
-  ),
-].map((match) => ({
-  id: `builtin.${match[1].toLowerCase()}`,
-  baseMode: match[1].toLowerCase(),
-  name: JSON.parse(match[2]),
-  description: JSON.parse(match[3]),
-}));
+const read = (path) => JSON.parse(readFileSync(join(REPO_ROOT, path), 'utf8'));
+const catalog = read('crates/core/src/builtin_styles/catalog.json');
+const desktopStyles = read('crates/desktop-ui/assets/styles.json');
+const desktop = read('crates/desktop-ui/assets/desktop.json');
+const coreDefaults = catalog.filter((pack) => pack.id.startsWith('builtin.'));
 assert.equal(coreDefaults.length, 4, 'must verify all 4 shipped Core builtin style packs');
+assert.deepEqual(coreDefaults.map((p) => p.id).sort(), [
+  'builtin.formal', 'builtin.light', 'builtin.raw', 'builtin.structured',
+]);
+for (const pack of coreDefaults) assert.equal(pack.id, 'builtin.' + pack.baseMode);
+assert.equal(catalog.length, 5);
+const intent = catalog.find((pack) => pack.id === 'openless.intent-reconstruction');
+assert.equal(intent.baseMode, 'structured');
+assert.equal(intent.originPackId, 'eb6a236e-3bc3-4a04-8168-851bdf797230');
+assert.equal(intent.originAuthorLogin, 'appergb');
+assert.equal(desktopStyles.names, undefined, 'current names must come from Core');
 
 function lookupKey(dict, dottedKey) {
   let cursor = dict;
@@ -32,7 +29,7 @@ function lookupKey(dict, dottedKey) {
   return typeof cursor === 'string' ? cursor : undefined;
 }
 
-const localeNames = ['zh-CN', 'zh-TW', 'en', 'de', 'es', 'fr', 'ja', 'ko'];
+const localeNames = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'];
 const locales = Object.fromEntries(
   localeNames.map((code) => [
     code,
@@ -40,22 +37,61 @@ const locales = Object.fromEntries(
   ]),
 );
 
-// 1. Desktop GPUI styles.json must match Core's shipped builtin names & descriptions.
-for (const pack of coreDefaults) {
-  assert.equal(
-    desktopStyles.names[pack.baseMode],
-    pack.name,
-    `styles.json names.${pack.baseMode} must match Core default name`,
-  );
-  assert.ok(
-    Array.isArray(desktopStyles.descriptions[pack.baseMode]) &&
-      desktopStyles.descriptions[pack.baseMode].includes(pack.description),
-    `styles.json descriptions.${pack.baseMode} must cover Core default description`,
-  );
+// The build embeds these eight columns in order. A missing translation may not
+// pass by showing the original Chinese or a dotted message key.
+function translated(code, key) {
+  const value = lookupKey(locales[code], key);
+  assert.ok(value?.trim(), code + ' missing ' + key);
+  assert.equal(desktop[key]?.length, localeNames.length, key);
+  assert.equal(desktop[key][localeNames.indexOf(code)], value, code + ' ' + key);
+  return value;
+}
+
+for (const pack of catalog) {
+  const key = pack === intent ? 'intent' : pack.baseMode;
+  const prefix = 'style.modes.' + key;
+  assert.equal(pack.examples.length, 1);
+  assert.equal(pack.tags.length, 2);
+  const expected = new Map([
+    [pack === intent ? 'desktop.intentPack' : prefix + '.name', pack.name],
+    [pack === intent ? 'desktop.intentDescription' : prefix + '.desc', pack.description],
+    [pack === intent ? 'desktop.intentSample' : prefix + '.sample', pack.examples[0].output],
+    ...pack.tags.map((tag, index) => [`desktop.styleTags.${key}.${index}`, tag]),
+  ]);
+  assert.ok(!desktopStyles.descriptions[key].includes(pack.description));
+  assert.ok(!desktopStyles.versions[key].includes(pack.version));
+  for (const [field, source] of expected) {
+    assert.equal(translated('zh-CN', field), source, pack.id + ' ' + field);
+  }
+  for (const code of localeNames) {
+    assert.equal(locales[code].desktop.styleTags[key].length, pack.tags.length);
+    for (const field of expected.keys()) translated(code, field);
+    const description = translated(code, pack === intent ? 'desktop.intentDescription' : prefix + '.desc');
+    assert.notEqual(description, translated(code, 'desktop.legacyStyleDescriptions.' + key));
+    if (key === 'structured') {
+      assert.match(translated(code, prefix + '.sample'), /^1\. [^\n]+\n2\. [^\n]+$/);
+    }
+  }
+}
+
+// Keep the shipped description and tag aliases available for older installations.
+const previous = [
+  ...read('crates/core/src/builtin_styles/releases/dictation-2.0.5-beta.5.json'),
+  read('crates/core/src/builtin_styles/releases/intent-reconstruction-2.1.0.json'),
+];
+assert.equal(previous.length, 5);
+for (const pack of previous) {
+  const key = pack.id === intent.id ? 'intent' : pack.baseMode;
+  assert.ok(desktopStyles.versions[key].includes(pack.version), pack.id);
+  assert.ok(desktopStyles.descriptions[key].includes(pack.description), pack.id);
+  for (const tag of key === 'intent' ? pack.tags.slice(0, 1) : pack.tags) {
+    assert.ok(desktopStyles.tags[key][tag], pack.id + ' ' + tag);
+  }
 }
 
 // 2. Required builtin tag translations must remain mapped in desktop styles.json.
 for (const [baseMode, tag, key] of [
+  ['intent', '全局意图', 'desktop.intentTag'],
   ['raw', '最小改写', 'style.pack.builtinTags.minimalEdits'],
   ['light', '强纠错', 'style.pack.builtinTags.strongCorrection'],
   ['light', '沟通', 'style.pack.builtinTags.communication'],
@@ -72,22 +108,10 @@ for (const [baseMode, tag, key] of [
   );
 }
 
-// 3. Every mode name, description, and mapped builtin tag key must exist in all 8 locales.
-const allTagKeys = new Set(
-  Object.values(desktopStyles.tags ?? {}).flatMap((map) => Object.values(map)),
-);
-for (const [locale, bundle] of Object.entries(locales)) {
-  for (const pack of coreDefaults) {
-    const nameKey = `style.modes.${pack.baseMode}.name`;
-    const descKey = `style.modes.${pack.baseMode}.desc`;
-    const translatedName = lookupKey(bundle, nameKey);
-    const translatedDesc = lookupKey(bundle, descKey);
-    assert.ok(translatedName?.trim(), `${locale}: missing ${nameKey}`);
-    assert.ok(translatedDesc?.trim(), `${locale}: missing ${descKey}`);
-  }
-  for (const tagKey of allTagKeys) {
-    const translated = lookupKey(bundle, tagKey);
-    assert.ok(translated?.trim(), `${locale}: missing ${tagKey}`);
+// 3. Legacy tag mappings must also resolve in the actual desktop matrix.
+for (const code of localeNames) {
+  for (const tags of Object.values(desktopStyles.tags)) {
+    for (const key of Object.values(tags)) translated(code, key);
   }
 }
 

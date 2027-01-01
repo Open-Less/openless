@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use openless_core::{FoundryRuntimeSource as Source, LocalAsrMirror as Mirror};
 use std::path::PathBuf;
 
@@ -16,7 +17,7 @@ impl Workspace {
             async move { Ok(core.select_local_model(target, selection).await?) },
             |s, _, cx| {
                 s.refresh_preferences();
-                s.toast(s.t("common.saved"), false, cx)
+                s.toast_status(s.t("common.saved"), ToastTone::Done, cx)
             },
             cx,
         );
@@ -50,9 +51,11 @@ impl Workspace {
                     s.settings.models.test = Some(test)
                 }
                 match action {
-                    Operation::Remove => s.toast(s.t("common.deleted"), false, cx),
-                    Operation::Cancel => s.toast(s.t("desktop.cancelled"), false, cx),
-                    Operation::Clean => s.toast(s.t("desktop.cleaned"), false, cx),
+                    Operation::Remove => s.toast_status(s.t("common.deleted"), ToastTone::Done, cx),
+                    Operation::Cancel => {
+                        s.toast_status(s.t("desktop.cancelled"), ToastTone::Done, cx)
+                    }
+                    Operation::Clean => s.toast_status(s.t("desktop.cleaned"), ToastTone::Done, cx),
                     Operation::Fetch | Operation::Prepare | Operation::Test => {}
                 }
             },
@@ -120,7 +123,7 @@ impl Workspace {
             )],
         );
         self.dialog(
-            crate::actions::DialogSpec::new(title, desc, self.t("common.confirmAction")),
+            crate::ui::DialogSpec::new(title, desc, self.t("common.confirmAction")),
             w,
             cx,
             move |s, _, _, cx| {
@@ -157,26 +160,13 @@ impl Workspace {
         );
     }
     fn choose_model_dir(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let request = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(self.t("localAsr.storageChooseTitle")),
-        });
-        cx.spawn_in(w, async move |view, cx| match request.await {
-            Ok(Ok(Some(files))) if !files.is_empty() => {
-                let _ = view.update_in(cx, |s, w, cx| {
-                    if s.on_models() && !s.has_dialog() {
-                        s.set_storage(files.into_iter().next(), w, cx)
-                    }
-                });
-            }
-            Ok(Err(error)) => {
-                let _ = view.update(cx, |s, cx| s.toast(error.to_string(), true, cx));
-            }
-            _ => {}
-        })
-        .detach();
+        self.pick_path(
+            crate::ui::OpenPath::Directory,
+            self.t("localAsr.storageChooseTitle"),
+            w,
+            cx,
+            |s, path, w, cx| s.set_storage(Some(path), w, cx),
+        );
     }
     fn storage_settings(&self, settings: &LocalAsrStorageSettings, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -322,15 +312,19 @@ impl Workspace {
         body = body.child(self.setting(
             "localAsr.keepLoadedLabel",
             "localAsr.keepLoadedDesc",
-            self.picker(("keep", index), value, options, cx, move |s, i, _, cx| {
-                let api = s.desktop.core.services().local_asr.clone();
-                s.model_op(
-                    format!("keep-{index}"),
-                    async move { Ok(api.set_keep_loaded_secs(runtime, keep[i].0).await?) },
-                    |s, _, _| s.refresh_preferences(),
-                    cx,
-                )
-            }),
+            self.dropdown(
+                crate::ui::Dropdown::new(("keep", index), value, options),
+                cx.weak_entity(),
+                move |s, i, _, cx| {
+                    let api = s.desktop.core.services().local_asr.clone();
+                    s.model_op(
+                        format!("keep-{index}"),
+                        async move { Ok(api.set_keep_loaded_secs(runtime, keep[i].0).await?) },
+                        |s, _, _| s.refresh_preferences(),
+                        cx,
+                    )
+                },
+            ),
         ));
         let choices = runtime.language_hints();
         if !choices.is_empty() {
@@ -358,16 +352,20 @@ impl Workspace {
             body = body.child(self.setting(
                 "localAsr.foundryLanguageLabel",
                 "localAsr.foundryLanguageDesc",
-                self.picker(("lang", index), label, names, cx, move |s, i, _, cx| {
-                    let hint = choices[i].to_string();
-                    let api = s.desktop.core.services().local_asr.clone();
-                    s.model_op(
-                        format!("language-{index}"),
-                        async move { Ok(api.set_language_hint(runtime, hint).await?) },
-                        |s, _, _| s.refresh_preferences(),
-                        cx,
-                    )
-                }),
+                self.dropdown(
+                    crate::ui::Dropdown::new(("lang", index), label, names),
+                    cx.weak_entity(),
+                    move |s, i, _, cx| {
+                        let hint = choices[i].to_string();
+                        let api = s.desktop.core.services().local_asr.clone();
+                        s.model_op(
+                            format!("language-{index}"),
+                            async move { Ok(api.set_language_hint(runtime, hint).await?) },
+                            |s, _, _| s.refresh_preferences(),
+                            cx,
+                        )
+                    },
+                ),
             ));
         }
         if runtime == Runtime::Foundry {
@@ -394,11 +392,9 @@ impl Workspace {
             body = body.child(self.setting(
                 "localAsr.foundryRuntimeSourceLabel",
                 "localAsr.foundryRuntimeSourceDesc",
-                self.picker(
-                    "foundry-source",
-                    title,
-                    available,
-                    cx,
+                self.dropdown(
+                    crate::ui::Dropdown::new("foundry-source", title, available),
+                    cx.weak_entity(),
                     move |s, i, _, cx| {
                         let api = s.desktop.core.services().local_asr.clone();
                         s.model_op(
@@ -678,7 +674,9 @@ impl Workspace {
                                     async move { Ok(api.model_dir(location).await?) },
                                     |s, result, cx| match result {
                                         Ok(path) => cx.reveal_path(&path),
-                                        Err(e) => s.toast(e.to_string(), true, cx),
+                                        Err(e) => {
+                                            s.toast_status(e.to_string(), ToastTone::Error, cx)
+                                        }
                                     },
                                 );
                             })),
@@ -790,15 +788,19 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let label = values.iter().find(|v| v.1).unwrap_or(&values[0]).0.clone();
-        let mirror = self.picker("download-source", label, values, cx, move |s, i, _, cx| {
-            let api = s.desktop.core.services().local_asr.clone();
-            s.model_op(
-                "mirror".into(),
-                async move { Ok(api.set_mirror(mirrors[i].0).await?) },
-                |s, _, _| s.refresh_preferences(),
-                cx,
-            )
-        });
+        let mirror = self.dropdown(
+            crate::ui::Dropdown::new("download-source", label, values),
+            cx.weak_entity(),
+            move |s, i, _, cx| {
+                let api = s.desktop.core.services().local_asr.clone();
+                s.model_op(
+                    "mirror".into(),
+                    async move { Ok(api.set_mirror(mirrors[i].0).await?) },
+                    |s, _, _| s.refresh_preferences(),
+                    cx,
+                )
+            },
+        );
         let mut filters = vec![(self.t("localAsr.allEngines"), m.filter.is_none())];
         let engines = m
             .catalog
@@ -818,12 +820,16 @@ impl Workspace {
             .unwrap_or(&filters[0])
             .0
             .clone();
-        let picker = self.picker("filter-models", title, filters, cx, move |s, i, _, cx| {
-            s.settings.models.filter = i
-                .checked_sub(1)
-                .and_then(|index| engines.get(index).copied());
-            cx.notify()
-        });
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new("filter-models", title, filters),
+            cx.weak_entity(),
+            move |s, i, _, cx| {
+                s.settings.models.filter = i
+                    .checked_sub(1)
+                    .and_then(|index| engines.get(index).copied());
+                cx.notify()
+            },
+        );
         content = content
             .child(
                 self.group_card("localAsr.downloadSettingsTitle")
@@ -837,7 +843,7 @@ impl Workspace {
                     .as_ref()
                     .map(|text| paragraph(text.clone(), 13., p.blue)),
             });
-        let segments = p.segments();
+        let segments = p.segments("model-catalog");
         let tabs = segments.track().children(
             [
                 ("localAsr.catalogTitle", false),

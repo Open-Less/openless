@@ -184,6 +184,7 @@ pub trait FileSystemPort: Send + Sync {
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
     fn create_private_file(&self, path: &Path) -> std::io::Result<File>;
+    fn create_hidden_private_file(&self, path: &Path) -> std::io::Result<File>;
     fn open_file_for_sync(&self, path: &Path) -> std::io::Result<File>;
     fn create_private_directory(&self, path: &Path) -> std::io::Result<()>;
     fn set_private_directory_permissions(&self, path: &Path) -> std::io::Result<()>;

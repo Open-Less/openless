@@ -32,7 +32,7 @@ impl SettingsRuntime for Linux {
 
 impl Platform for Linux {
     fn copy_fallback(&self, text: &str) -> anyhow::Result<()> {
-        openless_linux_host::copy_to_system_clipboard(text)?;
+        self.0.copy_text(text)?;
         Ok(())
     }
 
@@ -116,8 +116,7 @@ impl Platform for Linux {
         openless_linux_host::play_cue_start();
     }
     fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>) {
-        let status = openless_linux_host::dictation_references::feedback(id);
-        (status.count, status.notice)
+        self.0.reference_feedback(id)
     }
     fn stop(&self) {
         self.0.quit();

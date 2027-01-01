@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Removal {
@@ -166,7 +167,7 @@ impl Workspace {
                     move |s, result, cx| match result {
                         Ok(()) => {
                             s.vocabulary.exit_selection();
-                            s.toast(s.t("vocab.deleted"), false, cx);
+                            s.toast_status(s.t("vocab.deleted"), ToastTone::Done, cx);
                             if s.vocabulary.removal.as_ref() == Some(&target)
                                 && s.vocabulary.staged.is_none()
                             {
@@ -175,7 +176,7 @@ impl Workspace {
                         }
                         Err(error) => {
                             s.vocabulary.finish_removal(&target);
-                            s.toast(error.to_string(), true, cx);
+                            s.toast_status(error.to_string(), ToastTone::Error, cx);
                         }
                     },
                 );
@@ -210,7 +211,7 @@ impl Workspace {
                     async move { Ok(core.remove_words(removal)?) },
                     |s, _, cx| {
                         s.vocabulary.exit_selection();
-                        s.toast(s.t("vocab.deleted"), false, cx);
+                        s.toast_status(s.t("vocab.deleted"), ToastTone::Done, cx);
                     },
                 );
             },

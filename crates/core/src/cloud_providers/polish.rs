@@ -52,7 +52,7 @@ pub(crate) enum CloudPolisherProvider {
 pub(super) fn usage_purpose(context: &DictationContext) -> crate::usage_ledger::ServicePurpose {
     use crate::dictation_context::DictationOutputTarget;
     use crate::usage_ledger::ServicePurpose;
-    if context.polish.selection_input {
+    if context.polish.input_kind.is_selection() {
         ServicePurpose::Selection
     } else if context.polish.translation_active {
         ServicePurpose::Translation
@@ -194,11 +194,13 @@ impl TextPolisher for SharedCloudTextPolisher {
                     return Err(cancelled_provider_error());
                 }
             }
-            if let CloudPolisherProvider::OpenAi(crate::polish::ActiveLLMProvider::OpenAI(
-                provider,
-            )) = &mut provider
-            {
-                provider.set_dictation_session(session_id);
+            let recovery = crate::polish::ModelRecovery::for_context(&context);
+            match &mut provider {
+                CloudPolisherProvider::OpenAi(crate::polish::ActiveLLMProvider::OpenAI(inner)) => {
+                    inner.set_dictation_session(session_id, recovery.clone());
+                }
+                CloudPolisherProvider::Gemini(inner) => inner.set_recovery(recovery.clone()),
+                CloudPolisherProvider::OpenAi(crate::polish::ActiveLLMProvider::Codex(_)) => {}
             }
             if let Some(recorder) = usage_recorder {
                 attach_polisher_usage_observer(
@@ -212,6 +214,7 @@ impl TextPolisher for SharedCloudTextPolisher {
                 _ = cancellation.cancelled() => Err(cancelled_provider_error()),
                 result = run_cloud_polish(
                     provider,
+                    recovery,
                     Arc::clone(&context),
                     raw_text,
                     partials,
@@ -246,19 +249,21 @@ struct PolishStreamState {
 }
 
 impl PolishStreamPublisher {
-    fn new(
-        sink: Arc<dyn TextStreamSink>,
-        cancellation: Arc<ProviderCancellation>,
-        translation: Option<crate::prompt_compose::PolishTranslationStream>,
-    ) -> Self {
+    fn new(sink: Arc<dyn TextStreamSink>, cancellation: Arc<ProviderCancellation>) -> Self {
         Self {
             sink,
             cancellation,
-            state: Mutex::new(PolishStreamState {
-                translation,
-                ..PolishStreamState::default()
-            }),
+            state: Mutex::default(),
         }
+    }
+
+    fn begin(&self, protocol: crate::ReplyProtocol) {
+        use crate::prompt_compose::PolishTranslationStream;
+        self.state.lock().translation = match protocol {
+            crate::ReplyProtocol::Text => None,
+            crate::ReplyProtocol::TranslationSections => Some(PolishTranslationStream::default()),
+            crate::ReplyProtocol::Translation => Some(PolishTranslationStream::plain()),
+        };
     }
 
     fn publish(&self, delta: &str) {
@@ -291,6 +296,7 @@ impl PolishStreamPublisher {
 
 async fn run_cloud_polish(
     provider: CloudPolisherProvider,
+    recovery: crate::polish::ModelRecovery,
     context: Arc<DictationContext>,
     raw_text: String,
     partials: Arc<dyn TextStreamSink>,
@@ -313,35 +319,29 @@ async fn run_cloud_polish(
         },
     };
     let input_chars = raw_text.chars().count();
-    let stream = PolishStreamPublisher::new(
-        Arc::clone(&partials),
-        Arc::clone(&cancellation),
-        context
-            .polish
-            .translation_active
-            .then(crate::prompt_compose::PolishTranslationStream::default),
-    );
+    let stream = PolishStreamPublisher::new(partials, Arc::clone(&cancellation));
     let on_delta = |delta: &str| stream.publish(delta);
     let should_cancel = || stream.should_cancel();
     let result = crate::polish::history_guard::for_context(
         &context,
+        &recovery,
         &raw_text,
         &on_delta,
         &should_cancel,
         |prompt, send| {
+            stream.begin(prompt.protocol);
             let dispatch = crate::host_document::permission::dispatch(
                 document_permit.clone(),
                 run_compiled_polish(
                     &provider,
                     &context,
-                    prompt.system,
-                    prompt.user,
+                    prompt,
                     input_chars,
                     send,
                     &should_cancel,
                 ),
             );
-            let selection = context.polish.selection_input;
+            let selection = context.polish.input_kind.is_selection();
             async move {
                 dispatch.await?.map_err(|error| {
                     if selection {
@@ -357,77 +357,7 @@ async fn run_cloud_polish(
     if let Some(error) = stream.take_error() {
         return Err(error);
     }
-    let polished = result?;
-    if cancellation.is_cancelled() {
-        return Err(cancelled_provider_error());
-    }
-    let mut output = if context.polish.translation_active {
-        match crate::split_polish_translate_output(&polished) {
-            Some((source_text, text)) => PolishOutput {
-                text,
-                source_text,
-                llm_call_label: None,
-            },
-            None => {
-                if context.polish.selection_input || crate::prompt_compose::contains_translation_marker(&polished) {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Provider,
-                        "llmResponseIncomplete",
-                    ));
-                }
-                log::warn!(
-                    "[cloud-provider] polish+translate response missing markers; using plain translation"
-                );
-                let stream = PolishStreamPublisher::new(
-                    Arc::clone(&partials),
-                    Arc::clone(&cancellation),
-                    Some(crate::prompt_compose::PolishTranslationStream::plain()),
-                );
-                let on_delta = |delta: &str| stream.publish(delta);
-                let should_cancel = || stream.should_cancel();
-                let result = match &provider {
-                    CloudPolisherProvider::OpenAi(provider) => {
-                        provider
-                            .translate_to_streaming(
-                                &raw_text,
-                                &context.polish.translation_target_language,
-                                &context.polish.working_languages,
-                                context.polish.chinese_script_preference,
-                                context.polish.output_language_preference,
-                                context.polish.front_app.as_deref(),
-                                on_delta,
-                                should_cancel,
-                            )
-                            .await
-                    }
-                    CloudPolisherProvider::Gemini(provider) => {
-                        provider
-                            .translate_to_streaming(
-                                &raw_text,
-                                &context.polish.translation_target_language,
-                                &context.polish.working_languages,
-                                context.polish.chinese_script_preference,
-                                context.polish.output_language_preference,
-                                context.polish.front_app.as_deref(),
-                                on_delta,
-                                should_cancel,
-                            )
-                            .await
-                    }
-                };
-                if let Some(error) = stream.take_error() {
-                    return Err(error);
-                }
-                let text = result.map_err(crate::polish::LLMError::into_backend)?;
-                if crate::prompt_compose::contains_translation_marker(&text) {
-                    return Err(BackendError::new(BackendErrorCode::Provider, "llmResponseIncomplete"));
-                }
-                PolishOutput::text(text.trim().to_owned())
-            }
-        }
-    } else {
-        PolishOutput::text(polished)
-    };
+    let mut output = result?;
     if cancellation.is_cancelled() {
         return Err(cancelled_provider_error());
     }
@@ -444,8 +374,7 @@ async fn run_cloud_polish(
 async fn run_compiled_polish<F, C>(
     provider: &CloudPolisherProvider,
     context: &DictationContext,
-    system: String,
-    user: String,
+    prompt: crate::CompiledPrompt,
     input_chars: usize,
     on_delta: F,
     should_cancel: C,
@@ -454,46 +383,37 @@ where
     F: Fn(&str) + Send + Sync,
     C: Fn() -> bool + Send + Sync,
 {
-    if context.polish.selection_input {
-        match provider {
-            CloudPolisherProvider::OpenAi(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
-            }
-            CloudPolisherProvider::Gemini(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
-            }
-        }
+    let crate::CompiledPrompt {
+        system,
+        user,
+        protocol,
+        ..
+    } = prompt;
+    let selection = context.polish.input_kind.is_selection();
+    let streaming = selection || protocol != crate::ReplyProtocol::Text;
+    let input_chars = if selection {
+        user.chars().count()
     } else {
-        match provider {
-            CloudPolisherProvider::OpenAi(
-                provider @ crate::polish::ActiveLLMProvider::Codex(_),
-            ) if !context.polish.translation_active => {
-                provider.complete_compiled(system, user, input_chars).await
-            }
-            CloudPolisherProvider::OpenAi(provider) => {
-                provider
-                    .complete_compiled_streaming(
-                        system,
-                        user,
-                        input_chars,
-                        false,
-                        on_delta,
-                        should_cancel,
-                    )
-                    .await
-            }
-            CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
-                provider.complete_compiled(system, user).await
-            }
-            CloudPolisherProvider::Gemini(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
-            }
+        input_chars
+    };
+    match provider {
+        CloudPolisherProvider::OpenAi(provider @ crate::polish::ActiveLLMProvider::Codex(_))
+            if !streaming =>
+        {
+            provider.complete_compiled(system, user, input_chars).await
+        }
+        CloudPolisherProvider::OpenAi(provider) => {
+            provider
+                .complete_compiled_streaming(system, user, input_chars, on_delta, should_cancel)
+                .await
+        }
+        CloudPolisherProvider::Gemini(provider) if !streaming => {
+            provider.complete_compiled(system, user).await
+        }
+        CloudPolisherProvider::Gemini(provider) => {
+            provider
+                .complete_compiled_streaming(system, user, on_delta, should_cancel)
+                .await
         }
     }
 }

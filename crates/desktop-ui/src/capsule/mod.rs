@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 mod answer;
 mod auxiliary;
 pub(crate) mod cards;
@@ -7,7 +8,6 @@ pub(crate) mod panel;
 mod rail;
 mod regions;
 mod selection;
-mod siri;
 mod transition;
 pub(crate) use crate::window_manager::{reduced_motion, transitions_disabled};
 
@@ -16,15 +16,16 @@ use crate::{
     locale::Language,
     shell::Workspace,
     window_manager::{
-        self, BASE_STAGE_WIDTH, CapsuleMetrics, ManagedOverlay, OverlayAnchor, logical_size_ceil,
+        self, CapsuleMetrics, ManagedOverlay, OverlayAnchor, logical_size_ceil,
     },
 };
 use gpui::{prelude::*, *};
-use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle, style_menu};
+use openless_capsule::{CapsulePopupState, Frame, ThemeMode, style_menu};
 use openless_core::{
     BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, CapsulePayload,
-    CapsuleState as Phase, CapsuleStyle, CapsuleTranscriptStyle, DictationPhase as D,
-    DictationStateSnapshot as State, SessionId, UserPreferences, events::RecordingControlAction,
+    CapsuleState as Phase, DictationPhase as D, DictationStateSnapshot as State, SessionId,
+    UserPreferences,
+    events::RecordingControlAction,
     events::feedback::{Completion, DictationFailure, FailureRecovery, ProcessingJobs, foreground},
     types::TranscriptAccumulator,
 };
@@ -32,7 +33,6 @@ use panel::Panel;
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
-const STAGE_WIDTH: f32 = BASE_STAGE_WIDTH;
 #[cfg(target_os = "macos")]
 const CAPSULE_REUSE_TTL: Duration = Duration::from_secs(20);
 
@@ -84,30 +84,8 @@ pub(crate) fn display_mode(prefs: &UserPreferences) -> CapsuleDisplayMode {
         .unwrap_or(prefs.capsule_display_mode)
 }
 
-pub(crate) fn normalize_style(style: CapsuleStyle) -> CapsuleStyle {
-    match style {
-        CapsuleStyle::Siri => CapsuleStyle::Siri,
-        CapsuleStyle::Classic | CapsuleStyle::Typeless => CapsuleStyle::Classic,
-    }
-}
-
-pub(crate) fn capsule_style(prefs: &UserPreferences) -> CapsuleStyle {
-    normalize_style(prefs.capsule_style)
-}
-
 fn transcript_size(prefs: &UserPreferences) -> f32 {
     prefs.capsule_transcript_font_size.clamp(12, 20) as f32
-}
-
-fn transcript_style(prefs: &UserPreferences) -> TranscriptStyle {
-    match prefs.capsule_transcript_style {
-        CapsuleTranscriptStyle::Default => TranscriptStyle::Default,
-        CapsuleTranscriptStyle::Aurora => TranscriptStyle::Aurora,
-    }
-}
-
-fn uses_aurora_stage(frame: &Frame) -> bool {
-    frame.transcript_style == TranscriptStyle::Aurora && frame.show_transcript
 }
 
 fn theme(prefs: &UserPreferences) -> ThemeMode {
@@ -133,9 +111,7 @@ pub struct Overlay {
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
-    aurora_stage: Option<bool>,
     scale_bits: u32,
-    style: CapsuleStyle,
     language: &'static str,
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
@@ -196,9 +172,7 @@ impl Overlay {
         self.frame = None;
         self.screens.clear();
         self.display_mode = None;
-        self.aurora_stage = None;
         self.scale_bits = 0;
-        self.style = CapsuleStyle::Classic;
         self.meter.set(0.);
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
@@ -275,14 +249,12 @@ impl Overlay {
     fn show(
         &mut self,
         frame: Frame,
-        style: CapsuleStyle,
         scale: f32,
         desktop: &Arc<Desktop>,
         prefs: &UserPreferences,
         lang: Language,
         cx: &mut App,
     ) {
-        let style = normalize_style(style);
         let metrics = CapsuleMetrics::for_scale(scale);
         let scale_bits = metrics.scale.to_bits();
         let mode = display_mode(prefs);
@@ -290,12 +262,10 @@ impl Overlay {
             .frame
             .as_ref()
             .is_none_or(|old| old.session_id != frame.session_id);
-        let aurora = uses_aurora_stage(&frame);
         let scale_changed = self.scale_bits != scale_bits;
         let relocate = switched
             || scale_changed
             || self.display_mode != Some(mode)
-            || self.aurora_stage != Some(aurora)
             || self.windows.len() != self.screens.len()
             || self.windows.is_empty();
         let screens = relocate.then(|| {
@@ -307,12 +277,9 @@ impl Overlay {
         let redraw = self.windows.is_empty()
             || self.windows.len() != self.screens.len()
             || scale_changed
-            || self.aurora_stage != Some(aurora)
             || screens.as_ref().is_some_and(|s| s != &self.screens);
         self.display_mode = Some(mode);
-        self.aurora_stage = Some(aurora);
         self.scale_bits = scale_bits;
-        self.style = style;
         self.language = lang.code;
         self.meter.set(frame.state.audio_level.unwrap_or_default());
         let frame = Rc::new(frame);
@@ -325,21 +292,10 @@ impl Overlay {
             }
             #[cfg(target_os = "macos")]
             let mut reusable = self.take_parked();
-            let height = if aurora {
-                metrics.aurora_stage_height
-            } else {
-                metrics.stage_height
-            };
             for (display, screen) in self.screens.iter().copied() {
                 let screen_w = f32::from(screen.size.width);
-                let width = if aurora {
-                    rail::aurora_stage_width(screen_w)
-                        .max(metrics.stage_width)
-                        .min(screen_w)
-                } else {
-                    metrics.stage_width.min(screen_w)
-                };
-                let stage_size = logical_size_ceil(width, height);
+                let stage_size =
+                    logical_size_ceil(metrics.stage_width.min(screen_w), metrics.stage_height);
                 #[cfg(target_os = "macos")]
                 if self.screens.len() == 1
                     && let Some(candidate) = reusable.take()
@@ -384,7 +340,6 @@ impl Overlay {
                                     lang,
                                     meter,
                                 );
-                                panel.set_style(style);
                                 panel.set_scale(metrics.scale);
                                 window.refresh();
                                 cx.notify();
@@ -414,7 +369,6 @@ impl Overlay {
                                 lang,
                                 self.meter.clone(),
                             );
-                            panel.set_style(style);
                             panel.set_scale(metrics.scale);
                             #[cfg(target_os = "macos")]
                             panel.arm_reveal();
@@ -439,7 +393,6 @@ impl Overlay {
                     .handle
                     .update(cx, |panel, _, cx| {
                         panel.present(frame.clone(), lang);
-                        panel.set_style(style);
                         panel.set_scale(metrics.scale);
                         cx.notify();
                     })
@@ -450,13 +403,11 @@ impl Overlay {
         self.pending_picker(cx);
     }
     fn refresh(&mut self, l: Language, cx: &mut App) {
-        let style = self.style;
         let scale = f32::from_bits(self.scale_bits);
         if let Some(frame) = &self.frame {
             for overlay in &self.windows {
                 let _ = overlay.handle.update(cx, |panel, _, cx| {
                     panel.present(frame.clone(), l);
-                    panel.set_style(style);
                     if self.scale_bits != 0 {
                         panel.set_scale(scale);
                     }
@@ -479,10 +430,6 @@ fn phase(state: D) -> Phase {
     }
 }
 fn payload(state: &State) -> CapsulePayload {
-    payload_with_style(state, CapsuleStyle::Classic)
-}
-
-fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
     let warming = state.waiting_for_audio();
     CapsulePayload {
         state: phase(state.phase),
@@ -494,7 +441,6 @@ fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
         operating: false,
         selection_polish: false,
         qa: false,
-        capsule_style: normalize_style(style),
         inserted_chars: None,
         style_pack_id: state.style_pack_id.clone(),
         style_pack_name: state.style_pack_name.clone(),
@@ -590,7 +536,6 @@ fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Fra
         show_transcript: !payload.selection_polish && prefs.capsule_transcript_enabled,
         transcript_hidden: false,
         transcript_font_size: transcript_size(prefs),
-        transcript_style: transcript_style(prefs),
         processing_count: 0,
         processing_translation: false,
         processing_session_id: None,
@@ -664,10 +609,9 @@ impl Workspace {
             return false;
         };
         let current = &frame.state;
-        let current_scale_bits =
-            CapsuleMetrics::for_scale(window_manager::effective_capsule_scale(&self.scale))
-                .scale
-                .to_bits();
+        let current_scale_bits = CapsuleMetrics::for_scale(window_manager::system_text_scale())
+            .scale
+            .to_bits();
         if frame.leaving
             || current.phase != "recording"
             || current.selection_polish
@@ -680,9 +624,7 @@ impl Workspace {
             || current.text != state.message.as_deref().unwrap_or("")
             || frame.show_transcript != self.prefs.capsule_transcript_enabled
             || frame.transcript_font_size != transcript_size(&self.prefs)
-            || frame.transcript_style != transcript_style(&self.prefs)
             || overlay.display_mode != Some(display_mode(&self.prefs))
-            || overlay.style != capsule_style(&self.prefs)
             || overlay.scale_bits != current_scale_bits
         {
             return false;
@@ -772,7 +714,7 @@ impl Workspace {
             FailureRecovery::OpenAccessibility => {
                 spec = spec.action(NotifAction::secondary(
                     self.t("desktop.openPermissions"),
-                    Rc::new(|s, _, cx| s.open_permission("accessibility", cx)),
+                    Rc::new(|s, _, cx| s.open_permission_settings("accessibility", cx)),
                 ));
             }
             FailureRecovery::Copy(id) => {
@@ -792,7 +734,11 @@ impl Workspace {
                                 if let Ok(Some(text)) = result {
                                     s.copy(text, cx);
                                 } else {
-                                    s.toast(s.t("insertFallbackCard.copyFailed"), true, cx);
+                                    s.toast_status(
+                                        s.t("insertFallbackCard.copyFailed"),
+                                        ToastTone::Error,
+                                        cx,
+                                    );
                                 }
                             },
                         );
@@ -860,8 +806,6 @@ impl Workspace {
                     self.desktop.platform.reference_feedback(id);
             }
         }
-        let style = capsule_style(&self.prefs);
-        payload.capsule_style = style;
         let mut frame = make_frame(payload, seq, &self.prefs);
         if !selection_notice {
             if frame.state.translation_active && !skip_starting_queries {
@@ -882,17 +826,10 @@ impl Workspace {
             }
             project_jobs(&mut frame, &self.overlay.jobs);
         }
-        let scale = window_manager::effective_capsule_scale(&self.scale);
+        let scale = window_manager::system_text_scale();
         self.overlay.epoch += 1;
-        self.overlay.show(
-            frame,
-            style,
-            scale,
-            &self.desktop,
-            &self.prefs,
-            self.lang,
-            cx,
-        );
+        self.overlay
+            .show(frame, scale, &self.desktop, &self.prefs, self.lang, cx);
         match state {
             Phase::Error => self.dismiss_after(3200, cx),
             Phase::Done => self.dismiss_after(2500, cx),
@@ -932,19 +869,10 @@ impl Workspace {
                 let mut frame = frame.clone();
                 frame.show_transcript = self.prefs.capsule_transcript_enabled;
                 frame.transcript_font_size = transcript_size(&self.prefs);
-                frame.transcript_style = transcript_style(&self.prefs);
                 frame.theme = theme(&self.prefs);
-                let style = capsule_style(&self.prefs);
-                let scale = window_manager::effective_capsule_scale(&self.scale);
-                self.overlay.show(
-                    frame,
-                    style,
-                    scale,
-                    &self.desktop,
-                    &self.prefs,
-                    self.lang,
-                    cx,
-                );
+                let scale = window_manager::system_text_scale();
+                self.overlay
+                    .show(frame, scale, &self.desktop, &self.prefs, self.lang, cx);
             }
             return;
         }
@@ -1072,8 +1000,7 @@ impl Workspace {
             }
             Event::BackendStopping | Event::InsertFallback(_) => self.overlay.answers.close(cx),
             Event::DictationStateChanged(state)
-                if state.is_capturing()
-                    && self.overlay.audio != state.session_id =>
+                if state.is_capturing() && self.overlay.audio != state.session_id =>
             {
                 self.overlay.answers.close(cx);
             }
@@ -1149,6 +1076,11 @@ impl Workspace {
                     }) {
                         self.dismiss_after(140, cx);
                     }
+                    return;
+                }
+                if state.phase == D::Completed
+                    && self.overlay.cards.replaces_capsule(state.session_id)
+                {
                     return;
                 }
                 if state.phase == D::Completed
@@ -1447,26 +1379,18 @@ impl Workspace {
             ..Default::default()
         };
         self.overlay.preview = true;
-        let style = capsule_style(&self.prefs);
-        let mut frame = make_frame(payload_with_style(&state, style), 0, &self.prefs);
+        let mut frame = make_frame(payload(&state), 0, &self.prefs);
         frame.interactive = false;
         let caption = self.t("overview.guide.tryDictationTitle");
         let stream = frame.show_transcript && !window_manager::reduced_motion();
         if !stream {
             frame.transcript = caption.to_string();
         }
-        let scale = window_manager::effective_capsule_scale(&self.scale);
+        let scale = window_manager::system_text_scale();
         self.overlay.epoch += 1;
         self.overlay.owner = state.session_id;
-        self.overlay.show(
-            frame,
-            style,
-            scale,
-            &self.desktop,
-            &self.prefs,
-            self.lang,
-            cx,
-        );
+        self.overlay
+            .show(frame, scale, &self.desktop, &self.prefs, self.lang, cx);
         let epoch = self.overlay.epoch;
         cx.spawn(async move |view, cx| {
             let start = std::time::Instant::now();
@@ -1501,9 +1425,7 @@ impl Workspace {
                 if s.overlay.epoch == epoch && s.overlay.preview {
                     if let Some(frame) = s.overlay.frame.as_mut().map(Rc::make_mut) {
                         frame.state.phase = "polishing".into();
-                        if frame.transcript_style != TranscriptStyle::Aurora {
-                            frame.transcript.clear();
-                        }
+                        frame.transcript.clear();
                     }
                     s.overlay.refresh(s.lang, cx);
                 }
@@ -1570,7 +1492,7 @@ impl Overlay {
         } else {
             self.transcript.text()
         };
-        transcript_tail(text, rail::tail_limit(frame.transcript_style))
+        transcript_tail(text, rail::TAIL)
     }
 }
 
@@ -1618,11 +1540,7 @@ fn transcript_tail(value: &str, limit: usize) -> String {
 
 pub(crate) struct Preview {
     waveform: openless_capsule::motion::Waveform,
-    siri: siri::SiriState,
     start: std::time::Instant,
-    aurora: Cell<bool>,
-    style: Cell<CapsuleStyle>,
-    rendered_style: CapsuleStyle,
 }
 
 impl Preview {
@@ -1630,126 +1548,43 @@ impl Preview {
         Self {
             start: std::time::Instant::now(),
             waveform: Default::default(),
-            siri: Default::default(),
-            aurora: Cell::new(false),
-            style: Cell::new(CapsuleStyle::Classic),
-            rendered_style: CapsuleStyle::Classic,
         }
-    }
-
-    pub fn set_aurora(&self, aurora: bool) {
-        self.aurora.set(aurora);
-    }
-
-    pub fn set_style(&self, style: CapsuleStyle) {
-        self.style.set(normalize_style(style));
     }
 }
 
 impl Render for Preview {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::widgets::{col, dp, row};
+        use crate::widgets::{dp, row};
         use openless_capsule::Action;
-        let style = self.style.get();
-        if self.rendered_style != style {
-            self.rendered_style = style;
-            self.start = std::time::Instant::now();
-            self.waveform = Default::default();
-            self.siri.reset();
-        }
         let reduced = window_manager::reduced_motion();
         let time = self.start.elapsed().as_secs_f64().min(2.);
         if !reduced && time < 2. && w.is_window_active() {
             w.request_animation_frame();
         }
-        let preview_scale = (f32::from(w.rem_size()) / 16.).clamp(0.75, 1.25);
-        let metrics = CapsuleMetrics::for_scale(preview_scale);
         let p = crate::widgets::Palette::new(gpui_component::Theme::global(cx).is_dark());
-        let mini_aurora = self.aurora.get().then(|| {
-            let (_, violet, _, border_alpha) = rail::aurora_colors(p.dark);
-            let mini_w = (132. * preview_scale).round();
-            let mini_h = (18. * preview_scale).round().max(14.);
-            div()
-                .relative()
-                .w(px(mini_w))
-                .h(px(mini_h))
-                .rounded_full()
-                .overflow_hidden()
-                .border_1()
-                .border_color(white().opacity(border_alpha))
-                .shadow(vec![BoxShadow {
-                    offset: point(px(0.), px(2.)),
-                    blur_radius: px(10.),
-                    spread_radius: px(-2.),
-                    color: violet.opacity(if p.dark { 0.42 } else { 0.28 }),
-                }])
-                .child(rail::aurora_gradient_halves(p.dark, mini_w * 0.5))
-        });
-        let pill = if style == CapsuleStyle::Siri {
-            let level = if reduced || time >= 2. {
-                0.24
-            } else {
-                0.24 + 0.14 * (time * 3.8).sin() as f32
-            };
-            let sample = self
-                .siri
-                .step(time, level, true, false, false, reduced || time >= 2.);
-            let inset = metrics.siri_button_inset;
-            let content = div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    row()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(inset))
-                        .child(siri::control_face(false, p.dark, metrics).0),
-                )
-                .child(siri::waveform(sample, p.dark, metrics))
-                .child(
-                    row()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(inset))
-                        .child(siri::control_face(true, p.dark, metrics).0),
-                );
-            siri::pill_surface(
-                metrics.siri_recording_width,
-                sample,
-                siri::SiriMood::Active,
-                p.dark,
-                metrics,
-                content,
+        let metrics = CapsuleMetrics::default();
+        let pill = panel::pill_surface(metrics.classic_recording_width, p, metrics)
+            .child(
+                row()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(metrics.button_inset))
+                    .child(panel::control_face(Action::Cancel, p, metrics).0),
             )
-        } else {
-            panel::pill_surface(metrics.classic_recording_width, p, metrics)
-                .child(
-                    row()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(metrics.button_inset))
-                        .child(panel::control_face(Action::Cancel, p, metrics).0),
-                )
-                .child(draw::waveform(
-                    self.waveform.heights(time, 0.2, true, reduced),
-                    panel::wave_ink(p),
-                    metrics,
-                ))
-                .child(
-                    row()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(metrics.button_inset))
-                        .child(panel::control_face(Action::Confirm, p, metrics).0),
-                )
-        };
+            .child(draw::waveform(
+                self.waveform.heights(time, 0.2, true, reduced),
+                panel::wave_ink(p),
+                metrics,
+            ))
+            .child(
+                row()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(metrics.button_inset))
+                    .child(panel::control_face(Action::Confirm, p, metrics).0),
+            );
         row()
             .id("recording-sample")
             .w(dp(256.))
@@ -1763,28 +1598,17 @@ impl Render for Preview {
                 if *on {
                     s.start = std::time::Instant::now();
                     s.waveform = Default::default();
-                    s.siri.reset();
                     cx.notify();
                 }
             }))
-            .child(
-                col()
-                    .items_center()
-                    .gap(px((8. * preview_scale).round().max(6.)))
-                    .children(mini_aurora)
-                    .child(pill),
-            )
+            .child(pill)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        capsule_style, make_frame, normalize_style, payload, payload_with_style, uses_aurora_stage,
-    };
-    use openless_core::{
-        CapsuleStyle, CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences,
-    };
+    use super::{make_frame, payload};
+    use openless_core::{DictationStateSnapshot as State, UserPreferences};
 
     #[test]
     fn dictation_failures_show_recovery_copy_instead_of_backend_identifiers() {
@@ -1812,51 +1636,27 @@ mod tests {
     }
 
     #[test]
-    fn capsule_style_reads_prefs_and_normalizes_legacy_typeless() {
-        let mut prefs = UserPreferences::default();
-        assert_eq!(capsule_style(&prefs), CapsuleStyle::Classic);
-        assert_eq!(
-            payload_with_style(&State::default(), capsule_style(&prefs)).capsule_style,
-            CapsuleStyle::Classic
-        );
-
-        prefs.capsule_style = CapsuleStyle::Siri;
-        assert_eq!(capsule_style(&prefs), CapsuleStyle::Siri);
-        assert_eq!(
-            payload_with_style(&State::default(), capsule_style(&prefs)).capsule_style,
-            CapsuleStyle::Siri
-        );
-
-        assert_eq!(
-            normalize_style(CapsuleStyle::Typeless),
-            CapsuleStyle::Classic
-        );
-    }
-
-    #[test]
-    fn aurora_stage_is_gated_on_aurora_style_and_enabled_transcript() {
+    fn transcript_defaults_to_sixteen_and_respects_selection_and_visibility() {
         let mut prefs = UserPreferences {
-            capsule_transcript_style: CapsuleTranscriptStyle::Aurora,
             capsule_transcript_enabled: true,
             ..Default::default()
         };
         let frame = make_frame(payload(&State::default()), 1, &prefs);
-        assert!(uses_aurora_stage(&frame));
+        assert!(frame.show_transcript);
+        assert_eq!(frame.transcript_font_size, 16.);
 
         let mut selection = payload(&State::default());
         selection.selection_polish = true;
         let selection_frame = make_frame(selection, 2, &prefs);
         assert!(!selection_frame.show_transcript);
-        assert!(!uses_aurora_stage(&selection_frame));
 
         prefs.capsule_transcript_enabled = false;
         let disabled_frame = make_frame(payload(&State::default()), 3, &prefs);
-        assert!(!uses_aurora_stage(&disabled_frame));
+        assert!(!disabled_frame.show_transcript);
 
         prefs.capsule_transcript_enabled = true;
-        prefs.capsule_transcript_style = CapsuleTranscriptStyle::Default;
         let default_frame = make_frame(payload(&State::default()), 4, &prefs);
-        assert!(!uses_aurora_stage(&default_frame));
+        assert!(default_frame.show_transcript);
     }
 
     #[test]
@@ -1952,7 +1752,7 @@ mod tests {
 
     #[test]
     fn live_capsule_sequence_is_preserved_across_locale_and_zoom_sync() {
-        use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle};
+        use openless_capsule::{CapsulePopupState, Frame, ThemeMode};
 
         let existing = Frame {
             session_id: "sess-1".into(),
@@ -1964,8 +1764,7 @@ mod tests {
             transcript: String::new(),
             show_transcript: false,
             transcript_hidden: false,
-            transcript_font_size: 14.,
-            transcript_style: TranscriptStyle::Default,
+            transcript_font_size: 16.,
             processing_count: 0,
             processing_translation: false,
             processing_session_id: None,

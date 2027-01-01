@@ -174,7 +174,7 @@ impl crate::ports::RecordingProgressSink for SelectionVoiceRecordingProgress {
         } else {
             0.0
         };
-        // Shared capsule (Siri / bars) needs live meter updates; silence policy
+        // Recording waveform needs live meter updates; silence policy
         // alone previously swallowed every level and left the waveform flat.
         self.events.publish(
             Some(self.session_id),

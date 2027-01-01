@@ -1,11 +1,13 @@
+use crate::ui::ToastTone;
 mod import;
 mod removal;
 use removal::{Removal, collapsing_rows};
 mod rules;
 mod selection_bar;
 use crate::{
-    actions::{Field, MenuEntry},
     shell::Workspace,
+    ui::Field,
+    ui::MenuEntry,
     ui::{ListDeleteCollapse, OverlayScroll, Popconfirm, control_height, space, type_size},
     widgets::*,
 };
@@ -113,7 +115,7 @@ impl Workspace {
                                 ErrorScope::Vocab
                             };
                             let msg = crate::error_map::map_toast(&s.lang, scope, &raw);
-                            s.toast(msg, true, cx);
+                            s.toast_status(msg, ToastTone::Error, cx);
                         }
                     }
                 }
@@ -133,7 +135,7 @@ impl Workspace {
             async move { Ok(core.set_active_vocabulary_group(id.as_deref())?) },
             |s, result, cx| {
                 if let Err(e) = result {
-                    s.toast(e.to_string(), true, cx);
+                    s.toast_status(e.to_string(), ToastTone::Error, cx);
                 }
             },
         );
@@ -154,7 +156,7 @@ impl Workspace {
             .unwrap_or_default();
         let group = GroupDraft::new(expected);
         self.dialog(
-            crate::actions::DialogSpec::new(
+            crate::ui::DialogSpec::new(
                 self.t(if new {
                     "vocabGroups.create"
                 } else {
@@ -175,7 +177,7 @@ impl Workspace {
                 s.save_dialog(
                     cx,
                     async move { Ok(core.save_vocabulary_group(group, values[0].clone(), &values[1])?) },
-                    |s, _, cx| s.toast(s.t("common.saved"), false, cx),
+                    |s, _, cx| s.toast_status(s.t("common.saved"), ToastTone::Done, cx),
                 );
             },
         );
@@ -197,7 +199,7 @@ impl Workspace {
                 s.save_dialog(
                     cx,
                     async move { Ok(core.remove_vocabulary_group(expected)?) },
-                    |s, _, cx| s.toast(s.t("common.deleted"), false, cx),
+                    |s, _, cx| s.toast_status(s.t("common.deleted"), ToastTone::Done, cx),
                 );
             },
         );
@@ -210,32 +212,20 @@ impl Workspace {
             .data
             .current()
             .map_or_else(|| self.t("vocabGroups.default"), |g| g.name.clone().into());
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("vocab.newWordTitle"),
-                self.lang
-                    .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
-                self.t("common.add"),
-            )
-            .fields(vec![
-                Field::new(self.t("vocab.newWord"), "")
-                    .placeholder(self.t("vocab.newWordInputPlaceholder")),
-            ]),
-            w,
-            cx,
-            move |s, values, _, cx| {
-                let preview = s
-                    .vocabulary
-                    .data
-                    .manual_import(&values[0], &s.vocabulary.selected_templates);
-                s.append_words(target.clone(), preview, cx);
-            },
-        );
-        self.dialog_submit_when(|s, cx| {
-            !s.dialog_field_value(0, cx).trim().is_empty()
-                || !s.vocabulary.selected_templates.is_empty()
-        });
-        self.dialog_content(|s, cx| {
+        let spec = crate::ui::DialogSpec::new(
+            self.t("vocab.newWordTitle"),
+            self.lang
+                .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
+            self.t("common.add"),
+        )
+        .fields(vec![
+            Field::new(self.t("vocab.newWord"), "")
+                .placeholder(self.t("vocab.newWordInputPlaceholder")),
+        ])
+        .submit_when(|s, cx| {
+            !s.form_text(0, cx).trim().is_empty() || !s.vocabulary.selected_templates.is_empty()
+        })
+        .content(|s, cx| {
             let p = s.p;
             if s.vocabulary.data.official.is_empty() {
                 return col();
@@ -293,6 +283,13 @@ impl Workspace {
                     .max_h(dp(246.)),
                 )
         });
+        self.dialog(spec, w, cx, move |s, values, _, cx| {
+            let preview = s
+                .vocabulary
+                .data
+                .manual_import(&values[0], &s.vocabulary.selected_templates);
+            s.append_words(target.clone(), preview, cx);
+        });
     }
     fn append_words(
         &mut self,
@@ -310,7 +307,7 @@ impl Workspace {
             async move { Ok(core.import_vocabulary(target.as_deref(), preview)?) },
             move |s, summary, cx| {
                 s.vocabulary.batch = Default::default();
-                s.toast(
+                s.toast_status(
                     s.lang.fmt(
                         "vocabGroups.importSummary",
                         &[
@@ -318,7 +315,7 @@ impl Workspace {
                             ("skipped", summary.skipped.to_string()),
                         ],
                     ),
-                    false,
+                    ToastTone::Done,
                     cx,
                 );
             },
@@ -330,15 +327,11 @@ impl Workspace {
         };
         let entry = &self.vocabulary.data.words[index];
         self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("vocab.editTitle"),
-                "",
-                self.t("vocab.editSave"),
-            )
-            .fields(vec![Field::new(
-                self.t("vocab.newWord"),
-                entry.phrase.clone(),
-            )]),
+            crate::ui::DialogSpec::new(self.t("vocab.editTitle"), "", self.t("vocab.editSave"))
+                .fields(vec![Field::new(
+                    self.t("vocab.newWord"),
+                    entry.phrase.clone(),
+                )]),
             w,
             cx,
             move |s, values, _, cx| {
@@ -351,7 +344,7 @@ impl Workspace {
                 s.save_dialog(
                     cx,
                     async move { Ok(core.edit_word(target, phrase)?) },
-                    |s, _, cx| s.toast(s.t("common.saved"), false, cx),
+                    |s, _, cx| s.toast_status(s.t("common.saved"), ToastTone::Done, cx),
                 );
             },
         );
@@ -580,14 +573,11 @@ impl Workspace {
             ));
             keys.push(Some(group.id.clone()));
         }
-        let group_picker = self.picker_select(
-            "groups".into(),
-            self.t("vocabGroups.active"),
-            label,
-            true,
-            Some(p.surface),
-            groups,
-            cx,
+        let group_picker = self.dropdown(
+            crate::ui::Dropdown::new("groups", label, groups)
+                .named(self.t("vocabGroups.active"))
+                .fill(p.surface),
+            cx.weak_entity(),
             move |s, index, _, cx| {
                 if let Some(id) = keys.get(index) {
                     s.choose_group(id.clone(), cx);
@@ -607,7 +597,7 @@ impl Workspace {
                     .border_color(p.secondary_border())
                     .on_press(self.click(cx, |s, w, cx| s.group_editor(true, w, cx))),
             );
-        let segments = p.segments();
+        let segments = p.segments("vocabulary-filter");
         let keys = [
             (WordFilter::All, "vocab.filter.all"),
             (WordFilter::Learned, "vocab.filter.auto"),
@@ -960,7 +950,7 @@ mod tests {
     fn filters_move_as_a_group_before_wrapping_their_labels() {
         let wide = filter_layout(998., 180., 120., false);
         assert!(!wide.below && !wide.wrap);
-        // The minimum window at 110% still fits all three Chinese labels in one row.
+        // A narrow column still fits all three Chinese labels in one row.
         let narrow = filter_layout(416., 152., 120., false);
         assert!(narrow.below && !narrow.wrap);
         let long_labels = filter_layout(416., 152., 310., false);

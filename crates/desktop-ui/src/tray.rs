@@ -9,7 +9,7 @@ impl Workspace {
     }
     pub fn tray_action(&mut self, _: &str, _: &mut Context<Self>) {}
     pub fn sync_tray(&self) {}
-    pub fn refresh_tray_devices(&mut self, _: &mut Context<Self>) {}
+    pub fn refresh_tray_devices(&mut self, _: Option<openless_core::PermissionState>, _: &mut Context<Self>) {}
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -149,7 +149,7 @@ mod desktop {
                 };
                 let _ = sender.send(message);
             }));
-            self.refresh_tray_devices(cx);
+            self.refresh_tray_devices(None, cx);
             true
         }
         fn tray_menu(&self) -> anyhow::Result<Menu> {
@@ -230,14 +230,14 @@ mod desktop {
                 }
             }
         }
-        pub fn refresh_tray_devices(&mut self, cx: &mut Context<Self>) {
+        pub fn refresh_tray_devices(&mut self, observed: Option<PermissionState>, cx: &mut Context<Self>) {
             if !self.tray.refresh.request(self.tray.icon.is_some()) {
                 return;
             }
             let core = self.desktop.core.clone();
             self.work(
                 cx,
-                async move { Ok(core.scan_microphones(crate::DESKTOP).await?) },
+                async move { Ok(core.scan_microphones(crate::DESKTOP, observed).await?) },
                 |s, result, cx| {
                     let prev_failed = s.tray.refresh.load_failed;
                     let prev_scanned = s.tray.refresh.scanned;
@@ -265,14 +265,14 @@ mod desktop {
                         }
                     }
                     if rerun {
-                        s.refresh_tray_devices(cx);
+                        s.refresh_tray_devices(None, cx);
                     }
                 },
             );
         }
         pub fn tray_action(&mut self, id: &str, cx: &mut Context<Self>) {
             if id == "devices" {
-                self.refresh_tray_devices(cx)
+                self.refresh_tray_devices(None, cx)
             }
             if let Some(id) = id.strip_prefix("style/")
                 && self.styles.iter().any(|p| p.enabled && p.id == id)

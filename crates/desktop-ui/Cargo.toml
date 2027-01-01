@@ -54,7 +54,7 @@ windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [target.'cfg(target_os = "linux")'.dependencies]
 accesskit_unix = "=0.24.2"
-x11rb = { version = "0.13",features = ["shape"] }
+x11rb = { version = "0.13", features = ["randr", "shape"] }
 
 [build-dependencies]
 cc = "1"

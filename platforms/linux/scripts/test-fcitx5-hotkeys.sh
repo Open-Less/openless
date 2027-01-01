@@ -301,11 +301,16 @@ expect(press, release)
 committed = []
 ic.connect_to_signal("CommitString", lambda text: committed.append(str(text)))
 body = "Implement parse_path(原文)\n\n1. Keep a/b\n2. 末尾甲乙丙"
-assert addon.CommitText(body)
 ic.FocusIn()
 flush()
+ticket = "hotkey-commit"
+assert addon.CaptureFocusedDictationTarget(ticket) in (1, 2)
+assert addon.CommitDictationTarget(ticket, body) == 1
+assert addon.CancelDictationTarget(ticket)
+assert addon.CommitDictationTarget(ticket, body) == 0
+flush()
 assert committed == [body], committed
-parts = addon.GetSurroundingText().split("\x1f", 4)
+parts = addon.GetFocusedSurroundingText().split("\x1f", 4)
 assert len(parts) == 5 and (parts[0] == "0" or int(parts[2]) <= len(parts[4]))
 assert not addon.GetSelectionText()
 ic.DestroyIC()

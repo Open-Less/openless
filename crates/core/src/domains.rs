@@ -1951,8 +1951,11 @@ pub trait PlatformApi: Send + Sync {
     ) -> BoxFuture<'static, Result<Option<crate::types::PermissionState>, BackendError>> {
         Box::pin(async { Ok(None) })
     }
-    fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>>;
-    fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>>;
+    /// Returns the observed decision so callers never need a second native probe.
+    fn request_permission(
+        &self,
+        target: crate::permissions::PermissionTarget,
+    ) -> BoxFuture<'static, Result<crate::PermissionSnapshot, BackendError>>;
     fn hotkey_status(
         &self,
     ) -> BoxFuture<'static, Result<crate::shared_types::HotkeyStatus, BackendError>>;
@@ -2418,10 +2421,10 @@ impl PlatformApi for UnsupportedDomainServices {
     ) -> BoxFuture<'static, Result<crate::types::PermissionSnapshot, BackendError>> {
         unsupported("platform")
     }
-    fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        unsupported("platform")
-    }
-    fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+    fn request_permission(
+        &self,
+        _: crate::permissions::PermissionTarget,
+    ) -> BoxFuture<'static, Result<crate::PermissionSnapshot, BackendError>> {
         unsupported("platform")
     }
     fn hotkey_status(

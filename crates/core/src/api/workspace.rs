@@ -47,16 +47,14 @@ pub enum InterfaceSaveError {
 
 impl SyncUiPreferences {
     fn interface(&self) -> InterfaceBoot {
-        // The locale and scale spellings are owned by the shared sync schema.
         let raw = serde_json::json!(self);
         InterfaceBoot {
             locale: raw["locale"].as_str().unwrap_or("system").to_owned(),
-            scale: raw["fontScale"].as_str().unwrap_or("large").to_owned(),
         }
     }
 
     fn matches(&self, requested: &InterfaceBoot) -> bool {
-        self.locale.is_some() && self.font_scale.is_some() && self.interface() == *requested
+        self.locale.is_some() && self.font_scale == Some(crate::SyncFontScale::Medium) && self.interface() == *requested
     }
 }
 
@@ -138,7 +136,7 @@ impl OpenLessBackend {
     ) -> Result<Option<String>, InterfaceSaveError> {
         self.sync_set_ui_preferences_checked(
             requested.locale.clone(),
-            requested.scale.clone(),
+            "medium".into(),
             expected_revision,
         )
         .await?;
@@ -169,15 +167,20 @@ mod tests {
         };
         let requested = InterfaceBoot {
             locale: "zh-CN".into(),
-            scale: "large".into(),
         };
         assert_eq!(partial.interface(), requested);
         assert!(!partial.matches(&requested));
         let full = SyncUiPreferences {
-            font_scale: Some(SyncFontScale::Large),
+            font_scale: Some(SyncFontScale::Medium),
             ..partial
         };
         assert!(full.matches(&requested));
+        let old = SyncUiPreferences {
+            font_scale: Some(SyncFontScale::Large),
+            ..full
+        };
+        assert_eq!(old.interface(), requested);
+        assert!(!old.matches(&requested));
         assert_eq!(
             SyncUiPreferences::default().interface(),
             InterfaceBoot::default()

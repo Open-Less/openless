@@ -1,5 +1,5 @@
 use crate::types::PasteShortcut;
-use openless_desktop_host::insertion::clipboard_delivery;
+use openless_core::text_delivery::clipboard_delivery;
 pub(crate) mod owned_clipboard;
 fn windows_paste_vks(shortcut: PasteShortcut) -> (&'static [u16], u16, bool) {
     const VK_SHIFT_CODE: u16 = 0x10;
@@ -94,7 +94,7 @@ fn release_conflicting_windows_modifiers(allowed_vks: &[u16]) {
     }
 }
 
-pub(crate) fn copy_selection() -> bool {
+pub(crate) fn copy_selection(current: impl FnOnce() -> bool) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 
     const VK_CONTROL_CODE: u16 = 0x11;
@@ -109,6 +109,9 @@ pub(crate) fn copy_selection() -> bool {
         windows_key_input(VK_C_CODE, false, true),
         windows_key_input(VK_CONTROL_CODE, false, true),
     ];
+    if !current() {
+        return false;
+    }
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
     if sent == inputs.len() {
         return true;
@@ -130,7 +133,10 @@ pub(super) fn prepare_paste(shortcut: PasteShortcut) {
 }
 
 // No waits here: the caller just verified the selection, cancellation and clipboard lease.
-pub(super) fn paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {
+pub(super) fn paste(
+    shortcut: PasteShortcut,
+    current: impl FnOnce() -> bool,
+) -> Result<(), clipboard_delivery::DispatchError> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 
     let (modifiers, primary, primary_extended) = windows_paste_vks(shortcut);
@@ -145,6 +151,9 @@ pub(super) fn paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::D
         inputs.push(windows_key_input(modifier, false, true));
     }
 
+    if !current() {
+        return Err(clipboard_delivery::DispatchError::NotSent);
+    }
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
     if sent == inputs.len() {
         return Ok(());

@@ -114,6 +114,8 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
                 assert_eq!(s.prefs.microphone_device_name, "Studio");
                 s.select_microphone_device("", cx);
                 assert_eq!(s.prefs.microphone_device_name, "");
+                let notices = s.unread_notifications;
+                assert!(s.toasts_view.read(cx).active_message().is_none());
                 s.select_microphone_device("Disconnected", cx);
                 assert_eq!(s.prefs.microphone_device_name, "Disconnected");
                 assert_eq!(
@@ -121,6 +123,8 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
                     Input::Default,
                     "an unavailable preferred device must show the system default"
                 );
+                assert_eq!(s.unread_notifications, notices);
+                assert!(s.toasts_view.read(cx).active_message().is_none());
                 s.select_microphone_device("Studio", cx);
                 assert_eq!(
                     Input::selected(&s.prefs.microphone_device_name, &s.settings.mic.devices),

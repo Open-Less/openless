@@ -1099,8 +1099,16 @@ mod tests {
             .await
             .unwrap();
 
-        let (without_sys, without_user) = crate::cloud_providers::omni_prompts_for_context(&without);
-        let (with_sys, with_user) = crate::cloud_providers::omni_prompts_for_context(&with);
+        let crate::CompiledPrompt {
+            system: without_sys,
+            user: without_user,
+            ..
+        } = without.compile_omni(false);
+        let crate::CompiledPrompt {
+            system: with_sys,
+            user: with_user,
+            ..
+        } = with.compile_omni(false);
         assert!(
             !without_sys.contains("Safari") && !without_user.contains("Safari"),
             "sanity: the front app only appears when it is supplied"

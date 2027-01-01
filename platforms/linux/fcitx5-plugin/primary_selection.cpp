@@ -225,24 +225,6 @@ bool readOfferData(ext_data_control_offer_v1 *offer, wl_display *display,
 
 }
 
-SelectionSource chooseSelectionSource(
-    const PrimarySelectionSnapshot &primary,
-    const std::string &surroundingSelectedText) {
-    if (primary.status == PrimarySelectionStatus::Text && !primary.text.empty()) {
-        return {primary.text, "primary"};
-    }
-    if (primary.status == PrimarySelectionStatus::NoText) {
-        return {std::string(), "no-text-selection"};
-    }
-    if (!surroundingSelectedText.empty()) {
-        return {surroundingSelectedText,
-                primary.status == PrimarySelectionStatus::Unsupported
-                    ? "surrounding-fallback-unavailable"
-                    : "surrounding-fallback"};
-    }
-    return {std::string(), "none"};
-}
-
 PrimarySelectionSnapshot readPrimarySelection() {
     PrimarySelectionSnapshot snapshot;
     const char *displayName = std::getenv("WAYLAND_DISPLAY");

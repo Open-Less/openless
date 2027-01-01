@@ -28,6 +28,9 @@ pub fn atomic_write(temporary: &Path, destination: &Path, bytes: &[u8]) -> io::R
 pub fn create_private_file(path: &Path) -> io::Result<File> {
     filesystem()?.create_private_file(path)
 }
+pub fn create_hidden_private_file(path: &Path) -> io::Result<File> {
+    filesystem()?.create_hidden_private_file(path)
+}
 pub fn open_file_for_sync(path: &Path) -> io::Result<File> {
     filesystem()?.open_file_for_sync(path)
 }

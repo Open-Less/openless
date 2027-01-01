@@ -1,9 +1,13 @@
 //! Session-owned reference collection and deterministic, platform-independent placement.
 use serde::{Deserialize, Serialize};
 use crate::fs_ops as fs;
-use std::{collections::{BTreeMap, HashSet}, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::{BTreeMap, HashSet}, io::Read, path::PathBuf};
+#[cfg(test)]
+use std::path::Path;
 
-pub const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+mod storage;
+pub use storage::ReferenceStore;
+
 pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_REFERENCES: usize = 64;
@@ -43,32 +47,7 @@ impl NoticeTimer {
         self.since.filter(|since| now.saturating_duration_since(*since).as_millis() < 3000).and(self.notice.clone())
     }
 }
-const MARKER: &str = ".openless-references.json";
-const OWNER: &str = "openless.dictation-references.v1";
-const COPY_MANIFEST: &str = ".openless-copy.json";
-const COPY_LEASES_DIR: &str = ".leases";
-
-type CreateHiddenFile = fn(&Path) -> io::Result<fs::File>;
-static HIDDEN_FILE: std::sync::OnceLock<CreateHiddenFile> = std::sync::OnceLock::new();
-
-/// Hosts with a native hidden attribute supply their exclusive-create operation
-/// at composition. On dotfile hosts the ordinary private-file port suffices.
-pub fn install_hidden_file_creator(create: CreateHiddenFile) {
-    HIDDEN_FILE.get_or_init(|| create);
-}
-
-fn create_hidden_copy(path: &Path) -> io::Result<fs::File> {
-    HIDDEN_FILE.get().copied().unwrap_or(fs::create_private_file)(path)
-}
-
 pub const CUES: &[&str] = &["这张图", "看这张", "报错是这个", "这个报错", "this error", "this screenshot", "this image"];
-
-fn now_epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +79,7 @@ pub enum FilterResult { Accept, Baseline, SelfWrite, Duplicate, TooLarge }
 /// Clipboard ownership and duplicate-hash filter.
 pub struct ClipboardFilter { baseline: u64, last_hash: Option<u64>, last_revision: u64 }
 impl ClipboardFilter {
+    pub fn observed_revision(&self) -> u64 { self.last_revision }
     pub fn revision_seen(&self, revision: u64) -> bool { revision == self.baseline || revision == self.last_revision }
     pub fn new(baseline: u64) -> Self { Self { baseline, last_hash: None, last_revision: baseline } }
     pub fn observe(&mut self, revision: u64, hash: u64, size: u64, self_write: bool) -> FilterResult {
@@ -140,76 +120,6 @@ impl ClipboardContent {
     }
 }
 impl Collector {
-    pub fn capture(&mut self, dir: &Path, elapsed_ms: u64, content: ClipboardContent) -> Option<String> {
-        self.capture_at(dir, elapsed_ms, content, None)
-    }
-    pub fn capture_at(&mut self, dir: &Path, elapsed_ms: u64, content: ClipboardContent, transcript_chars: Option<usize>) -> Option<String> {
-        if self.references.len() >= MAX_REFERENCES || matches!(content, ClipboardContent::TooLarge) { return Some("tooLarge".into()); }
-        let mut notice = None;
-        let materials = match content {
-            ClipboardContent::Files(paths) => {
-                let mut reserved = self.bytes;
-                paths.into_iter().enumerate().map(|(offset, path)| {
-                    let meta = fs::symlink_metadata(&path);
-                    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                    let directory = meta.as_ref().is_ok_and(|m| m.is_dir());
-                    let n = self.references.len() as u32 + offset as u32 + 1;
-                    let limit = n as usize > MAX_REFERENCES || size > MAX_BYTES || reserved.saturating_add(size) > MAX_SESSION_BYTES;
-                    let copied = if limit || directory { None } else {
-                        ReferenceStore::copy_with_receipt(dir, n, &path).ok().map(|(copy, hash)| {
-                            self.copies.push((copy.clone(), hash));
-                            copy
-                        })
-                    };
-                    if copied.is_some() { reserved = reserved.saturating_add(size); }
-                    if limit { notice = Some("tooLarge".into()); }
-                    else if copied.is_none() && !directory && notice.is_none() { notice = Some("captureFailed".into()); }
-                    Reference { kind: if directory { ReferenceKind::Directory } else { ReferenceKind::File }, elapsed_ms, sequence: 0,
-                        name: format!("File {}", path.file_name().unwrap_or_default().to_string_lossy()), original_only: copied.is_none(),
-                        path: copied.unwrap_or(path), source: "clipboard".into(), size, original_url: None, inline: None, transcript_chars: None }
-                }).collect::<Vec<_>>()
-            }
-            ClipboardContent::Text(text) => {
-                if text.is_empty() { return None; }
-                if text.len() as u64 > MAX_BYTES || self.bytes.saturating_add(text.len() as u64) > MAX_SESSION_BYTES { return Some("tooLarge".into()); }
-                let n = self.references.len() as u32 + 1;
-                let Ok(path) = ReferenceStore::write_bytes(dir, n, "txt", text.as_bytes()) else { return Some("captureFailed".into()); };
-                self.copies.push((path.clone(), fingerprint(text.as_bytes())));
-                let link = url::Url::parse(text.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.to_string());
-                vec![Reference { kind: if link.is_some() { ReferenceKind::Link } else { ReferenceKind::ClipboardText }, elapsed_ms, sequence: 0, path,
-                    source: "clipboard".into(), size: text.len() as u64, name: format!("Copied text {n}"), original_url: link,
-                    inline: Some(text), transcript_chars: None, original_only: false }]
-            }
-            ClipboardContent::Image(bytes, ext) => {
-                if bytes.len() as u64 > MAX_BYTES || self.bytes.saturating_add(bytes.len() as u64) > MAX_SESSION_BYTES { return Some("tooLarge".into()); }
-                let n = self.references.len() as u32 + 1;
-                let Ok(path) = ReferenceStore::store_bytes(dir, n, ext, &bytes, false) else { return Some("captureFailed".into()); };
-                self.copies.push((path.clone(), fingerprint(&bytes)));
-                vec![Reference { kind: ReferenceKind::ClipboardImage, elapsed_ms, sequence: 0, path, source: "clipboard".into(),
-                    size: bytes.len() as u64, name: format!("Copied image {n}"), original_url: None, inline: None, transcript_chars: None, original_only: false }]
-            }
-            ClipboardContent::TooLarge => return Some("tooLarge".into()),
-        };
-        for mut reference in materials {
-            reference.transcript_chars = transcript_chars;
-            let owned = (!reference.original_only).then(|| reference.path.clone());
-            if self.push(reference).is_err() {
-                if let Some(path) = owned { let _ = fs::remove_file(path); }
-                notice = Some("tooLarge".into());
-            }
-        }
-        if ReferenceStore::save_references(dir, &self.references).is_err() { notice = Some("captureFailed".into()); }
-        notice
-    }
-    /// Consume an abandoned collection, never an archived or delivered one.
-    pub fn discard_unpublished(self) {
-        for (path, hash) in self.copies {
-            if path.parent().is_some_and(|dir| check_directory(dir, false).is_ok()) {
-                remove_unchanged(&path, &hash);
-            }
-        }
-    }
-
     pub fn push(&mut self, mut reference: Reference) -> Result<u32, FilterResult> {
         let owned_bytes = if reference.original_only { 0 } else { reference.size };
         if self.references.len() >= MAX_REFERENCES || self.bytes.saturating_add(owned_bytes) > MAX_SESSION_BYTES {
@@ -219,312 +129,6 @@ impl Collector {
         self.bytes = self.bytes.saturating_add(owned_bytes);
         self.references.push(reference);
         Ok(self.references.len() as u32)
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Manifest { owner: String, created_ms: u64 }
-
-#[derive(Serialize, Deserialize)]
-struct CopyManifest {
-    owner: String,
-    created_ms: u64,
-    next_sequence: u32,
-    #[serde(default)]
-    durable_sequence: u32,
-    #[serde(default)]
-    temporary: BTreeMap<String, String>,
-}
-
-fn is_regular_small_file(path: &Path, max_bytes: u64) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink() && m.len() <= max_bytes)
-}
-
-fn read_copy_manifest(dir: &Path) -> Option<CopyManifest> {
-    let path = dir.join(COPY_MANIFEST);
-    if !is_regular_small_file(&path, 512 * 1024) { return None; }
-    fs::read(&path).ok()
-        .and_then(|bytes| serde_json::from_slice::<CopyManifest>(&bytes).ok())
-        .filter(|manifest| manifest.owner == OWNER)
-}
-
-fn invalid_store() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, "unsafe reference storage")
-}
-
-fn check_directory(dir: &Path, create: bool) -> io::Result<()> {
-    if !dir.is_absolute() || dir.components().any(|c| c == std::path::Component::ParentDir) {
-        return Err(invalid_store());
-    }
-    for path in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        match fs::symlink_metadata(path) {
-            Ok(m) if m.is_dir() => {}
-            Ok(m) if m.file_type().is_symlink() && fs::is_system_directory_alias(path)? => {}
-            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-                fs::create_private_directory(path)?;
-                if !fs::symlink_metadata(path)?.is_dir() { return Err(invalid_store()); }
-            }
-            _ => return Err(invalid_store()),
-        }
-    }
-    Ok(())
-}
-
-fn store_lock(dir: &Path) -> io::Result<fs::File> {
-    check_directory(dir, false)?;
-    let path = dir.join(".startup.lock");
-    match fs::symlink_metadata(&path) {
-        Ok(m) if m.is_file() && m.is_empty() => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(invalid_store()),
-    }
-    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-fn write_copy_manifest(dir: &Path, manifest: &CopyManifest) -> io::Result<()> {
-    let path = dir.join(COPY_MANIFEST);
-    match fs::symlink_metadata(&path) {
-        Ok(_) if read_copy_manifest(dir).is_some() => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(invalid_store()),
-    }
-    let bytes = serde_json::to_vec(manifest)?;
-    if bytes.len() > 512 * 1024 { return Err(invalid_store()); }
-    let staging = dir.join(format!(".{}.next", uuid::Uuid::new_v4()));
-    let mut file = fs::create_private_file(&staging)?;
-    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
-    drop(file);
-    let result = written.and_then(|_| fs::rename(&staging, &path));
-    if result.is_err() {
-        remove_unchanged(&staging, &fingerprint(&bytes));
-    }
-    result
-}
-
-fn fingerprint(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn remove_unchanged(path: &Path, hash: &str) -> bool {
-    is_regular_small_file(path, MAX_BYTES)
-        && fs::read(path).is_ok_and(|bytes| fingerprint(&bytes) == hash)
-        && fs::remove_file(path).is_ok()
-}
-
-fn available_copy_name(dir: &Path, sequence: u32, extension: &str) -> io::Result<String> {
-    let legacy = format!("copy{sequence}.{extension}");
-    match fs::symlink_metadata(dir.join(&legacy)) {
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(format!(".{legacy}")),
-        Err(err) => Err(err),
-    }
-}
-
-fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> usize {
-    let mut removed = 0;
-    for (name, hash) in &manifest.temporary {
-        let leaf = name.strip_prefix('.').unwrap_or(name);
-        let Some((stem, ext)) = leaf.split_once('.') else { continue; };
-        let Some(n) = stem.strip_prefix("copy").and_then(|s| s.parse::<u32>().ok()) else { continue; };
-        if stem != format!("copy{n}") || ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) { continue; }
-        let path = dir.join(name);
-        if remove_unchanged(&path, hash) {
-            removed += 1;
-        }
-    }
-    removed
-}
-
-fn other_process(dir: &Path, own: Option<&Path>) -> io::Result<bool> {
-    check_directory(dir, false)?;
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if Some(path.as_path()) == own { continue; }
-        let Some(id) = path.file_name().and_then(|v| v.to_str())
-            .and_then(|name| name.strip_prefix("run-")).and_then(|s| s.strip_suffix(".lease"))
-            .and_then(|s| uuid::Uuid::parse_str(s).ok()) else { continue; };
-        if !is_regular_small_file(&path, 64) { continue; }
-        let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-        if file.try_lock().is_err() { return Ok(true); }
-        drop(file);
-        if fs::read(&path)?.as_slice() == id.as_bytes() { fs::remove_file(path)?; }
-    }
-    Ok(false)
-}
-
-#[derive(Debug, Clone)]
-pub struct ReferenceStore { root: PathBuf, lease: Option<(PathBuf, Arc<fs::File>)> }
-impl ReferenceStore {
-    pub fn new(root: PathBuf) -> io::Result<Self> {
-        check_directory(&root, true)?;
-        Ok(Self { root, lease: None })
-    }
-
-    pub fn for_process(root: PathBuf) -> io::Result<Self> {
-        let mut store = Self::new(root)?;
-        let _startup = store_lock(&store.root)?;
-        let leases = store.root.join(COPY_LEASES_DIR);
-        check_directory(&leases, true)?;
-        let live = other_process(&leases, None)?;
-        let existing = read_copy_manifest(&store.root);
-        if !live || existing.is_none() {
-            let durable_sequence = existing.as_ref().map_or(0, |manifest| manifest.durable_sequence);
-            if let Some(manifest) = existing { clear_flat_owned_files(&store.root, &manifest); }
-            write_copy_manifest(&store.root, &CopyManifest {
-                owner: OWNER.into(), created_ms: now_epoch_ms(),
-                next_sequence: durable_sequence.max(1), durable_sequence, temporary: BTreeMap::new(),
-            })?;
-        }
-        let id = uuid::Uuid::new_v4();
-        let path = leases.join(format!("run-{id}.lease"));
-        let mut lease = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
-        lease.write_all(id.as_bytes())?;
-        lease.lock()?;
-        store.lease = Some((path, Arc::new(lease)));
-        Ok(store)
-    }
-    pub fn begin(&self, id: &str, now_ms: u64) -> io::Result<PathBuf> {
-        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid reference session"));
-        }
-        if self.lease.is_some() {
-            return Ok(self.root.clone());
-        }
-        let dir = self.root.join(id);
-        fs::create_dir(&dir)?;
-        crate::fs_ops::set_private_directory_permissions(&dir)?;
-        let data = serde_json::to_vec(&Manifest { owner: OWNER.into(), created_ms: now_ms })?;
-        fs::write(dir.join(MARKER), data)?;
-        Ok(dir)
-    }
-    pub fn write_bytes(dir: &Path, sequence: u32, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-        Self::store_bytes(dir, sequence, extension, bytes, true)
-    }
-    fn store_bytes(dir: &Path, sequence: u32, extension: &str, bytes: &[u8], temporary: bool) -> io::Result<PathBuf> {
-        check_directory(dir, false)?;
-        if bytes.len() as u64 > MAX_BYTES || extension.is_empty() || !extension.bytes().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or invalid extension"));
-        }
-        if fs::symlink_metadata(dir.join(COPY_MANIFEST)).is_ok() {
-            let _lock = store_lock(dir)?;
-            let mut manifest = read_copy_manifest(dir)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess copy directory"))?;
-            let mut n = manifest.next_sequence.max(1);
-            loop {
-                let filename = match available_copy_name(dir, n, extension) {
-                    Ok(name) => name,
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                        n = n.checked_add(1).ok_or_else(invalid_store)?;
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                };
-                let path = dir.join(&filename);
-                match create_hidden_copy(&path) {
-                    Ok(mut file) => {
-                        manifest.next_sequence = n.saturating_add(1);
-                        // Images and file attachments can outlive OpenLess as editor URLs.
-                        if temporary {
-                            manifest.temporary.insert(filename, fingerprint(bytes));
-                        } else {
-                            manifest.temporary.remove(&filename);
-                            manifest.durable_sequence = manifest.next_sequence;
-                        }
-                        // Record ownership before filling the exclusive reservation so a
-                        // restart can reclaim completed temporary writes after a crash.
-                        if let Err(error) = write_copy_manifest(dir, &manifest) {
-                            drop(file);
-                            remove_unchanged(&path, &fingerprint(&[]));
-                            return Err(error);
-                        }
-                        let written = file.write_all(bytes).and_then(|_| file.sync_all());
-                        drop(file);
-                        if let Err(error) = written {
-                            remove_unchanged(&path, &fingerprint(bytes));
-                            return Err(error);
-                        }
-                        return Ok(path);
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                        n = n.checked_add(1).ok_or_else(invalid_store)?;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-        }
-        if !is_regular_small_file(&dir.join(MARKER), 4096) { return Err(invalid_store()); }
-        let path = dir.join(available_copy_name(dir, sequence, extension)?);
-        let mut file = create_hidden_copy(&path)?;
-        file.write_all(bytes)?;
-        Ok(path)
-    }
-    pub fn copy_file(dir: &Path, sequence: u32, source: &Path) -> io::Result<PathBuf> {
-        Self::copy_with_receipt(dir, sequence, source).map(|(path, _)| path)
-    }
-    fn copy_with_receipt(dir: &Path, sequence: u32, source: &Path) -> io::Result<(PathBuf, String)> {
-        check_directory(source.parent().ok_or_else(invalid_store)?, false)?;
-        let meta = fs::symlink_metadata(source)?;
-        if !meta.is_file() || meta.len() > MAX_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or not a regular file"));
-        }
-        let mut bytes = Vec::new();
-        fs::open_file(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        let ext = source.extension().and_then(|v| v.to_str()).filter(|v| v.bytes().all(|c| c.is_ascii_alphanumeric())).unwrap_or("bin");
-        let copy = Self::store_bytes(dir, sequence, ext, &bytes, false)?;
-        Ok((copy, fingerprint(&bytes)))
-    }
-    pub fn save_references(dir: &Path, references: &[Reference]) -> io::Result<()> {
-        check_directory(dir, false)?;
-        if fs::symlink_metadata(dir.join(COPY_MANIFEST)).is_ok() {
-            if read_copy_manifest(dir).is_none() {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess copy directory"));
-            }
-            // Flat stores keep session state in memory. Never persist inline clipboard text twice.
-            return Ok(());
-        }
-        if !is_regular_small_file(&dir.join(MARKER), 4096) { return Err(invalid_store()); }
-        let marker: Manifest = serde_json::from_slice(&fs::read(dir.join(MARKER))?)?;
-        if marker.owner != OWNER { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess reference directory")); }
-        fs::atomic_write(&dir.join(format!(".{}.next", uuid::Uuid::new_v4())),
-            &dir.join("references.json"), &serde_json::to_vec(references)?)
-    }
-    pub fn cleanup(&self, now_ms: u64, retention_ms: u64, active: &HashSet<String>) -> io::Result<usize> {
-        if let Some((own, _)) = &self.lease {
-            if !active.is_empty() { return Ok(0); }
-            let _lock = store_lock(&self.root)?;
-            if other_process(&self.root.join(COPY_LEASES_DIR), Some(own))? { return Ok(0); }
-            let Some(manifest) = read_copy_manifest(&self.root) else { return Ok(0); };
-            if now_ms.saturating_sub(manifest.created_ms) < retention_ms {
-                return Ok(0);
-            }
-            let removed = clear_flat_owned_files(&self.root, &manifest);
-            write_copy_manifest(&self.root, &CopyManifest {
-                owner: OWNER.into(),
-                created_ms: now_ms,
-                next_sequence: manifest.durable_sequence.max(1),
-                durable_sequence: manifest.durable_sequence,
-                temporary: BTreeMap::new(),
-            })?;
-            return Ok(removed);
-        }
-        check_directory(&self.root, false)?;
-        let mut removed = 0;
-        for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() || active.contains(&entry.file_name().to_string_lossy().into_owned()) { continue; }
-            if check_directory(&entry.path(), false).is_err() { continue; }
-            let marker = entry.path().join(MARKER);
-            if fs::symlink_metadata(&marker).map(|m| !m.is_file() || m.file_type().is_symlink()).unwrap_or(true) { continue; }
-            let manifest = fs::read(&marker).ok().filter(|b| b.len() < 4096).and_then(|b| serde_json::from_slice::<Manifest>(&b).ok());
-            if manifest.is_some_and(|m| m.owner == OWNER && now_ms.saturating_sub(m.created_ms) >= retention_ms) {
-                fs::remove_dir_all(entry.path())?;
-                removed += 1;
-            }
-        }
-        Ok(removed)
     }
 }
 
@@ -1056,18 +660,17 @@ mod tests {
         let drive = if cfg!(windows) { "C:/" } else { "" };
         format!("file:///{drive}openless/copy/copy{n}.png")
     }
-    fn reference(sequence: u32, ms: u64) -> Reference {
+    pub(super) fn reference(sequence: u32, ms: u64) -> Reference {
         Reference { kind: ReferenceKind::File, elapsed_ms: ms, sequence, path: PathBuf::from("/original.log"), source: "user".into(), size: 2, name: format!("file-{sequence}"), original_url: None, inline: None, transcript_chars: None, original_only: true }
     }
     #[test]
     fn references_full_copied_text_and_ordered_image_paths_survive_delivery() {
         let root = std::env::temp_dir().join(format!("references-delivery-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::new(root.clone()).unwrap();
-        let dir = store.begin("recording", 0).unwrap();
+        let store = ReferenceStore::open(&root, &root.join("cache")).unwrap();
         let copied = format!("{}\r\nsecond line 🙂\n", "长".repeat(81));
         let mut collector = Collector::default();
-        assert_eq!(collector.capture(&dir, 200, ClipboardContent::Text(copied.clone())), None);
-        assert_eq!(collector.capture(&dir, 500, ClipboardContent::Image(b"local image bytes".to_vec(), "png")), None);
+        assert_eq!(collector.capture(&store, 200, ClipboardContent::Text(copied.clone()), None), None);
+        assert_eq!(collector.capture(&store, 500, ClipboardContent::Image(b"local image bytes".to_vec(), "png"), None), None);
         let text = place("Start. This error is here. End.", &collector.references, 1000, CUES);
         assert!(text.contains(&copied));
         assert!(!text.contains("Copied text"));
@@ -1083,13 +686,16 @@ mod tests {
     #[test]
     fn references_filter_baseline_self_writes_menu_context_screenshot_duplicates_and_limits() {
         let mut f = ClipboardFilter::new(7);
+        assert_eq!(f.observed_revision(), 7);
         assert_eq!(f.observe(7, 1, 1, false), FilterResult::Baseline);
         assert_eq!(f.observe(8, 2, 1, true), FilterResult::SelfWrite);
         for (revision, hash) in [(9, 3), (10, 4), (11, 5), (12, 6)] {
             assert_eq!(f.observe(revision, hash, 1, false), FilterResult::Accept);
         }
         assert_eq!(f.observe(13, 6, 1, false), FilterResult::Duplicate);
+        assert_eq!(f.observed_revision(), 13);
         assert_eq!(f.observe(14, 7, MAX_BYTES + 1, false), FilterResult::TooLarge);
+        assert_eq!(f.observed_revision(), 14);
         assert_eq!(f.observe(15, 2, 1, false), FilterResult::Accept);
     }
     #[test]
@@ -1126,180 +732,6 @@ mod tests {
         assert!(output.ends_with("这张图。结束。"));
         assert!(!output.contains("target may not"));
         assert_eq!(b.references[0].elapsed_ms, 9);
-    }
-    #[test]
-    fn references_process_preserves_editor_urls_and_user_changes() {
-        let base = std::env::temp_dir().join(format!("素材 # 100% {}", uuid::Uuid::new_v4()));
-        let root = base.join(".openless").join("copy");
-        let first = ReferenceStore::for_process(root.clone()).unwrap();
-        let original = base.join("source.txt");
-        fs::write(&original, b"file").unwrap();
-        let mut collector = Collector::default();
-        for content in [
-            ClipboardContent::Text("inline".into()),
-            ClipboardContent::Image(b"image".to_vec(), "png"),
-            ClipboardContent::Files(vec![original.clone()]),
-        ] {
-            assert_eq!(collector.capture(&root, 1, content), None);
-        }
-        let urls = collector.references[1..].iter().map(render).collect::<Vec<_>>();
-        let changed = ReferenceStore::write_bytes(&root, 4, "txt", b"before").unwrap();
-        fs::write(&changed, b"user edit").unwrap();
-        let foreign = root.join(".leases").join("notes.txt");
-        fs::write(&foreign, b"private").unwrap();
-        let concurrent = ReferenceStore::for_process(root.clone()).unwrap();
-        assert_eq!(first.cleanup(u64::MAX, 0, &HashSet::new()).unwrap(), 0);
-        drop((first, concurrent));
-        let restarted = ReferenceStore::for_process(root.clone()).unwrap();
-        assert!(!collector.references[0].path.exists());
-        for (url, bytes) in urls.iter().zip([b"image".as_slice(), b"file".as_slice()]) {
-            assert!(url.starts_with("file:///") && url.contains("%23") && url.contains("%25"));
-            assert!(url.contains("%20") && url.contains("%E7%B4%A0%E6%9D%90") && url.contains("/.copy"));
-            let path = url::Url::parse(url).unwrap().to_file_path().unwrap();
-            assert_eq!(fs::read(path).unwrap(), bytes);
-        }
-        assert_eq!(fs::read(changed).unwrap(), b"user edit");
-        assert_eq!(fs::read(original).unwrap(), b"file");
-        assert_eq!(fs::read(foreign).unwrap(), b"private");
-        drop(restarted);
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn references_mixed_names_reserve_slots_and_clean_only_unchanged_owned_files() {
-        let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::for_process(root.clone()).unwrap();
-        let mut manifest = read_copy_manifest(&root).unwrap();
-        for name in ["copy1.txt", ".copy2.txt", "copy4.txt", "..copy5.txt"] {
-            fs::write(root.join(name), b"original").unwrap();
-            if name != ".copy2.txt" {
-                manifest.temporary.insert(name.into(), fingerprint(b"original"));
-            }
-        }
-        write_copy_manifest(&root, &manifest).unwrap();
-        fs::write(root.join("copy4.txt"), b"edited").unwrap();
-        let new = ReferenceStore::write_bytes(&root, 1, "txt", b"new").unwrap();
-        assert_eq!(new, root.join(".copy3.txt"));
-        drop(store);
-        let restarted = ReferenceStore::for_process(root.clone()).unwrap();
-        assert!(!new.exists() && !root.join("copy1.txt").exists());
-        assert_eq!(fs::read(root.join(".copy2.txt")).unwrap(), b"original");
-        assert_eq!(fs::read(root.join("copy4.txt")).unwrap(), b"edited");
-        assert_eq!(fs::read(root.join("..copy5.txt")).unwrap(), b"original");
-        drop(restarted);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn references_failed_manifest_publication_releases_only_its_reservation() {
-        let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::for_process(root.clone()).unwrap();
-        let foreign = root.join("copy1.txt");
-        fs::write(&foreign, b"mine").unwrap();
-        let mut manifest = read_copy_manifest(&root).unwrap();
-        let padding = 512 * 1024 - serde_json::to_vec(&manifest).unwrap().len() - 32;
-        manifest.temporary.insert("x".repeat(padding), String::new());
-        write_copy_manifest(&root, &manifest).unwrap();
-        let before = fs::read(root.join(COPY_MANIFEST)).unwrap();
-        assert!(ReferenceStore::write_bytes(&root, 1, "txt", b"temporary").is_err());
-        assert!(!root.join(".copy2.txt").exists());
-        assert_eq!(fs::read(&foreign).unwrap(), b"mine");
-        assert_eq!(fs::read(root.join(COPY_MANIFEST)).unwrap(), before);
-        drop(store);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn references_durable_reuse_cancels_stale_temporary_ownership() {
-        let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::for_process(root.clone()).unwrap();
-        let mut manifest = read_copy_manifest(&root).unwrap();
-        manifest.temporary.insert(".copy1.png".into(), fingerprint(b"same"));
-        write_copy_manifest(&root, &manifest).unwrap();
-        let path = ReferenceStore::store_bytes(&root, 1, "png", b"same", false).unwrap();
-        drop(store);
-        let restarted = ReferenceStore::for_process(root.clone()).unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"same");
-        drop(restarted);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn references_reject_unsafe_roots_and_foreign_manifest() {
-        assert!(ReferenceStore::for_process("relative".into()).is_err());
-        let base = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
-        assert!(ReferenceStore::for_process(base.join("../copy")).is_err());
-        fs::create_dir(&base).unwrap();
-        let foreign = base.join(COPY_MANIFEST);
-        fs::write(&foreign, b"foreign").unwrap();
-        assert!(ReferenceStore::for_process(base.clone()).is_err());
-        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
-        if fs::test_adapter::supports_symlinks() {
-            let link = base.join("link");
-            fs::test_adapter::symlink(&base, &link).unwrap();
-            assert!(ReferenceStore::for_process(link.join("copy")).is_err());
-            assert!(!base.join("copy").exists());
-        }
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn references_process_lifetime_sweeps_only_unlocked_owned_previous_runs() {
-        let root = std::env::temp_dir().join(format!("openless-process-refs-{}", uuid::Uuid::new_v4()));
-        let first = ReferenceStore::for_process(root.clone()).unwrap();
-        let old = first.begin("cancelled-recording", 0).unwrap();
-        let copy1 = ReferenceStore::write_bytes(&old, 1, "png", b"local copy 1").unwrap();
-        assert_eq!(copy1.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
-        let foreign = root.join("foreign");
-        fs::create_dir(&foreign).unwrap();
-        fs::write(foreign.join("original.pdf"), b"original").unwrap();
-        let legacy = ReferenceStore::new(root.clone()).unwrap().begin("unleased-legacy", 0).unwrap();
-        let concurrent = ReferenceStore::for_process(root.clone()).unwrap();
-        assert!(copy1.exists(), "a live other process owns this copy");
-        let current = concurrent.begin("current", u64::MAX).unwrap();
-        let copy2 = ReferenceStore::write_bytes(&current, 1, "png", b"current").unwrap();
-        assert_eq!(copy2.file_name().and_then(|v| v.to_str()), Some(".copy2.png"));
-        let clone = first.clone();
-        drop(first);
-        let third = ReferenceStore::for_process(root.clone()).unwrap();
-        assert!(copy1.exists(), "all process store clones retain the lease");
-        drop((clone, concurrent, third));
-        let next_launch = ReferenceStore::for_process(root.clone()).unwrap();
-        assert!(!copy1.exists(), "restart clears prior owned copies");
-        assert!(!copy2.exists(), "restart clears prior owned copies");
-        let restarted = next_launch.begin("restarted", 0).unwrap();
-        let fresh = ReferenceStore::write_bytes(&restarted, 1, "png", b"fresh").unwrap();
-        assert_eq!(fresh.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
-        assert_eq!(next_launch.cleanup(now_epoch_ms().saturating_add(RETENTION_MS), RETENTION_MS, &HashSet::new()).unwrap(), 1);
-        assert!(!fresh.exists());
-        let after_expiry = ReferenceStore::write_bytes(&restarted, 1, "png", b"after expiry").unwrap();
-        assert_eq!(after_expiry.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
-        assert!(foreign.join("original.pdf").exists());
-        assert!(legacy.exists(), "unknown legacy process ownership cannot authorize deletion");
-        drop(next_launch);
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn references_storage_cleanup_expiry_and_original_ownership() {
-        let root = std::env::temp_dir().join(format!("openless-refs-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::new(root.clone()).unwrap();
-        let old = store.begin("old", 0).unwrap();
-        let busy = store.begin("busy", 0).unwrap();
-        let foreign = root.join("foreign");
-        fs::create_dir(&foreign).unwrap();
-        fs::write(foreign.join("user.txt"), b"user original").unwrap();
-        let path = ReferenceStore::write_bytes(&old, 1, "txt", b"copy").unwrap();
-        let mut r = reference(1, 0); r.path = path; r.original_only = false;
-        ReferenceStore::save_references(&old, &[r.clone()]).unwrap();
-        let restored: Vec<Reference> = serde_json::from_slice(&fs::read(old.join("references.json")).unwrap()).unwrap();
-        assert_eq!(restored[0].path, r.path);
-        assert!(!expired(&r));
-        assert_eq!(store.cleanup(RETENTION_MS - 1, RETENTION_MS, &HashSet::new()).unwrap(), 0);
-        assert_eq!(store.cleanup(RETENTION_MS, RETENTION_MS, &HashSet::from(["busy".into()])).unwrap(), 1);
-        assert!(expired(&r)); assert!(render(&r).contains("expired"));
-        assert!(busy.exists()); assert!(foreign.join("user.txt").exists());
-        assert!(store.begin("../bad", 1).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn references_image_preview_retains_original_url_and_text_is_not_dumped() {
@@ -1421,24 +853,6 @@ mod tests {
         assert!(with_material[0].contains("optimize_in_context"));
         let speeches = chunks.iter().map(|chunk| chunk.split("\n\n<openless_copied_materials>").next().unwrap()).collect::<String>();
         assert_eq!(speeches, prepared.marked_text);
-    }
-    #[test]
-    fn references_text_files_are_visible_to_model_without_reading_original_paths() {
-        let root = std::env::temp_dir().join(format!("references-model-files-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::new(root.clone()).unwrap();
-        let dir = store.begin("files", 0).unwrap();
-        let path = ReferenceStore::write_bytes(&dir, 1, "log", b"compiler: missing symbol").unwrap();
-        let mut file = reference(1, 0);
-        file.path = path.clone(); file.original_only = false; file.transcript_chars = Some(1);
-        let prepared = PreparedMaterials::new("看看", vec![file.clone()], 0);
-        assert!(prepared.model_input.contains("compiler: missing symbol"));
-        assert!(!prepared.model_input.contains(&path.to_string_lossy().to_string()));
-        let expected_url = url::Url::from_file_path(&path).unwrap().to_string();
-        assert!(prepared.display(&prepared.marked_text).contains(&expected_url));
-        file.original_only = true;
-        let original = PreparedMaterials::new("看看", vec![file], 0);
-        assert!(!original.model_input.contains("compiler: missing symbol"));
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn references_postprocessing_cannot_modify_marker_or_copied_diagnostic() {

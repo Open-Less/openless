@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     Desktop,
-    access::{Choice, Menu, MenuTrigger, menu_key},
+    access::{Accessible, Choice, Menu, MenuTrigger, menu_key},
     shell::{SIDEBAR_WIDTH_DP, Workspace},
     widgets::{col, dp},
 };
@@ -68,7 +68,7 @@ impl Render for RoutingSplitFixture {
 }
 
 fn exercise_routing_split(desktop: Arc<Desktop>, cx: &mut App) {
-    use openless_core::app_style_routing::{query::RouteTarget, AppStyleAssignment};
+    use openless_core::app_style_routing::{AppStyleAssignment, query::RouteTarget};
 
     let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
     let panes = Rc::new(RefCell::new(Vec::new()));
@@ -291,6 +291,8 @@ struct Probe {
     selection: Cell<Option<usize>>,
     trigger: Cell<Bounds<Pixels>>,
     menu: Cell<Bounds<Pixels>>,
+    filters: [Cell<usize>; 2],
+    segments: [Cell<[Bounds<Pixels>; 2]>; 2],
 }
 
 struct Fixture {
@@ -360,6 +362,31 @@ impl Render for Fixture {
                     .unwrap();
             }),
         };
+        let filters = [["近 7 天", "近 30 天"], ["全部", "听写后处理"]];
+        let groups = filters.into_iter().enumerate().map(|(index, labels)| {
+            let group = p.segments(("filters", index));
+            let probe = self.probe.clone();
+            group
+                .track()
+                .children(labels.into_iter().enumerate().map(|(i, text)| {
+                    group
+                        .item(
+                            ("filter", index * 2 + i),
+                            text,
+                            self.probe.filters[index].get() == i,
+                        )
+                        .on_press(cx.listener(move |view, _, _, cx| {
+                            view.probe.filters[index].set(i);
+                            cx.notify();
+                        }))
+                }))
+                .on_children_prepainted(move |bounds, _, _| {
+                    let [.., first, second] = bounds.as_slice() else {
+                        panic!("missing filter choices")
+                    };
+                    probe.segments[index].set([*first, *second]);
+                })
+        });
         let trigger = self.probe.clone();
         let menu_probe = self.probe.clone();
         div()
@@ -372,6 +399,14 @@ impl Render for Fixture {
                     menu_key(&event.keystroke.key, w, cx);
                 }
             }))
+            .child(
+                col()
+                    .absolute()
+                    .left(px(270.))
+                    .top(px(16.))
+                    .gap(px(8.))
+                    .children(groups),
+            )
             .child(
                 OverlayScroll::new("test-scroll", p, rows)
                     .track_scroll(&self.probe.scroll)
@@ -497,9 +532,8 @@ fn exercise_gallery(desktop: Arc<Desktop>, cx: &mut App) {
     let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
     workspace.update(cx, |s, _| {
         s.size = size(760., 520.);
-        s.scale = "medium".into();
         s.lang = crate::locale::Language::new("en");
-        assert!(!s.gallery.open);
+        assert!(!s.gallery.is_open());
     });
     let window: AnyWindowHandle = cx
         .open_window(
@@ -531,7 +565,7 @@ fn exercise_gallery(desktop: Arc<Desktop>, cx: &mut App) {
             };
             press(w, cx, shortcut);
             assert!(
-                workspace.read(cx).gallery.open,
+                workspace.read(cx).gallery.is_open(),
                 "gallery shortcut did not open the sheet"
             );
             for tab in 0..4 {
@@ -544,15 +578,37 @@ fn exercise_gallery(desktop: Arc<Desktop>, cx: &mut App) {
             // At minimum width the first tab must be clickable below the title.
             click(w, cx, point(px(90.), px(108.)));
             assert!(
-                workspace.read(cx).gallery.open,
+                workspace.read(cx).gallery.is_open(),
                 "tab click dismissed the sheet"
             );
             assert_eq!(workspace.read(cx).gallery.tab, 0, "Tokens tab is obscured");
             press(w, cx, "escape");
             assert!(
-                !workspace.read(cx).gallery.open,
+                !workspace.read(cx).gallery.is_open(),
                 "escape should close gallery"
             );
+            workspace.update(cx, |s, cx| {
+                s.dialog(
+                    crate::ui::DialogSpec::new("Behind gallery", "Keep this open", "OK")
+                        .fields(vec![crate::ui::Field::new("Name", "original")]),
+                    w,
+                    cx,
+                    |_, _, _, _| panic!("Enter reached a covered dialog"),
+                );
+            });
+            w.draw(cx).clear();
+            let prior = w.focused(cx).expect("dialog input has focus");
+            press(w, cx, shortcut);
+            assert!(workspace.read(cx).gallery.is_open());
+            assert!(!prior.is_focused(w), "covered input still has focus");
+            press(w, cx, "enter");
+            press(w, cx, "escape");
+            assert!(!workspace.read(cx).gallery.is_open());
+            assert!(prior.is_focused(w), "focus must return to the covered input");
+            assert!(workspace.read(cx).has_dialog());
+            press(w, cx, "escape");
+            assert!(!workspace.read(cx).has_dialog());
+            println!("PASS modal stack: Enter isolated and Escape closes one layer at a time");
             w.remove_window();
         })
         .expect("exercise component gallery");
@@ -611,7 +667,7 @@ fn exercise_vocabulary_no_switches(desktop: Arc<Desktop>, cx: &mut App) {
                 workspace.read(cx).has_dialog(),
                 "no editor after clicking the term at {card:?}"
             );
-            assert_eq!(workspace.read(cx).dialog_field_value(0, cx), entry.phrase);
+            assert_eq!(workspace.read(cx).form_text(0, cx), entry.phrase);
             press(w, cx, "escape");
             assert!(
                 !workspace.read(cx).has_dialog(),
@@ -638,7 +694,8 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
     exercise_gallery(desktop.clone(), cx);
     exercise_vocabulary_no_switches(desktop.clone(), cx);
     exercise_pack_grid(desktop.clone(), cx);
-    exercise_routing_split(desktop, cx);
+    exercise_routing_split(desktop.clone(), cx);
+    let workspace = cx.new(|cx| Workspace::new(desktop, Default::default(), cx));
     let probe = Rc::new(Probe::default());
     let focus = cx.focus_handle();
     let window: AnyWindowHandle = cx
@@ -666,6 +723,15 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
     window
         .update(cx, |_, w, cx| {
             w.draw(cx).clear();
+            for (group, index, expected) in [(0, 1, [1, 0]), (1, 1, [1, 1]), (0, 0, [0, 1])] {
+                let buttons = probe.segments[group].get();
+                assert_eq!(buttons[0].top(), buttons[1].top());
+                assert!(buttons[0].right() < buttons[1].left());
+                assert!(buttons[0].size.width > px(0.) && buttons[1].size.width > px(0.));
+                click(w, cx, buttons[index].center());
+                assert_eq!(probe.filters.each_ref().map(Cell::get), expected);
+            }
+            println!("PASS horizontal selectors: 3 clicks, independent period and purpose, disjoint bounds");
             let viewport = probe.scroll.bounds();
             assert_eq!(viewport.size, size(px(224.), px(160.)));
             assert_eq!(
@@ -746,6 +812,8 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
 
             let picker = probe.menu.get();
             click(w, cx, picker.center());
+            w.draw(cx).clear();
+            Menu::assert_dropdown_alignment(w, cx);
             // The last checked option must already be visible above a trigger
             // near the bottom of the window, before any user scroll.
             click(
@@ -758,6 +826,41 @@ pub(crate) fn exercise(desktop: Arc<Desktop>, cx: &mut App) {
                 Some(17),
                 "open upward at selected row"
             );
+
+            click(w, cx, picker.center());
+            assert!(menu_key("down", w, cx), "picker did not open");
+            workspace.update(cx, |s, cx| s.open_gallery(w, cx));
+            assert!(!menu_key("enter", w, cx), "covered picker consumed Enter");
+            assert!(!menu_key("escape", w, cx), "picker swallowed gallery Escape");
+            workspace.update(cx, |s, cx| s.close_gallery(w, cx));
+            assert!(focus.is_focused(w), "focus returned to the closed picker");
+            assert_eq!(probe.selection.get(), Some(17));
+
+            // A background completion can present a dialog while the picker owns focus.
+            click(w, cx, picker.center());
+            assert!(menu_key("down", w, cx));
+            assert!(!focus.is_focused(w));
+            workspace.update(cx, |s, cx| {
+                s.dialog(
+                    crate::ui::DialogSpec::new("Completed", "Review result", "OK"),
+                    w,
+                    cx,
+                    |_, _, _, _| panic!("Escape submitted the dialog"),
+                );
+                assert!(s.has_dialog());
+                s.key(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("escape").unwrap(),
+                        is_held: false,
+                    },
+                    w,
+                    cx,
+                );
+                assert!(!s.has_dialog(), "the picker swallowed the first Escape");
+            });
+            assert!(focus.is_focused(w), "dialog restored a hidden search field");
+            assert_eq!(probe.selection.get(), Some(17));
+
             probe.selection.set(Some(0));
             w.draw(cx).clear();
             click(w, cx, picker.center());

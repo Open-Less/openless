@@ -877,7 +877,7 @@ async fn client_child() {
     let (reads, _, _): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
     assert_eq!(reads, 0, "focus observer read document text");
     use openless_core::TextInserter;
-    let inserter = openless_linux_host::LinuxTextInserter::new(access.clone());
+    let inserter = openless_linux_host::LinuxTextInserter::new(access.clone(), Default::default(), Default::default());
     let target = inserter
         .capture_target_for_session(openless_core::SessionId::new())
         .unwrap();
@@ -996,7 +996,7 @@ async fn client_child() {
         platform.permission_snapshot().await.unwrap().accessibility,
         PermissionState::Granted
     );
-    assert!(platform.request_accessibility_permission().await.is_ok());
+    assert!(platform.request_permission(openless_core::permissions::PermissionTarget::Accessibility).await.is_ok());
     let caps = platform.capabilities().await.unwrap();
     assert!(caps.supports_tray);
     assert!(!caps.supports_desktop_hotkey);
@@ -1043,7 +1043,7 @@ async fn client_child() {
     assert_eq!(denied.accessibility, PermissionState::Denied);
     assert!(!platform.capabilities().await.unwrap().supports_tray);
     let request_err = platform
-        .request_accessibility_permission()
+        .request_permission(openless_core::permissions::PermissionTarget::Accessibility)
         .await
         .unwrap_err();
     assert!(!request_err.message.is_empty());
@@ -1626,7 +1626,7 @@ async fn real_gtk_field() {
         .method_call("org.openless.RealTextProbe", "CaretEnd", ())
         .unwrap();
     let id = SessionId::new();
-    let target = openless_linux_host::LinuxTextInserter::new(access.clone())
+    let target = openless_linux_host::LinuxTextInserter::new(access.clone(), Default::default(), Default::default())
         .capture_target_for_session(id)
         .unwrap();
     let session = target

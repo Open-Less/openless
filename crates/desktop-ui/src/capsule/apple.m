@@ -63,6 +63,14 @@ void ol_register_dock_window(void *raw) {
     ol_set_dock_visible(true);
 }
 
+bool ol_update_main_minimum(void *raw, double width, double height) {
+    NSWindow *window = ((__bridge NSView *)raw).window;
+    NSSize minimum = NSMakeSize(width, height);
+    if (!window || NSEqualSizes(window.contentMinSize, minimum)) return false;
+    window.contentMinSize = minimum;
+    return true;
+}
+
 void ol_present_main_window(void *raw) {
     NSView *view = (__bridge NSView *)raw;
     NSWindow *window = view.window;

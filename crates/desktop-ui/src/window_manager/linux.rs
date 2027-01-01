@@ -6,7 +6,11 @@ use openless_core::shared_types::ThemeMode;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
+    properties::WmSizeHints,
+    protocol::{
+        randr,
+        xproto::{AtomEnum, ConnectionExt as _, PropMode},
+    },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
@@ -82,10 +86,6 @@ pub(crate) fn hide_main_window(w: &Window, _cx: &mut App) {
 
 pub(super) fn set_app_appearance(_mode: ThemeMode) {}
 
-pub(super) fn fit_main_bounds(bounds: Bounds<Pixels>, _cx: &App) -> Bounds<Pixels> {
-    bounds
-}
-
 /// Resolves the target monitor on X11 via pointer or active-window geometry.
 /// Wayland intentionally returns `None` so callers keep primary/compositor-assigned output
 /// without violating Wayland's isolation model.
@@ -119,6 +119,72 @@ pub(super) fn display_index(foreground: bool, cx: &App) -> Option<usize> {
 
 pub(super) fn work_area(display: &dyn PlatformDisplay) -> Bounds<Pixels> {
     display.bounds()
+}
+
+// GPUI's X11 display covers the entire X screen, which may span several monitors.
+pub(super) fn x11_monitor(
+    display: &dyn PlatformDisplay,
+    bounds: Option<Bounds<Pixels>>,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    if cx.compositor_name() != "X11" {
+        return None;
+    }
+    X.with(|x| {
+        let (conn, _) = x.as_ref()?;
+        let screen = conn.setup().roots.get(u32::from(display.id()) as usize)?;
+        let scale = f32::from(screen.width_in_pixels) / f32::from(display.bounds().size.width);
+        let monitors = randr::get_monitors(conn, screen.root, true)
+            .ok()?
+            .reply()
+            .ok()?;
+        super::workspace_monitor(
+            monitors.monitors.iter().map(|m| {
+                let area = super::PhysicalRect::new(
+                    i32::from(m.x),
+                    i32::from(m.y),
+                    i32::from(m.width),
+                    i32::from(m.height),
+                )
+                .to_logical(scale);
+                (area, m.primary)
+            }),
+            bounds,
+        )
+    })
+}
+
+pub(super) fn main_work_area(w: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    // Wayland exposes wl_surface, not the xdg_toplevel that owns the minimum.
+    let display = w.display(cx)?;
+    x11_monitor(display.as_ref(), Some(w.bounds()), cx)
+}
+
+pub(super) fn update_main_minimum(w: &Window, minimum: Size<Pixels>) {
+    let Ok(handle) = HasWindowHandle::window_handle(w) else {
+        return;
+    };
+    let RawWindowHandle::Xcb(native) = handle.as_raw() else {
+        return;
+    };
+    X.with(|x| {
+        let Some((conn, _)) = x.as_ref() else { return };
+        let xid = native.window.get();
+        let write_hints = || -> anyhow::Result<()> {
+            let mut hints = WmSizeHints::get_normal_hints(conn, xid)?
+                .reply()?
+                .unwrap_or_default();
+            let pixels = super::geometry::physical_size_ceil(minimum, w.scale_factor());
+            if hints.min_size != Some(pixels) {
+                hints.min_size = Some(pixels);
+                hints.set_normal_hints(conn, xid)?.check()?;
+            }
+            Ok(())
+        };
+        if let Err(error) = write_hints() {
+            log::warn!("Could not update the X11 window minimum: {error}");
+        }
+    });
 }
 
 pub(super) fn system_reduced_motion() -> bool {

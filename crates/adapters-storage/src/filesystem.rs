@@ -37,19 +37,6 @@ fn private_file_options() -> OpenOptions {
     options
 }
 
-/// Create an exclusive private file with the host's hidden attribute.
-/// On Unix the caller supplies the dot-prefixed leaf.
-pub fn create_hidden_private_file(path: &Path) -> io::Result<port::File> {
-    let options = &mut private_file_options();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-        options.attributes(FILE_ATTRIBUTE_HIDDEN);
-    }
-    options.open(path).map(handle)
-}
-
 fn private_permissions(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -259,6 +246,18 @@ impl FileSystemPort for LocalFileSystem {
     fn create_private_file(&self, path: &Path) -> io::Result<port::File> {
         private_file_options().open(path).map(handle)
     }
+    /// Create an exclusive private file with the host's hidden attribute.
+    /// On Unix the caller supplies the dot-prefixed leaf.
+    fn create_hidden_private_file(&self, path: &Path) -> io::Result<port::File> {
+        let options = &mut private_file_options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            options.attributes(FILE_ATTRIBUTE_HIDDEN);
+        }
+        options.open(path).map(handle)
+    }
     fn open_file_for_sync(&self, path: &Path) -> io::Result<port::File> {
         let mut options = OpenOptions::new();
         options.read(true);
@@ -326,9 +325,9 @@ fn hidden_creation_is_explicit_and_never_overwrites_an_existing_file() {
     fs::create_dir(&dir).unwrap();
     let hidden = dir.join(".attachment");
     let ordinary = dir.join(".copy2.png");
-    drop(create_hidden_private_file(&hidden).unwrap());
+    drop(LocalFileSystem.create_hidden_private_file(&hidden).unwrap());
     drop(LocalFileSystem.create_private_file(&ordinary).unwrap());
-    assert!(create_hidden_private_file(&ordinary).is_err());
+    assert!(LocalFileSystem.create_hidden_private_file(&ordinary).is_err());
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

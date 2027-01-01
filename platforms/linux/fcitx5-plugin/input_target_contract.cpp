@@ -25,8 +25,9 @@ openless_selection::PrimarySelectionSnapshot primarySnapshot(
 
 class RecordingInputContext final : public fcitx::InputContext {
 public:
-    explicit RecordingInputContext(fcitx::InputContextManager &manager)
-        : InputContext(manager, "openless-contract") { created(); }
+    explicit RecordingInputContext(fcitx::InputContextManager &manager,
+                                   const char *program = "openless-contract")
+        : InputContext(manager, program) { created(); }
     ~RecordingInputContext() override { destroy(); }
     const char *frontend() const override { return "contract"; }
     std::vector<std::string> committed;
@@ -48,9 +49,8 @@ struct OpenLessInputTargetContract {
         plugin.primarySelectionReader_ =
             [snapshot = std::move(snapshot)]() { return snapshot; };
     }
-    /// 注入 clipboard addon 缓存的内容（只影响“探针不可用”时的最后一级兜底）。
-    static void setSelectionCacheReader(OpenLess &plugin, std::string text) {
-        plugin.selectionCacheReader_ = [text = std::move(text)]() { return text; };
+    static void setPrimaryText(OpenLess &plugin, std::string text) {
+        setPrimaryReader(plugin, {openless_selection::PrimarySelectionStatus::Text, std::move(text), {}});
     }
     static void verifySetHotkeyRawPreservesConfig(OpenLess &plugin) {
         fcitx::RawConfig seed;
@@ -110,16 +110,6 @@ struct OpenLessInputTargetContract {
 }
 
 int main() {
-    assert(!fcitx::OpenLess::syntheticCopyAllowed("gedit", nullptr));
-    assert(!fcitx::OpenLess::syntheticCopyAllowed("gedit", "0"));
-    assert(!fcitx::OpenLess::syntheticCopyAllowed("gedit", "true"));
-    assert(fcitx::OpenLess::syntheticCopyAllowed("gedit", "1"));
-    assert(!fcitx::OpenLess::syntheticCopyAllowed("", "1"));
-    for (const auto *program : {"konsole", "org.gnome.Terminal", "Alacritty",
-                                "/usr/bin/st", "org.wezfurlong.wezterm", "foot",
-                                "KGX", "org.keepassxc.KeePassXC"}) {
-        assert(!fcitx::OpenLess::syntheticCopyAllowed(program, "1"));
-    }
     const auto config = std::filesystem::temp_directory_path() /
         ("openless-fcitx-contract-" + std::to_string(getpid()));
     std::filesystem::create_directory(config);
@@ -139,10 +129,22 @@ int main() {
             RecordingInputContext hotkeyIc(instance.inputContextManager());
             fcitx::OpenLessInputTargetContract::verifyOfflineKeysPassThrough(plugin, hotkeyIc);
         }
-        assert(plugin.copySelectionFromClient("gedit").empty());
-        // 选区读取只走 fcitx5 clipboard addon 的 PRIMARY（见 captureSelectionTarget
-        // 的注释）。契约用例不接触真实剪贴板，用注入值代替 addon 的返回。
-        fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "foo");
+        // No unverified selection may cause a copy shortcut, including ordinary editors.
+        using Status = openless_selection::PrimarySelectionStatus;
+        for (auto program : {"", "gedit", "konsole", "org.gnome.Terminal", "Alacritty",
+                             "/usr/bin/st", "org.wezfurlong.wezterm", "foot",
+                             "KGX", "org.keepassxc.KeePassXC"}) {
+            RecordingInputContext context(instance.inputContextManager(), program);
+            fcitx::OpenLessInputTargetContract::select(plugin, context);
+            for (auto status : {Status::Unsupported, Status::ReadFailed, Status::NoText, Status::NoSelection}) {
+                fcitx::OpenLessInputTargetContract::setPrimaryReader(plugin, {status, "stale", {}});
+                assert(plugin.getSelectionText().empty());
+                assert(plugin.captureSelectionTarget("absent").empty());
+                assert(context.forwarded == 0);
+                assert(context.committed.empty());
+            }
+        }
+        fcitx::OpenLessInputTargetContract::setPrimaryText(plugin, "foo");
         RecordingInputContext first(instance.inputContextManager());
         fcitx::OpenLessInputTargetContract::select(plugin, first);
         first.surroundingText().setText("foo foo", 3, 0);
@@ -165,11 +167,14 @@ int main() {
         // SurroundingText object. The old ticket must become unusable.
         assert(plugin.rekeySelectionTarget("selection", "preview"));
         assert(!plugin.applySelectionTarget("selection", "foo", "replacement"));
-        assert(plugin.applySelectionTarget("preview", "foo", "replacement"));
+        assert(plugin.applySelectionTarget("preview", "foo", "replacement") == fcitx::OpenLess::Dispatched);
+        assert(plugin.selectionTargetStatus("preview") == 0);
+        assert(!plugin.applySelectionTarget("preview", "foo", "replacement"));
         assert(first.committed == std::vector<std::string>{"replacement"});
         // A client reports its new surrounding text after commit. Undo still
         // uses the captured offsets after the ticket has been transferred.
         first.surroundingText().setText("replacement foo", 11, 11);
+        assert(plugin.selectionTargetStatus("preview") == 1);
         assert(plugin.revertSelectionTarget("preview"));
         assert(first.committed.back() == "foo");
         assert(!plugin.revertSelectionTarget("preview"));
@@ -179,7 +184,7 @@ int main() {
         first.focusIn();
         assert(plugin.captureDictationTarget("dictation"));
         fcitx::OpenLessInputTargetContract::type(plugin, second);
-        assert(plugin.commitDictationTarget("dictation", "original target"));
+        assert(plugin.commitDictationTarget("dictation", "original target") == fcitx::OpenLess::Dispatched);
         assert(first.committed.back() == "original target");
         assert(second.committed.empty());
         assert(plugin.cancelDictationTarget("dictation"));
@@ -190,15 +195,37 @@ int main() {
         assert(!plugin.commitDictationTarget("stale-focus", "must not revive"));
         assert(plugin.captureFocusedDictationTarget("sensitive-later"));
         first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
-        assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
+        assert(plugin.captureFocusedDictationTarget("password-focus") == fcitx::OpenLess::Blocked);
+        assert(plugin.commitDictationTarget("sensitive-later", "must not leak") ==
+               fcitx::OpenLess::Revoked);
         first.setCapabilityFlags(fcitx::CapabilityFlags{});
         plugin.cancelDictationTarget("stale-focus"); plugin.cancelDictationTarget("sensitive-later");
+        first.surroundingText().invalidate();
+        assert(plugin.captureFocusedDictationTarget("whole") == fcitx::OpenLess::WholeText);
+        const auto wholeCount = first.committed.size();
+        assert(plugin.commitDictationTarget("whole", "first and last") == fcitx::OpenLess::Dispatched);
+        assert(plugin.materialTargetStatus("whole") == -1);
+        assert(plugin.commitDictationTarget("whole", "again") == fcitx::OpenLess::Revoked);
+        assert(first.committed.size() == wholeCount + 1);
+        assert(first.committed.back() == "first and last");
+        assert(plugin.cancelDictationTarget("whole"));
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before
         // an image/path could replace unrelated text in this very same editor.
         first.focusIn();
         first.surroundingText().setText("hello", 5, 5);
         fcitx::OpenLessInputTargetContract::type(plugin, first);
+        assert(plugin.captureDictationTarget("echo") == fcitx::OpenLess::Observable);
+        const auto beforeEcho = first.committed.size();
+        assert(plugin.commitDictationTarget("echo", " 中") == fcitx::OpenLess::Dispatched);
+        assert(plugin.materialTargetStatus("echo") == 0);
+        assert(!plugin.commitDictationTarget("echo", " 中"));
+        assert(!plugin.sendReturnDictationTarget("echo"));
+        first.surroundingText().setText("hello 中", 7, 7);
+        assert(plugin.materialTargetStatus("echo") == 1);
+        assert(first.committed.size() == beforeEcho + 1);
+        assert(plugin.cancelDictationTarget("echo"));
+        first.surroundingText().setText("hello", 5, 5);
         assert(plugin.captureDictationTarget("material"));
         assert(plugin.beginMaterialDelivery("material"));
         assert(plugin.commitDictationMaterial("material", " A"));
@@ -322,16 +349,18 @@ int main() {
             sensitive.surroundingText().setText("must never be read", 18, 18);
             fcitx::OpenLessInputTargetContract::type(plugin, sensitive);
             fcitx::OpenLessInputTargetContract::select(plugin, sensitive);
-            const auto surrounding = plugin.getSurroundingText();
+            const auto surrounding = plugin.getFocusedSurroundingText();
             assert(surrounding.rfind("0\x1f", 0) == 0);
             assert(surrounding.find("must never be read") == std::string::npos);
             assert(!plugin.captureDictationTarget("sensitive-dictation"));
             assert(plugin.captureSelectionTarget("sensitive-selection").empty());
-            assert(!plugin.commitText("must not write"));
+            assert(plugin.getSelectionText().empty());
+            assert(sensitive.forwarded == 0);
+            assert(!plugin.commitDictationTarget("sensitive-dictation", "must not write"));
         }
 
         {
-            fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "original");
+            fcitx::OpenLessInputTargetContract::setPrimaryText(plugin, "original");
             RecordingInputContext destroyed(instance.inputContextManager());
             destroyed.surroundingText().setText("original", 8, 0);
             fcitx::OpenLessInputTargetContract::type(plugin, destroyed);
@@ -352,7 +381,7 @@ int main() {
             RecordingInputContext ctx(instance.inputContextManager());
             ctx.surroundingText().setText("stale app selection", 19, 0);
             fcitx::OpenLessInputTargetContract::select(plugin, ctx);
-            fcitx::OpenLessInputTargetContract::setSelectionCacheReader(
+            fcitx::OpenLessInputTargetContract::setPrimaryText(
                 plugin, "fresh primary");
             assert(plugin.captureSelectionTarget("fresh-primary") == "stale app selection");
             assert(plugin.getSelectionText() == "stale app selection");
@@ -363,8 +392,11 @@ int main() {
             RecordingInputContext caretOnly(instance.inputContextManager());
             caretOnly.surroundingText().setText("just a caret", 5, 5);
             fcitx::OpenLessInputTargetContract::select(plugin, caretOnly);
-            fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "mouse pick");
+            fcitx::OpenLessInputTargetContract::setPrimaryText(plugin, "mouse pick");
             assert(plugin.captureSelectionTarget("mouse-pick") == "mouse pick");
+            assert(plugin.applySelectionTarget("mouse-pick", "mouse pick", "replacement") ==
+                   fcitx::OpenLess::Unsupported);
+            assert(caretOnly.committed.empty());
             assert(plugin.cancelSelectionTarget("mouse-pick"));
         }
         // 两边都没有 → 判失效：不退回上一次的文本。
@@ -372,7 +404,7 @@ int main() {
             RecordingInputContext imageSelection(instance.inputContextManager());
             imageSelection.surroundingText().setText("previous selection", 18, 18);
             fcitx::OpenLessInputTargetContract::select(plugin, imageSelection);
-            fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "");
+            fcitx::OpenLessInputTargetContract::setPrimaryText(plugin, "");
             assert(plugin.getSelectionText().empty());
             assert(plugin.captureSelectionTarget("no-text").empty());
             assert(!plugin.applySelectionTarget("no-text", "previous selection", "x"));
@@ -382,7 +414,7 @@ int main() {
         // 恢复注入值后，同一 ticket 名可以重新捕获（不残留旧状态）。
         // 这里故意让 surrounding 只有光标（cursor == anchor），验证 PRIMARY 兜底。
         {
-            fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "again");
+            fcitx::OpenLessInputTargetContract::setPrimaryText(plugin, "again");
             RecordingInputContext again(instance.inputContextManager());
             again.surroundingText().setText("again again", 3, 3);
             fcitx::OpenLessInputTargetContract::select(plugin, again);

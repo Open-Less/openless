@@ -604,7 +604,7 @@ fn awake(
                     HostMessage::Action(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
                     HostMessage::Action(HostAction::ShowQa | HostAction::HideQa) => {}
                     HostMessage::Action(HostAction::OpenSystemSettings(pane)) => {
-                        s.open_permission(&pane, cx)
+                        s.open_permission_settings(&pane, cx)
                     }
                     HostMessage::Action(HostAction::Notify(text)) => {
                         let spec = crate::notifications::NotificationSpec::new(
@@ -629,7 +629,7 @@ fn awake(
                         s.desktop.core.services().less_computer.cancel_pending();
                         s.toast_status(
                             s.t("desktop.agentRetired"),
-                            crate::toast::ToastTone::Warning,
+                            crate::ui::ToastTone::Warning,
                             cx,
                         );
                     }
@@ -719,6 +719,16 @@ pub fn run(desktop: Desktop, initial: Option<CliIntent>) -> Result<()> {
     })
 }
 
+#[cfg(windows)]
+pub fn migration_blocked(messages: async_channel::Sender<HostMessage>) -> Result<()> {
+    launch(messages, |cx, failure| {
+        if let Err(error) = startup::window(None, startup::Status::MigrationBlocked, cx) {
+            let _ = failure.try_send(error);
+            cx.stop_event_loop();
+        }
+    })
+}
+
 pub fn bootstrap(
     messages: async_channel::Sender<HostMessage>,
     initial: Option<CliIntent>,
@@ -750,7 +760,7 @@ pub fn bootstrap(
                 Either::Right((_, wait)) => {
                     if initial.is_none() {
                         screen = cx
-                            .update(|cx| startup::window(None, false, cx))
+                            .update(|cx| startup::window(None, startup::Status::Loading, cx))
                             .ok()
                             .and_then(Result::ok);
                     }
@@ -776,7 +786,7 @@ pub fn bootstrap(
                     if initial.is_some() {
                         let _ = failure.try_send(e);
                         cx.stop_event_loop();
-                    } else if let Err(error) = startup::window(screen, true, cx) {
+                    } else if let Err(error) = startup::window(screen, startup::Status::Failed, cx) {
                         let _ = failure.try_send(error);
                         cx.stop_event_loop();
                     }

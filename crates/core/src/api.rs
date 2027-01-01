@@ -261,9 +261,13 @@ enum PendingAudioCaptureKey {
     VoiceActivation(u64),
 }
 
+// A host may need its reference collection after the microphone has stopped.
+type ReferenceLease = Box<dyn Send + Sync>;
+
 struct MutableState {
     running: bool,
     dictation: DictationStateSnapshot,
+    reference_lease: Option<ReferenceLease>,
     processing_dictations: HashMap<SessionId, SubmittedDictation>,
     dictation_context: Option<Arc<DictationContext>>,
     /// The requested output target is published before async context capture
@@ -299,6 +303,7 @@ enum CancelHistory {
 
 struct SubmittedDictation {
     snapshot: DictationStateSnapshot,
+    _reference_lease: Option<ReferenceLease>,
     context: Arc<DictationContext>,
     submitted_at: std::time::Instant,
 }
@@ -313,6 +318,7 @@ impl MutableState {
 
     fn clear_capture(&mut self) {
         self.dictation = DictationStateSnapshot::default();
+        self.reference_lease = None;
         self.dictation_context = None;
         self.dictation_style_selection = None;
         self.dictation_style_needs_update = false;
@@ -440,6 +446,7 @@ impl std::ops::DerefMut for OpenLessBackend {
 #[doc(hidden)]
 pub struct BackendInner {
     config: Arc<BackendConfig>,
+    reference_store: std::sync::OnceLock<crate::dictation_references::ReferenceStore>,
     startup_error: Option<BackendError>,
     deps: BackendDependencies,
     clock: Arc<dyn Clock>,
@@ -502,6 +509,19 @@ impl OpenLessBackend {
 
     pub fn platform_capabilities(&self) -> &crate::PlatformCapabilities {
         self.config.platform_capabilities()
+    }
+
+    /// Acquire the process lease and clear stale copies before the first recording.
+    pub fn initialize_desktop_references(&self) -> std::io::Result<()> {
+        let store = crate::dictation_references::ReferenceStore::open(
+            &self.config.data_dir,
+            &self.config.cache_dir,
+        )?;
+        self.reference_store.set(store).map_err(|_| std::io::ErrorKind::AlreadyExists.into())
+    }
+
+    pub fn reference_store(&self) -> Option<&crate::dictation_references::ReferenceStore> {
+        self.reference_store.get()
     }
 
     pub fn config(&self) -> &BackendConfig {

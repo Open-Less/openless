@@ -327,7 +327,7 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
             "trigger_microphone_prompt" => {
                 let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
                 runtime
-                    .block_on(backend.services().platform.request_microphone_permission())
+                    .block_on(backend.services().platform.request_permission(openless_core::permissions::PermissionTarget::Microphone))
                     .map_err(|e| e.to_string())?;
                 Ok(Value::Null)
             }
@@ -387,6 +387,7 @@ mod tests {
         );
         let (events, _) = tokio::sync::mpsc::channel(16);
         let host = Host {
+            references: Default::default(),
             headless: true,
             shutdown: Default::default(),
             backend: Some(backend),
@@ -396,6 +397,7 @@ mod tests {
             shortcut_recording_active: Default::default(),
             host_events: events,
             selection_preview_pending: Default::default(),
+            clipboard: Default::default(),
             voice_edit: Arc::new(crate::voice_edit::VoiceEdit::default()),
             text_access: Default::default(),
             global_shortcuts: Default::default(),

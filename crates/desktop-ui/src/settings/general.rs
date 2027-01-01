@@ -1,8 +1,6 @@
 use crate::{capsule::Preview, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::shared_types::{
-    CapsuleStyle, CapsuleTranscriptStyle, HotkeyMode, PasteShortcut, WindowsInsertionMode,
-};
+use openless_core::shared_types::{HotkeyMode, PasteShortcut, WindowsInsertionMode};
 
 impl Workspace {
     pub(super) fn general_settings(
@@ -54,33 +52,6 @@ impl Workspace {
             .preview
             .get_or_insert_with(|| cx.new(|_| Preview::new()))
             .clone();
-        let style = crate::capsule::capsule_style(v);
-        preview.read(cx).set_aurora(
-            v.capsule_transcript_enabled
-                && v.capsule_transcript_style == CapsuleTranscriptStyle::Aurora,
-        );
-        preview.read(cx).set_style(style);
-        let style_segments = self.p.segments();
-        let capsule_style_control = style_segments.track().children(
-            [
-                (
-                    "classic",
-                    "settings.recording.capsuleStyleClassic",
-                    CapsuleStyle::Classic,
-                ),
-                (
-                    "siri",
-                    "settings.recording.capsuleStyleSiri",
-                    CapsuleStyle::Siri,
-                ),
-            ]
-            .into_iter()
-            .map(|(id, key, item_style)| {
-                style_segments
-                    .item(key, self.t(key), item_style == style)
-                    .on_press(self.click(cx, move |s, _, cx| s.edit("/capsuleStyle", id, cx)))
-            }),
-        );
         let display = if cfg!(windows) {
             &[
                 (
@@ -124,11 +95,6 @@ impl Workspace {
                     cx,
                 ))
             })
-            .child(self.setting(
-                "settings.recording.capsuleStyleLabel",
-                "",
-                capsule_style_control,
-            ))
             .child(
                 self.setting(
                     "desktop.capsulePreviewTitle",
@@ -153,48 +119,19 @@ impl Workspace {
             .child(crate::motion::Disclosure {
                 id: "capsule-transcript-font-size".into(),
                 body: v.capsule_transcript_enabled.then(|| {
-                    let segments = self.p.segments();
-                    let style_control = segments.track().children(
-                        [
-                            (
-                                "default",
-                                "settings.recording.capsuleTranscriptStyleDefault",
-                                CapsuleTranscriptStyle::Default,
-                            ),
-                            (
-                                "aurora",
-                                "settings.recording.capsuleTranscriptStyleAurora",
-                                CapsuleTranscriptStyle::Aurora,
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(id, key, style)| {
-                            segments
-                                .item(key, self.t(key), style == v.capsule_transcript_style)
-                                .on_press(self.click(cx, move |s, _, cx| {
-                                    s.edit("/capsuleTranscriptStyle", id, cx)
-                                }))
-                        }),
-                    );
-                    col()
-                        .child(self.setting(
-                            "settings.recording.capsuleTranscriptStyleLabel",
-                            "settings.recording.capsuleTranscriptStyleDesc",
-                            style_control,
-                        ))
-                        .child(self.setting(
-                            "settings.recording.capsuleTranscriptFontSize",
-                            "",
-                            self.select_number(
-                                "/capsuleTranscriptFontSize",
-                                v.capsule_transcript_font_size,
-                                [12, 14, 16, 18, 20]
-                                    .into_iter()
-                                    .map(|n| (n.into(), format!("{n}px").into()))
-                                    .collect(),
-                                cx,
-                            ),
-                        ))
+                    self.setting(
+                        "settings.recording.capsuleTranscriptFontSize",
+                        "",
+                        self.select_number(
+                            "/capsuleTranscriptFontSize",
+                            v.capsule_transcript_font_size,
+                            [12, 14, 16, 18, 20]
+                                .into_iter()
+                                .map(|n| (n.into(), format!("{n}px").into()))
+                                .collect(),
+                            cx,
+                        ),
+                    )
                 }),
             })
     }
@@ -202,7 +139,7 @@ impl Workspace {
         let v = &self.prefs;
         let p = self.p;
         let shortcut = self.lang.shortcut(&v.dictation_hotkey);
-        let segments = p.segments();
+        let segments = p.segments("recording-mode");
         let mode = segments.track().children(
             [
                 (
@@ -522,13 +459,16 @@ impl Workspace {
                     .unwrap_or(&options[0])
                     .0
                     .clone();
-                let picker =
-                    self.picker("insertion-mode", title, options, cx, move |s, i, _, cx| {
+                let picker = self.dropdown(
+                    crate::ui::Dropdown::new("insertion-mode", title, options),
+                    cx.weak_entity(),
+                    move |s, i, _, cx| {
                         s.edit_patch(
                             openless_core::settings::edits::windows_insertion_edit(modes[i].0),
                             cx,
                         );
-                    });
+                    },
+                );
                 d.child(self.setting(
                     "settings.recording.plainTextInsertionLabel",
                     "settings.recording.plainTextInsertionDesc",

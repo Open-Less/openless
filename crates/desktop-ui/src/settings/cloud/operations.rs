@@ -19,7 +19,7 @@ impl Workspace {
         let follow_up = command.follow_up();
         let modal = (!background && self.has_dialog()).then(|| self.modal_id());
         if modal.is_some() {
-            self.dialog_busy(true);
+            self.begin_dialog_work();
         }
         if let Command::Scopes(scopes) = &command {
             self.settings.cloud.pending_scopes = Some(scopes.clone());

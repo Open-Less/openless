@@ -261,8 +261,9 @@ static void OLGuideConfigureNotice(NSTextField *field, BOOL singleLine) {
 @property(nonatomic) BOOL closing;
 @property(nonatomic) BOOL armed;
 @property(nonatomic) BOOL scopedAtStart;
+@property(nonatomic) BOOL hadPermissionSheet;
 - (instancetype)initWithApplicationURL:(NSURL *)url;
-- (instancetype)initWithApplicationURL:(NSURL *)url scoped:(BOOL)scoped chinese:(BOOL)chinese granted:(BOOL)granted;
+- (instancetype)initWithApplicationURL:(NSURL *)url scoped:(BOOL)scoped chinese:(BOOL)chinese granted:(BOOL)granted stale:(BOOL)stale;
 - (void)applyApplicationAppearance;
 - (void)close;
 - (void)refresh;
@@ -272,12 +273,15 @@ static OLAccessibilityGuideController *guideController;
 
 @implementation OLAccessibilityGuideController
 - (instancetype)initWithApplicationURL:(NSURL *)url {
+    BOOL granted = OLRecordAccess(AXIsProcessTrusted());
+    BOOL stale = !granted && OLGrantIdentityChanged(OLCurrentCDHash(),
+        [NSUserDefaults.standardUserDefaults dataForKey:OLGrantKey]);
     return [self initWithApplicationURL:url
                                  scoped:OLGuideUsesScopedFlow()
                                 chinese:OLGuidePrefersChinese()
-                                granted:AXIsProcessTrusted()];
+                                granted:granted stale:stale];
 }
-- (instancetype)initWithApplicationURL:(NSURL *)url scoped:(BOOL)scoped chinese:(BOOL)chinese granted:(BOOL)granted {
+- (instancetype)initWithApplicationURL:(NSURL *)url scoped:(BOOL)scoped chinese:(BOOL)chinese granted:(BOOL)granted stale:(BOOL)stale {
     self = [super init];
     if (!self) return nil;
     _startedAt = NSProcessInfo.processInfo.systemUptime;
@@ -347,7 +351,7 @@ static OLAccessibilityGuideController *guideController;
         [content addSubview:indices[i]];
         [content addSubview:stepFields[i]];
     }
-    _repair.hidden = _scopedAtStart;
+    _repair.hidden = granted || !stale;
     [content addSubview:_notice];
     [content addSubview:_repair];
     _titleField = title;
@@ -449,7 +453,11 @@ static OLAccessibilityGuideController *guideController;
 }
 - (void)repairAccess:(id)sender {
     (void)sender;
-    if (self.closing || !self.repair.enabled || self.scopedAtStart || AXIsProcessTrusted()) return;
+    if (self.closing || self.repair.hidden || !self.repair.enabled) return;
+    if (OLRecordAccess(AXIsProcessTrusted())) {
+        [self close];
+        return;
+    }
     if (!self.armed) {
         self.armed = YES;
         [self updateNoticeText:OLGuideConfirmNotice(self.chinese) singleLineMiddle:NO];
@@ -461,7 +469,7 @@ static OLAccessibilityGuideController *guideController;
     self.repair.enabled = NO;
     [self updateNoticeText:OLGuideCheckingNotice(self.chinese) singleLineMiddle:NO];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL removed = OLRemovePreviousGrant(YES);
+        BOOL removed = OLRemovePreviousGrant();
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.closing) return;
             self.repair.hidden = YES;
@@ -476,8 +484,7 @@ static OLAccessibilityGuideController *guideController;
     if (self.closing) return;
     [self applyApplicationAppearance];
     NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - self.startedAt;
-    if (elapsed > 180 || (!self.scopedAtStart && AXIsProcessTrusted())) {
-        if (AXIsProcessTrusted()) OLNoteTrustedBuild();
+    if (elapsed > 180) {
         [self close];
         return;
     }
@@ -495,6 +502,14 @@ static OLAccessibilityGuideController *guideController;
     }
     NSMutableArray<NSValue *> *dialogs = [NSMutableArray array];
     NSRect settings = OLGuideLiveWindows(dialogs);
+    // The layout timer follows Settings. Check consent only when a sheet closes.
+    BOOL hasSheet = permission || dialogs.count > 0;
+    BOOL dismissed = self.hadPermissionSheet && !hasSheet;
+    self.hadPermissionSheet = hasSheet;
+    if (dismissed && !self.scopedAtStart && OLRecordAccess(AXIsProcessTrusted())) {
+        [self close];
+        return;
+    }
     NSMutableArray<NSValue *> *screens = [NSMutableArray array];
     for (NSScreen *screen in NSScreen.screens) {
         [screens addObject:[NSValue valueWithRect:screen.visibleFrame]];

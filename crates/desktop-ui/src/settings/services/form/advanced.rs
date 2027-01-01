@@ -26,11 +26,9 @@ impl Workspace {
             .iter()
             .map(|v| (name(*v).into(), *v == format))
             .collect();
-        let picker = self.picker(
-            "request-format",
-            name(format),
-            options,
-            cx,
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new("request-format", name(format), options),
+            cx.weak_entity(),
             move |s, i, w, cx| {
                 s.set_channel_field("ark.request_format", formats[i].as_str().into(), w, cx);
             },
@@ -273,16 +271,13 @@ impl Workspace {
                                     move |s, w, cx| {
                                         let title = s.t("settings.providers.asrAdvancedChunkLabel");
                                         s.dialog(
-                                            crate::actions::DialogSpec::new(
+                                            crate::ui::DialogSpec::new(
                                                 title.clone(),
                                                 s.t("settings.providers.asrAdvancedChunkHint"),
                                                 s.t("channelEditor.save"),
                                             )
                                             .fields(
-                                                vec![crate::actions::Field::new(
-                                                    title,
-                                                    chunk.clone(),
-                                                )],
+                                                vec![crate::ui::Field::new(title, chunk.clone())],
                                             ),
                                             w,
                                             cx,
@@ -415,14 +410,10 @@ impl Workspace {
             .find(|(_, selected)| *selected)
             .map(|(label, _)| label.clone())
             .unwrap_or_else(|| self.t("settings.providers.contextWindowCustom"));
-        let picker = self.picker_select(
-            "context-window".into(),
-            self.t("settings.providers.contextWindowLabel"),
-            button_label,
-            false,
-            None,
-            options,
-            cx,
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new("context-window", button_label, options)
+                .named(self.t("settings.providers.contextWindowLabel")),
+            cx.weak_entity(),
             move |s, index, w, cx| {
                 let value = choices.get(index).map(|(value, _)| value.clone());
                 s.set_context_window_choice(value, w, cx);

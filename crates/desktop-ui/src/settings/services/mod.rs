@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 mod account;
 mod editor;
 mod form;
@@ -200,7 +201,11 @@ impl Workspace {
                         s.settings.services.suite = false;
                         match result {
                             Ok(patch) => s.apply_pipeline(patch, cx),
-                            Err(_) => s.toast(s.t("settings.providers.readFailed"), true, cx),
+                            Err(_) => s.toast_status(
+                                s.t("settings.providers.readFailed"),
+                                ToastTone::Error,
+                                cx,
+                            ),
                         }
                     },
                 )
@@ -284,7 +289,7 @@ impl Workspace {
                     ))
             };
         }
-        let segments = p.segments();
+        let segments = p.segments("services-pipeline");
         let switch = segments.track().children(
             [
                 (
@@ -322,7 +327,7 @@ impl Workspace {
         let mut body = col().gap(dp(14.)).child(top);
         if pipeline != PipelineMode::Deepseek {
             let tabs = ["llm", "asr", "omni", "models", "connections"];
-            let segments = p.segments();
+            let segments = p.segments("service-section");
             let bar = segments
                 .equal_track()
                 .hover_group("services-tabs")

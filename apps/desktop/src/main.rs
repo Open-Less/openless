@@ -31,15 +31,7 @@ mod updates;
 #[cfg(windows)]
 mod vocabulary_position;
 
-mod filesystem {
-    pub(super) fn install() {
-        use openless_adapters_storage::filesystem;
-        filesystem::install();
-        openless_core::dictation_references::install_hidden_file_creator(
-            filesystem::create_hidden_private_file,
-        );
-    }
-}
+use openless_adapters_storage::filesystem;
 
 #[cfg_attr(target_os = "macos", path = "activity_app_icons/macos.rs")]
 #[cfg_attr(windows, path = "activity_app_icons/windows.rs")]
@@ -101,16 +93,23 @@ fn main() -> anyhow::Result<()> {
     diagnostics::init()?;
     filesystem::install();
     openless_remote_tls::install_tls_crypto_provider();
-    let root = persistence::data_dir()?;
-    std::fs::create_dir_all(&root)?;
+    let (messages, inbox) = async_channel::bounded(256);
+    let root = persistence::StartupStorage::open().inspect_err(|error| {
+        log::error!("Storage initialization: {error:#}");
+    });
+    #[cfg(all(windows, not(test)))]
+    if root.is_err() && requested.is_none() {
+        openless_ui::migration_blocked(messages.clone())?;
+    }
+    let root = root?;
+    std::fs::create_dir_all(&root.paths.data)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("openless-worker")
         .enable_all()
         .build()?;
     let _enter = runtime.enter();
     desktop_host::runtime::install(runtime.handle().clone());
-    let (messages, inbox) = async_channel::bounded(256);
-    let Some(_instance) = instance::own(&root, messages.clone(), requested)? else {
+    let Some(_instance) = instance::own(&root.paths.data, messages.clone(), requested)? else {
         return Ok(());
     };
     // The instance lock has established there is no live session to cancel.
@@ -119,27 +118,31 @@ fn main() -> anyhow::Result<()> {
     }
     let main_thread = std::thread::current().id();
     let sender = messages.clone();
+    let clipboard = insertion::Clipboard::new();
+    let session_clipboard = clipboard.clone();
     let result = openless_ui::bootstrap(messages, requested, move || {
         let _entered = desktop_host::runtime::handle().enter();
-        connect(root, main_thread, sender, inbox)
+        connect(root, main_thread, sender, inbox, session_clipboard)
     });
-    crate::insertion::flush_pending_clipboard_restore();
+    clipboard.flush_on_exit();
     drop(_enter);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     result
 }
 
 fn connect(
-    root: std::path::PathBuf,
+    storage: persistence::StartupStorage,
     main_thread: std::thread::ThreadId,
     messages: async_channel::Sender<HostMessage>,
     inbox: async_channel::Receiver<HostMessage>,
+    clipboard: insertion::Clipboard,
 ) -> anyhow::Result<Desktop> {
     openless_host_profiles::platform_policy::install()?;
     let profile = build_identity::platform_profile();
+    let root = storage.paths.data;
     let config = BackendConfig {
         data_dir: root.clone(),
-        cache_dir: root.join("cache"),
+        cache_dir: storage.paths.cache,
         home_dir: std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(Into::into),
         platform_profile: profile.clone(),
@@ -148,7 +151,20 @@ fn connect(
     };
     let gate = openless_core::local_store::gate::open_for_data_dir(&root)?;
     let repositories = BackendRepositories::open_persistent(&root, &profile)?;
-    if !gate.recovery_required()? {
+    let recovery_required = gate.recovery_required()?;
+    let model_base = repositories.preferences.get().local_asr_models_base_dir;
+    #[cfg(all(windows, not(test)))]
+    let model_base = if let Some(relocation) = storage.relocation {
+        relocation.finish(&root, model_base, recovery_required, |next| {
+            let mut current = repositories.preferences.get();
+            current.local_asr_models_base_dir = next.to_owned();
+            repositories.preferences.set(current)?;
+            Ok(())
+        })?
+    } else {
+        model_base
+    };
+    if !recovery_required {
         net::set_use_system_proxy(repositories.preferences.get().use_system_proxy);
     }
     let notify = messages.clone();
@@ -166,6 +182,11 @@ fn connect(
         .map(Arc::new);
     let slot = core_adapters::backend_slot();
     let host = desktop_host::AppHandle::new(slot.clone(), messages.clone());
+    if !recovery_required && CredentialsVault::import_previous_installation(&config).is_err() {
+        host.queue_action(openless_core::HostAction::Notify(
+            openless_core::desktop_paths::credential_import_notice(&config.locale).into(),
+        ))?;
+    }
     let app = core_adapters::app_handle_slot();
     *app.lock() = Some(host.clone());
     let status = Arc::new(Mutex::new(HotkeyStatus::for_profile(&profile)));
@@ -173,8 +194,10 @@ fn connect(
         app,
         slot.clone(),
         repositories.preferences.clone(),
+        &model_base,
         usage,
         status.clone(),
+        clipboard.clone(),
     );
     deps.github_identity = Default::default();
     deps.mobile_product_whitelist = false;
@@ -184,11 +207,18 @@ fn connect(
         deps,
         repositories,
     )?);
+    if let Err(error) = core.initialize_desktop_references() {
+        log::warn!("[references] startup: {error}");
+    }
+    #[cfg(windows)]
+    if core.reference_store().is_some() {
+        dictation_references::hide_cache(&core.config().cache_dir)?;
+    }
     // The installer may have run under another account. Reconcile this
     // user's persisted speech-service preference on the startup worker,
     // after recovery and before accepting dictation or settings changes.
     #[cfg(windows)]
-    if core.ensure_runtime_ready().is_ok() {
+    if !build_identity::is_verification() && core.ensure_runtime_ready().is_ok() {
         if let Err(error) = openless_windows::ime_profile::apply(
             &openless_core::settings::WindowsKeyboardRuntimeTarget::from(&core.get_preferences()),
         ) {
@@ -196,7 +226,7 @@ fn connect(
         }
     }
     *slot.lock() = Some(Arc::downgrade(&core));
-    let platform = Arc::new(shortcuts::Platform::new(host, status, main_thread));
+    let platform = Arc::new(shortcuts::Platform::new(host, status, main_thread, clipboard));
     core.bind_restore_runtime_effects(platform.clone())?;
     Ok(Desktop {
         core,

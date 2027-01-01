@@ -1,23 +1,23 @@
 //! AT-SPI counts Unicode scalar values, independently of the UTF-8 byte
 //! count used for InsertText. Never issue another text edit while observing.
-use openless_core::host_document::same_inserted_text;
+use crate::host_document::same_inserted_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Position {
-    pub(crate) count: i32,
-    pub(crate) caret: i32,
-    pub(crate) selection: Option<(i32, i32)>,
+pub struct Position {
+    pub count: i32,
+    pub caret: i32,
+    pub selection: Option<(i32, i32)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Receipt {
-    pub(crate) position: Position,
-    pub(crate) end: i32,
+pub struct Receipt {
+    pub position: Position,
+    pub end: i32,
 }
 
 /// Every position read must revalidate the original window and control.
 /// The sole span read is bounded to the change since the original caret.
-pub(crate) fn observe(
+pub fn observe(
     before: Position,
     text: &str,
     mut position: impl FnMut() -> Option<Position>,

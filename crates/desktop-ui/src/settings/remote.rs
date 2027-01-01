@@ -1,6 +1,7 @@
+use crate::ui::ToastTone;
 use crate::{
-    actions::Field,
     shell::{Page, Workspace},
+    ui::Field,
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -138,7 +139,7 @@ impl Workspace {
                 let bounds = field.bounds();
                 let (min, max) = (*bounds.start(), *bounds.end());
                 s.dialog(
-                    crate::actions::DialogSpec::new(
+                    crate::ui::DialogSpec::new(
                         name.clone(),
                         format!("{min}\u{00A0}–\u{00A0}{max}"),
                         s.t("channelEditor.save"),
@@ -162,7 +163,7 @@ impl Workspace {
                     },
                 )
             }));
-        let segments = p.segments();
+        let segments = p.segments("remote-input-mode");
         let modes = segments.track().children(
             [
                 ("toggle", "settings.remoteInput.modeToggle"),
@@ -254,9 +255,12 @@ impl Workspace {
                                             "settings.remoteInput.certFingerprintCopy"
                                         }),
                                     )
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for("remote-sha", hash.to_uppercase(), cx)
-                                    })),
+                                    .on_press(self.click(
+                                        cx,
+                                        move |s, _, cx| {
+                                            s.copy_for_key("remote-sha", hash.to_uppercase(), cx)
+                                        },
+                                    )),
                                 ),
                             )
                             .child(
@@ -318,7 +322,7 @@ impl Workspace {
                                     .child(
                                         p.copy_button(("url", i), url.clone(), url_copied)
                                             .on_press(self.click(cx, move |s, _, cx| {
-                                                s.copy_for(url_key.clone(), url.clone(), cx);
+                                                s.copy_for_key(url_key.clone(), url.clone(), cx);
                                             })),
                                     )
                                     .child(
@@ -332,9 +336,11 @@ impl Workspace {
                                                 "settings.remoteInput.certSetupLink"
                                             }),
                                         )
-                                        .on_press(self.click(cx, move |s, _, cx| {
-                                            s.copy_for(cert_key.clone(), link.clone(), cx)
-                                        })),
+                                        .on_press(
+                                            self.click(cx, move |s, _, cx| {
+                                                s.copy_for_key(cert_key.clone(), link.clone(), cx)
+                                            }),
+                                        ),
                                     ),
                             ),
                         );
@@ -410,9 +416,11 @@ impl Workspace {
                                 Ok(())
                             },
                             |s, result, cx| match result {
-                                Ok(()) => {
-                                    s.toast(s.t("settings.remoteInput.devicesForgotten"), false, cx)
-                                }
+                                Ok(()) => s.toast_status(
+                                    s.t("settings.remoteInput.devicesForgotten"),
+                                    ToastTone::Done,
+                                    cx,
+                                ),
                                 Err(error) => s.problem(error.to_string(), cx),
                             },
                         );

@@ -7,17 +7,16 @@
  *
  * DBus 接口: org.fcitx.Fcitx.OpenLess1  (对象路径 /openless)
  *  方法:
- *    CommitText(s: text) -> b      — 将文字提交到当前焦点输入上下文
- *                                    安全性：本接口在会话总线(session bus)上对同用户
- *                                    所有进程开放，此为 fcitx5/IBus 体系的标准安全模型
- *                                    （非特权进程隔离）。
+ *    CaptureFocusedDictationTarget(s: ticket) -> i (-1 absent, 0 blocked, 1 whole text, 2 observable)
+ *    CommitDictationTarget(ss: ticket, text) -> i (0 revoked, 1 sent, -1 unsupported)
+ *    CancelDictationTarget(s: ticket) -> b
  *    SetHotkeyRaw(uu: sym, states) — 直接设听写触发 sym+states (不走 parse)
  *    SetQaHotkeyRaw(uu: sym, states)     — 直接设 QA 面板触发 sym+states
  *    SetTranslationHotkeyRaw(uu: sym, states) — 直接设翻译模式触发 sym+states
  *    GetSelectionText() -> s             — 读取**当前** PRIMARY 选区文本：探针可用时以合成器为准，
  *                                          当前选区没有 text mime 时返回空，而不是 clipboard
  *                                          addon 里那份可能过期的缓存（见 primary_selection.h）
- *    GetSurroundingText() -> s           — 焦点输入上下文的光标上下文：
+ *    GetFocusedSurroundingText() -> s           — 焦点输入上下文的光标上下文：
  *                                          text=应用自报的全文，cursor/anchor=字符偏移，
  *                                          valid=应用是否支持 surrounding text，
  *                                          program=应用程序名（用于敏感应用门禁）。
@@ -27,7 +26,7 @@
  *                                          （偏移是字符数，text 在最后一段，可含任意字符）。
  *    SetClipboardText(s: text) -> b      — 通过 clipboard addon 写入 CLIPBOARD
  *    CaptureSelectionTarget(s: ticket) -> s — 捕获选区和原输入上下文
- *    ApplySelectionTarget(sss: ticket, source, replacement) -> b — 校验后替换
+ *    ApplySelectionTarget(sss: ticket, source, replacement) -> i (same as Commit)
  *    RevertSelectionTarget(s: ticket) -> b — 校验光标前文本后撤销替换
  *    RekeySelectionTarget(ss: oldTicket, newTicket) -> b — 把 QA 目标交给 Core 预览
  *    CancelSelectionTarget(s: ticket) -> b — 释放未使用的目标
@@ -95,7 +94,7 @@ FCITX_CONFIGURATION(OpenLessConfig,
 class OpenLess final : public AddonInstance,
                        public dbus::ObjectVTable<OpenLess> {
     enum class TargetPurpose { Dictation, Ask };
-    enum class Pending { None, Text, Image };
+    enum class Pending { None, Dictation, Text, Image };
     struct MaterialPosition {
         std::string text;
         unsigned cursor = 0;
@@ -134,8 +133,7 @@ public:
           dictationTriggerCombined_(false),
           savedIc_(nullptr),
           selectionIc_(nullptr),
-          primarySelectionReader_(openless_selection::readPrimarySelection),
-          selectionCacheReader_([this]() { return readPrimaryWithProbeFallback(); }) {
+          primarySelectionReader_(openless_selection::readPrimarySelection) {
 
         reloadConfig();
 
@@ -502,47 +500,6 @@ public:
             });
     }
 
-    // ---- DBus 方法 ----
-    // 返回 bool，让调用方区分“无焦点输入上下文”的安全失败和实际提交成功。
-
-    bool commitText(const std::string &text) {
-        // Never write into password or sensitive input contexts, even through
-        // the legacy non-ticket API.
-        if (savedIc_ && savedIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
-            return false;
-        }
-        // 优先使用快捷键按下时保存的输入上下文（savedIc_），
-        // 此时用户在目标 app 中，此后胶囊窗口抢焦点不影响提交。
-        // 若 savedIc_ 为空则兜底用 foreachFocused。
-        auto *ic = savedIc_;
-        if (!ic) {
-            FCITX_LOGC(openless, Warn)
-                << "CommitText: savedIc_ is null, trying foreachFocused";
-            auto &mgr = instance_->inputContextManager();
-            mgr.foreachFocused([&](InputContext *focusedIc) {
-                ic = focusedIc;
-                return false;
-            });
-        }
-        if (!ic) {
-            FCITX_LOGC(openless, Warn)
-                << "CommitText: no input context available";
-            // A DBus call must not bring down the fcitx5 host when the target
-            // application has no focused input context (for example during
-            // startup or in a headless session).  The Rust adapter observes
-            // the successful method return and can use its own capability or
-            // clipboard fallback policy; fcitx5 remains alive either way.
-            return false;
-        }
-        if (ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
-            return false;
-        }
-        ic->commitString(text);
-        FCITX_LOGC(openless, Debug)
-            << "CommitText: success bytes=" << text.size();
-        return true;
-    }
-
     fcitx::InputContext *activeSelectionIc() const {
         if (selectionIc_ && selectionIc_->hasFocus()) {
             return selectionIc_;
@@ -564,15 +521,6 @@ public:
             (ic && ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))) {
             return std::string();
         }
-        // 只走输入法：直接问 fcitx5 的 clipboard addon 要 PRIMARY —— 和“读剪贴板”
-        // 完全同一条路径（`IClipboard::primary(ic)`），并且把**当前输入上下文**
-        // 传进去，让它按该客户端的 data-device 取，而不是我们自己去合成器开
-        // ext-data-control（KWin 特有）、也不是读 addon 的字符串缓存。
-        //
-        // 之前的实现有三条来源（合成器探针 / 缓存 / 应用自报的 surrounding），
-        // 互相抢答，出现「拿到的是上一次的选区」这种不准确的情况。现在只留一条。
-        // 契约用例通过 `setSelectionCacheReader` 注入固定值，替代 clipboard addon；
-        // 运行时没有注入，就走 addon 的 PRIMARY 读取。
         const fcitx::SurroundingText emptySurrounding;
         const auto &surrounding = ic ? ic->surroundingText() : emptySurrounding;
         std::string text = readSelectionText(surrounding, ic);
@@ -606,8 +554,19 @@ public:
         return text;
     }
 
-    bool captureDictationTarget(const std::string &ticket) {
-        return captureDictationContext(ticket, savedIc_);
+    enum Capture : int32_t { Missing = -1, Blocked = 0, WholeText = 1, Observable = 2 };
+    enum Submission : int32_t { Revoked = 0, Dispatched = 1, Unsupported = -1 };
+
+    int32_t captureDictationTarget(const std::string &ticket) {
+        return captureInput(ticket, savedIc_);
+    }
+
+    int32_t captureInput(const std::string &ticket, InputContext *ic) {
+        if (!ic) return Missing;
+        if (!captureDictationContext(ticket, ic)) return Blocked;
+        MaterialPosition check;
+        return replaceMaterialPosition(dictationTargets_.at(ticket).before, "", check)
+            ? Observable : WholeText;
     }
 
     bool captureDictationContext(const std::string &ticket, InputContext *ic,
@@ -622,20 +581,27 @@ public:
         return dictationTargets_.emplace(ticket, DictationTarget{ic, focusEpoch_, purpose, materialPosition(ic), std::nullopt}).second;
     }
 
-    bool captureFocusedDictationTarget(const std::string &ticket) {
-        return captureDictationContext(ticket, focusedInputContext());
+    int32_t captureFocusedDictationTarget(const std::string &ticket) {
+        bool blocked = false;
+        auto *ic = focusedInputContext(&blocked);
+        return blocked ? Blocked : captureInput(ticket, ic);
     }
 
-    InputContext *focusedInputContext() {
+    InputContext *focusedInputContext(bool *blocked = nullptr) {
         // Don't report the last hotkey context as the current app. A passive
         // query also works if no OpenLess hotkey has been used in this session.
         InputContext *result = nullptr;
         instance_->inputContextManager().foreachFocused([&](InputContext *ic) {
-            if (result) { result = nullptr; return false; } // Multiple seats/contexts.
+            if (result) {
+                if (blocked) *blocked = true;
+                result = nullptr;
+                return false;
+            }
             result = ic;
             return true;
         });
-        if (result && result->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        if (result && sensitive(result)) {
+            if (blocked) *blocked = true;
             return nullptr;
         }
         return result;
@@ -656,16 +622,26 @@ public:
         return surroundingTextFor(target ? target->context : nullptr);
     }
 
-    bool commitDictationTarget(const std::string &ticket, const std::string &text) {
-        const auto *target = activeTarget(ticket);
-        if (!target || target->expected || !validInput(text)) return false;
+    int32_t commitDictationTarget(const std::string &ticket, const std::string &text) {
+        auto *target = activeTarget(ticket);
+        if (!target || target->expected || target->pending != Pending::None) return Revoked;
+        if (text.empty() || !validInput(text)) return Unsupported;
+        // A commitString call queues a client event. Block another edit
+        // until the client reports the expected surrounding text.
+        target->before = materialPosition(target->context);
+        MaterialPosition expected;
+        if (replaceMaterialPosition(target->before, text, expected)) {
+            target->expected = std::move(expected);
+        }
+        target->pending = Pending::Dictation;
         target->context->commitString(text);
-        return true;
+        return Dispatched;
     }
 
     bool sendReturnDictationTarget(const std::string &ticket) {
         const auto *target = activeTarget(ticket);
-        if (!target || target->expected) return false;
+        if (!target || target->expected || target->pending != Pending::None ||
+            !sameMaterialPosition(target->before, materialPosition(target->context))) return false;
         return forwardShortcut(*target->context, Key(FcitxKey_Return, KeyStates{}));
     }
 
@@ -716,7 +692,7 @@ public:
 
     bool beginMaterialDelivery(const std::string &ticket) {
         auto *target = activeTarget(ticket);
-        if (!target || target->expected ||
+        if (!target || target->expected || target->pending != Pending::None ||
             !sameMaterialPosition(target->before, materialPosition(target->context))) return false;
         target->expected = target->before;
         return true;
@@ -725,14 +701,18 @@ public:
     // 1 = expected range, 0 = still awaiting text, -1 = changed or revoked.
     int32_t materialTargetStatus(const std::string &ticket) {
         auto *target = activeTarget(ticket);
-        if (!target || !target->expected) return -1;
+        if (!target || !target->expected || !target->expected->valid) return -1;
         const auto current = materialPosition(target->context);
         if (!sameMaterialPosition(*target->expected, current)) {
             if (!sameMaterialPosition(target->before, current)) return -1;
-            if (target->pending == Pending::Text) return 0;
+            if (target->pending == Pending::Text || target->pending == Pending::Dictation) return 0;
             if (target->pending != Pending::Image) return -1;
             // An ignored image keeps its original range for the following path.
             target->expected = current;
+        }
+        if (target->pending == Pending::Dictation) {
+            target->before = std::move(*target->expected);
+            target->expected.reset();
         }
         target->pending = Pending::None;
         return 1;
@@ -750,7 +730,7 @@ public:
         return ic && forwardShortcut(*ic, Key(FcitxKey_v, KeyState::Ctrl));
     }
 
-    bool applySelectionTarget(const std::string &ticket,
+    int32_t applySelectionTarget(const std::string &ticket,
                               const std::string &source,
                               const std::string &replacement) {
         // The ticket is the Core session generation. Never fall back to the
@@ -758,13 +738,19 @@ public:
         // and writing there would corrupt a different application.
         auto found = selectionTargets_.find(ticket);
         if (found == selectionTargets_.end() || source != found->second.source ||
-            replacement.empty()) {
-            return false;
+            replacement.empty() || !found->second.replacement.empty() || !validInput(replacement)) {
+            return Revoked;
         }
         auto *ic = found->second.inputContext;
-        if (!ic) {
-            // 没有输入上下文（选区来自 PRIMARY）：只读预览，替换必须安全失败。
-            return false;
+        if (ic && sensitive(ic)) return Revoked;
+        if (!ic || !found->second.surroundingValid || found->second.cursor == found->second.anchor) {
+            // PRIMARY is a readable snapshot, never an editable range.
+            bool secure = false;
+            instance_->inputContextManager().foreachFocused([&](InputContext *focused) {
+                secure = sensitive(focused);
+                return !secure;
+            });
+            return secure ? Revoked : Unsupported;
         }
         const auto &surrounding = ic->surroundingText();
         const auto &captured = found->second;
@@ -773,69 +759,49 @@ public:
         // snapshot proves that this exact range is still the intended target.
         // Without surrounding-text support, preview/read remains possible but
         // destructive replacement must fail safely.
-        if (!captured.surroundingValid || !surrounding.isValid() ||
+        if (!surrounding.isValid() ||
             captured.surroundingText != surrounding.text() ||
             captured.cursor != surrounding.cursor() ||
             captured.anchor != surrounding.anchor() ||
             surrounding.selectedText() != source) {
-            return false;
+            return Revoked;
         }
         ic->commitString(replacement);
         found->second.replacement = replacement;
-        return true;
+        return Dispatched;
     }
 
-    bool applyFocusedSelectionTarget(const std::string &ticket,
+    int32_t applyFocusedSelectionTarget(const std::string &ticket,
                                      const std::string &source,
                                      const std::string &replacement) {
         const auto found = selectionTargets_.find(ticket);
         if (found == selectionTargets_.end() || !found->second.inputContext ||
             !found->second.inputContext->hasFocus() ||
             found->second.inputContext->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
-            return false;
+            return Revoked;
         }
         return applySelectionTarget(ticket, source, replacement);
     }
 
-    bool revertSelectionTarget(const std::string &ticket) {
-        auto found = selectionTargets_.find(ticket);
-        if (found == selectionTargets_.end() || found->second.replacement.empty()) {
-            return false;
-        }
-        auto *ic = found->second.inputContext;
-        if (!ic) {
-            // 没有输入上下文时谈不上「撤销替换」。
-            return false;
-        }
-        const auto &replacement = found->second.replacement;
-        const auto &surrounding = ic->surroundingText();
-        if (!surrounding.isValid()) {
-            FCITX_LOGC(openless, Warn)
-                << "RevertSelectionTarget: surrounding text is unavailable";
-            return false;
-        }
-        const auto replacementChars = utf8::lengthValidated(replacement);
-        const auto textChars = utf8::lengthValidated(surrounding.text());
-        if (replacementChars == utf8::INVALID_LENGTH ||
-            textChars == utf8::INVALID_LENGTH ||
-            surrounding.cursor() > textChars ||
-            surrounding.cursor() < replacementChars) {
-            return false;
-        }
+    int32_t selectionTargetStatus(const std::string &ticket) {
+        const auto found = selectionTargets_.find(ticket);
+        if (found == selectionTargets_.end()) return -1;
         const auto &captured = found->second;
-        if (surrounding.cursor() != std::min(captured.cursor, captured.anchor) + replacementChars ||
-            surrounding.anchor() != surrounding.cursor()) {
-            return false;
-        }
-        auto end = utf8::nextNChar(
-            surrounding.text().begin(), surrounding.cursor());
-        auto begin = utf8::nextNChar(
-            surrounding.text().begin(), surrounding.cursor() - replacementChars);
-        if (std::string(begin, end) != replacement) {
-            FCITX_LOGC(openless, Warn)
-                << "RevertSelectionTarget: text changed after replacement";
-            return false;
-        }
+        if (captured.replacement.empty() || !captured.inputContext || sensitive(captured.inputContext)) return -1;
+        const MaterialPosition before{captured.surroundingText, captured.cursor,
+                                      captured.anchor, captured.surroundingValid};
+        MaterialPosition expected;
+        if (!replaceMaterialPosition(before, captured.replacement, expected)) return -1;
+        const auto current = materialPosition(captured.inputContext);
+        if (sameMaterialPosition(before, current)) return 0;
+        return sameMaterialPosition(expected, current) ? 1 : -1;
+    }
+
+    bool revertSelectionTarget(const std::string &ticket) {
+        if (selectionTargetStatus(ticket) != 1) return false;
+        const auto found = selectionTargets_.find(ticket);
+        auto *ic = found->second.inputContext;
+        const auto replacementChars = utf8::lengthValidated(found->second.replacement);
         ic->deleteSurroundingText(-static_cast<int>(replacementChars),
                                   static_cast<unsigned int>(replacementChars));
         ic->commitString(found->second.source);
@@ -965,94 +931,26 @@ public:
         });
     }
 
-    /// 读当前 PRIMARY 选区文本。空字符串表示“没有可用的文本选区”。
-    ///
-    /// 探针可用时以合成器为准，并且**不再**回退到 clipboard addon 的缓存：那份缓存
-    /// 在新选区没有 text mime 时会保留上一次的文本（fcitx5 waylandclipboard.cpp 的
-    /// receiveRealData 直接 return、回调不触发），用它就是把旧选区当成当前选区。
-    /// 探针不可用（X11 会话、合成器不提供 ext-data-control）或数据没读完时，才退回
-    /// 缓存——那是本机唯一还能用的来源。
     std::string getSelectionText() {
-        // 与 `captureSelectionTarget` 走同一条读取路径。
         auto *ic = activeSelectionIc();
-        const fcitx::SurroundingText emptySurrounding;
-        const auto &surrounding = ic ? ic->surroundingText() : emptySurrounding;
-        const std::string text = readSelectionText(surrounding, ic);
-        FCITX_LOGC(openless, Debug)
-            << "GetSelectionText: " << text.size() << " chars";
-        return text;
+        const fcitx::SurroundingText empty;
+        return readSelectionText(ic ? ic->surroundingText() : empty, ic);
     }
 
-    /// 读取当前选区：**输入法本来就看得见输入框**。
-    ///
-    /// 1. 客户端通过 `text-input-v3` / GTK / Qt 上报的 surrounding text 里，
-    ///    `anchor != cursor` 就是选区（键盘选中也有，且带精确偏移）——
-    ///    Chrome / Electron / VS Code / LibreOffice / GTK-Qt 应用都属这一类。
-    /// 2. 无 surrounding 时，合成复制快捷键默认禁用；必须显式 opt-in，
-    ///    且绝不向终端或敏感输入框发送快捷键。
-    std::string readSelectionText(const fcitx::SurroundingText &surrounding,
-                                  fcitx::InputContext *ic) {
+    std::string readSelectionText(const fcitx::SurroundingText &surrounding, InputContext *ic) {
+        if (ic && sensitive(ic)) return {};
         if (surrounding.isValid()) {
-            const std::string selected = surrounding.selectedText();
-            if (!selected.empty()) {
-                return selected;
-            }
+            const auto selected = surrounding.selectedText();
+            if (!selected.empty()) return selected;
         }
-        if (selectionCacheReader_) {
-            return selectionCacheReader_();
-        }
-        return copySelectionFromClient(ic ? ic->program() : std::string());
-    }
-
-    /// 让焦点应用执行一次「复制」，从剪贴板读回选区内容。
-    ///
-    /// 只在 surrounding text 不可用时调用；读回后尽力恢复原剪贴板（Wayland 下
-    /// 只有拥有键盘焦点的客户端能真正写选区，所以恢复是 best-effort）。
-    static bool syntheticCopyAllowed(const std::string &program, const char *optIn) {
-        if (!optIn || std::string(optIn) != "1" || program.empty()) {
-            return false;
-        }
-        std::string lowered = program;
-        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
-        static const std::vector<std::string> blocked = {
-            "terminal", "konsole", "alacritty", "kitty", "kgx", "wezterm",
-            "foot", "xterm", "urxvt", "tilix", "terminator", "contour", "rio",
-            "guake", "yakuake", "putty", "tmux", "screen",
-            "keepass", "1password", "bitwarden", "lastpass", "dashlane",
-        };
-        const auto basename = lowered.substr(lowered.find_last_of('/') + 1);
-        if (basename == "st" || basename == "org.suckless.st") {
-            return false;
-        }
-        return std::none_of(blocked.begin(), blocked.end(), [&](const auto &name) {
-            return lowered.find(name) != std::string::npos;
-        });
-    }
-
-    std::string copySelectionFromClient(const std::string &) {
-        // Never wait for a client clipboard reply on Fcitx's dispatch thread:
-        // that same thread must process the event delivering the reply.
+        // A missing or non-text offer must not resurrect an older PRIMARY cache.
+        const auto primary = primarySelectionReader_();
+        if (primary.status == openless_selection::PrimarySelectionStatus::Text) return primary.text;
         return {};
-    }
-    /// 焦点输入上下文的 surrounding text。应用不支持时 `valid=false`。
-    ///
-    /// 为什么走 IME 而不是 AT-SPI：我们本来就在输入链路里（提交文字用的就是这个
-    /// input context），应用自报的光标位置比遍历无障碍树可靠得多，也不需要额外权限。
-    std::string getSurroundingText() {
-        auto *ic = savedIc_;
-        if (!ic) {
-            auto &mgr = instance_->inputContextManager();
-            mgr.foreachFocused([&](InputContext *focusedIc) {
-                ic = focusedIc;
-                return false;
-            });
-        }
-        return surroundingTextFor(ic);
     }
 
     std::string getFocusedSurroundingText() {
-        return surroundingTextFor(savedIc_ && savedIc_->hasFocus() ? savedIc_ : nullptr);
+        return surroundingTextFor(focusedInputContext());
     }
 
     std::string surroundingTextFor(InputContext *ic) {
@@ -1068,7 +966,7 @@ public:
         const bool valid = surrounding.isValid();
         if (!valid) {
             FCITX_LOGC(openless, Debug)
-                << "GetSurroundingText: invalid for program=" << program;
+                << "GetFocusedSurroundingText: invalid for program=" << program;
             return std::string("0") + kSep + program + kSep + "0" + kSep + "0" + kSep;
         }
         return std::string("1") + kSep + program + kSep +
@@ -1104,13 +1002,12 @@ public:
         return true;
     }
 
-    FCITX_OBJECT_VTABLE_METHOD(commitText, "CommitText", "s", "b");
-    FCITX_OBJECT_VTABLE_METHOD(captureDictationTarget, "CaptureDictationTarget", "s", "b");
-    FCITX_OBJECT_VTABLE_METHOD(captureFocusedDictationTarget, "CaptureFocusedDictationTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(captureDictationTarget, "CaptureDictationTarget", "s", "i");
+    FCITX_OBJECT_VTABLE_METHOD(captureFocusedDictationTarget, "CaptureFocusedDictationTarget", "s", "i");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetProgram, "DictationTargetProgram", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
-    FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "i");
     FCITX_OBJECT_VTABLE_METHOD(sendReturnDictationTarget, "SendReturnDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureAskTarget, "CaptureAskTarget", "s", "b");
@@ -1123,8 +1020,9 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(commitDictationMaterial, "CommitDictationMaterial", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureSelectionTarget, "CaptureSelectionTarget", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(captureFocusedSelectionTarget, "CaptureFocusedSelectionTarget", "s", "s");
-    FCITX_OBJECT_VTABLE_METHOD(applySelectionTarget, "ApplySelectionTarget", "sss", "b");
-    FCITX_OBJECT_VTABLE_METHOD(applyFocusedSelectionTarget, "ApplyFocusedSelectionTarget", "sss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(applySelectionTarget, "ApplySelectionTarget", "sss", "i");
+    FCITX_OBJECT_VTABLE_METHOD(applyFocusedSelectionTarget, "ApplyFocusedSelectionTarget", "sss", "i");
+    FCITX_OBJECT_VTABLE_METHOD(selectionTargetStatus, "SelectionTargetStatus", "s", "i");
     FCITX_OBJECT_VTABLE_METHOD(revertSelectionTarget, "RevertSelectionTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(rekeySelectionTarget, "RekeySelectionTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelSelectionTarget, "CancelSelectionTarget", "s", "b");
@@ -1140,7 +1038,6 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(setRecordingEnterFinish, "SetRecordingEnterFinish", "b", "");
     FCITX_OBJECT_VTABLE_METHOD(setStylePackHotkeys, "SetStylePackHotkeys", "a(suu)", "");
     FCITX_OBJECT_VTABLE_METHOD(getSelectionText, "GetSelectionText", "", "s");
-    FCITX_OBJECT_VTABLE_METHOD(getSurroundingText, "GetSurroundingText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(getFocusedSurroundingText, "GetFocusedSurroundingText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(setClipboardText, "SetClipboardText", "s", "b");
     FCITX_OBJECT_VTABLE_SIGNAL(dictationKeyEvent, "DictationKeyEvent", "uub");
@@ -1257,79 +1154,6 @@ private:
     // without synthesizing DBus signals or touching the user's input devices.
     friend struct OpenLessInputTargetContract;
 
-    /// 优先用合成器探针读取 PRIMARY 新鲜值；仅在探针不可用或读超时时
-    /// 回退到 fcitx5 clipboard addon 缓存，避免选中非文本后复用过期缓存。
-    std::string readPrimaryWithProbeFallback() {
-        if (primarySelectionReader_) {
-            const auto snapshot = primarySelectionReader_();
-            using Status = openless_selection::PrimarySelectionStatus;
-            switch (snapshot.status) {
-            case Status::Text:
-                return snapshot.text;
-            case Status::NoSelection:
-            case Status::NoText:
-                return std::string();
-            case Status::Unsupported:
-            case Status::ReadFailed:
-                break;
-            }
-        }
-        return cachedPrimarySelection();
-    }
-
-    /// clipboard addon 的 PRIMARY 缓存。**可能过期**，只作为探针不可用时的兜底。
-    std::string cachedPrimarySelection() {
-        auto *clipboard = instance_->addonManager().addon("clipboard");
-        if (!clipboard) {
-            FCITX_LOGC(openless, Debug)
-                << "GetSelectionText: clipboard addon not loaded";
-            return std::string();
-        }
-        // primary() 签名接收 const InputContext*，clipboard 模块实现中未使用该参数
-        // （读的是全局 primary_ 缓存），这里传 nullptr 即可。
-        std::string text = clipboard->call<IClipboard::primary>(nullptr);
-        FCITX_LOGC(openless, Debug)
-            << "GetSelectionText: cached " << text.size() << " chars";
-        return text;
-    }
-
-    /// 选区来源诊断：一行说清“用了哪个来源、探针看到什么、与应用自报的是否一致”。
-    /// “选区文本过期”过去只能靠猜，这条日志让它可查（Debug 级，默认不打印）。
-    void logSelectionCapture(
-        const openless_selection::PrimarySelectionSnapshot &primary,
-        const openless_selection::SelectionSource &source,
-        const std::string &surroundingSelected) const {
-        const char *sameAsSurrounding = "n/a";
-        if (!surroundingSelected.empty()) {
-            sameAsSurrounding =
-                surroundingSelected == source.text ? "yes" : "no";
-        }
-        FCITX_LOGC(openless, Debug)
-            << "CaptureSelection: rule=" << source.rule
-            << " probe=" << describePrimaryStatus(primary.status)
-            << " sourceChars=" << source.text.size()
-            << " surroundingChars=" << surroundingSelected.size()
-            << " sameAsSurrounding=" << sameAsSurrounding
-            << " mimes=[" << primary.detail << "]";
-    }
-
-    static const char *describePrimaryStatus(
-        openless_selection::PrimarySelectionStatus status) {
-        using Status = openless_selection::PrimarySelectionStatus;
-        switch (status) {
-        case Status::Unsupported:
-            return "unsupported";
-        case Status::NoSelection:
-            return "no-selection";
-        case Status::NoText:
-            return "no-text-mime";
-        case Status::ReadFailed:
-            return "read-failed";
-        case Status::Text:
-            return "text";
-        }
-        return "unknown";
-    }
     struct SelectionTarget {
         InputContext *inputContext;
         std::string source;
@@ -1390,6 +1214,7 @@ private:
     InputContext *prepareMaterial(const std::string &ticket, const std::string &text, Pending pending) {
         if (!validInput(text) || materialTargetStatus(ticket) != 1) return nullptr;
         auto &target = dictationTargets_.at(ticket);
+        if (!target.expected) return nullptr;
         MaterialPosition next;
         if (!replaceMaterialPosition(*target.expected, text, next)) return nullptr;
         target.before = std::move(*target.expected);
@@ -1667,9 +1492,8 @@ private:
     bool dictationTriggerCombined_;
     /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。
     std::chrono::steady_clock::time_point lastNearMissLog_{};
-    /// 快捷键按下时保存的输入上下文指针，用于 commitText 在失焦后仍能提交文字。
-    /// 事件处理线程和 DBus 处理线程都是 fcitx5 主事件循环，无竞态。
-    /// 通过 InputContextDestroyed 事件监听 IC 销毁时自动清空指针。
+    // Capture the hotkey context on the Fcitx main loop. A ticket loses
+    // authority on a focus change or InputContextDestroyed.
     InputContext *savedIc_;
     /// QA/Selection 快捷键按下时的原输入上下文。该指针只能由 fcitx5 主事件循环
     /// 访问，并在 InputContextDestroyed 中与所有关联 ticket 一起失效。
@@ -1679,11 +1503,6 @@ private:
     /// 真实合成器或剪贴板内容。
     std::function<openless_selection::PrimarySelectionSnapshot()>
         primarySelectionReader_;
-    /// 正在执行「让应用自己复制」的兜底，防止重入。
-    bool copyInFlight_ = false;
-    /// clipboard addon 的 PRIMARY 缓存读取，**只**作为“探针不可用”时的最后一级
-    /// 兜底（边界见 captureSelectionTarget）。契约用例注入固定值。
-    std::function<std::string()> selectionCacheReader_;
     /// Core session UUID -> Host 原生目标。map 只保存 effect 所需的句柄和回滚文本；
     /// Preview/Apply/Completed/Cancelled 状态仍由 Core 独占。
     std::unordered_map<std::string, SelectionTarget> selectionTargets_;

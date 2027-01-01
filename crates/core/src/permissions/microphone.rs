@@ -30,9 +30,13 @@ impl OpenLessBackend {
     pub async fn scan_microphones(
         &self,
         platform: DesktopPlatform,
+        event_permission: Option<PermissionState>,
     ) -> Result<(PermissionState, Vec<MicrophoneDevice>), BackendError> {
         let api = &self.services().platform;
-        let permission = api.permission_snapshot().await?.microphone;
+        let permission = match event_permission {
+            Some(observed) => observed,
+            None => api.permission_snapshot().await?.microphone,
+        };
         let devices = if platform.allows_device_list(permission) {
             api.microphone_devices().await?
         } else {

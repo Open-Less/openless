@@ -5,7 +5,7 @@ import { comparisonTemplate, renderComparison } from '../../scripts/intent-style
 const report = comparisonTemplate();
 assert.equal(report.cases.length, 16);
 assert.equal(report.baselineVersion, '1.3.0');
-assert.equal(report.candidateVersion, '2.1.0');
+assert.equal(report.candidateVersion, '2.2.0');
 const correction = report.cases.find((entry) => entry.id === 'partial-correction');
 assert.ok(correction.mustPreserve.includes('启用自动保存的最终肯定要求'));
 assert.ok(correction.mustRemove.includes('不要启用自动保存的已撤回禁止'));
@@ -30,9 +30,19 @@ report.cases[0].old = { errorCode: 'Provider' };
 assert.ok(renderComparison(report).includes('Request failed: Provider'));
 assert.throws(() => renderComparison({ schemaVersion: 2, cases: [] }));
 const root = new URL('../../crates/core/src/builtin_styles/', import.meta.url);
-const pack = JSON.parse(readFileSync(new URL('intent-reconstruction-v1.json', root), 'utf8'));
-const shared = readFileSync(new URL('intent-reconstruction-shared-v1.md', root), 'utf8').trimEnd();
+const previous = JSON.parse(readFileSync(new URL('releases/intent-reconstruction-2.1.0.json', root), 'utf8'));
+assert.equal(previous.version, '2.1.0');
+assert.equal(previous.prompt, previous.selectionPrompt);
+const catalog = JSON.parse(readFileSync(new URL('catalog.json', root), 'utf8'));
+const pack = catalog.find((style) => style.id === previous.id);
 assert.equal(pack.version, report.candidateVersion);
-assert.equal(pack.prompt, shared);
-assert.equal(pack.selectionPrompt, shared);
+assert.equal(pack.originPackId, previous.originPackId);
+assert.equal(pack.originAuthorLogin, previous.originAuthorLogin);
+assert.equal(catalog.length, 5);
+for (const style of catalog) {
+  assert.ok(style.prompt.startsWith('# 风格：' + style.name));
+  assert.equal(style.selectionPrompt, undefined);
+  assert.ok(style.examples.length);
+  assert.doesNotMatch(style.prompt, /输出红线|语音识别|ASR|改口|保真|撤回|上下文|<recent>|原意|纠错/);
+}
 console.log('intent-style-comparison.test.mjs passed');

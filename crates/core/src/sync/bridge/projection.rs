@@ -380,12 +380,13 @@ impl Defaults {
         let mut factory = UserPreferences::default_for_profile(profile);
         let packs = crate::style_packs::builtin_style_packs();
         crate::style_pack_store::sync_style_pack_preferences(&mut factory, &packs);
-        let preferences =
+        let mut preferences =
             serde_json::to_value(factory).map_err(|_| DocumentError::InvalidDocument)?;
         let mut styles = BTreeMap::new();
         for pack in packs {
             let mut value =
                 serde_json::to_value(&pack).map_err(|_| DocumentError::InvalidDocument)?;
+            crate::style_packs::RawRepresentation::Wire.apply(&mut value, &mut preferences);
             let object = value
                 .as_object_mut()
                 .ok_or(DocumentError::InvalidDocument)?;

@@ -10,8 +10,8 @@ const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
 fn cache_path(name: &str) -> Option<PathBuf> {
     let key = crate::cache_key(name.as_bytes());
     Some(
-        crate::persistence::data_dir()
-            .ok()?
+        crate::persistence::directories()
+            .ok()?.cache
             .join("activity-app-icons")
             .join(format!("{key}.png")),
     )

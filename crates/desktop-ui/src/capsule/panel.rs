@@ -1,12 +1,12 @@
 mod picker;
+use super::draw;
 use super::transition::{POPOVER_EXIT_MS, POPOVER_OPEN_MS};
-use super::{draw, siri};
 use crate::motion;
 use crate::window_manager::{self, CapsuleMetrics};
 use crate::{Desktop, locale::Language, widgets::*};
 use gpui::{prelude::*, *};
 use openless_capsule::{Action, Frame, ThemeMode, motion::Presence};
-use openless_core::{CapsuleStyle, SessionId, ports::CapsuleMenu as Picker};
+use openless_core::{SessionId, ports::CapsuleMenu as Picker};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -410,9 +410,7 @@ pub(crate) struct Panel {
     badge_cache: BadgeCache,
     palette_cache: Option<(bool, Palette)>,
     lens: Vec<(SharedString, f32)>,
-    style: CapsuleStyle,
     metrics: CapsuleMetrics,
-    siri: siri::SiriState,
     dispatch: ControlDispatch,
     parked: bool,
     lifecycle: RevealLifecycle,
@@ -438,8 +436,7 @@ fn blank_parked_frame() -> Frame {
         transcript: String::new(),
         show_transcript: false,
         transcript_hidden: true,
-        transcript_font_size: 14.,
-        transcript_style: openless_capsule::TranscriptStyle::Default,
+        transcript_font_size: 16.,
         processing_count: 0,
         processing_translation: false,
         processing_session_id: None,
@@ -586,9 +583,7 @@ impl Panel {
             badge_cache,
             palette_cache: None,
             lens: Vec::new(),
-            style: CapsuleStyle::Classic,
             metrics: CapsuleMetrics::default(),
-            siri: siri::SiriState::default(),
             dispatch: ControlDispatch::default(),
             parked: false,
             lifecycle: RevealLifecycle::default(),
@@ -597,11 +592,7 @@ impl Panel {
     #[cfg(all(target_os = "macos", feature = "perf-bench"))]
     pub(crate) fn measured_controls(&self, warming: bool) -> [[f32; 4]; 2] {
         let now = self.last.duration_since(self.created).as_secs_f64();
-        let width = if self.style == CapsuleStyle::Siri {
-            self.metrics.siri_recording_width
-        } else {
-            self.metrics.classic_recording_width
-        };
+        let width = self.metrics.classic_recording_width;
         assert_eq!(self.frame.state.warming, warming);
         assert_eq!(self.motion.width.value(now), width);
         for tween in [
@@ -645,16 +636,26 @@ impl Panel {
         self.lens.clear();
         self.motion = super::transition::Transition::default();
         self.rail.reset();
-        self.siri.reset();
         self.dispatch = ControlDispatch::default();
         self.regions = super::regions::Regions::default();
         window_manager::set_overlay_regions(w, &[]);
     }
     #[cfg(all(target_os = "macos", feature = "perf-bench"))]
-    pub(crate) fn measure_reset(&mut self, window: &mut Window, frame: Rc<Frame>, meter: Rc<Cell<f32>>) {
+    pub(crate) fn measure_reset(
+        &mut self,
+        window: &mut Window,
+        frame: Rc<Frame>,
+        meter: Rc<Cell<f32>>,
+    ) {
         self.park(window);
-        assert!(self.parked && self.frame.transcript.is_empty() && self.frame.state.text.is_empty());
-        assert!(self.picker.is_none() && self.closing_picker.is_none() && self.last_rear_title.is_none());
+        assert!(
+            self.parked && self.frame.transcript.is_empty() && self.frame.state.text.is_empty()
+        );
+        assert!(
+            self.picker.is_none()
+                && self.closing_picker.is_none()
+                && self.last_rear_title.is_none()
+        );
         self.reset_for_reuse(self.desktop.clone(), frame, self.lang, meter);
         // The measurement window is hidden for its full lifetime.
         self.lifecycle.suppress_reveal();
@@ -672,14 +673,6 @@ impl Panel {
         let mut next = Self::new(desktop, frame, lang, meter);
         next.lifecycle = next_lifecycle;
         *self = next;
-    }
-    pub(crate) fn set_style(&mut self, style: CapsuleStyle) {
-        let style = super::normalize_style(style);
-        if self.style != style {
-            self.style = style;
-            self.siri.reset();
-            self.label = None;
-        }
     }
     pub(crate) fn set_scale(&mut self, scale: f32) {
         let next = CapsuleMetrics::for_scale(scale);
@@ -701,7 +694,6 @@ impl Panel {
         if self.parked {
             let next_lifecycle = self.lifecycle.next_reused();
             let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
-            next.style = self.style;
             next.metrics = self.metrics;
             next.lifecycle = next_lifecycle;
             *self = next;
@@ -715,14 +707,12 @@ impl Panel {
                 !self.frame.state.selection_polish && !frame.state.selection_polish;
             let next_lifecycle = self.lifecycle.next_session_switch();
             let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
-            next.style = self.style;
             next.metrics = self.metrics;
             next.lifecycle = next_lifecycle;
             let now = self.created.elapsed().as_secs_f64();
             if both_dictation {
                 if !super::transition::Transition::starts_with_controls(&next.frame) {
                     next.motion.handoff(&self.motion, now);
-                    next.siri.handoff(&self.siri);
                 }
                 next.satellite_presence
                     .handoff(&self.satellite_presence, now);
@@ -876,17 +866,11 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let confirm = action == Action::Confirm;
-        let (face, hover, pressed) = if self.style == CapsuleStyle::Siri {
-            let (face, hover) = siri::control_face(confirm, p.dark, self.metrics);
-            (face, hover, siri::control_active_bg(confirm, p.dark))
+        let (face, hover) = control_face(action, p, self.metrics);
+        let pressed = if confirm {
+            colors.control_confirm_active
         } else {
-            let (face, hover) = control_face(action, p, self.metrics);
-            let pressed = if confirm {
-                colors.control_confirm_active
-            } else {
-                colors.control_cancel_active
-            };
-            (face, hover, pressed)
+            colors.control_cancel_active
         };
         let (active, stop_pending) = control_interactive(
             &self.frame,
@@ -1011,16 +995,11 @@ impl Panel {
         colors: CapsuleColors,
         now: f64,
         heights: [f32; 11],
-        siri_sample: Option<siri::SiriSample>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let state = &self.frame.state;
         let running = processing(&state.phase);
-        let is_siri = siri_sample.is_some();
-        let mood = siri::SiriMood::from_phase(&state.phase);
-        let ink = if is_siri {
-            siri::text_ink(mood, p.dark)
-        } else if state.phase == "error" {
+        let ink = if state.phase == "error" {
             if p.dark { p.red } else { rgb(0xc92d36).into() }
         } else {
             wave_ink(p)
@@ -1036,253 +1015,105 @@ impl Panel {
                 + (1. - motion::TOOLBAR_BUTTON_OPACITY_FROM) * entrance);
         let status = self.motion.status.value(now);
         let sweep_sample = self.motion.sweep.sample(now);
+        let mut pill = pill_surface(width, p, m);
 
-        let inner_content = if let Some(sample) = siri_sample {
-            let mut inner = div()
-                .id("siri-inner")
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center();
-            if let Some((progress, alpha)) = sweep_sample {
-                inner = inner.child(siri::progress_ribbon(
-                    progress,
-                    sample.hue_shift,
-                    alpha,
-                    p.dark,
-                ));
-            }
-            if layer > 0. {
-                inner = inner.child(
-                    div()
-                        .opacity(layer)
-                        .child(siri::waveform(sample, p.dark, m)),
-                );
-            }
-            if controls > 0. {
-                let left_inset = m.siri_control_inset(shift);
-                let right_inset = m.siri_control_inset(-shift);
-                inner = inner
-                    .child(
-                        row()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(left_inset))
-                            .child(self.control(Action::Cancel, p, colors, controls, cx)),
-                    )
-                    .child(
-                        row()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(right_inset))
-                            .child(self.control(Action::Confirm, p, colors, controls, cx)),
-                    );
-            }
-            if status > 0. && running {
-                let orb_left = (m.siri_orb_left - m.siri_rim - m.siri_inner_border).max(2.);
-                inner = inner.child(
+        if let Some((value, alpha)) = sweep_sample {
+            pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
+        }
+        if layer > 0. {
+            pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink, m)));
+        }
+        if controls > 0. {
+            let left_inset = m.classic_control_inset(width, shift);
+            let right_inset = m.classic_control_inset(width, -shift);
+            pill = pill
+                .child(
                     row()
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .left(px(orb_left))
-                        .opacity(status)
-                        .child(siri::orb(sample, p.dark, m)),
+                        .left(px(left_inset))
+                        .child(self.control(Action::Cancel, p, colors, controls, cx)),
+                )
+                .child(
+                    row()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(right_inset))
+                        .child(self.control(Action::Confirm, p, colors, controls, cx)),
+                );
+        }
+        if status > 0.
+            && let Some((slow, title, advance)) = &self.label
+        {
+            let area = (width - 2. * m.status_pad_x).max(1.);
+            let left_px = (m.status_pad_x - m.classic_border).max(4.);
+            let mut message = row()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(area))
+                .left(px(left_px))
+                .justify_center()
+                .overflow_hidden()
+                .opacity(status);
+            if (*advance > area || *slow) && !self.reduced {
+                let gap = m.status_marquee_gap;
+                let offset = if *slow {
+                    let elapsed = self
+                        .started
+                        .map_or(0., |start| start.elapsed().as_secs_f32());
+                    ((elapsed - 4.2).max(0.) / 5.4).fract() * (advance + gap)
+                } else {
+                    ((self.phase_at.elapsed().as_secs_f32() - 0.55).max(0.) * 34.) % (advance + gap)
+                };
+                message = message.child(
+                    row()
+                        .absolute()
+                        .left(px(-offset))
+                        .gap(px(gap))
+                        .flex_shrink_0()
+                        .child(line(title.clone(), m.status_font, ink))
+                        .child(line(title.clone(), m.status_font, ink)),
+                );
+            } else if running && !self.lens.is_empty() && !self.reduced {
+                let elapsed = self
+                    .started
+                    .map_or(0., |start| start.elapsed().as_secs_f32());
+                let peak = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0x2563eb }));
+                message = message.children(self.lens.iter().map(|(text, delay)| {
+                    let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
+                    let ease = openless_capsule::motion::EASE_IN_OUT;
+                    let rise = ease.at(t / 0.32);
+                    let fall = ease.at((t - 0.32) / 0.68);
+                    let scale = 1. + 0.22 * rise - 0.16 * fall;
+                    let color = ink.blend(peak.opacity(rise - fall));
+                    motion::project(
+                        line(text.clone(), m.status_font, color),
+                        scale,
+                        Point::default(),
+                        0.78 + 0.22 * rise,
+                        false,
+                    )
+                }));
+            } else {
+                message = message.child(
+                    p.tabular(
+                        div()
+                            .max_w_full()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(ink)
+                            .text_size(px(m.status_font))
+                            .line_height(px(m.status_line_height))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.clone()),
+                    ),
                 );
             }
-            if status > 0.
-                && let Some((slow, title, advance)) = &self.label
-            {
-                let chrome_inset = m.siri_rim + m.siri_inner_border;
-                let (left_px, inset_total) = if running {
-                    (
-                        (m.siri_status_left_with_orb - chrome_inset).max(4.),
-                        m.siri_status_inset_with_orb,
-                    )
-                } else {
-                    ((m.status_pad_x - chrome_inset).max(4.), m.siri_status_inset)
-                };
-                let area = (width - inset_total).max(1.);
-                let mut message = row()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(area))
-                    .left(px(left_px))
-                    .justify_center()
-                    .overflow_hidden()
-                    .opacity(status);
-                if (*advance > area || *slow) && !self.reduced {
-                    let gap = m.status_marquee_gap;
-                    let offset = if *slow {
-                        let elapsed = self
-                            .started
-                            .map_or(0., |start| start.elapsed().as_secs_f32());
-                        ((elapsed - 4.2).max(0.) / 5.4).fract() * (advance + gap)
-                    } else {
-                        ((self.phase_at.elapsed().as_secs_f32() - 0.55).max(0.) * 34.)
-                            % (advance + gap)
-                    };
-                    message = message.child(
-                        row()
-                            .absolute()
-                            .left(px(-offset))
-                            .gap(px(gap))
-                            .flex_shrink_0()
-                            .child(line(title.clone(), m.status_font, ink))
-                            .child(line(title.clone(), m.status_font, ink)),
-                    );
-                } else if running && !self.lens.is_empty() && !self.reduced {
-                    let elapsed = self
-                        .started
-                        .map_or(0., |start| start.elapsed().as_secs_f32());
-                    let peak = siri::spectrum_at(sample.hue_shift + 0.32, mood, p.dark);
-                    message = message.children(self.lens.iter().map(|(text, delay)| {
-                        let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
-                        let ease = openless_capsule::motion::EASE_IN_OUT;
-                        let rise = ease.at(t / 0.32);
-                        let fall = ease.at((t - 0.32) / 0.68);
-                        let scale = 1. + 0.22 * rise - 0.16 * fall;
-                        let color = ink.blend(peak.opacity(rise - fall));
-                        motion::project(
-                            line(text.clone(), m.status_font, color),
-                            scale,
-                            Point::default(),
-                            0.78 + 0.22 * rise,
-                            false,
-                        )
-                    }));
-                } else {
-                    message = message.child(
-                        p.tabular(
-                            div()
-                                .max_w_full()
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_color(ink)
-                                .text_size(px(m.status_font))
-                                .line_height(px(m.status_line_height))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title.clone()),
-                        ),
-                    );
-                }
-                inner = inner.child(message);
-            }
-            Some(inner)
-        } else {
-            None
-        };
-
-        let mut pill = if let (Some(sample), Some(inner)) = (siri_sample, inner_content) {
-            siri::pill_surface(width, sample, mood, p.dark, m, inner)
-        } else {
-            pill_surface(width, p, m)
-        };
-        if !is_siri {
-            if let Some((value, alpha)) = sweep_sample {
-                pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
-            }
-            if layer > 0. {
-                pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink, m)));
-            }
-            if controls > 0. {
-                let left_inset = m.classic_control_inset(width, shift);
-                let right_inset = m.classic_control_inset(width, -shift);
-                pill = pill
-                    .child(
-                        row()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(left_inset))
-                            .child(self.control(Action::Cancel, p, colors, controls, cx)),
-                    )
-                    .child(
-                        row()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(right_inset))
-                            .child(self.control(Action::Confirm, p, colors, controls, cx)),
-                    );
-            }
-            if status > 0.
-                && let Some((slow, title, advance)) = &self.label
-            {
-                let area = (width - m.siri_status_inset).max(1.);
-                let left_px = (m.status_pad_x - m.classic_border).max(4.);
-                let mut message = row()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(area))
-                    .left(px(left_px))
-                    .justify_center()
-                    .overflow_hidden()
-                    .opacity(status);
-                if (*advance > area || *slow) && !self.reduced {
-                    let gap = m.status_marquee_gap;
-                    let offset = if *slow {
-                        let elapsed = self
-                            .started
-                            .map_or(0., |start| start.elapsed().as_secs_f32());
-                        ((elapsed - 4.2).max(0.) / 5.4).fract() * (advance + gap)
-                    } else {
-                        ((self.phase_at.elapsed().as_secs_f32() - 0.55).max(0.) * 34.)
-                            % (advance + gap)
-                    };
-                    message = message.child(
-                        row()
-                            .absolute()
-                            .left(px(-offset))
-                            .gap(px(gap))
-                            .flex_shrink_0()
-                            .child(line(title.clone(), m.status_font, ink))
-                            .child(line(title.clone(), m.status_font, ink)),
-                    );
-                } else if running && !self.lens.is_empty() && !self.reduced {
-                    let elapsed = self
-                        .started
-                        .map_or(0., |start| start.elapsed().as_secs_f32());
-                    let peak = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0x2563eb }));
-                    message = message.children(self.lens.iter().map(|(text, delay)| {
-                        let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
-                        let ease = openless_capsule::motion::EASE_IN_OUT;
-                        let rise = ease.at(t / 0.32);
-                        let fall = ease.at((t - 0.32) / 0.68);
-                        let scale = 1. + 0.22 * rise - 0.16 * fall;
-                        let color = ink.blend(peak.opacity(rise - fall));
-                        motion::project(
-                            line(text.clone(), m.status_font, color),
-                            scale,
-                            Point::default(),
-                            0.78 + 0.22 * rise,
-                            false,
-                        )
-                    }));
-                } else {
-                    message = message.child(
-                        p.tabular(
-                            div()
-                                .max_w_full()
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_color(ink)
-                                .text_size(px(m.status_font))
-                                .line_height(px(m.status_line_height))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title.clone()),
-                        ),
-                    );
-                }
-                pill = pill.child(message);
-            }
+            pill = pill.child(message);
         }
         // Keep processing pills passive so accidental clicks never discard in-flight dictation;
         // cancellation stays explicit via Esc or visible cancel buttons.
@@ -1547,17 +1378,8 @@ impl Render for Panel {
                 pal
             }
         };
-        let is_siri = self.style == CapsuleStyle::Siri;
-        let base_width = if is_siri {
-            m.siri_recording_width
-        } else {
-            m.classic_recording_width
-        };
-        let status_inset = if is_siri && running {
-            m.siri_status_inset_with_orb
-        } else {
-            m.siri_status_inset
-        };
+        let base_width = m.classic_recording_width;
+        let status_inset = 2. * m.status_pad_x;
         let max_lens_advance = base_width - status_inset;
         if !recording
             && self
@@ -1582,19 +1404,11 @@ impl Render for Panel {
             self.label = Some((slow, title.into(), advance));
         }
         let target = if leaving {
-            if is_siri {
-                m.siri_leaving_width
-            } else {
-                m.classic_leaving_width
-            }
+            m.classic_leaving_width
         } else if let Some((_, _, advance)) = &self.label
             && self.frame.state.phase == "error"
         {
-            m.error_pill_width(
-                is_siri,
-                *advance,
-                self.frame.state.text == "empty_transcript",
-            )
+            m.error_pill_width(*advance, self.frame.state.text == "empty_transcript")
         } else {
             base_width
         };
@@ -1605,35 +1419,11 @@ impl Render for Panel {
             self.reduced,
             self.meter.get(),
         );
-        let aurora = self.frame.transcript_style == openless_capsule::TranscriptStyle::Aurora;
         let has_text = self.frame.show_transcript
             && !self.frame.transcript_hidden
             && !self.frame.transcript.is_empty();
         let caption_font = (self.frame.transcript_font_size * m.scale).clamp(11., 28.);
-        let caption = if aurora {
-            let present = super::rail::aurora_band_present(
-                self.frame.show_transcript,
-                self.frame.transcript_hidden,
-                selection_polish,
-                leaving,
-                &self.frame.state.phase,
-                warming,
-            );
-            let settled = matches!(
-                self.frame.state.phase.as_str(),
-                "transcribing" | "polishing"
-            );
-            self.rail.update_aurora(
-                w,
-                present,
-                settled,
-                &self.frame.transcript,
-                caption_font,
-                now,
-                dt,
-                self.reduced,
-            )
-        } else if has_text {
+        let caption = if has_text {
             self.rail.update(
                 w,
                 &self.frame.transcript,
@@ -1642,9 +1432,6 @@ impl Render for Panel {
                 dt,
                 self.reduced,
             )
-        } else if !self.rail_presence.is_visible(now) {
-            self.rail.reset();
-            false
         } else {
             false
         };
@@ -1653,13 +1440,7 @@ impl Render for Panel {
             || self.frame.state.reference_count > 0
             || self.frame.state.reference_notice.is_some()
             || self.picker_notice.is_some();
-        let badge_y = if aurora {
-            if self.rail.aurora_visible(now) {
-                m.badge_y_aurora
-            } else {
-                m.badge_y_base
-            }
-        } else if has_text {
+        let badge_y = if has_text {
             m.badge_y_rail
         } else {
             m.badge_y_base
@@ -1684,11 +1465,11 @@ impl Render for Panel {
         if !self.satellite_presence.is_visible(now) {
             self.last_rear_title = None;
         }
-        let want_rail = !aurora && has_text && !leaving;
+        let want_rail = has_text && !leaving;
         let rail_anim =
             self.rail_presence
                 .update(now, want_rail, open_secs, exit_secs, 0., self.reduced);
-        if !aurora && !self.rail_presence.is_visible(now) {
+        if !self.rail_presence.is_visible(now) {
             self.rail.reset();
         }
         let want_badges = has_badge && !leaving;
@@ -1750,26 +1531,12 @@ impl Render for Panel {
         if want_picker || !self.picker_presence.is_visible(now) {
             self.closing_picker = None;
         }
-        let siri_sample = is_siri.then(|| {
-            self.siri.step(
-                now,
-                level,
-                recording && !leaving,
-                warming,
-                running && !leaving,
-                self.reduced,
-            )
-        });
-        let heights = if is_siri {
-            [0.; 11]
-        } else {
-            self.motion.waveform.heights(
-                now,
-                level,
-                recording && !warming && !leaving,
-                self.reduced,
-            )
-        };
+        let heights = self.motion.waveform.heights(
+            now,
+            level,
+            recording && !warming && !leaving,
+            self.reduced,
+        );
         let marquee = self
             .label
             .as_ref()
@@ -1781,13 +1548,11 @@ impl Render for Panel {
             || badge_anim
             || items_anim
             || picker_anim
-            || siri_sample.is_some_and(|s| s.animating)
             || (!self.reduced
                 && (marquee
                     || recording
                         && !warming
-                        && ((!is_siri && self.motion.waveform.settling())
-                            || self.frame.sequence == 0)));
+                        && (self.motion.waveform.settling() || self.frame.sequence == 0)));
         if self.scheduled {
             w.request_animation_frame()
         }
@@ -1847,17 +1612,14 @@ impl Render for Panel {
                 true,
             ));
         }
-        if aurora {
-            stage = stage.children(self.rail.render_aurora(w, p, now, self.reduced, m));
-        }
         stage = stage.child(motion::project(
-            self.pill(p, colors, now, heights, siri_sample, cx),
+            self.pill(p, colors, now, heights, cx),
             scale,
             offset,
             opacity,
             true,
         ));
-        if !aurora && self.rail_presence.is_visible(now) {
+        if self.rail_presence.is_visible(now) {
             let rl_op = self.rail_presence.opacity(now);
             let rl_prog = self.rail_presence.progress(now);
             stage = stage.child(motion::project(
@@ -1992,7 +1754,9 @@ mod tests {
         assert_eq!(switched.reveal_gen, Some(switched.generation));
         assert!(switched.awaiting_reveal);
         assert!(!switched.complete_reveal(before_render_gen));
-        let token = switched.take_for_render().expect("reveal token must survive switch");
+        let token = switched
+            .take_for_render()
+            .expect("reveal token must survive switch");
         assert!(switched.awaiting_reveal);
 
         // Switch after render consumed reveal_gen but before on_next_frame fired.
@@ -2109,8 +1873,7 @@ mod tests {
             transcript: String::new(),
             show_transcript: false,
             transcript_hidden: false,
-            transcript_font_size: 14.,
-            transcript_style: openless_capsule::TranscriptStyle::Default,
+            transcript_font_size: 16.,
             processing_count: 0,
             processing_translation: false,
             processing_session_id: None,
@@ -2118,22 +1881,42 @@ mod tests {
             leaving: false,
             interactive: true,
         };
-        assert!(!super::should_query_style_picker(&base("recording", true, true)));
-        assert!(!super::should_query_style_picker(&base("recording", false, false)));
-        assert!(!super::should_query_style_picker(&base("transcribing", false, true)));
-        assert!(!super::should_query_style_picker(&base("completed", false, true)));
+        assert!(!super::should_query_style_picker(&base(
+            "recording",
+            true,
+            true
+        )));
+        assert!(!super::should_query_style_picker(&base(
+            "recording",
+            false,
+            false
+        )));
+        assert!(!super::should_query_style_picker(&base(
+            "transcribing",
+            false,
+            true
+        )));
+        assert!(!super::should_query_style_picker(&base(
+            "completed",
+            false,
+            true
+        )));
         let mut selection = base("recording", false, true);
         selection.state.selection_polish = true;
         assert!(!super::should_query_style_picker(&selection));
         let mut leaving = base("recording", false, true);
         leaving.leaving = true;
         assert!(!super::should_query_style_picker(&leaving));
-        assert!(super::should_query_style_picker(&base("recording", false, true)));
+        assert!(super::should_query_style_picker(&base(
+            "recording",
+            false,
+            true
+        )));
     }
 
     #[test]
     fn warming_controls_are_interactive_for_matching_session_and_guard_double_stop() {
-        use openless_capsule::{Action, CapsulePopupState, Frame, ThemeMode, TranscriptStyle};
+        use openless_capsule::{Action, CapsulePopupState, Frame, ThemeMode};
         use openless_core::SessionId;
 
         let id1 = SessionId::new();
@@ -2152,8 +1935,7 @@ mod tests {
                     transcript: String::new(),
                     show_transcript: false,
                     transcript_hidden: false,
-                    transcript_font_size: 14.,
-                    transcript_style: TranscriptStyle::Default,
+                    transcript_font_size: 16.,
                     processing_count: 1,
                     processing_translation: false,
                     processing_session_id: Some(rear_id.to_string()),
@@ -2229,17 +2011,14 @@ mod tests {
     fn both_waveforms_stay_quiet_before_pcm_and_react_on_the_first_frame() {
         for reduced in [false, true] {
             let mut classic = openless_capsule::motion::Waveform::default();
-            let mut siri = super::siri::SiriState::default();
             for now in [0., 0.016, 0.2, 2.] {
                 let level = super::recording_level(true, 1, now, reduced, 0.9);
                 let bars = classic.heights(now, level, false, reduced);
                 assert!(bars.iter().all(|&height| height == bars[0] && height <= 2.));
                 assert!(!classic.settling());
-                assert_eq!(siri.step(now, level, true, true, false, reduced).energy, 0.);
             }
             let level = super::recording_level(false, 2, 2.016, reduced, 0.3);
             assert!(classic.heights(2.016, level, true, reduced)[5] > 2.);
-            assert!(siri.step(2.016, level, true, false, false, reduced).energy > 0.);
         }
     }
 
@@ -2249,7 +2028,7 @@ mod tests {
         warming: bool,
         rear: Option<openless_core::SessionId>,
     ) -> openless_capsule::Frame {
-        use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle};
+        use openless_capsule::{CapsulePopupState, Frame, ThemeMode};
         let state = CapsulePopupState {
             phase: "recording".into(),
             warming,
@@ -2262,8 +2041,7 @@ mod tests {
             transcript: String::new(),
             show_transcript: false,
             transcript_hidden: false,
-            transcript_font_size: 14.,
-            transcript_style: TranscriptStyle::Default,
+            transcript_font_size: 16.,
             processing_count: usize::from(rear.is_some()),
             processing_translation: false,
             processing_session_id: rear.map(|id| id.to_string()),
@@ -2288,10 +2066,10 @@ mod tests {
 
     #[test]
     fn submit_recording_control_fast_path_closed_stale_and_duplicates() {
+        use super::{ControlDispatch, submit_recording_control as submit};
         use crate::HostMessage::RecordingControl;
         use openless_capsule::Action::{Cancel, Confirm};
         use openless_core::SessionId;
-        use super::{ControlDispatch, submit_recording_control as submit};
 
         for warming in [true, false] {
             let (id, other) = (SessionId::new(), SessionId::new());
@@ -2358,10 +2136,10 @@ mod tests {
 
     #[tokio::test]
     async fn submit_recording_control_full_drains_original_and_cancel_after_stop() {
+        use super::{ControlDispatch, submit_recording_control as submit};
         use crate::HostMessage::UsageChanged;
         use openless_capsule::Action::{Cancel, Confirm};
         use openless_core::SessionId;
-        use super::{ControlDispatch, submit_recording_control as submit};
 
         for warming in [true, false] {
             let (id, rear, next_id) = (SessionId::new(), SessionId::new(), SessionId::new());
@@ -2399,7 +2177,14 @@ mod tests {
 
     #[test]
     fn processing_pill_body_never_triggers_implicit_cancel() {
-        for phase in ["recording", "transcribing", "polishing", "inserting", "completed", "error"] {
+        for phase in [
+            "recording",
+            "transcribing",
+            "polishing",
+            "inserting",
+            "completed",
+            "error",
+        ] {
             assert_eq!(super::pill_body_action(phase), None, "phase={phase}");
         }
         assert!(super::processing("transcribing"));

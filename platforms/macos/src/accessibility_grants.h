@@ -1,30 +1,42 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Security/Security.h>
 
-// Previously granted, packaged builds only. No TCC database inspection and no
-// service-wide reset: every release of OpenLess has the same bundle identifier.
-static NSString *const OLGrantKey = @"OpenLessLastTrustedBuild";
+static NSString *const OLGrantKey = @"OpenLessLastTrustedCDHash";
 static NSString *const OLAppID = @"com.openless.app";
 
-static NSString *OLGrantBuildIdentity(NSString *build, NSString *version) {
-    // Some bundles use a numeric CFBundleVersion across several betas.
-    if (!build.length) return nil;
-    if (!version.length || [version isEqualToString:build]) return build;
-    return [NSString stringWithFormat:@"%@ (%@)", version, build];
+static NSData *OLAdHocCDHash(NSDictionary *info) {
+    NSNumber *flags = info[(__bridge NSString *)kSecCodeInfoFlags];
+    NSData *hash = info[(__bridge NSString *)kSecCodeInfoUnique];
+    NSString *identifier = info[(__bridge NSString *)kSecCodeInfoIdentifier];
+    if (![identifier isEqual:OLAppID] || !(flags.unsignedIntValue & kSecCodeSignatureAdhoc)) return nil;
+    return [hash isKindOfClass:NSData.class] && hash.length == 20 ? hash : nil;
 }
 
-static NSString *OLCurrentBuild(void) {
-    NSBundle *bundle = NSBundle.mainBundle;
-    if (![bundle.bundleIdentifier isEqualToString:OLAppID] ||
-        ![bundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return nil;
-    return OLGrantBuildIdentity([bundle objectForInfoDictionaryKey:@"CFBundleVersion"],
-                                [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
+static NSData *OLCurrentCDHash(void) {
+    // Only the running executable's identity is stable. Consent can change at any time.
+    static NSData *hash;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSBundle *bundle = NSBundle.mainBundle;
+        if (![bundle.bundleIdentifier isEqualToString:OLAppID] ||
+            ![bundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return;
+        SecCodeRef code = NULL;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &code) != errSecSuccess) return;
+        CFDictionaryRef info = NULL;
+        OSStatus status = SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info);
+        CFRelease(code);
+        if (status == errSecSuccess) hash = OLAdHocCDHash(CFBridgingRelease(info));
+    });
+    return hash;
 }
 
-static BOOL OLCanRemoveGrant(NSString *current, NSString *previous, BOOL granted,
-                             BOOL otherRunning, BOOL manual) {
-    return current.length && !granted && !otherRunning &&
-        (manual || (previous.length && ![previous isEqualToString:current]));
+static BOOL OLGrantIdentityChanged(NSData *current, NSData *previous) {
+    return current.length == 20 && previous.length == 20 && ![previous isEqualToData:current];
+}
+
+static BOOL OLCanRemoveGrant(NSData *current, NSData *previous, BOOL granted, BOOL otherRunning) {
+    return !granted && !otherRunning && OLGrantIdentityChanged(current, previous);
 }
 
 static BOOL OLOtherInstance(void) {
@@ -34,33 +46,57 @@ static BOOL OLOtherInstance(void) {
     return NO;
 }
 
-static void OLNoteTrustedBuild(void) {
-    NSString *version = OLCurrentBuild();
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    if (version && ![[prefs stringForKey:OLGrantKey] isEqualToString:version]) {
-        [prefs setObject:version forKey:OLGrantKey];
-    }
+static void OLRememberGrant(NSUserDefaults *prefs, NSData *hash) {
+    if (hash.length != 20 || [[prefs dataForKey:OLGrantKey] isEqualToData:hash]) return;
+    [prefs setObject:hash forKey:OLGrantKey];
+    [prefs removeObjectForKey:@"OpenLessLastTrustedBuild"];
 }
 
-// Called only in response to an explicit authorization/repair action on a
-// worker queue. A live grant, including a restricted app list, always wins.
-static BOOL OLRemovePreviousGrant(BOOL manual) {
+static BOOL OLRecordAccess(BOOL granted) {
+    if (!granted) return NO;
     @synchronized (OLAppID) {
-        NSString *version = OLCurrentBuild();
+        OLRememberGrant(NSUserDefaults.standardUserDefaults, OLCurrentCDHash());
+    }
+    return YES;
+}
+
+static BOOL OLReconcileGrant(NSUserDefaults *prefs, NSData *current, BOOL granted,
+                             BOOL otherRunning, BOOL (^remove)(void)) {
+    if (granted) {
+        OLRememberGrant(prefs, current);
+        return NO;
+    }
+    NSData *previous = [prefs dataForKey:OLGrantKey];
+    if (!OLCanRemoveGrant(current, previous, granted, otherRunning) || !remove()) return NO;
+    [prefs removeObjectForKey:OLGrantKey];
+    return YES;
+}
+
+// Only explicit requests can reach this action. The guide and prompt share the same guard.
+static BOOL OLRemovePreviousGrant(void) {
+    @synchronized (OLAppID) {
+        NSData *current = OLCurrentCDHash();
         NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-        NSString *previous = [prefs stringForKey:OLGrantKey];
-        if (!version || (!manual && !previous.length)) return NO;
-        if (!OLCanRemoveGrant(version, previous, AXIsProcessTrusted(), OLOtherInstance(), manual)) return NO;
+        if (!OLGrantIdentityChanged(current, [prefs dataForKey:OLGrantKey])) return NO;
         NSTask *task = [NSTask new];
         task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tccutil"];
         task.arguments = @[@"reset", @"Accessibility", OLAppID];
         task.standardInput = NSFileHandle.fileHandleWithNullDevice;
         task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
         task.standardError = NSFileHandle.fileHandleWithNullDevice;
-        if (OLOtherInstance() || AXIsProcessTrusted() || ![task launchAndReturnError:NULL]) return NO;
-        [task waitUntilExit];
-        if (task.terminationStatus != 0) return NO;
-        [prefs removeObjectForKey:OLGrantKey];
-        return YES;
+        BOOL otherRunning = OLOtherInstance();
+        return OLReconcileGrant(prefs, current, AXIsProcessTrusted(), otherRunning, ^BOOL{
+            NSError *error = nil;
+            if (![task launchAndReturnError:&error]) {
+                NSLog(@"OpenLess: Accessibility reset did not launch (%ld)", (long)error.code);
+                return NO;
+            }
+            [task waitUntilExit];
+            if (task.terminationStatus != 0) {
+                NSLog(@"OpenLess: Accessibility reset failed (%d)", task.terminationStatus);
+                return NO;
+            }
+            return YES;
+        });
     }
 }

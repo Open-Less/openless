@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -9,6 +8,7 @@ use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
 mod accounts;
+mod import;
 mod schema;
 mod storage;
 mod sync;
@@ -51,7 +51,7 @@ use storage::{
 use storage::{
     is_unchanged_commit_error, load_desktop_credentials_readonly_with,
     load_keyring_credentials_with, read_legacy_credentials_file_checked,
-    remove_legacy_credentials_file, sync_capture_read_error_code, sync_io_error_code,
+    sync_capture_read_error_code,
     vault_account_kind,
 };
 use sync::{
@@ -210,15 +210,6 @@ fn require_sync_exclusive(permit: &openless_core::credentials::ExclusivePermit) 
     Ok(())
 }
 
-fn credentials_path() -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let root =
-        PathBuf::from(std::env::var_os("HOME").context("HOME not set")?).join(LEGACY_CREDS_DIR);
-    #[cfg(windows)]
-    let root = super::data_dir()?;
-    Ok(root.join(LEGACY_CREDS_FILE))
-}
-
 fn keyring_entry_for(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(CredentialsVault::SERVICE_NAME, account)
         .context("open system credential vault")
@@ -227,20 +218,6 @@ fn keyring_entry_for(account: &str) -> Result<keyring::Entry> {
 fn log_vault_source_once(source: &'static str) {
     if !VAULT_SOURCE_LOGGED.swap(true, Ordering::SeqCst) {
         log::info!("[vault] credential source: {source}");
-    }
-}
-
-fn remove_legacy_credentials_file_best_effort() {
-    let Ok(path) = credentials_path() else {
-        return;
-    };
-    if let Err(error) = remove_legacy_credentials_file(&path) {
-        let code = error
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
-            .map(|io| sync_io_error_code(io.kind()))
-            .unwrap_or("io_other");
-        log::warn!("[vault] remove legacy credentials file failed code={code}");
     }
 }
 
@@ -376,12 +353,8 @@ fn set_keyring_password_for_migration(account: &str, value: &str) -> Result<()> 
 fn bootstrap_macos_credentials() -> Result<String> {
     let root = load_desktop_credentials_readonly_with(
         get_keyring_password_native,
-        || {
-            let path = credentials_path()?;
-            read_legacy_credentials_file_checked(&path)
-        },
         false,
-    )?;
+    )?.unwrap_or_default();
     serde_json::to_string(&root).context("encode macOS credential envelope")
 }
 
@@ -457,39 +430,13 @@ fn load_keyring_credentials(request: Option<&WorkerRequest>) -> Result<Option<Cr
     )
 }
 
-fn load_legacy_keyring_credentials_for_update(
-    request: Option<&WorkerRequest>,
-) -> Result<CredsRoot> {
-    let mut root = CredsRoot::default();
-    for account in CredentialAccount::all() {
-        let legacy_account = account.keyring_account();
-        match get_keyring_password(legacy_account, request) {
-            Ok(Some(value)) => write_account(&mut root, *account, Some(value)),
-            Ok(None) => {}
-            Err(error) => return Err(error.context("read legacy vault account")),
-        }
-    }
-    Ok(clean_credentials(&root))
-}
-
 fn migrate_legacy_sources_for_update(request: &WorkerRequest) -> Result<CredsRoot> {
-    let path = credentials_path()?;
-    if let Some(legacy) = read_legacy_credentials_file_checked(&path)? {
-        let mut migrated = legacy;
-        migrate_channels(&mut migrated);
-        save_credentials_on_worker(&migrated, request)?;
-        let persisted = cached_credentials()
-            .map(|root| (*root).clone())
-            .unwrap_or(migrated);
-        remove_legacy_keyring_credentials();
-        return Ok(persisted);
-    }
-
     if *legacy_probe_state().lock() != LegacyProbeState::NotChecked {
         return Ok(CredsRoot::default());
     }
 
-    let legacy_vault = load_legacy_keyring_credentials_for_update(Some(request))?;
+    let legacy_vault = storage::read_legacy_accounts_with(|key| get_keyring_password(key, Some(request)))
+        .context("read legacy vault account")?.unwrap_or_default();
     if !legacy_vault_has_credentials(&legacy_vault) {
         *legacy_probe_state().lock() = LegacyProbeState::Empty;
         return Ok(CredsRoot::default());
@@ -509,12 +456,8 @@ fn migrate_legacy_sources_for_update(request: &WorkerRequest) -> Result<CredsRoo
 fn load_credentials_for_recovery_readonly(request: &WorkerRequest) -> Result<CredsRoot> {
     let mut root = load_desktop_credentials_readonly_with(
         |account| get_keyring_password(account, Some(request)),
-        || {
-            let path = credentials_path()?;
-            read_legacy_credentials_file_checked(&path)
-        },
         cfg!(target_os = "macos"),
-    )?;
+    )?.unwrap_or_default();
     migrate_channels(&mut root);
     Ok(root)
 }
@@ -552,7 +495,6 @@ fn load_credentials_readonly_into_cache_with(
 fn load_credentials_for_update_unbound(request: &WorkerRequest) -> Result<Arc<CredsRoot>> {
     match load_keyring_credentials(Some(request)) {
         Ok(Some(mut root)) => {
-            remove_legacy_credentials_file_best_effort();
             migrate_channels(&mut root);
             Ok(store_credentials_cache(&root))
         }
@@ -647,7 +589,6 @@ fn save_credentials_on_worker(root: &CredsRoot, request: &WorkerRequest) -> Resu
     }
 
     finish_credential_write(&cleaned, outcome)?;
-    remove_legacy_credentials_file_best_effort();
     Ok(())
 }
 

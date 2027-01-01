@@ -91,11 +91,9 @@ impl Workspace {
                     .find(|v| v.1)
                     .map(|v| v.0.clone())
                     .unwrap_or_else(|| self.t("settings.providers.presetListLabel"));
-                controls = controls.child(self.picker(
-                    "endpoints",
-                    name,
-                    options,
-                    cx,
+                controls = controls.child(self.dropdown(
+                    crate::ui::Dropdown::new("endpoints", name, options),
+                    cx.weak_entity(),
                     move |s, i, w, cx| {
                         s.set_channel_field(key, endpoints[i].endpoint.clone(), w, cx)
                     },
@@ -153,7 +151,7 @@ impl Workspace {
             && items.iter().all(|(_, text)| text.chars().count() <= 12)
             && self.size.width >= 880.
         {
-            let segments = self.p.segments();
+            let segments = self.p.segments(key);
             let choices = segments
                 .track()
                 .children(items.iter().map(|&(id, ref name)| {
@@ -178,9 +176,11 @@ impl Workspace {
             .find(|v| v.1)
             .map(|v| v.0.clone())
             .unwrap_or_else(|| current.to_owned().into());
-        let picker = self.picker(key, title, options, cx, move |s, i, w, cx| {
-            s.set_channel_field(key, items[i].0.into(), w, cx)
-        });
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new(key, title, options),
+            cx.weak_entity(),
+            move |s, i, w, cx| s.set_channel_field(key, items[i].0.into(), w, cx),
+        );
         self.setting(label, "", picker)
     }
     fn advanced_toggle(&self, editor: &Editor, opt: ToggleOption, cx: &Context<Self>) -> Div {
@@ -248,11 +248,15 @@ impl Workspace {
         self.setting(
             label,
             "",
-            self.picker(field.key, current, options, cx, move |s, i, w, cx| {
-                if let Some(edit) = field.select(i) {
-                    s.set_channel_option(edit, w, cx)
-                }
-            }),
+            self.dropdown(
+                crate::ui::Dropdown::new(field.key, current, options),
+                cx.weak_entity(),
+                move |s, i, w, cx| {
+                    if let Some(edit) = field.select(i) {
+                        s.set_channel_option(edit, w, cx)
+                    }
+                },
+            ),
         )
     }
     pub(super) fn provider_form(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {

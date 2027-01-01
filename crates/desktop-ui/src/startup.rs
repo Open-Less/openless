@@ -1,20 +1,28 @@
 use crate::{locale::Language, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, spinner::Spinner};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Status {
+    Loading,
+    Failed,
+    #[cfg(windows)]
+    MigrationBlocked,
+}
+
 struct Waiting {
-    failed: bool,
+    status: Status,
     keychain: bool,
     #[cfg(target_os = "macos")]
     _watch: Option<Task<()>>,
 }
 
 impl Waiting {
-    fn new(failed: bool, _cx: &mut Context<Self>) -> Self {
+    fn new(status: Status, _cx: &mut Context<Self>) -> Self {
         Self {
-            failed,
+            status,
             keychain: false,
             #[cfg(target_os = "macos")]
-            _watch: (!failed).then(|| {
+            _watch: (status == Status::Loading).then(|| {
                 _cx.spawn(async move |view, cx| {
                     Timer::after(std::time::Duration::from_millis(1200)).await;
                     let mut reads = openless_core::startup::CredentialActivity::subscribe();
@@ -44,8 +52,19 @@ impl Render for Waiting {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
         let lang = Language::new("system");
-        let contents = if self.failed {
+        let contents = if self.status != Status::Loading {
             let mapped = crate::error_map::map_error(&lang, ErrorScope::Startup, "");
+            let description = mapped.description;
+            #[cfg(windows)]
+            let description = if self.status == Status::MigrationBlocked {
+                if lang.code.starts_with("zh") {
+                    "无法将 OpenLess 数据从 Roaming 安全迁移到 Local。请退出旧版，备份两个目录，检查文件冲突和访问权限后重试。没有合并或覆盖原文件。".into()
+                } else {
+                    "OpenLess could not safely move data from Roaming to Local. Quit the old version, back up both folders and check for conflicts or access errors before retrying. No files were merged or overwritten.".into()
+                }
+            } else {
+                description
+            };
             col()
                 .size_full()
                 .bg(p.bg)
@@ -57,7 +76,7 @@ impl Render for Waiting {
                         p,
                         mapped.title,
                     )
-                    .description(mapped.description)
+                    .description(description)
                     .icon("circle-alert")
                     .primary(EmptyAction::new(
                         "quit-loader",
@@ -107,17 +126,17 @@ impl Render for Waiting {
                 )
                 .child(drag_bar())
         };
-        crate::access::root(contents, self.failed)
+        crate::access::root(contents, self.status != Status::Loading)
     }
 }
 pub(super) fn window(
     existing: Option<WindowHandle<Root>>,
-    failed: bool,
+    status: Status,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Root>> {
     if let Some(win) = existing {
         win.update(cx, |_, w, cx| {
-            let message = cx.new(|cx| Waiting::new(true, cx));
+            let message = cx.new(|cx| Waiting::new(status, cx));
             w.replace_root(cx, |w, cx| Root::new(message, w, cx));
         })?;
         return Ok(win);
@@ -133,7 +152,7 @@ pub(super) fn window(
             cx.quit();
             true
         });
-        let message = cx.new(|cx| Waiting::new(failed, cx));
+        let message = cx.new(|cx| Waiting::new(status, cx));
         cx.new(|cx| Root::new(message, w, cx))
     })?;
     #[cfg(any(target_os = "macos", windows))]

@@ -1,4 +1,6 @@
-use openless_core::{CapsuleState, CapsuleStyle, DictationPhase, VoiceActivationPhase, VoiceActivationStateSnapshot};
+use openless_core::{
+    CapsuleState, DictationPhase, VoiceActivationPhase, VoiceActivationStateSnapshot,
+};
 use openless_desktop_host::capsule::capsule_feedback::*;
 
 fn state(phase: VoiceActivationPhase, generation: u64) -> VoiceActivationStateSnapshot {
@@ -154,25 +156,22 @@ fn active_capsule_owners_always_take_priority() {
 }
 
 #[test]
-fn both_capsule_styles_use_done_message_and_the_existing_two_second_hide() {
-    for style in [CapsuleStyle::Classic, CapsuleStyle::Siri] {
-        for enabled in [true, false] {
-            let payload = voice_activation_payload(enabled, style);
-            assert_eq!(payload.state, CapsuleState::Done);
-            assert_eq!(core_capsule_hide_delay(payload.state), Some(2000));
-            assert_eq!(
-                payload.message.as_deref(),
-                Some(if enabled {
-                    "唤醒监听已开启"
-                } else {
-                    "唤醒监听已暂停"
-                })
-            );
-            assert_eq!(payload.capsule_style, style);
-            assert!(!payload.selection_polish && !payload.warming && !payload.operating);
-            assert!(!payload.qa);
-            assert!(payload.session_id.is_none());
-        }
+fn feedback_uses_done_message_and_the_existing_two_second_hide() {
+    for enabled in [true, false] {
+        let payload = voice_activation_payload(enabled);
+        assert_eq!(payload.state, CapsuleState::Done);
+        assert_eq!(core_capsule_hide_delay(payload.state), Some(2000));
+        assert_eq!(
+            payload.message.as_deref(),
+            Some(if enabled {
+                "唤醒监听已开启"
+            } else {
+                "唤醒监听已暂停"
+            })
+        );
+        assert!(!payload.selection_polish && !payload.warming && !payload.operating);
+        assert!(!payload.qa);
+        assert!(payload.session_id.is_none());
     }
     assert_eq!(core_capsule_hide_delay(CapsuleState::Recording), None);
     assert_eq!(core_capsule_hide_delay(CapsuleState::Error), Some(2000));

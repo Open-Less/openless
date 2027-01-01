@@ -88,7 +88,10 @@ impl Workspace {
             ),
         };
         self.dialog(
-            DialogSpec::new(self.t(title), self.t(hint), self.t(submit)).fields(fields),
+            DialogSpec::new(self.t(title), self.t(hint), self.t(submit))
+                .fields(fields)
+                .width(570.)
+                .destructive(reconnect),
             w,
             cx,
             move |s, values, _, cx| match form.command(values) {
@@ -105,6 +108,5 @@ impl Workspace {
                 ),
             },
         );
-        self.dialog_options(570., reconnect, true);
     }
 }

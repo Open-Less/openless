@@ -1,4 +1,5 @@
 use super::Workspace;
+use crate::ui::ToastTone;
 use crate::{
     Desktop, HostMessage,
     locale::Language,
@@ -19,9 +20,18 @@ use std::{
 
 const VOCAB_WIDTH: f32 = 320.;
 const UNSAVED_KEY_PREFIX: &str = "dictation-";
-/// Lifts the fallback/vocabulary card above the still-fading recording capsule
-/// while keeping the capsule's bottom-center anchor and display mode.
-const CARD_BOTTOM_LIFT: f32 = 76.;
+/// Vocabulary suggestions remain above a fading recording indicator.
+const VOCAB_BOTTOM_LIFT: f32 = 76.;
+
+fn card_bottom_pad(copy: bool, explicit: bool, scale: f32) -> f32 {
+    if copy {
+        window_manager::CapsuleMetrics::for_scale(scale).stage_bottom_pad
+    } else if explicit {
+        12. * scale
+    } else {
+        (12. + VOCAB_BOTTOM_LIFT) * scale
+    }
+}
 const COPIED_CONFIRMATION_MS: u64 = 2400;
 
 /// A terminal dictation state (Completed/Failed/Cancelled/Idle) must surface a
@@ -78,19 +88,33 @@ fn vocab_height(rows: usize) -> f32 {
     72. + 36. * rows as f32
 }
 
+struct CopiedText {
+    session: Option<SessionId>,
+    display: Option<DisplayId>,
+    text: SharedString,
+}
+
 #[derive(Default)]
 pub(super) struct Cards {
     epoch: u64,
     expiry: Option<Task<()>>,
     recovery_timers: HashMap<SessionId, Task<()>>,
     presented_recoveries: HashSet<SessionId>,
-    fallback: Option<String>,
+    fallback: Option<CopiedText>,
     visible: Option<ManagedOverlay<Card>>,
-    showing_copy: bool,
     locating: bool,
     presented: Vec<String>,
 }
 impl Cards {
+    pub(super) fn replaces_capsule(&self, session: Option<SessionId>) -> bool {
+        self.visible.is_some()
+            && session.is_some()
+            && self
+                .fallback
+                .as_ref()
+                .is_some_and(|copy| copy.session == session)
+    }
+
     pub(super) fn fallback_size(&self, cx: &mut App) -> Option<(u64, f32)> {
         self.fallback.as_ref()?;
         self.visible
@@ -130,7 +154,7 @@ struct Card {
     failed: bool,
     busy: Option<String>,
     reduced: bool,
-    bottom_lift: f32,
+    bottom_pad: f32,
     regions: super::regions::Regions,
 }
 impl Workspace {
@@ -142,7 +166,18 @@ impl Workspace {
                     Fallback::Ignore => {}
                     Fallback::ReconcileUnsaved => self.sync_unsaved_dictations(cx),
                     Fallback::OfferCopy(text) => {
-                        self.overlay.cards.fallback = Some(text.to_owned());
+                        let display = if self.overlay.owner == event.session_id
+                            && self.overlay.display_mode != Some(CapsuleDisplayMode::AllScreens)
+                        {
+                            self.overlay.screens.first().map(|(id, _)| *id)
+                        } else {
+                            None
+                        };
+                        self.overlay.cards.fallback = Some(CopiedText {
+                            session: event.session_id,
+                            display,
+                            text: SharedString::from(text.to_owned()),
+                        });
                         self.show_feedback(cx);
                     }
                 }
@@ -282,7 +317,11 @@ impl Workspace {
                     self.finish_unsaved_copy_feedback(&notif_key, action_idx, false, cx)
                 };
                 if !shown {
-                    self.toast(self.t("insertFallbackCard.copyFailed"), true, cx);
+                    self.toast_status(
+                        self.t("insertFallbackCard.copyFailed"),
+                        ToastTone::Error,
+                        cx,
+                    );
                 }
                 return;
             }
@@ -291,12 +330,9 @@ impl Workspace {
         self.copy_for_key_result(copy_key, text, cx, move |ws, ok, _seq, cx| {
             if !ws.finish_unsaved_copy_feedback(&notif_key, action_idx, ok, cx) {
                 let (key, tone) = if ok {
-                    ("common.copied", crate::toast::ToastTone::Done)
+                    ("common.copied", ToastTone::Done)
                 } else {
-                    (
-                        "insertFallbackCard.copyFailed",
-                        crate::toast::ToastTone::Error,
-                    )
+                    ("insertFallbackCard.copyFailed", ToastTone::Error)
                 };
                 ws.toast_status(ws.t(key), tone, cx);
             }
@@ -369,10 +405,7 @@ impl Workspace {
             cards.close(cx);
             return;
         }
-        let text = cards
-            .fallback
-            .as_ref()
-            .map(|s| SharedString::from(s.clone()));
+        let text = cards.fallback.as_ref().map(|copy| copy.text.clone());
         let words = if text.is_none() {
             self.desktop.core.pending_corrections()
         } else {
@@ -387,7 +420,6 @@ impl Workspace {
         }
         if text.is_none()
             && !words.is_empty()
-            && !cards.showing_copy
             && words.len() <= cards.presented.len()
             && let Some(window) = cards.visible.as_ref()
             && window
@@ -412,7 +444,7 @@ impl Workspace {
             .extend(words.iter().map(|word| word.id.clone()));
         #[cfg(windows)]
         if !words.is_empty() {
-            let scale = window_manager::effective_capsule_scale(&self.scale);
+            let scale = window_manager::system_text_scale();
             let policy = self.prefs.vocabulary_learning_settings.suggestion_position;
             let observations = words.iter().map(|w| w.observation_id).collect::<Vec<_>>();
             let host = self.desktop.platform.clone();
@@ -471,7 +503,7 @@ impl Workspace {
         explicit_bounds: Option<window_manager::PhysicalRect>,
         cx: &mut Context<Self>,
     ) {
-        let scale = window_manager::effective_capsule_scale(&self.scale);
+        let scale = window_manager::system_text_scale();
         let cards = &mut self.overlay.cards;
         let ttl = words
             .iter()
@@ -484,13 +516,18 @@ impl Workspace {
                 )
             })
             .unwrap_or(Duration::from_secs(20));
-        // Anchor feedback cards on the same display family as the recording
-        // capsule (AllScreens surfaces on the primary display) and at its
-        // bottom-center position, lifted above a still-fading capsule pill.
-        let mode = crate::capsule::display_mode(&self.prefs);
-        let display = match mode {
-            CapsuleDisplayMode::AllScreens => cx.primary_display(),
-            _ => window_manager::targets(mode, cx).into_iter().next(),
+        // A pointer or foreground-window move during processing must not
+        // relocate the copy acknowledgement to another display.
+        let display = match cards.fallback.as_ref().and_then(|copy| copy.display) {
+            Some(id) => cx
+                .displays()
+                .into_iter()
+                .find(|screen| screen.id() == id)
+                .or_else(|| cx.primary_display()),
+            None => match crate::capsule::display_mode(&self.prefs) {
+                CapsuleDisplayMode::AllScreens => cx.primary_display(),
+                mode => window_manager::targets(mode, cx).into_iter().next(),
+            },
         };
         let Some(display) = display else {
             return;
@@ -513,17 +550,13 @@ impl Workspace {
         } else {
             vocab_height(words.len())
         } * scale;
-        let bottom_lift = if explicit_bounds.is_some() {
-            0.
-        } else {
-            CARD_BOTTOM_LIFT * scale
-        };
-        let available_height = (f32::from(screen.size.height) - bottom_lift).max(120. * scale);
-        let area = logical_size_ceil(width, base_height.min(available_height) + bottom_lift);
+        let bottom_pad = card_bottom_pad(text.is_some(), explicit_bounds.is_some(), scale);
+        let extra = bottom_pad - 12. * scale;
+        let available_height = (f32::from(screen.size.height) - extra).max(120. * scale);
+        let area = logical_size_ceil(width, base_height.min(available_height) + extra);
         let anchor = explicit_bounds
             .map(OverlayAnchor::ExplicitPhysical)
             .unwrap_or(OverlayAnchor::BottomCenter);
-        cards.showing_copy = text.is_some();
         let epoch = cards.epoch;
         let desktop = self.desktop.clone();
         let lang = self.lang;
@@ -562,7 +595,7 @@ impl Workspace {
                         failed: false,
                         busy: None,
                         reduced: window_manager::reduced_motion(),
-                        bottom_lift,
+                        bottom_pad,
                         regions: Default::default(),
                     };
                     // Core already placed the final text on the clipboard before
@@ -577,6 +610,10 @@ impl Workspace {
         ) {
             Ok(window) => {
                 cards.visible = Some(window);
+                if cards.replaces_capsule(self.overlay.owner) {
+                    self.overlay.epoch += 1;
+                    self.overlay.close(cx);
+                }
                 self.expire_feedback(ttl, cx);
             }
             Err(e) => log::warn!("Feedback window: {e}"),
@@ -873,7 +910,7 @@ impl Render for Card {
             .map(|d| self.regions.apply(d))
             .size_full()
             .p(dp(12.))
-            .pb(px(12. * self.scale + self.bottom_lift))
+            .pb(px(self.bottom_pad))
             .justify_end()
             .child(crate::motion::project(
                 card,
@@ -900,6 +937,19 @@ mod tests {
         assert_eq!(unsaved_session_id("dictation-not-a-uuid"), None);
         assert_eq!(unsaved_session_id(&format!("other-{id}")), None);
         assert_eq!(unsaved_session_id("app-update"), None);
+    }
+
+    #[test]
+    fn copy_replaces_the_pill_at_its_actual_bottom_edge_without_moving_vocabulary() {
+        use crate::window_manager::CapsuleMetrics;
+        for scale in [0.75, 0.9, 1., 1.1, 1.25, 1.5] {
+            assert_eq!(
+                super::card_bottom_pad(true, false, scale),
+                CapsuleMetrics::for_scale(scale).stage_bottom_pad
+            );
+            assert_eq!(super::card_bottom_pad(false, true, scale), 12. * scale);
+            assert_eq!(super::card_bottom_pad(false, false, scale), 88. * scale);
+        }
     }
 
     #[test]

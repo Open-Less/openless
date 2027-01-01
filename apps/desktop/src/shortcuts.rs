@@ -348,6 +348,7 @@ impl ShortcutRecovery {
 
 #[derive(Clone)]
 pub(crate) struct Platform {
+    clipboard: crate::insertion::Clipboard,
     pub host: AppHandle,
     status: Arc<Mutex<HotkeyStatus>>,
     registered: Arc<Mutex<Registration>>,
@@ -523,7 +524,12 @@ impl Platform {
                 .is_ok_and(|root| openless_core::onboarding::onboarding_complete(&root))
     }
 
-    pub fn new(host: AppHandle, status: Arc<Mutex<HotkeyStatus>>, main: thread::ThreadId) -> Self {
+    pub fn new(
+        host: AppHandle,
+        status: Arc<Mutex<HotkeyStatus>>,
+        main: thread::ThreadId,
+        clipboard: crate::insertion::Clipboard,
+    ) -> Self {
         let silent_start = desktop_host::backend(&host)
             .is_some_and(|core| Self::can_start_silently(&core.get_preferences()));
         let (settings, updates) = async_channel::bounded(1);
@@ -547,6 +553,7 @@ impl Platform {
             }
         });
         Self {
+            clipboard,
             settings,
             host,
             status,
@@ -1322,7 +1329,14 @@ impl openless_core::config::RestoreRuntimeEffects for Platform {
 
 impl openless_ui::Platform for Platform {
     fn copy_fallback(&self, text: &str) -> anyhow::Result<()> {
-        crate::insertion::copy_text_to_clipboard(text).map_err(anyhow::Error::msg)
+        self.clipboard
+            .copy(
+                text,
+                openless_core::text_delivery::clipboard_delivery::CopyMode::Explicit,
+                || true,
+            )
+            .map(|_| ())
+            .map_err(anyhow::Error::msg)
     }
     #[cfg(windows)]
     fn vocabulary_bounds(
@@ -1495,7 +1509,7 @@ impl openless_ui::Platform for Platform {
         crate::startup::enabled().ok()
     }
     fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>) {
-        crate::dictation_references::feedback(id)
+        self.clipboard.references.feedback(id)
     }
     fn capture_shortcuts(&self, active: bool) -> anyhow::Result<()> {
         if self.capturing.swap(active, Ordering::AcqRel) == active {

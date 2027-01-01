@@ -94,36 +94,19 @@ impl Workspace {
             generation,
             ..Default::default()
         };
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("vocabGroups.import"),
-                self.lang
-                    .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
-                self.t("vocabGroups.confirmImport"),
-            )
-            .fields(vec![Field::new(self.t("vocabGroups.lines"), "").lines(5)]),
-            w,
-            cx,
-            move |s, values, _, cx| {
-                if s.vocabulary.batch.loading {
-                    return;
-                }
-                match s
-                    .vocabulary
-                    .batch
-                    .words(&values[0], &s.vocabulary.data.words)
-                {
-                    Ok(preview) => s.append_words(group.clone(), preview, cx),
-                    Err(key) => s.problem(s.t(key), cx),
-                }
-            },
-        );
-        self.dialog_content(|s, cx| {
+        let spec = crate::ui::DialogSpec::new(
+            self.t("vocabGroups.import"),
+            self.lang
+                .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
+            self.t("vocabGroups.confirmImport"),
+        )
+        .fields(vec![Field::new(self.t("vocabGroups.lines"), "").lines(5)])
+        .content(|s, cx| {
             let p = s.p;
             let l = s.lang;
             let import = &s.vocabulary.batch;
             let file = !import.sheets.is_empty();
-            let segments = p.segments();
+            let segments = p.segments("vocab-import-source");
             let mut extra = col().gap(dp(8.)).child(
                 segments
                     .track()
@@ -149,7 +132,7 @@ impl Workspace {
                     .child(
                         segments
                             .item("file", "CSV / XLSX", file)
-                            .on_press(s.click(cx, |s, _, cx| s.import_file(cx))),
+                            .on_press(s.click(cx, |s, w, cx| s.import_file(w, cx))),
                     ),
             );
             if import.loading {
@@ -173,18 +156,20 @@ impl Workspace {
                         row()
                             .gap(dp(8.))
                             .child(
-                                s.picker(
-                                    "sheet",
-                                    page.name.clone(),
-                                    import
-                                        .sheets
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, sheet)| {
-                                            (sheet.name.clone().into(), i == import.page)
-                                        })
-                                        .collect(),
-                                    cx,
+                                s.dropdown(
+                                    crate::ui::Dropdown::new(
+                                        "sheet",
+                                        page.name.clone(),
+                                        import
+                                            .sheets
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, sheet)| {
+                                                (sheet.name.clone().into(), i == import.page)
+                                            })
+                                            .collect(),
+                                    ),
+                                    cx.weak_entity(),
                                     |s, i, _, cx| {
                                         s.vocabulary.batch.page = i;
                                         s.vocabulary.batch.column = 0;
@@ -193,24 +178,26 @@ impl Workspace {
                                 ),
                             )
                             .child(
-                                s.picker(
-                                    "column",
-                                    name(import.column),
-                                    (0..width)
-                                        .map(|i| {
-                                            let head = page
-                                                .rows
-                                                .first()
-                                                .and_then(|v| v.get(i))
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            (
-                                                format!("{}   {}", name(i), head).into(),
-                                                i == import.column,
-                                            )
-                                        })
-                                        .collect(),
-                                    cx,
+                                s.dropdown(
+                                    crate::ui::Dropdown::new(
+                                        "column",
+                                        name(import.column),
+                                        (0..width)
+                                            .map(|i| {
+                                                let head = page
+                                                    .rows
+                                                    .first()
+                                                    .and_then(|v| v.get(i))
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                (
+                                                    format!("{}   {}", name(i), head).into(),
+                                                    i == import.column,
+                                                )
+                                            })
+                                            .collect(),
+                                    ),
+                                    cx.weak_entity(),
                                     |s, i, _, cx| {
                                         s.vocabulary.batch.column = i;
                                         cx.notify();
@@ -265,56 +252,66 @@ impl Workspace {
             };
             extra.child(preview_slot)
         });
+        self.dialog(spec, w, cx, move |s, values, _, cx| {
+            if s.vocabulary.batch.loading {
+                return;
+            }
+            match s
+                .vocabulary
+                .batch
+                .words(&values[0], &s.vocabulary.data.words)
+            {
+                Ok(preview) => s.append_words(group.clone(), preview, cx),
+                Err(key) => s.problem(s.t(key), cx),
+            }
+        });
     }
 
-    fn import_file(&mut self, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(self.t("vocabGroups.file")),
-        });
-        let serial = self.modal_id();
+    fn import_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.vocabulary.batch.loading {
+            return;
+        }
         self.vocabulary.batch.generation += 1;
         let generation = self.vocabulary.batch.generation;
-        self.vocabulary.batch.loading = true;
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = match picker.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => {
-                    let path = paths.remove(0);
-                    Some(
-                        tokio::task::spawn_blocking(move || load(&path))
-                            .await
-                            .unwrap_or(Err(ImportError::InvalidFile)),
-                    )
-                }
-                _ => None,
-            };
-            let _ = view.update(cx, |s, cx| {
-                if !s.has_dialog()
-                    || serial != s.modal_id()
-                    || generation != s.vocabulary.batch.generation
-                {
+        self.pick_path(
+            crate::ui::OpenPath::File,
+            self.t("vocabGroups.file"),
+            w,
+            cx,
+            move |s, path, _, cx| {
+                if generation != s.vocabulary.batch.generation {
                     return;
                 }
-                s.vocabulary.batch.loading = false;
-                match result {
-                    Some(Ok(sheets)) => {
-                        s.vocabulary.batch = Import {
-                            generation,
-                            sheets,
-                            ..Default::default()
-                        };
-                        s.show_fields(false);
-                    }
-                    Some(Err(_)) => s.problem(s.t("vocabGroups.invalidFile"), cx),
-                    None => {}
-                }
+                s.vocabulary.batch.loading = true;
                 cx.notify();
-            });
-        })
-        .detach();
+                let serial = s.modal_id();
+                s.work(
+                    cx,
+                    async move { Ok(tokio::task::spawn_blocking(move || load(&path)).await?) },
+                    move |s, result, cx| {
+                        if !s.has_dialog()
+                            || serial != s.modal_id()
+                            || generation != s.vocabulary.batch.generation
+                        {
+                            return;
+                        }
+                        s.vocabulary.batch.loading = false;
+                        match result {
+                            Ok(Ok(sheets)) => {
+                                s.vocabulary.batch = Import {
+                                    generation,
+                                    sheets,
+                                    ..Default::default()
+                                };
+                                s.show_fields(false);
+                            }
+                            Ok(Err(error)) => s.problem(s.t(import_message(error)), cx),
+                            Err(error) => s.problem(error.to_string(), cx),
+                        }
+                    },
+                );
+            },
+        );
     }
 }
 

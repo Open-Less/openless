@@ -134,7 +134,10 @@ impl OpenLessBackend {
         }
         crate::style_packs::requires_llm(
             pack.base_mode,
-            &crate::style_packs::dictation_style_prompt(pack),
+            &crate::style_packs::style_pack_prompt(
+                pack,
+                crate::style_packs::StylePromptKind::DictationAsr,
+            ),
             None,
         ) && !crate::provider_resolution::active_llm_ready(
             &self.deps.credential_store,

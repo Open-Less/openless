@@ -23,6 +23,10 @@ pub async fn export_sync_documents(
 pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedDocuments> {
     let mut documents = Vec::new();
     let mut device_preferences = Map::new();
+    for record in &mut snapshot.style_packs {
+        crate::style_packs::RawRepresentation::Wire
+            .apply(record.pack.expose_mut(), snapshot.preferences.expose_mut());
+    }
     let preferences = snapshot
         .preferences
         .expose()

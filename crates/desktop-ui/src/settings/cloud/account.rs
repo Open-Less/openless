@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 impl Workspace {
     pub(super) fn marketplace_account(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -48,7 +49,7 @@ impl Workspace {
                                 |s, _, cx| {
                                     s.refresh_preferences();
                                     s.refresh_cloud(cx);
-                                    s.toast(s.t("desktop.signedOut"), false, cx);
+                                    s.toast_status(s.t("desktop.signedOut"), ToastTone::Done, cx);
                                 },
                             );
                         },

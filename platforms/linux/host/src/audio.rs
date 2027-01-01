@@ -20,6 +20,8 @@ pub struct LinuxCpalRecorder {
     preferred_device_name: Option<String>,
     recordings_dir: Option<std::path::PathBuf>,
     backend: crate::backend::LinuxBackendSlot,
+    references: crate::dictation_references::Registry,
+    clipboard: crate::LinuxClipboard,
 }
 
 impl LinuxCpalRecorder {
@@ -31,8 +33,15 @@ impl LinuxCpalRecorder {
         }
     }
 
-    pub(crate) fn with_backend(mut self, backend: crate::backend::LinuxBackendSlot) -> Self {
+    pub(crate) fn with_backend(
+        mut self,
+        backend: crate::backend::LinuxBackendSlot,
+        clipboard: crate::LinuxClipboard,
+        references: crate::dictation_references::Registry,
+    ) -> Self {
+        self.clipboard = clipboard;
         self.backend = backend;
+        self.references = references;
         self
     }
 
@@ -768,12 +777,17 @@ impl LinuxCpalRecorder {
         let recordings_dir = self.recordings_dir.clone();
         let archive_processed = plan.archive_enabled && plan.archive_processed;
         let archive_raw = plan.archive_enabled && plan.archive_raw;
+        let registry = self.references.clone();
+        let clipboard = self.clipboard.clone();
         let start_references = || {
             crate::dictation_references::Lease::start(
+                clipboard.clone(),
                 session_id,
                 context.dictation_references_enabled
                     && context.insertion.enabled
                     && context.output_target == openless_core::DictationOutputTarget::ForegroundApp,
+                &backend,
+                &registry,
             )
         };
         let mut capture = match pending {
@@ -948,7 +962,7 @@ fn wait_for_stop(
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn is_playback_monitor(device: &cpal::Device) -> bool {
+fn is_playback_monitor(device: &cpal::Device) -> bool {
     match device.as_inner() {
         cpal::platform::DeviceInner::PulseAudio(d) => d.is_playback_monitor(),
         cpal::platform::DeviceInner::PipeWire(d) => d.is_playback_monitor(),

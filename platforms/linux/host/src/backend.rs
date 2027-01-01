@@ -46,6 +46,7 @@ pub(crate) type LinuxBackendSlot = Arc<std::sync::Mutex<std::sync::Weak<OpenLess
 
 pub struct LinuxBackendRuntime {
     pub backend: Arc<OpenLessBackend>,
+    pub references: crate::dictation_references::Registry,
     pub host_actions: Arc<LinuxHostActions>,
     pub settings_runtime: Arc<dyn SettingsRuntime>,
 }
@@ -97,8 +98,10 @@ pub struct LinuxBackendBuilder {
     polisher: Arc<dyn TextPolisher>,
     auxiliary_polisher: Option<Arc<dyn TextPolisher>>,
     recorder: Option<Arc<dyn AudioRecorder>>,
+    clipboard: crate::LinuxClipboard,
     text_inserter: Option<Arc<dyn TextInserter>>,
     credential_store: Option<Arc<dyn CredentialStore>>,
+    credential_import: Option<LinuxCredentialStore>,
     marketplace_config: Option<MarketplaceConfig>,
     services: Option<BackendServices>,
     host_actions: Option<Arc<LinuxHostActions>>,
@@ -138,17 +141,6 @@ impl LinuxBackendBuilder {
             &config.data_dir,
             Arc::clone(&task_spawner),
         )?;
-        if let Some(home_dir) = config.home_dir.clone() {
-            let migration_store = store.clone();
-            std::thread::Builder::new().name("openless-legacy-migration".into()).spawn(move || {
-            if let Err(error) = migration_store.migrate_legacy(&home_dir) {
-                log::warn!(
-                    "Legacy credential migration is incomplete ({:?}); unlock the credential vault and restart to retry. Original credentials were retained.",
-                    error.code
-                );
-            }
-            }).map_err(|_| BackendError::new(openless_core::BackendErrorCode::Internal, "Cannot start credential migration worker"))?;
-        }
         let credential_store: Arc<dyn CredentialStore> = Arc::new(store.clone());
 
         let transcription = Arc::new(TranscriptionRouter::default());
@@ -194,14 +186,16 @@ impl LinuxBackendBuilder {
         services.edit_observation =
             Arc::new(crate::host_context::LinuxEditObservationAdapter::default());
 
-        Ok(Self::new(config, transcription, polisher)
+        let mut builder = Self::new(config, transcription, polisher)
             .with_local_asr_runtime(local_asr)
             .with_task_spawner(task_spawner)
             .with_auxiliary_polisher(auxiliary_polisher)
             .with_credential_store(credential_store)
             .with_services(services)
             .with_marketplace_config(MarketplaceConfig::production())
-            .with_settings_runtime(Arc::new(LinuxSettingsRuntime::new(store))))
+            .with_settings_runtime(Arc::new(LinuxSettingsRuntime::new(store.clone())));
+        builder.credential_import = Some(store);
+        Ok(builder)
     }
 
     pub fn new(
@@ -214,9 +208,11 @@ impl LinuxBackendBuilder {
             transcription,
             polisher,
             auxiliary_polisher: None,
+            clipboard: Default::default(),
             recorder: None,
             text_inserter: None,
             credential_store: None,
+            credential_import: None,
             marketplace_config: None,
             services: None,
             host_actions: None,
@@ -231,7 +227,12 @@ impl LinuxBackendBuilder {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn with_text_access(mut self, text_access: Arc<crate::TextAccess>) -> Self {
+    pub fn with_input(
+        mut self,
+        text_access: Arc<crate::TextAccess>,
+        clipboard: crate::LinuxClipboard,
+    ) -> Self {
+        self.clipboard = clipboard;
         self.text_access = Some(text_access);
         self
     }
@@ -268,6 +269,7 @@ impl LinuxBackendBuilder {
 
     pub fn with_credential_store(mut self, store: Arc<dyn CredentialStore>) -> Self {
         self.credential_store = Some(store);
+        self.credential_import = None;
         self
     }
 
@@ -304,16 +306,26 @@ impl LinuxBackendBuilder {
         };
         let repositories =
             BackendRepositories::open(&self.config.data_dir, &self.config.platform_profile)?;
-        crate::dictation_references::initialize(&self.config.data_dir);
         let backend_slot = LinuxBackendSlot::default();
+        let references = crate::dictation_references::Registry::default();
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {
-            Arc::new(LinuxCpalRecorder::with_recordings_dir(None, recordings_dir)
-                .with_backend(backend_slot.clone())) as Arc<dyn AudioRecorder>
+            Arc::new(
+                LinuxCpalRecorder::with_recordings_dir(None, recordings_dir)
+                    .with_backend(backend_slot.clone(), self.clipboard.clone(), references.clone()),
+            ) as Arc<dyn AudioRecorder>
         });
-        let text_inserter = self
-            .text_inserter
-            .unwrap_or_else(|| Arc::new(Fcitx5TextInserter::new(false)) as Arc<dyn TextInserter>);
+        let text_inserter = self.text_inserter.unwrap_or_else(|| -> Arc<dyn TextInserter> {
+            #[cfg(target_os = "linux")]
+            if let Some(access) = &self.text_access {
+                return Arc::new(crate::LinuxTextInserter::new(
+                    access.clone(),
+                    self.clipboard.clone(),
+                    references.clone(),
+                ));
+            }
+            Arc::new(Fcitx5TextInserter::new(self.clipboard.clone(), false, references.clone()))
+        });
         let (credential_store, default_settings_runtime): (
             Arc<dyn CredentialStore>,
             Arc<dyn SettingsRuntime>,
@@ -368,13 +380,12 @@ impl LinuxBackendBuilder {
         for provider_type in SHARED_OMNI_PROVIDER_TYPES {
             dictation_engine.register_omni(*provider_type, Arc::clone(&omni))?;
         }
-        #[cfg(target_os = "linux")]
-        let selection = Arc::new(match self.text_access {
-            Some(access) => crate::LinuxSelectionRuntime::with_text_access(access),
-            None => crate::LinuxSelectionRuntime::new(),
-        });
-        #[cfg(not(target_os = "linux"))]
-        let selection = Arc::new(crate::LinuxSelectionRuntime::new());
+        let selection = Arc::new(crate::LinuxSelectionRuntime::new(
+            self.clipboard.clone(),
+            #[cfg(target_os = "linux")]
+            self.text_access,
+            false,
+        ));
         let qa_backend = Arc::clone(&backend_slot);
         let qa_runtime = Arc::new(DesktopQaRuntime::new(
             move || qa_backend.lock().expect("Linux backend slot").upgrade(),
@@ -426,15 +437,31 @@ impl LinuxBackendBuilder {
             },
             repositories,
         )?);
+        if let (Some(store), Some(home)) = (self.credential_import, backend.config().home_dir.clone()) {
+            let actions = Arc::clone(&host_actions);
+            let notice = openless_core::desktop_paths::credential_import_notice(&backend.config().locale);
+            std::thread::Builder::new().name("openless-legacy-migration".into()).spawn(move || {
+                use openless_core::{HostAction, HostActions};
+                if let Err(error) = store.migrate_legacy(&home) {
+                    log::warn!("Legacy credential migration failed ({:?}): {notice}", error.code);
+                    if let Err(error) = actions.request(HostAction::Notify(notice.into())) {
+                        log::warn!("Credential migration notice unavailable: {:?}", error.code);
+                    }
+                }
+            }).map_err(|_| BackendError::new(openless_core::BackendErrorCode::Internal, "Cannot start credential migration worker"))?;
+        }
         let restore_effects = Arc::new(LinuxRestoreEffects(Arc::downgrade(&backend)));
         if let Err(error) = backend.bind_restore_runtime_effects(restore_effects) {
             // Core can still admit local input when the migration store is unavailable.
             log::warn!("Linux restore effects unavailable ({:?})", error.code);
         }
         *backend_slot.lock().expect("Linux backend slot") = Arc::downgrade(&backend);
-        crate::dictation_references::bind_backend(&backend);
+        if let Err(error) = backend.initialize_desktop_references() {
+            log::warn!("[references] startup: {error}");
+        }
         Ok(LinuxBackendRuntime {
             backend,
+            references,
             host_actions,
             settings_runtime,
         })

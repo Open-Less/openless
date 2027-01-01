@@ -79,6 +79,22 @@ impl Clipboard {
         }
         !self.state.finished
     }
+    pub fn revision(&mut self) -> Option<u64> {
+        self.queue.roundtrip(&mut self.state).ok()?;
+        (!self.state.finished).then_some(self.state.revision)
+    }
+    pub fn clear_if_owned(&mut self, expected: &Receipt) -> bool {
+        if !self.owns(expected) {
+            return false;
+        }
+        self.device.set_selection(None);
+        if let Some(old) = self.source.take() {
+            old.destroy();
+        }
+        self.queue.roundtrip(&mut self.state).is_ok()
+            && !self.state.finished
+            && self.state.selected.is_none()
+    }
     pub fn read(&mut self) -> Option<Snapshot> {
         self.queue.roundtrip(&mut self.state).ok()?;
         if self.state.finished {
@@ -86,20 +102,16 @@ impl Clipboard {
         }
         let revision = self.state.revision;
         let Some(offer) = self.state.selected.clone() else {
-            return Some(Snapshot {
-                revision,
-                own: false,
-                content: None,
-            });
+            return Some(Snapshot::empty(revision));
         };
         let mimes = self.state.mimes.get(&offer.id())?;
-        if mimes.iter().any(|m| m == OWN) {
-            return Some(Snapshot {
-                revision,
-                own: true,
-                content: None,
-            });
+        if mimes.iter().any(|mime| mime == "x-kde-passwordManagerHint") {
+            return Some(Snapshot::offer(revision, false, None, false));
         }
+        if mimes.iter().any(|m| m == OWN) {
+            return Some(Snapshot::offer(revision, true, None, false));
+        }
+        let text_only = super::plain_text_only(mimes);
         let mime = [
             "text/uri-list",
             "image/png",
@@ -111,11 +123,7 @@ impl Clipboard {
         .into_iter()
         .find(|mime| mimes.iter().any(|m| m == mime));
         let Some(mime) = mime else {
-            return Some(Snapshot {
-                revision,
-                own: false,
-                content: None,
-            });
+            return Some(Snapshot::offer(revision, false, None, false));
         };
         let (mut reader, writer) = UnixStream::pair().ok()?;
         reader.set_nonblocking(true).ok()?;
@@ -156,11 +164,12 @@ impl Clipboard {
         if self.state.revision != revision {
             return None;
         }
-        Some(Snapshot {
+        Some(Snapshot::offer(
             revision,
-            own: false,
-            content: super::content(mime, bytes),
-        })
+            false,
+            super::content(mime, bytes),
+            text_only,
+        ))
     }
     pub fn write(&mut self, text: String) -> Option<Receipt> {
         self.write_bytes(TEXT, text.into_bytes())
@@ -188,6 +197,9 @@ impl Clipboard {
             token,
         };
         self.owns(&receipt).then_some(receipt)
+    }
+    pub(super) fn source_bytes(&self) -> Option<Arc<Vec<u8>>> {
+        self.source.as_ref()?.data::<Arc<Vec<u8>>>().cloned()
     }
     pub fn owns(&mut self, receipt: &Receipt) -> bool {
         if self.queue.roundtrip(&mut self.state).is_err()

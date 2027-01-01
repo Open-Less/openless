@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use openless_core::{provider_settings::AccountChange, siwc::SiwcStatus};
 use std::time::Duration;
 
@@ -218,7 +219,7 @@ impl Workspace {
                             s.notify(spec, cx);
                         }
                     }
-                    Err(_) => s.toast(s.t("siwc.failed"), true, cx),
+                    Err(_) => s.toast_status(s.t("siwc.failed"), ToastTone::Error, cx),
                 }
             },
         );
@@ -251,12 +252,16 @@ impl Workspace {
                 let name = active
                     .map(|v| v.label.clone().into())
                     .unwrap_or_else(|| self.t("siwc.account"));
-                let picker = self.picker("account", name, options, cx, move |s, index, _, cx| {
-                    s.before_channel_change(
-                        Next::Account(AccountAction::Select(accounts[index].id.clone())),
-                        cx,
-                    );
-                });
+                let picker = self.dropdown(
+                    crate::ui::Dropdown::new("account", name, options),
+                    cx.weak_entity(),
+                    move |s, index, _, cx| {
+                        s.before_channel_change(
+                            Next::Account(AccountAction::Select(accounts[index].id.clone())),
+                            cx,
+                        );
+                    },
+                );
                 inner = inner.child(self.setting("siwc.account", "", picker));
             }
             if status.welcome_pending {

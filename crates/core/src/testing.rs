@@ -55,10 +55,37 @@ impl Drop for TestDataDir {
 }
 
 #[cfg(test)]
+pub(crate) async fn read_stream_post(
+    socket: tokio::net::TcpStream,
+) -> (tokio::net::TcpStream, serde_json::Value) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut socket = BufReader::new(socket);
+    let mut first = String::new();
+    socket.read_line(&mut first).await.unwrap();
+    assert!(first.starts_with("POST "));
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = Some(value.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut body = vec![0; length.unwrap()];
+    socket.read_exact(&mut body).await.unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(request["stream"], true);
+    (socket.into_inner(), request)
+}
+
+#[cfg(test)]
 pub(crate) async fn spawn_omni_stream_server(
     replies: Vec<String>,
 ) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let handle = tokio::spawn(async move {
@@ -69,24 +96,9 @@ pub(crate) async fn spawn_omni_stream_server(
                     .await
                     .expect("missing Omni request")
                     .unwrap();
-            let mut socket = BufReader::new(socket);
-            let mut length = None;
-            loop {
-                let mut line = String::new();
-                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = Some(value.trim().parse::<usize>().unwrap());
-                }
-            }
-            let mut body = vec![0; length.unwrap()];
-            socket.read_exact(&mut body).await.unwrap();
-            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(request["stream"], true);
+            let (mut socket, request) = read_stream_post(socket).await;
             requests.push(request);
-            let delta = serde_json::json!({"choices": [{"delta": {"content": content}}]});
+            let delta = serde_json::json!({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]});
             let response = format!("data: {delta}\n\ndata: [DONE]\n\n");
             let http = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",

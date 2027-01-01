@@ -6,10 +6,13 @@
 use std::sync::Arc;
 
 use crate::audio::AudioProcessingConfig;
+use crate::prompt_compose::{
+    compile_dictation_prompt, CompiledPrompt, PromptCompileRequest, PromptInputKind,
+};
 use crate::shared_types::{
     ChineseScriptPreference, OutputLanguagePreference, PipelineMode, UserPreferences,
 };
-use crate::style_packs::{translation_effective, StylePack};
+use crate::style_packs::{style_pack_prompt, translation_effective, StylePack, StylePromptKind};
 use crate::types::{DictationSession, PolishMode};
 use crate::{InsertionSessionPolicy, PlatformProfile};
 
@@ -149,11 +152,7 @@ pub struct DictationPolishContext {
     pub working_languages: Vec<String>,
     pub translation_target_language: String,
     pub translation_active: bool,
-    pub edit_plan_input: bool,
-    /// Self-contained auxiliary system prompt (bypass speech/selection kernels).
-    pub direct_system_prompt: bool,
-    /// Selected text uses its own prompt envelope, separate from voice transcripts.
-    pub selection_input: bool,
+    pub input_kind: PromptInputKind,
     /// True only on turns where copied/screenshot materials are attached to the request.
     pub has_materials: bool,
     pub chinese_script_preference: ChineseScriptPreference,
@@ -268,6 +267,8 @@ pub struct DictationContext {
     /// start (see local_asr_fallback()); None when the fallback doesn't apply.
     pub asr_fallback: Option<ProviderInvocation>,
     pub(crate) failover: crate::channel_failover::Plan,
+    /// Shared only by attempts belonging to the same submitted recording.
+    pub(crate) model_recovery: Option<crate::polish::ModelRecovery>,
     pub llm: ProviderInvocation,
     /// Raw may start without an LLM. If translation is requested at stop,
     /// preserve the start-time resolution failure instead of using a disabled
@@ -490,6 +491,7 @@ impl DictationContext {
             asr,
             asr_fallback,
             failover: Default::default(),
+            model_recovery: None,
             llm,
             deferred_llm_error: None,
             unconfigured_llm_raw: None,
@@ -505,14 +507,12 @@ impl DictationContext {
                 mode: style_pack.base_mode,
                 style_pack_id: style_pack.id.clone(),
                 style_pack_name: style_pack.name.clone(),
-                style_system_prompt: crate::style_packs::dictation_style_prompt(style_pack),
+                style_system_prompt: style_pack_prompt(style_pack, StylePromptKind::DictationAsr),
                 hotwords,
                 working_languages: preferences.working_languages.clone(),
                 translation_target_language,
                 translation_active,
-                edit_plan_input: false,
-                direct_system_prompt: false,
-                selection_input: false,
+                input_kind: PromptInputKind::SpeechTranscript,
                 has_materials: false,
                 chinese_script_preference: preferences.chinese_script_preference,
                 output_language_preference: preferences.output_language_preference,
@@ -560,7 +560,7 @@ impl DictationContext {
         updated.polish.mode = pack.base_mode;
         updated.polish.style_pack_id = pack.id.clone();
         updated.polish.style_pack_name = pack.name.clone();
-        updated.polish.style_system_prompt = crate::style_packs::dictation_style_prompt(pack);
+        updated.polish.style_system_prompt = style_pack_prompt(pack, StylePromptKind::DictationAsr);
         // History turns belong to the original style. Never feed them into
         // a newly selected style or re-read mutable history mid-recording.
         updated.polish.prior_turns = if pack.id == self.style_choices.automatic.id {
@@ -651,12 +651,6 @@ impl DictationContext {
         self.normal_archive_successful_recording
     }
 
-    pub(crate) fn with_expression_instructions(mut self, instructions: String) -> Self {
-        self.expression_instructions = Some(instructions);
-        self.restore_or_apply_unconfigured_llm_raw();
-        self
-    }
-
     pub fn apply_session_translation_target(
         &mut self,
         target: String,
@@ -670,8 +664,7 @@ impl DictationContext {
             &self.polish.working_languages,
         );
         if self.polish.translation_active != was_active {
-            // Re-sync expression instructions and unconfigured-LLM downgrade state,
-            // and drop prior turns captured under the opposite translation mode.
+            // Previous turns were captured for a different translation mode.
             self.polish.prior_turns.clear();
             self.style_choices.automatic_prior_turns.clear();
         }
@@ -691,19 +684,6 @@ impl DictationContext {
                 self.polish.style_system_prompt = prompt;
             }
         }
-        if let Some(instructions) = &self.expression_instructions {
-            if self.polish.translation_active {
-                if let Some(base) = self.polish.style_system_prompt.strip_suffix(instructions) {
-                    self.polish.style_system_prompt = base.to_owned();
-                }
-            } else if !unconfigured_raw
-                // Guidance may refine an existing polish task, never create one for canonical Raw.
-                && self.uses_llm_polisher()
-                && !self.polish.style_system_prompt.ends_with(instructions)
-            {
-                self.polish.style_system_prompt.push_str(instructions);
-            }
-        }
     }
 
     pub fn effective_polish_prompts(&self, raw_text: &str) -> (String, String) {
@@ -711,123 +691,71 @@ impl DictationContext {
         (prompt.system, prompt.user)
     }
 
-    pub(crate) fn compile_polish(
-        &self,
-        raw_text: &str,
-        include_history: bool,
-    ) -> crate::CompiledPrompt {
-        let cursor_context = self.request_cursor_context();
-        let input_kind = if self.polish.edit_plan_input {
-            crate::prompt_compose::PromptInputKind::EditPlan
-        } else if self.polish.direct_system_prompt {
-            crate::prompt_compose::PromptInputKind::DirectSystem
-        } else if self.polish.selection_input {
-            crate::prompt_compose::PromptInputKind::SelectedText
-        } else {
-            crate::prompt_compose::PromptInputKind::SpeechTranscript
-        };
-        let foreground_scene = self.output_target == DictationOutputTarget::ForegroundApp
-            && !self.polish.selection_input;
-        let scene = foreground_scene.then(|| self.input_scene()).flatten();
-        let input_scene = scene.as_deref();
-        let front_app = if foreground_scene && input_scene.is_none() {
-            self.polish.front_app.as_deref()
-        } else {
-            None
-        };
-        // The compiler never emits history alongside a document, a selection
-        // or an EditPlan. Avoid serializing the same cursor a second time and
-        // cloning every historical transcript for two small fallback hints.
-        let parsed_cursor = (input_kind
-            == crate::prompt_compose::PromptInputKind::SpeechTranscript)
-            .then(|| {
-                cursor_context
-                    .as_deref()
-                    .and_then(crate::prompts::parse_cursor_context)
-            })
-            .flatten();
-        let window = self.polish.context_window_minutes;
-        let recent_polished = if include_history
-            && input_kind == crate::prompt_compose::PromptInputKind::SpeechTranscript
-            && window > 0
-            && self.llm.history_window(window) >= window
-            && parsed_cursor.is_none()
-        {
-            self.polish
-                .prior_turns
-                .iter()
-                .map(|turn| turn.polished_text.trim())
-                .filter(|turn| !turn.is_empty())
-                .take(crate::prompt_compose::MAX_RECENT_TURNS)
-                .map(|turn| {
-                    crate::prompt_compose::clip_tail_chars(
-                        turn,
-                        crate::prompt_compose::MAX_RECENT_CHARS,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let translation_target = self
-            .polish
-            .translation_active
-            .then_some(self.polish.translation_target_language.as_str());
-        crate::prompt_compose::compile_with_cursor(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind,
-                input_text: raw_text,
-                style_system_prompt: &self.polish.style_system_prompt,
-                hotwords: &self.polish.hotwords,
-                working_languages: &self.polish.working_languages,
-                chinese_script_preference: self.polish.chinese_script_preference,
-                output_language_preference: self.polish.output_language_preference,
-                front_app,
-                input_scene,
-                cursor_context: cursor_context.as_deref(),
-                recent_polished_turns: &recent_polished,
-                expression_instructions: None,
-                has_materials: self.polish.has_materials,
-                translation_target_language: translation_target,
-            },
-            parsed_cursor,
+    pub(crate) fn compile_polish(&self, raw_text: &str, include_history: bool) -> CompiledPrompt {
+        self.compile_request(
+            self.polish.input_kind,
+            raw_text,
+            include_history,
+            self.polish.has_materials,
         )
     }
 
-    pub(crate) fn effective_omni_prompts(&self, has_materials: bool) -> (String, String) {
-        let cursor_context = self.request_cursor_context();
-        let foreground_scene = self.output_target == DictationOutputTarget::ForegroundApp
-            && !self.polish.selection_input;
-        let scene = foreground_scene.then(|| self.input_scene()).flatten();
-        let input_scene = scene.as_deref();
-        let front_app = if foreground_scene && input_scene.is_none() {
-            self.polish.front_app.as_deref()
+    pub(crate) fn compile_omni(&self, has_materials: bool) -> CompiledPrompt {
+        let kind = if crate::provider_rules::is_realtime_omni_provider(&self.omni.provider_type) {
+            PromptInputKind::RealtimeAudio
         } else {
-            None
+            PromptInputKind::AudioStream
         };
-        let translation_target = self
-            .polish
-            .translation_active
-            .then_some(self.polish.translation_target_language.as_str());
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind: crate::prompt_compose::PromptInputKind::AudioStream,
-                input_text: "",
-                style_system_prompt: &self.polish.style_system_prompt,
-                hotwords: &self.polish.hotwords,
-                working_languages: &self.polish.working_languages,
-                chinese_script_preference: self.polish.chinese_script_preference,
-                output_language_preference: self.polish.output_language_preference,
-                front_app,
-                input_scene,
-                cursor_context: cursor_context.as_deref(),
-                recent_polished_turns: &[],
-                expression_instructions: None,
-                has_materials: self.polish.has_materials || has_materials,
-                translation_target_language: translation_target,
+        self.compile_request(kind, "", true, self.polish.has_materials || has_materials)
+    }
+
+    fn compile_request(
+        &self,
+        kind: PromptInputKind,
+        raw_text: &str,
+        include_history: bool,
+        has_materials: bool,
+    ) -> CompiledPrompt {
+        let polish = &self.polish;
+        let foreground = self.output_target == DictationOutputTarget::ForegroundApp
+            && matches!(
+                kind,
+                PromptInputKind::SpeechTranscript | PromptInputKind::AudioStream
+            );
+        let scene = foreground.then(|| self.input_scene()).flatten();
+        let cursor = matches!(
+            kind,
+            PromptInputKind::SpeechTranscript
+                | PromptInputKind::AudioStream
+                | PromptInputKind::RealtimeAudio
+        )
+        .then(|| self.request_cursor_context())
+        .flatten();
+        compile_dictation_prompt(&PromptCompileRequest {
+            input_kind: kind,
+            input_text: raw_text,
+            style_system_prompt: &polish.style_system_prompt,
+            hotwords: &polish.hotwords,
+            working_languages: &polish.working_languages,
+            chinese_script_preference: polish.chinese_script_preference,
+            output_language_preference: polish.output_language_preference,
+            front_app: foreground.then_some(polish.front_app.as_deref()).flatten(),
+            input_scene: scene.as_deref(),
+            cursor_context: cursor.as_deref(),
+            prior_turns: if include_history {
+                self.active_prior_turns()
+            } else {
+                &[]
             },
-        );
-        (compiled.system, compiled.user)
+            expression_instructions: self
+                .expression_instructions
+                .as_deref()
+                .filter(|_| self.uses_llm_polisher()),
+            has_materials,
+            translation_target_language: polish
+                .translation_active
+                .then_some(&polish.translation_target_language),
+        })
     }
 
     fn input_scene(&self) -> Option<std::borrow::Cow<'_, str>> {
@@ -872,31 +800,13 @@ impl DictationContext {
             .or_else(|| self.polish.cursor_context.clone())
     }
 
-    /// True when the live cursor has non-empty trailing text (`after`), meaning
-    /// the user is inserting in the middle/start of existing text rather than
-    /// appending sequentially after the last dictation turn.
-    pub(crate) fn has_trailing_cursor_text(&self) -> bool {
-        let Some(wire) = self.request_cursor_context() else {
-            return false;
-        };
-        if let Some(ctx) = crate::host_document::CursorContext::from_request_input(&wire) {
-            return !ctx.after.trim().is_empty();
-        }
-        wire.split_once(crate::prompts::CURSOR_MARKER)
-            .is_some_and(|(_, after)| !after.trim().is_empty())
-    }
-
-    /// Omit stale pre-edit `prior_turns` during mid-document insertions when
-    /// live `<cursor_context>` already provides `before`/`after`, or when the
-    /// configured context window is disabled (`0`).
+    /// Apply the channel's time limit before the compiler decides whether
+    /// this input can use history. Cursor context is read only once.
     pub(crate) fn active_prior_turns(&self) -> &[PolishHistoryTurn] {
         // On failover, the previous channel's turn list is not a valid time-bounded
         // snapshot for a stricter receiver. Never send it to a narrower channel.
         let window = self.polish.context_window_minutes;
-        if window == 0
-            || self.llm.history_window(window) < window
-            || self.has_trailing_cursor_text()
-        {
+        if window == 0 || self.llm.history_window(window) < window {
             &[]
         } else {
             &self.polish.prior_turns
@@ -961,8 +871,7 @@ impl DictationContext {
             DictationOutputTarget::ForegroundApp
                 | DictationOutputTarget::QuickNote
                 | DictationOutputTarget::Undecided
-        ) && !self.polish.edit_plan_input
-            && !self.polish.selection_input
+        ) && self.polish.input_kind == PromptInputKind::SpeechTranscript
     }
 
     /// Issue #1032: a short transcript (at most `polish_skip_max_chars`
@@ -1334,7 +1243,7 @@ mod tests {
     #[test]
     fn selection_polish_uses_the_selected_text_envelope() {
         let mut context = DictationContext::default();
-        context.polish.selection_input = true;
+        context.polish.input_kind = PromptInputKind::SelectedText;
         let (_, user) = context.effective_polish_prompts("selected body");
         assert_eq!(user, crate::prompts::selection_user_prompt("selected body"));
         assert!(!user.contains("raw_transcript"));

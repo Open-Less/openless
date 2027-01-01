@@ -103,13 +103,6 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
-        rust_name: "capsule_style",
-        key: "capsuleStyle",
-        class: PreferenceClass::Portable,
-        shape: PreferenceShape::Text,
-        reason: "portable_setting",
-    },
-    PreferenceField {
         rust_name: "capsule_display_mode",
         key: "capsuleDisplayMode",
         class: PreferenceClass::Portable,
@@ -136,13 +129,6 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         class: PreferenceClass::Portable,
         shape: PreferenceShape::Unsigned8,
         reason: "portable_setting",
-    },
-    PreferenceField {
-        rust_name: "capsule_transcript_style",
-        key: "capsuleTranscriptStyle",
-        class: PreferenceClass::Excluded,
-        shape: PreferenceShape::Text,
-        reason: "local_only_visual_effect",
     },
     PreferenceField {
         rust_name: "mute_during_recording",
@@ -1096,6 +1082,8 @@ pub fn preference_field(key: &str) -> Option<&'static PreferenceField> {
 }
 
 pub fn excluded_extension_key(key: &str) -> bool {
+    // Previously device-local. Keep it out of extension documents too.
+    if key == "capsuleTranscriptStyle" { return true; }
     let normalized: String = key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -1167,8 +1155,6 @@ pub fn validate_preference_value(field: &PreferenceField, value: &Value) -> Docu
     }
     let choices: &[&str] = match field.key {
         "defaultMode" => &["raw", "light", "structured", "formal"],
-        "capsuleStyle" => &["siri", "classic", "typeless"],
-        "capsuleTranscriptStyle" => &["default", "aurora"],
         "capsuleDisplayMode" | "capsuleDisplayModeV2" => &[
             "cursorScreen",
             "primaryScreen",

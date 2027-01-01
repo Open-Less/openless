@@ -172,20 +172,23 @@ impl Workspace {
                     row().child(
                         self.vault_button("vaultSync.reset", cx, move |s, w, cx| {
                             let binding = expected.clone();
-                            s.destructive(
-                                s.t("vaultSync.startOver"),
-                                SharedString::default(),
-                                s.t("vaultSync.reset"),
+                            s.dialog(
+                                DialogSpec::new(
+                                    s.t("vaultSync.startOver"),
+                                    SharedString::default(),
+                                    s.t("vaultSync.reset"),
+                                )
+                                .destructive(true)
+                                .content(|s, _| s.disconnect_impact()),
                                 w,
                                 cx,
-                                move |s, _, cx| {
+                                move |s, _, _, cx| {
                                     s.run_sync_command(
                                         Command::Restart(Box::new(binding.clone()), None),
                                         cx,
                                     )
                                 },
                             );
-                            s.dialog_content(|s, _| s.disconnect_impact());
                         })
                         .text_color(p.red),
                     ),

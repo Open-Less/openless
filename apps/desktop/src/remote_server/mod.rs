@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::desktop_host::{self, AppHandle};
+use crate::desktop_host;
 use openless_desktop_host::remote_server::browser;
 use openless_desktop_host::remote_server::transport::{
     self, Message, RemoteServerError, WebSocket, WsSession, AUDIO_IDLE_TIMEOUT_SECS,
@@ -14,11 +14,10 @@ pub use openless_desktop_host::remote_server::transport::{local_lan_ipv4s, Remot
 pub struct RemoteServerConfig {
     pub port: u16,
     pub backend: Arc<openless_core::OpenLessBackend>,
-    pub app: AppHandle,
 }
 
 pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String> {
-    let cert_dir = desktop_host::config_dir(&cfg.app)
+    let cert_dir = crate::persistence::config_dir()
         .map_err(|error| format!("remote TLS config directory: {error}"))?;
     transport::start(
         transport::RemoteServerConfig {

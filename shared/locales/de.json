@@ -239,7 +239,6 @@
     "assigned": "Zugewiesen",
     "noResults": "Keine passenden Befehle",
     "shortcutHint": "Zum Aufnehmen klicken, mit Esc abbrechen. App-interne Konflikte werden automatisch geprüft; Belegungen durch andere Apps oder Browsererweiterungen lassen sich nicht vollständig erkennen.",
-    "fontSize": "Oberflächengröße",
     "scrollbars": "Bildlaufleisten",
     "scrollbarsSystem": "System",
     "scrollbarsScrolling": "Beim Scrollen",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "Rohtext",
-        "desc": "Ergänzt nur Satzzeichen und natürliche Absätze, ohne den Text umzuschreiben oder zu erweitern.",
-        "sample": "Behält den gesprochenen Rhythmus bei. Füllwörter wie „äh“ oder „weißt du“ entfallen, die Sätze bleiben erhalten."
+        "desc": "Behält Wortwahl, Ton, Reihenfolge und Absätze bei.",
+        "sample": "Sag das Treffen heute Nachmittag noch nicht ab. Ich gebe dir später Bescheid."
       },
       "light": {
         "name": "Leicht überarbeiten",
-        "desc": "Entfernt Füllwörter, ergänzt Satzzeichen und formuliert natürlich lesbaren Text.",
-        "sample": "Macht das Transkript flüssiger, ohne einstudiert zu wirken. Dein Ton und deine Ausdrucksweise bleiben erhalten."
+        "desc": "Behält deine gewohnten Ausdrücke bei und gliedert die Sätze nach deinem Sprechrhythmus.",
+        "sample": "Ich finde den Vorschlag ganz gut. Lass uns am Donnerstag noch mal reden."
       },
       "structured": {
         "name": "Strukturiert",
-        "desc": "Kombiniert vollständige Strukturierung mit KI-Coding-Fokus: korrigiert Fehler und gliedert in klare Überschriften und Nummerierung.",
-        "sample": "1. Kernziel und Modulanpassung\n   (a) Ablauf aufteilen...\n   (b) Exakte Parameter wahren..."
+        "desc": "Nennt einzelne Anliegen direkt. Mehrere stehen nummeriert untereinander, ohne Überschriften.",
+        "sample": "1. Wir können uns am Donnerstag um 14 Uhr treffen.\n2. Die Demo ist nur intern. Bitte noch nichts veröffentlichen."
       },
       "formal": {
         "name": "Formell",
-        "desc": "Verbindet klare Struktur mit höflichem, gehobenem Geschäftsstil und respektvollen Anredeformen.",
-        "sample": "Nutzt respektvolle Sie-Anreden und höfliche Wendungen für klare, würdevolle Berufskommunikation."
+        "desc": "Formuliert berufliche Nachrichten kurz und höflich. Bitten beginnen mit „Bitte“, jedes Thema erhält einen eigenen Absatz.",
+        "sample": "Bitte bestätigen Sie die Uhrzeit der Demo bis Donnerstag."
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "Auf allen Bildschirmen anzeigen",
       "capsuleDisplayModeRestartTitle": "OpenLess neu starten, um den Anzeigemodus anzuwenden",
       "capsuleDisplayModeRestartDesc": "Der Wechsel vom Modus für alle Bildschirme erfordert einen Neustart, um die bisherigen Kapselfenster zu schließen. Jetzt neu starten?",
-      "capsuleStyleLabel": "Kapselstil",
-      "capsuleStyleSiri": "Schimmernder Siri-Stil",
-      "capsuleStyleClassic": "Standardstil",
       "stableTranscriptionLabel": "Stabiler Modus (erst aufnehmen, dann transkribieren)",
       "stableTranscriptionDesc": "Wenn aktiviert, verbindet sich ASR erst nach dem Aufnahmestopp und erhält die gesamte Aufnahme. Das Ergebnis erscheint später, aber Verbindungsaufbau und Netzwerkschwankungen während der Aufnahme stören die Aufzeichnung nicht.",
       "lowLatencyDictationLabel": "Aufnahme mit niedriger Latenz",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "Bei Anmeldung starten",
       "startupAtBootDesc": "Startet OpenLess automatisch, wenn du dich anmeldest.",
       "startupAtBootError": "Start bei Anmeldung konnte nicht geändert werden: {{message}}",
-      "capsuleTranscriptStyleLabel": "Stil des Live-Transkripts",
-      "capsuleTranscriptStyleDesc": "Wähle zwischen der Standard-Pille und dem breiten Aurora-Band, das mit schrittweisem Text und Feinschliff-Welle über der Kapsel erscheint.",
-      "capsuleTranscriptStyleDefault": "Standard",
-      "capsuleTranscriptStyleAurora": "Aurora",
       "enterToFinishLabel": "Eingabetaste zum Beenden der Aufnahme",
       "enterToFinishDesc": "Optional. Nur im Umschaltmodus während der Aufnahme beendet die einfache Eingabetaste die Aufnahme und startet die Transkription. Modifikator+Eingabe, Esc, dein Kürzel und Eingabe im Leerlauf bleiben unverändert.",
       "enterToFinishDescMacos": "Optional. Nur im Umschaltmodus während der Aufnahme beendet die einfache Return-Taste die Aufnahme (Bedienungshilfen/Eingabeüberwachung erforderlich). Modifikatoren, Esc, dein Kürzel und Return im Leerlauf bleiben unverändert.",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "Versionshinweise"
     },
     "personalize": {
-      "font": "Schriftgröße",
-      "fontDesc": "Skaliert die Schriftgröße der gesamten Oberfläche sofort.",
-      "fontSmall": "Klein",
-      "fontMedium": "Mittel",
-      "fontLarge": "Groß",
       "blur": "Stärke des Glaseffekts",
       "blurDesc": "Passt die Stärke des internen Hintergrundfilters an. Die systemeigene macOS-Milchglasschicht lässt sich zur Laufzeit nicht ändern."
     },
@@ -3459,7 +3446,7 @@
       "chef": "Gastronomie und Küche"
     },
     "intentPack": "Für alle, die gestalten",
-    "intentDescription": "Ordnet gesprochene Ideen zu klaren Anforderungen.",
+    "intentDescription": "Nennt zuerst das Anliegen und seine Grenzen, dann den Hintergrund. Zusammengehörige Punkte stehen beieinander.",
     "intentTag": "Gesamtabsicht",
     "capsulePreview": "Aufnahmekapsel anzeigen",
     "capsulePreviewTitle": "Vorschau",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "{{count}} ungelesen",
     "notificationsTotal": "{{count}} gesamt",
     "notificationsAllRead": "Alle gelesen",
-    "polishFallbackTitle": "Überarbeitung auf Rohtext zurückgefallen"
+    "polishFallbackTitle": "Überarbeitung auf Rohtext zurückgefallen",
+    "styleTags": {
+      "raw": [
+        "Rohtext",
+        "Originalreihenfolge"
+      ],
+      "light": [
+        "Natürlicher Ton",
+        "Kurze Sätze"
+      ],
+      "structured": [
+        "Nummerierte Liste",
+        "Klar gegliedert"
+      ],
+      "formal": [
+        "Berufliche Kommunikation",
+        "Kurz und höflich"
+      ],
+      "intent": [
+        "Anforderungen",
+        "Anliegen zuerst"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "Ergänzt nur Satzzeichen und natürliche Absätze, ohne den Text umzuschreiben oder zu erweitern.",
+      "light": "Entfernt Füllwörter, ergänzt Satzzeichen und formuliert natürlich lesbaren Text.",
+      "structured": "Kombiniert vollständige Strukturierung mit KI-Coding-Fokus: korrigiert Fehler und gliedert in klare Überschriften und Nummerierung.",
+      "formal": "Verbindet klare Struktur mit höflichem, gehobenem Geschäftsstil und respektvollen Anredeformen.",
+      "intent": "Ordnet gesprochene Ideen zu klaren Anforderungen."
+    },
+    "intentSample": "Bitte schlagen Sie zunächst eine Lösung zum Offline-Speichern vor. Ändern Sie den Code noch nicht. Beim Speichern ohne Netz gehen derzeit Inhalte verloren."
   }
 }

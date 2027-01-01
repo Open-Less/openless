@@ -1,34 +1,40 @@
-//! Bridges captured session prompts and direct provider calls to the same delivery policy.
+//! Reject history echoes and validate the translation protocol chosen by Core.
 
-use std::future::Future;
 use openless_application::polish::{deliver, DeltaSink};
+use super::{ModelRecovery, RecoveryReason};
+use std::future::Future;
 
 use crate::dictation_context::DictationContext;
 use crate::output_cleaning::clean_polish_output;
-use crate::prompt_compose::CompiledPrompt;
-use crate::shared_types::{ChineseScriptPreference, OutputLanguagePreference};
+use crate::ports::PolishOutput;
+use crate::prompt_compose::{CompiledPrompt, ReplyProtocol};
 
 pub(crate) async fn for_context<'a, Response>(
     context: &DictationContext,
+    recovery: &ModelRecovery,
     raw: &str,
     publish: &'a (dyn Fn(&str) + Send + Sync),
     cancelled: impl Fn() -> bool,
     send: impl Fn(CompiledPrompt, DeltaSink<'a>) -> Response,
-) -> Result<String, crate::BackendError>
+) -> Result<PolishOutput, crate::BackendError>
 where
     Response: Future<Output = Result<String, crate::BackendError>>,
 {
-    let candidates = context
-        .active_prior_turns()
-        .iter()
-        .map(|turn| (turn.raw_text.as_str(), turn.polished_text.as_str()));
-    deliver(
+    ensure_active(&cancelled)?;
+    let candidates = crate::prompt_compose::recent_history(context.active_prior_turns())
+        .map(|turn| (turn.raw, turn.polished));
+    let (protocol, reply) = deliver(
         raw,
         candidates,
-        |include| context.compile_polish(raw, include),
-        |value| {
+        |include| {
+            if !include && !recovery.claim(RecoveryReason::RemoveHistory) {
+                return Err(incomplete());
+            }
+            Ok(context.compile_polish(raw, include))
+        },
+        |protocol, value| {
             let cleaned = clean_polish_output(value);
-            if context.polish.translation_active {
+            if protocol == ReplyProtocol::TranslationSections {
                 if let Some(parts) = crate::split_polish_translate_output(&cleaned) {
                     return parts;
                 }
@@ -37,13 +43,57 @@ where
         },
         publish,
         || ensure_active(&cancelled),
-        send,
+        &send,
     )
-    .await
-    .and_then(|text| {
-        ensure_active(&cancelled)?;
-        Ok(text)
-    })
+    .await?
+    .ok_or_else(incomplete)?;
+    ensure_active(&cancelled)?;
+    if protocol != ReplyProtocol::TranslationSections {
+        return Ok(PolishOutput::text(reply));
+    }
+    let reply = clean_polish_output(&reply);
+    if let Some((source_text, text)) = crate::split_polish_translate_output(&reply) {
+        return Ok(PolishOutput {
+            text,
+            source_text,
+            llm_call_label: None,
+        });
+    }
+    // A missing format can be retried only after a completed response.
+    // A damaged format is ambiguous and must never be resent.
+    if context.polish.input_kind.is_selection()
+        || context.pipeline_mode == crate::shared_types::PipelineMode::Multimodal
+        || reply.trim().is_empty()
+        || crate::prompt_compose::contains_translation_marker(&reply)
+        || !recovery.claim(RecoveryReason::PlainTranslation)
+    {
+        recovery.claim(RecoveryReason::Uncertain);
+        return Err(incomplete());
+    }
+    let (system, user) = crate::prompt_compose::compose_translate_prompts(
+        raw,
+        &context.polish.translation_target_language,
+        &context.polish.working_languages,
+        context.polish.chinese_script_preference,
+        context.polish.front_app.as_deref(),
+    );
+    let prompt = CompiledPrompt {
+        system,
+        user,
+        protocol: ReplyProtocol::Translation,
+        includes_history: false,
+    };
+    ensure_active(&cancelled)?;
+    let target = send(prompt, Box::new(publish)).await?;
+    ensure_active(&cancelled)?;
+    if target.trim().is_empty() || crate::prompt_compose::contains_translation_marker(&target) {
+        return Err(incomplete());
+    }
+    Ok(PolishOutput::text(target.trim()))
+}
+
+fn incomplete() -> crate::BackendError {
+    crate::BackendError::new(crate::BackendErrorCode::Provider, "llmResponseIncomplete")
 }
 
 fn ensure_active(cancelled: &impl Fn() -> bool) -> Result<(), crate::BackendError> {
@@ -57,124 +107,22 @@ fn ensure_active(cancelled: &impl Fn() -> bool) -> Result<(), crate::BackendErro
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn direct<'a, Response>(
-    raw: &str,
-    hotwords: &[String],
-    style_system_prompt: &str,
-    working_languages: &[String],
-    chinese_script_preference: ChineseScriptPreference,
-    output_language_preference: OutputLanguagePreference,
-    front_app: Option<&str>,
-    cursor_context: Option<&str>,
-    prior_turns: &[(String, String)],
-    edit_plan_input: bool,
-    publish: &'a (dyn Fn(&str) + Send + Sync),
-    cancelled: impl Fn() -> bool,
-    send: impl Fn(CompiledPrompt, DeltaSink<'a>) -> Response,
-) -> Result<String, super::LLMError>
-where
-    Response: Future<Output = Result<String, super::LLMError>>,
-{
-    let candidates = prior_turns
-        .iter()
-        .map(|(input, output)| (input.as_str(), output.as_str()));
-    deliver(
-        raw,
-        candidates,
-        |include| {
-            compile_polish_with_history(
-                raw,
-                hotwords,
-                style_system_prompt,
-                working_languages,
-                chinese_script_preference,
-                output_language_preference,
-                front_app,
-                cursor_context,
-                if include { prior_turns } else { &[] },
-                edit_plan_input,
-            )
-        },
-        |value| (None, clean_polish_output(value)),
-        publish,
-        || {
-            if cancelled() {
-                Err(super::LLMError::Network("cancelled".into()))
-            } else {
-                Ok(())
-            }
-        },
-        send,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_polish_with_history(
-    raw_text: &str,
-    hotwords: &[String],
-    style_system_prompt: &str,
-    working_languages: &[String],
-    chinese_script_preference: ChineseScriptPreference,
-    output_language_preference: OutputLanguagePreference,
-    front_app: Option<&str>,
-    cursor_context: Option<&str>,
-    prior_turns: &[(String, String)],
-    edit_plan_input: bool,
-) -> CompiledPrompt {
-    let recent: Vec<String> = if edit_plan_input {
-        Vec::new()
-    } else {
-        prior_turns
-            .iter()
-            .map(|(_, polished)| polished.clone())
-            .collect()
-    };
-    crate::prompt_compose::compile_dictation_prompt(&crate::prompt_compose::PromptCompileRequest {
-        input_kind: if edit_plan_input {
-            crate::prompt_compose::PromptInputKind::EditPlan
-        } else {
-            crate::prompt_compose::PromptInputKind::SpeechTranscript
-        },
-        input_text: raw_text,
-        style_system_prompt,
-        hotwords,
-        working_languages,
-        chinese_script_preference,
-        output_language_preference,
-        front_app,
-        input_scene: None,
-        cursor_context,
-        recent_polished_turns: &recent,
-        expression_instructions: None,
-        has_materials: false,
-        translation_target_language: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn compile_polish_with_history_uses_recent_envelope_only_without_document_context() {
-        let prior = [
-            ("raw-newest".to_string(), "polish-newest".to_string()),
-            ("raw-oldest".to_string(), "polish-oldest".to_string()),
-        ];
-        let compiled = compile_polish_with_history(
-            "当前转写",
-            &[],
-            "STYLE",
-            &[],
-            ChineseScriptPreference::Auto,
-            OutputLanguagePreference::Auto,
-            None,
-            None,
-            &prior,
-            false,
-        );
+    fn only_polished_turns_are_quoted_when_there_is_no_document() {
+        let mut context = DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        context.polish.prior_turns = ["newest", "oldest"]
+            .map(|name| crate::PolishHistoryTurn {
+                raw_text: format!("raw-{name}"),
+                polished_text: format!("polish-{name}"),
+            })
+            .into();
+        let compiled = context.compile_polish("当前转写", true);
+        assert!(!compiled.user.contains("raw-newest"));
         assert!(compiled.includes_history);
         assert!(compiled
             .user
@@ -182,18 +130,8 @@ mod tests {
         assert!(compiled.user.contains("<speech>\n当前转写\n</speech>"));
 
         let cursor = crate::prompts::cursor_context_input("前文", "后文");
-        let with_doc = compile_polish_with_history(
-            "补录",
-            &[],
-            "STYLE",
-            &[],
-            ChineseScriptPreference::Auto,
-            OutputLanguagePreference::Auto,
-            None,
-            Some(&cursor),
-            &prior,
-            false,
-        );
+        context.polish.cursor_context = Some(cursor);
+        let with_doc = context.compile_polish("补录", true);
         assert!(!with_doc.includes_history);
         assert!(!with_doc.user.contains("<recent>"));
         assert!(with_doc.user.contains("<document>"));
@@ -218,6 +156,7 @@ mod tests {
             let emitted = Mutex::new(String::new());
             let result = for_context(
                 &context,
+                &ModelRecovery::default(),
                 "现在讨论发布计划",
                 &|delta| emitted.lock().unwrap().push_str(delta),
                 || cancelled,
@@ -266,6 +205,7 @@ mod tests {
             let current = "这个函数的返回类型应该是布尔值。";
             let result = for_context(
                 &context,
+                &ModelRecovery::default(),
                 current,
                 &|delta| emitted.lock().unwrap().push_str(delta),
                 || false,
@@ -283,9 +223,92 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(*attempts.lock().unwrap(), [true, false]);
-            assert_eq!(result, current);
+            assert_eq!(result, PolishOutput::text(current));
             assert_eq!(*emitted.lock().unwrap(), current);
         }
+    }
+
+    #[tokio::test]
+    async fn echo_check_uses_the_actual_history_suffix_and_ignores_hidden_turns() {
+        let mut context = DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        let visible = "上海航班信息".repeat(50);
+        let hidden = "讨论办公室改造方案";
+        context.polish.prior_turns = [visible.as_str(), hidden]
+            .map(|text| crate::PolishHistoryTurn {
+                raw_text: "其他历史输入".into(),
+                polished_text: text.to_owned(),
+            })
+            .into();
+        let compiled = context.compile_polish("请查看账单", true);
+        let suffix = compiled
+            .user
+            .split_once("<recent>\n…")
+            .unwrap()
+            .1
+            .split_once("\n</recent>")
+            .unwrap()
+            .0;
+        assert_eq!(suffix.chars().count(), 239);
+        assert!(!compiled.user.contains(hidden));
+        for (reply, count) in [(hidden, 1), (suffix, 2)] {
+            let requests = std::sync::Mutex::new(Vec::new());
+            let result = for_context(
+                &context,
+                &ModelRecovery::default(),
+                "请查看账单",
+                &|_| {},
+                || false,
+                |prompt, _| {
+                    requests.lock().unwrap().push(prompt.includes_history);
+                    let text = if prompt.includes_history {
+                        reply
+                    } else {
+                        "请查看账单。"
+                    };
+                    std::future::ready(Ok(text.to_owned()))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(requests.lock().unwrap().len(), count);
+            assert_eq!(
+                result.text,
+                if count == 1 {
+                    hidden
+                } else {
+                    "请查看账单。"
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repeated_echo_is_never_published_or_requested_a_third_time() {
+        let mut context = DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        let prior = "帮我买一张飞往上海的机票。";
+        context.polish.prior_turns = vec![crate::PolishHistoryTurn {
+            raw_text: prior.into(),
+            polished_text: prior.into(),
+        }];
+        let requests = std::sync::Mutex::new(Vec::new());
+        let error = for_context(
+            &context,
+            &ModelRecovery::default(),
+            "今晚我们讨论发布计划。",
+            &|_| panic!("history leaked to the editor"),
+            || false,
+            |prompt, send| {
+                requests.lock().unwrap().push(prompt.includes_history);
+                send(prior);
+                std::future::ready(Ok(prior.into()))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.message, "llmResponseIncomplete");
+        assert_eq!(*requests.lock().unwrap(), [true, false]);
     }
 
     #[tokio::test]
@@ -305,6 +328,7 @@ mod tests {
             let attempts = AtomicUsize::new(0);
             let result = for_context(
                 &context,
+                &ModelRecovery::default(),
                 input,
                 &|_| {},
                 || false,
@@ -323,8 +347,46 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(attempts.load(Ordering::Relaxed), count);
-            assert!(result.ends_with(if count == 1 { translated } else { "Dark theme" }));
+            assert_eq!(result.source_text.as_deref(), Some(input));
+            assert_eq!(
+                result.text,
+                if count == 1 { translated } else { "Dark theme" }
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn history_retry_cannot_trigger_a_second_translation_fallback() {
+        let mut context = DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        context.polish.translation_active = true;
+        context.polish.translation_target_language = "English".into();
+        let prior = "This is an unrelated earlier answer.";
+        context.polish.prior_turns = vec![crate::PolishHistoryTurn {
+            raw_text: "原来的任务".into(),
+            polished_text: prior.into(),
+        }];
+        let attempts = std::sync::Mutex::new(Vec::new());
+        let error = for_context(
+            &context,
+            &ModelRecovery::default(),
+            "切换到浅色主题",
+            &|_| {},
+            || false,
+            |prompt, _| {
+                attempts.lock().unwrap().push(prompt.includes_history);
+                let text = if prompt.includes_history {
+                    prior
+                } else {
+                    "Missing both markers."
+                };
+                std::future::ready(Ok(text.into()))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(*attempts.lock().unwrap(), [true, false]);
+        assert_eq!(error.code, crate::BackendErrorCode::Provider);
     }
 
     #[tokio::test]
@@ -339,6 +401,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let error = for_context(
             &context,
+            &ModelRecovery::default(),
             "新问题",
             &|_| panic!("cancelled output leaked"),
             || cancelled.load(Ordering::Acquire),

@@ -214,7 +214,7 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                             }
                         }
                     }
-                    let body = r#"{"choices":[{"message":{"content":"polished"}}]}"#;
+                    let body = r#"{"choices":[{"finish_reason":"stop","message":{"content":"polished"}}]}"#;
                     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
                 }
                 bodies
@@ -246,7 +246,6 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                                 endpoint.parse().unwrap(),
                                 "fixture-model",
                                 None,
-                                "fixture-system",
                             ),
                         )
                         .unwrap(),
@@ -371,6 +370,8 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
             assert!(!backend.snapshot().dictation.translation_active);
             assert_eq!(owner.load(Ordering::SeqCst), 1);
 
+            let first_references = Arc::new(());
+            assert!(backend.retain_dictation_references(first, first_references.clone()));
             let stopping = tokio::spawn({
                 let backend = backend.clone();
                 async move {
@@ -399,6 +400,7 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
             entered.notified().await;
             assert_eq!(owner.load(Ordering::SeqCst), 0);
             let frozen = backend.submitted_dictation_context(first).unwrap();
+            assert_eq!(Arc::strong_count(&first_references), 2);
             let second = if hotkey {
                 backend
                     .dispatch_dictation_hotkey_edge(release_key(2))
@@ -447,6 +449,9 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                 .clone()
                 .unwrap();
             assert_eq!(owner.load(Ordering::SeqCst), 2);
+            let second_references = Arc::new(());
+            assert!(backend.retain_dictation_references(second, second_references.clone()));
+            assert!(!backend.retain_dictation_references(first, ()));
             if !stable {
                 tokio::time::timeout(std::time::Duration::from_secs(2), async {
                     while sessions.lock().unwrap().len() < 2 {
@@ -509,6 +514,8 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                 second_stop.await.unwrap().unwrap()
             } else {
                 assert_eq!(backend.snapshot().dictation.session_id, Some(second));
+                assert_eq!(Arc::strong_count(&first_references), 1);
+                assert_eq!(Arc::strong_count(&second_references), 2);
                 assert_eq!(
                     owner.load(Ordering::SeqCst),
                     2,
@@ -535,6 +542,8 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                 backend.stop_dictation_session(second).await.unwrap()
             };
             assert_eq!(result.raw_text, "second");
+            assert_eq!(Arc::strong_count(&first_references), 1);
+            assert_eq!(Arc::strong_count(&second_references), 1);
             while let Ok(event) = events.try_recv() {
                 if let crate::BackendEventKind::TranscriptDelta(delta) = event.kind {
                     observed_transcripts.push((event.session_id, delta));

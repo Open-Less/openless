@@ -3,6 +3,7 @@ use gpui::{prelude::*, *};
 use openless_core::permissions::{
     PermissionTarget,
     microphone::{self, MicEmptyState, MicrophoneAvailability, MicrophoneInput as Input},
+    permission_action,
 };
 use openless_core::{MicrophoneDevice, PermissionState};
 
@@ -28,14 +29,14 @@ impl Microphone {
 }
 
 impl Workspace {
-    pub fn load_devices(&mut self, cx: &mut Context<Self>) {
+    pub fn load_devices(&mut self, observed: Option<PermissionState>, cx: &mut Context<Self>) {
         self.settings.mic.generation = self.settings.mic.generation.wrapping_add(1);
         self.settings.mic.loading = true;
         let generation = self.settings.mic.generation;
         let core = self.desktop.core.clone();
         self.work(
             cx,
-            async move { Ok(core.scan_microphones(crate::DESKTOP).await?) },
+            async move { Ok(core.scan_microphones(crate::DESKTOP, observed).await?) },
             move |s, result, _| {
                 let mic = &mut s.settings.mic;
                 if mic.generation != generation {
@@ -83,20 +84,18 @@ impl Workspace {
         );
         let control = match mode {
             MicrophoneAvailability::Devices => {
-                let current = self.prefs.microphone_device_name.clone();
-                let has_current =
-                    !current.is_empty() && mic.devices.iter().any(|d| d.name == current);
+                let current =
+                    Input::selected(&self.prefs.microphone_device_name, &mic.devices).name();
                 let default_label = self.t("settings.recording.microphoneDefault");
-                let selected_label = if has_current {
-                    SharedString::from(current.clone())
-                } else {
-                    default_label.clone()
-                };
-                let mut entries = vec![(default_label, !has_current)];
+                let selected_label = current.as_ref().map_or_else(
+                    || default_label.clone(),
+                    |name| SharedString::from(name.clone()),
+                );
+                let mut entries = vec![(default_label, current.is_none())];
                 entries.extend(mic.devices.iter().map(|device| {
                     (
                         SharedString::from(device.name.clone()),
-                        device.name == current,
+                        current.as_ref() == Some(&device.name),
                     )
                 }));
                 let names: Vec<String> = std::iter::once(String::new())
@@ -107,18 +106,18 @@ impl Workspace {
                     .max_w_full()
                     .flex_shrink_0()
                     .child(
-                        self.picker_select(
-                            "microphone-device".into(),
-                            format!(
+                        self.dropdown(
+                            crate::ui::Dropdown::new(
+                                "microphone-device",
+                                selected_label.clone(),
+                                entries,
+                            )
+                            .named(format!(
                                 "{} · {selected_label}",
                                 self.t("settings.recording.microphoneLabel")
-                            )
-                            .into(),
-                            selected_label,
-                            true,
-                            Some(p.bg),
-                            entries,
-                            cx,
+                            ))
+                            .fill(p.bg),
+                            cx.weak_entity(),
                             move |s, index, _, cx| {
                                 if let Some(name) = names.get(index) {
                                     s.select_microphone_device(name, cx);
@@ -136,20 +135,24 @@ impl Workspace {
                     .max_w_full()
                     .flex_shrink_0()
                     .opacity(0.6)
-                    .child(self.picker_select(
-                        "microphone-device".into(),
-                        checking.clone(),
-                        checking.clone(),
-                        true,
-                        Some(p.bg),
-                        vec![(checking, true)],
-                        cx,
-                        |_, _, _, _| {},
-                    ))
+                    .child(
+                        self.dropdown(
+                            crate::ui::Dropdown::new(
+                                "microphone-device",
+                                checking.clone(),
+                                vec![(checking, true)],
+                            )
+                            .fill(p.bg),
+                            cx.weak_entity(),
+                            |_, _, _, _| {},
+                        ),
+                    )
                     .into_any_element()
             }
             MicrophoneAvailability::Empty(empty_state) => {
-                let retry_load = empty_state.can_retry_scan(mic.permission);
+                let observed = mic.permission;
+                let retry_load = empty_state.can_retry_scan(observed);
+                let action = permission_action(observed, mic.loading);
                 let title = self.t(if mic.loading {
                     "settings.permissions.checking"
                 } else {
@@ -169,9 +172,14 @@ impl Workspace {
                         .named(title.clone())
                         .on_press(self.click(cx, move |s, _, cx| {
                             if retry_load {
-                                s.load_devices(cx)
+                                s.load_devices(None, cx)
                             } else {
-                                s.request_permission(PermissionTarget::Microphone, cx)
+                                s.activate_permission(
+                                    PermissionTarget::Microphone,
+                                    action,
+                                    observed,
+                                    cx,
+                                )
                             }
                         })),
                     title,
@@ -183,29 +191,36 @@ impl Workspace {
             }
         };
 
-        let actions = row().gap(dp(6.)).flex_wrap().child(control);
+        let actions = row().w_full().gap(dp(6.)).flex_wrap().child(control);
         #[cfg(target_os = "macos")]
-        let actions = actions.child(p.button("mic-modes", self.t("desktop.micModes")).when_else(
-            permitted,
-            |d| {
-                d.on_press(self.click(cx, |s, _, cx| {
-                    if s.desktop.platform.microphone_modes().is_err() {
-                        s.toast(s.t("common.operationFailed"), true, cx);
-                    }
-                }))
-            },
-            |d| d.opacity(0.45).cursor_default(),
-        ));
+        let actions = actions.child(div().flex_1()).child(
+            p.button("mic-modes", self.t("desktop.micModes")).when_else(
+                permitted,
+                |d| {
+                    d.on_press(self.click(cx, |s, _, cx| {
+                        if s.desktop.platform.microphone_modes().is_err() {
+                            s.toast_status(
+                                s.t("common.operationFailed"),
+                                crate::ui::ToastTone::Error,
+                                cx,
+                            );
+                        }
+                    }))
+                },
+                |d| d.opacity(0.45).cursor_default(),
+            ),
+        );
         let actions = actions.child(
             p.tool("refresh-devices", "refresh", self.t("emptyStates.tryAgain"))
-                .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
+                .on_press(self.click(cx, |s, _, cx| s.load_devices(None, cx))),
         );
         col()
             .w_full()
-            .child(self.setting(
-                "settings.recording.microphoneLabel",
-                "settings.recording.microphoneDesc",
+            .child(self.setting_row(
+                self.t("settings.recording.microphoneLabel"),
+                self.t("settings.recording.microphoneDesc"),
                 actions,
+                true,
             ))
             .child(crate::motion::Disclosure {
                 id: "mic-load-error".into(),
@@ -217,7 +232,7 @@ impl Workspace {
                         .child(paragraph(err, 12.5, p.red).flex_1())
                         .child(
                             p.button("retry-mic-load", self.t("emptyStates.tryAgain"))
-                                .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
+                                .on_press(self.click(cx, |s, _, cx| s.load_devices(None, cx))),
                         )
                 }),
             })

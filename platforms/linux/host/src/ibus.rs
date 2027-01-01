@@ -224,7 +224,7 @@ impl Drop for Ticket {
             });
     }
 }
-pub(crate) fn capture() -> Option<CapturedTextTarget> {
+pub(crate) fn capture(clipboard: crate::LinuxClipboard) -> Option<CapturedTextTarget> {
     if crate::session_lifecycle::capture_blocked() {
         return None;
     }
@@ -232,6 +232,9 @@ pub(crate) fn capture() -> Option<CapturedTextTarget> {
     let bridge = state.as_mut()?;
     let generation = bridge.generation;
     let id = match bridge.call("capture", None, None) {
+        Ok(value) if value.get("protected").and_then(Value::as_bool) == Some(true) => {
+            return Some(openless_core::text_delivery::refused_target(BackendError::new(BackendErrorCode::PermissionDenied, "IBus input is protected")));
+        }
         Ok(value) => value.as_str().map(str::to_owned),
         Err(_) => {
             *state = None;
@@ -239,11 +242,11 @@ pub(crate) fn capture() -> Option<CapturedTextTarget> {
         }
     }?;
     Some(CapturedTextTarget {
-        inserter: Arc::new(Frozen(Arc::new(Ticket { generation, id }))),
+        inserter: Arc::new(Frozen(Arc::new(Ticket { generation, id }), clipboard)),
         host_context: Arc::new(NoopHostContextAdapter),
     })
 }
-struct Frozen(Arc<Ticket>);
+struct Frozen(Arc<Ticket>, crate::LinuxClipboard);
 impl TextInserter for Frozen {
     fn begin(
         &self,
@@ -252,9 +255,9 @@ impl TextInserter for Frozen {
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = Session {
             ticket: self.0.clone(),
+            clipboard: self.1.clone(),
             auto_enter_after_insert: context.insertion.auto_enter_after_insert,
-            inserted_cleanly: Arc::default(),
-            return_sent: Arc::default(),
+            pending_return: Arc::default(),
             cancelled: Arc::default(),
             done: Arc::default(),
         };
@@ -262,10 +265,10 @@ impl TextInserter for Frozen {
     }
 }
 struct Session {
+    clipboard: crate::LinuxClipboard,
     ticket: Arc<Ticket>,
     auto_enter_after_insert: bool,
-    inserted_cleanly: Arc<AtomicBool>,
-    return_sent: Arc<AtomicBool>,
+    pending_return: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 }
@@ -277,33 +280,62 @@ impl TextInsertionSession for Session {
         Box::pin(async { Ok(InsertWriteResult { written_chars: 0 }) })
     }
     fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || crate::copy_to_system_clipboard(&text))
-                .await
-                .map_err(|_| failure(true))??;
-            Ok(())
-        })
+        Box::pin(
+            self.clipboard
+                .clone()
+                .recover_text(text, self.cancelled.clone()),
+        )
     }
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let target = self.ticket.clone();
-        let inserted_cleanly = self.inserted_cleanly.clone();
+        let clipboard = self.clipboard.clone();
+        let pending_return = self.pending_return.clone();
         let done = self.done.clone();
+        let cancelled = self.cancelled.clone();
         Box::pin(async move {
-            if done.swap(true, Ordering::AcqRel) || crate::session_lifecycle::capture_blocked() {
-                return Err(failure(false));
+            if done.swap(true, Ordering::AcqRel)
+                || crate::session_lifecycle::capture_blocked()
+                || cancelled.load(Ordering::Acquire)
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "IBus session closed",
+                ));
             }
-            tokio::task::spawn_blocking(move || {
-                match request(target.generation, "commit", &target.id, Some(&text)) {
+            let active = cancelled.clone();
+            let insertion_text = text.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                if active.load(Ordering::Acquire) || crate::session_lifecycle::capture_blocked() {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "IBus session closed",
+                    ));
+                }
+                match request(
+                    target.generation,
+                    "commit",
+                    &target.id,
+                    Some(&insertion_text),
+                ) {
                     Ok(value) if value == "inserted" => {
-                        inserted_cleanly.store(true, Ordering::Release);
+                        pending_return.store(true, Ordering::Release);
                         Ok(InsertOutcome::Inserted)
                     }
+                    Ok(value) if value == "revoked" => Err(BackendError::new(
+                        BackendErrorCode::Cancelled, "IBus target changed or became protected",
+                    )),
                     Ok(value) if value == "not_written" => Err(failure(false)),
                     _ => Err(failure(true)),
                 }
             })
             .await
-            .map_err(|_| failure(true))?
+            .map_err(|_| failure(true))?;
+            openless_core::text_delivery::recover_rejected(
+                result,
+                !cancelled.load(Ordering::Acquire),
+                || clipboard.recover_text(text, cancelled),
+            )
+            .await
         })
     }
     fn request_cancel(&self) {
@@ -312,14 +344,12 @@ impl TextInsertionSession for Session {
     fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
         let target = self.ticket.clone();
         let auto_enter = self.auto_enter_after_insert;
-        let inserted_cleanly = self.inserted_cleanly.clone();
-        let return_sent = self.return_sent.clone();
+        let pending_return = self.pending_return.clone();
         let cancelled = self.cancelled.clone();
         Box::pin(async move {
             if !auto_enter
                 || cancelled.load(Ordering::Acquire)
-                || !inserted_cleanly.load(Ordering::Acquire)
-                || return_sent.swap(true, Ordering::AcqRel)
+                || !pending_return.swap(false, Ordering::AcqRel)
                 || crate::session_lifecycle::capture_blocked()
             {
                 return Ok(false);
@@ -372,6 +402,6 @@ mod tests {
     fn disabled_engine_never_activates_or_switches_a_daemon() {
         assert!(failure(true).code == BackendErrorCode::OutcomeUnknown);
         assert!(slot().lock().unwrap().is_none());
-        assert!(capture().is_none());
+        assert!(capture(crate::LinuxClipboard::default()).is_none());
     }
 }

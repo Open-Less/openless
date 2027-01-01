@@ -4,7 +4,8 @@ use crate::{
     motion::{self, Effect},
     notifications::{NotifAction, NotifKind, NotificationOverlay, NotificationSpec},
     overview::Overview,
-    toast::{ToastAction, ToastCallback, ToastOverlay, ToastRequest, ToastTone},
+    toast::ToastOverlay,
+    ui::ToastTone,
     ui::{OverlayScroll, ScrollbarVisibility, space, type_size},
     widgets::*,
 };
@@ -342,7 +343,6 @@ pub struct Workspace {
     pub services: CredentialsStatus,
     pub lang: Language,
     pub locale: String,
-    pub scale: String,
     pub revision: Option<String>,
     pub p: Palette,
     pub page: Page,
@@ -350,7 +350,6 @@ pub struct Workspace {
     pub styles: Vec<StylePack>,
     pub overview: Overview,
     pub(crate) recent_scroll: UniformListScrollHandle,
-    pub copied: Option<String>,
     pub(crate) copy_feedback: Option<(String, CopyStatus, u64)>,
     pub selected: Option<String>,
     pub loading: bool,
@@ -371,7 +370,7 @@ pub struct Workspace {
     page_body_view: Entity<PageBodyView>,
     page_body_key: u64,
     self_rev: u64,
-    last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
+    last_theme_state: Option<(bool, &'static str, &'static str)>,
     last_overlay_sync: Option<OverlayKey>,
     copy_state: CopyTracker<CopyRequest>,
     pub size: Size<f32>,
@@ -417,7 +416,7 @@ impl Workspace {
             ..Branch::default()
         });
         settings.appearance.apply(boot_typography, cx);
-        let crate::settings::InterfaceBoot { locale, scale } = interface;
+        let crate::settings::InterfaceBoot { locale } = interface;
         let lang = Language::new(&locale);
         gpui_component::set_locale(lang.code);
         let mut palette = Palette::new(false);
@@ -470,7 +469,6 @@ impl Workspace {
             services,
             lang,
             locale,
-            scale,
             revision: None,
             p: palette,
             page: Page::Overview,
@@ -485,7 +483,6 @@ impl Workspace {
             overview: Overview::default(),
             recent_scroll: UniformListScrollHandle::new(),
             selected: None,
-            copied: None,
             copy_feedback: None,
             changed: Instant::now(),
             notifications_view,
@@ -633,7 +630,7 @@ impl Workspace {
             },
             |s, result, cx| {
                 if let Err(e) = result {
-                    s.toast(e.to_string(), true, cx)
+                    s.toast_status(e.to_string(), ToastTone::Error, cx)
                 }
             },
         );
@@ -792,8 +789,9 @@ impl Workspace {
             Event::VocabularyChanged(_) if matches!(self.page, Page::Vocab | Page::Corrections) => {
                 self.refresh_vocabulary(cx)
             }
-            Event::MicrophoneDevicesChanged | Event::PermissionChanged(_) => {
-                self.refresh_tray_devices(cx)
+            Event::MicrophoneDevicesChanged => self.refresh_tray_devices(None, cx),
+            Event::PermissionChanged(snapshot) => {
+                self.refresh_tray_devices(Some(snapshot.microphone), cx)
             }
             Event::Notification(n) => {
                 let kind = match n.level {
@@ -845,7 +843,7 @@ impl Workspace {
             self.refresh_vocabulary(cx);
         }
         self.update_remote(cx);
-        self.refresh_tray_devices(cx);
+        self.refresh_tray_devices(None, cx);
         self.reload(cx);
     }
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -996,12 +994,9 @@ impl Workspace {
                         {
                             s.revision = interface.revision;
                             let interface = interface.boot;
-                            let changed =
-                                s.locale != interface.locale || s.scale != interface.scale;
-                            if changed {
+                            if s.locale != interface.locale {
                                 s.apply_locale(interface.locale);
                                 log::debug!("Snapshot ready, locale {}", s.lang.code);
-                                s.scale = interface.scale;
                                 s.sync_tray();
                                 s.sync_live_capsule(0, cx);
                                 s.update_remote(cx);
@@ -1014,7 +1009,7 @@ impl Workspace {
                             s.history.clear_pending_open();
                         }
                         s.start_after_setup(cx);
-                        s.toast(e.to_string(), true, cx);
+                        s.toast_status(e.to_string(), ToastTone::Error, cx);
                     }
                 }
                 if let Some(next) = s.reload_after.take() {
@@ -1023,84 +1018,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    pub fn toast(&mut self, message: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
-        self.toast_status(
-            message,
-            if error {
-                ToastTone::Error
-            } else {
-                ToastTone::Done
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn toast_status(
-        &mut self,
-        message: impl Into<SharedString>,
-        tone: ToastTone,
-        cx: &mut Context<Self>,
-    ) {
-        let req = ToastRequest::status(message.into(), tone);
-        self.toasts_view
-            .update(cx, |overlay, cx| {
-                overlay.push(req, cx);
-            });
-    }
-
-    pub(crate) fn toast_action(
-        &mut self,
-        message: impl Into<SharedString>,
-        action_label: impl Into<SharedString>,
-        callback: ToastCallback,
-        cx: &mut Context<Self>,
-    ) {
-        let req = ToastRequest::action(message, action_label, callback);
-        self.toasts_view
-            .update(cx, |overlay, cx| {
-                overlay.push(req, cx);
-            });
-    }
-
-    pub(crate) fn toast_undo(
-        &mut self,
-        message: impl Into<SharedString>,
-        callback: ToastCallback,
-        cx: &mut Context<Self>,
-    ) {
-        let undo = self.t("desktop.undo");
-        let restored = self.t("desktop.restored");
-        let req = ToastRequest::undo(message, undo, restored, callback);
-        self.toasts_view
-            .update(cx, |overlay, cx| {
-                overlay.push(req, cx);
-            });
-    }
-
-    pub(crate) fn start_progress_toast(
-        &mut self,
-        message: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) -> u64 {
-        let req = ToastRequest::progress(message);
-        self.toasts_view
-            .update(cx, |overlay, cx| overlay.push(req, cx))
-    }
-
-    pub(crate) fn finish_progress_toast(
-        &mut self,
-        progress_id: u64,
-        message: impl Into<SharedString>,
-        tone: ToastTone,
-        action: Option<ToastAction>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let message = message.into();
-        self.toasts_view.update(cx, |overlay, cx| {
-            overlay.resolve_progress(progress_id, message, tone, action, cx)
-        })
     }
 
     pub(crate) fn notify(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
@@ -1407,7 +1324,7 @@ impl Workspace {
                 self.selected = None;
                 self.history.missing_open = Some(id);
                 self.history.set_detail(false);
-                self.toast(self.t("desktop.entryUnavailable"), true, cx);
+                self.toast_status(self.t("desktop.entryUnavailable"), ToastTone::Error, cx);
             }
         }
     }
@@ -1415,15 +1332,16 @@ impl Workspace {
     pub(crate) fn copy_status(&self, key: &str) -> CopyStatus {
         match &self.copy_feedback {
             Some((k, status, _)) if k == key => *status,
-            _ if self.copied.as_deref() == Some(key) => CopyStatus::Copied,
             _ => CopyStatus::Idle,
         }
     }
 
-    pub(crate) fn copy_feedback_fingerprint(&self) -> Option<(&str, CopyStatus, u64)> {
-        self.copy_feedback
-            .as_ref()
-            .map(|(k, status, seq)| (k.as_str(), *status, *seq))
+    pub(crate) fn is_copied(&self, key: &str) -> bool {
+        self.copy_status(key) == CopyStatus::Copied
+    }
+
+    pub(crate) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+        self.enqueue_copy(text, None, CopyToast::Always, cx, |_, _, _, _| {});
     }
 
     pub(crate) fn copy_for_key(
@@ -1432,7 +1350,13 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        self.copy_for_key_then(key, text, cx, |_, _, _| {});
+        self.enqueue_copy(
+            text,
+            Some(key.into()),
+            CopyToast::Always,
+            cx,
+            |_, _, _, _| {},
+        );
     }
 
     pub(crate) fn copy_for_key_quiet(
@@ -1442,26 +1366,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.copy_for_key_quiet_then(key, text, cx, |_, _, _| {});
-    }
-
-    pub(crate) fn copy_for_key_then(
-        &mut self,
-        key: impl Into<String>,
-        text: String,
-        cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
-    ) {
-        self.enqueue_copy(
-            text,
-            Some(key.into()),
-            CopyToast::Always,
-            cx,
-            move |s, ok, seq, cx| {
-                if ok {
-                    on_success(s, seq, cx);
-                }
-            },
-        );
     }
 
     pub(crate) fn copy_for_key_quiet_then(
@@ -1494,19 +1398,6 @@ impl Workspace {
         self.enqueue_copy(text, Some(key.into()), CopyToast::Never, cx, on_complete);
     }
 
-    pub(crate) fn copy_with_success(
-        &mut self,
-        text: String,
-        cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
-    ) {
-        self.enqueue_copy(text, None, CopyToast::Always, cx, move |s, ok, seq, cx| {
-            if ok {
-                on_success(s, seq, cx);
-            }
-        });
-    }
-
     fn enqueue_copy(
         &mut self,
         text: String,
@@ -1522,8 +1413,6 @@ impl Workspace {
             on_complete: Box::new(on_complete),
         };
         let next = self.copy_state.submit(req);
-        self.ui.copy_seq = self.copy_state.latest_seq();
-        self.copied = None;
         self.copy_feedback = None;
         if let Some((seq, req)) = next {
             self.start_copy(seq, req, cx);
@@ -1548,22 +1437,21 @@ impl Workspace {
                 }
                 let finish = s.copy_state.finish(seq, result.is_ok());
                 if let Some(completion) = finish.completion {
-                    s.ui.copy_seq = completion.seq;
-                    s.copied = None;
-                    s.copy_feedback = None;
                     if should_emit_copy_toast(toast_policy, completion.succeeded) {
                         s.toast_status(s.t(completion.toast_key), completion.tone, cx);
                     }
-                    if completion.succeeded {
-                        if let Some(key) = feedback_key {
-                            s.copied = Some(key.clone());
-                            s.copy_feedback =
-                                Some((key, CopyStatus::Copied, completion.seq));
-                            s.schedule_copy_clear(completion.seq, 1500, cx);
-                        }
-                    } else if let Some(key) = feedback_key {
-                        s.copy_feedback = Some((key, CopyStatus::Failed, completion.seq));
-                        s.schedule_copy_clear(completion.seq, 2500, cx);
+                    if let Some(key) = feedback_key {
+                        let (status, ms) = if completion.succeeded {
+                            (CopyStatus::Copied, 1500)
+                        } else {
+                            (CopyStatus::Failed, 2500)
+                        };
+                        s.show_briefly(
+                            |s| &mut s.copy_feedback,
+                            (key, status, completion.seq),
+                            Duration::from_millis(ms),
+                            cx,
+                        );
                     }
                     on_complete(s, completion.succeeded, completion.seq, cx);
                 }
@@ -1572,32 +1460,6 @@ impl Workspace {
                 }
             },
         );
-    }
-
-    fn schedule_copy_clear(&self, seq: u64, delay_ms: u64, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            Timer::after(Duration::from_millis(delay_ms)).await;
-            let _ = this.update(cx, |s, cx| {
-                if s.copy_state.should_clear_copied(seq) {
-                    let mut changed = false;
-                    if s.copied.is_some() {
-                        s.copied = None;
-                        changed = true;
-                    }
-                    if s.copy_feedback
-                        .as_ref()
-                        .is_some_and(|(_, _, owner)| *owner == seq)
-                    {
-                        s.copy_feedback = None;
-                        changed = true;
-                    }
-                    if changed {
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
     }
 
     pub fn copy_record(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1907,7 +1769,6 @@ impl Workspace {
         self.p.dark.hash(&mut h);
         self.p.scrollbar_visibility.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
-        self.scale.hash(&mut h);
         self.unread_notifications.hash(&mut h);
         self.notification_inbox_open(cx).hash(&mut h);
         let animating = self.groups[0].pose().3 || self.groups[1].pose().3;
@@ -1926,7 +1787,6 @@ impl Workspace {
         self.p.fonts.ui.hash(&mut h);
         self.p.fonts.code.hash(&mut h);
         self.p.fonts.body.hash(&mut h);
-        self.scale.hash(&mut h);
         self.size.width.to_bits().hash(&mut h);
         self.size.height.to_bits().hash(&mut h);
         h.finish()
@@ -1961,9 +1821,8 @@ impl Workspace {
             Appearance::Dark => true,
             Appearance::Light => false,
         };
-        let ratio = crate::window_manager::parse_ui_scale(&self.scale);
         let fonts = self.settings.appearance.fonts;
-        let theme_key = (dark, fonts.ui, fonts.code, ratio.to_bits());
+        let theme_key = (dark, fonts.ui, fonts.code);
         if self.last_theme_state != Some(theme_key) {
             self.last_theme_state = Some(theme_key);
             self.p = Palette::new(dark);
@@ -1980,7 +1839,7 @@ impl Workspace {
                 );
             }
             self.p.apply_input_theme(Theme::global_mut(cx));
-            let rem = px(16. * ratio);
+            let rem = px(16.);
             let current = Theme::global(cx);
             if current.font_size != rem
                 || current.font_family.as_ref() != fonts.ui
@@ -2004,10 +1863,7 @@ impl Workspace {
             branch.set(open);
         }
         let viewport = window.viewport_size();
-        self.size = size(
-            f32::from(viewport.width) / ratio,
-            f32::from(viewport.height) / ratio,
-        );
+        self.size = size(f32::from(viewport.width), f32::from(viewport.height));
     }
 }
 
@@ -2296,7 +2152,9 @@ impl<T> CopyTracker<T> {
             };
         }
         self.in_flight = None;
-        let completion = (seq == self.latest_seq).then(|| CopyCompletion::from_result(seq, ok));
+        let completion = self
+            .is_latest(seq)
+            .then(|| CopyCompletion::from_result(seq, ok));
         let next = self.pending.take().map(|(next_seq, payload)| {
             self.in_flight = Some(next_seq);
             (next_seq, payload)
@@ -2308,8 +2166,8 @@ impl<T> CopyTracker<T> {
         self.latest_seq
     }
 
-    fn should_clear_copied(&self, seq: u64) -> bool {
-        self.latest_seq == seq
+    fn is_latest(&self, seq: u64) -> bool {
+        self.latest_seq() == seq
     }
 }
 
@@ -2438,9 +2296,9 @@ mod tests {
         assert_eq!(tracker.submit("B"), None);
         assert_eq!(tracker.submit("C"), None);
         assert_eq!(tracker.latest_seq(), 3);
-        assert!(!tracker.should_clear_copied(1));
-        assert!(!tracker.should_clear_copied(2));
-        assert!(tracker.should_clear_copied(3));
+        assert!(!tracker.is_latest(1));
+        assert!(!tracker.is_latest(2));
+        assert!(tracker.is_latest(3));
 
         // Bogus/out-of-order completion is ignored without releasing in_flight.
         assert_eq!(
@@ -2473,8 +2331,8 @@ mod tests {
         );
         // Subsequent copy succeeds cleanly.
         assert_eq!(tracker.submit("D"), Some((4, "D")));
-        assert!(!tracker.should_clear_copied(3));
-        assert!(tracker.should_clear_copied(4));
+        assert!(!tracker.is_latest(3));
+        assert!(tracker.is_latest(4));
         assert_eq!(
             tracker.finish(4, true),
             CopyFinish {

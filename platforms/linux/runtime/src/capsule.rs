@@ -1,12 +1,12 @@
 use crate::{arg_bool, parse_session_arg, DesktopEvent, Host};
 use openless_core::{
     ports::{CapsuleMenu, WindowCommand, WindowRequest, WindowState},
-    CapsuleStyle, DictationPhase, DictationStateSnapshot,
+    DictationPhase, DictationStateSnapshot,
 };
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> Value {
+fn capsule_payload(host: &Host, state: &DictationStateSnapshot) -> Value {
     use DictationPhase::*;
     let presentation = match state.phase {
         Idle => "idle",
@@ -19,7 +19,7 @@ pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> V
     };
     let references = state
         .session_id
-        .map(openless_linux_host::dictation_references::feedback)
+        .map(|id| host.references.feedback(id))
         .unwrap_or_default();
     json!({
         "referenceCount": references.count,
@@ -31,7 +31,6 @@ pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> V
         "message": state.message,
         "translation": state.translation_active,
         "warming": state.phase == Starting || (state.phase == Recording && !state.recording_ready),
-        "capsuleStyle": style,
     })
 }
 
@@ -142,7 +141,7 @@ pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
                         Default::default(),
                     )
                 });
-            let mut payload = capsule_payload(&dictation, backend.get_preferences().capsule_style);
+            let mut payload = capsule_payload(host, &dictation);
             let same = state.session.is_some() && state.session == dictation.session_id;
             payload["sequence"] = json!(sequence);
             payload["revision"] = json!(sequence);

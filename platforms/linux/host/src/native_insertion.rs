@@ -1,4 +1,5 @@
 use crate::{
+    dictation_references::Registry,
     text_access::{InsertionTarget, TextAccess},
     Fcitx5TextInserter,
 };
@@ -24,26 +25,41 @@ mod arbitration_tests {
     }
 }
 pub struct LinuxTextInserter {
+    references: Registry,
+    clipboard: crate::LinuxClipboard,
     fcitx: Fcitx5TextInserter,
     accessibility: Arc<TextAccess>,
 }
 impl LinuxTextInserter {
-    pub fn new(accessibility: Arc<TextAccess>) -> Self {
+    pub fn new(
+        accessibility: Arc<TextAccess>,
+        clipboard: crate::LinuxClipboard,
+        references: Registry,
+    ) -> Self {
         Self {
-            fcitx: Fcitx5TextInserter::with_text_access(accessibility.clone()),
+            fcitx: Fcitx5TextInserter::with_text_access(
+                accessibility.clone(),
+                clipboard.clone(),
+                references.clone(),
+            ),
+            clipboard,
+            references,
             accessibility,
         }
     }
 }
 impl TextInserter for LinuxTextInserter {
     fn enrich_dictation_text(&self, session: SessionId, text: String, duration_ms: u64) -> String {
-        crate::dictation_references::enrich(session, text, duration_ms)
+        self.references.enrich(session, text, duration_ms)
     }
     fn dictation_references(
         &self,
         session: SessionId,
     ) -> Vec<openless_core::dictation_references::Reference> {
-        crate::dictation_references::references(session)
+        self.references.references(session)
+    }
+    fn discard_unpublished_references(&self, id: SessionId) -> BoxFuture<'static, ()> {
+        self.references.discard_unpublished(id)
     }
     fn capture_target_for_session(&self, session: SessionId) -> Option<CapturedTextTarget> {
         let fcitx_ready = crate::fcitx5_available();
@@ -57,17 +73,36 @@ impl TextInserter for LinuxTextInserter {
                 log::debug!("[text-target] froze editable field");
                 let target = Arc::new(target);
                 return Some(CapturedTextTarget {
-                    inserter: Arc::new(FrozenInserter(Some(target.clone()))),
+                    inserter: Arc::new(FrozenInserter {
+                        target: Some(target.clone()),
+                        clipboard: self.clipboard.clone(),
+                        references: self.references.clone(),
+                    }),
                     host_context: target,
                 });
             }
+            Err(error) if error.code == BackendErrorCode::PermissionDenied => {
+                return Some(openless_core::text_delivery::refused_target(error));
+            }
             Err(error) => log::debug!("[text-target] no frozen field: {:?}", error.code),
         }
-        if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
-        if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
+        if let Some(target) =
+            second_ime(fcitx_ready, || crate::ibus::capture(self.clipboard.clone()))
+        {
+            return Some(target);
+        }
+        if let Some(target) =
+            crate::remote_desktop::capture(&self.accessibility, self.clipboard.clone())
+        {
+            return Some(target);
+        }
         let app = crate::active_window::active_input_app(&self.accessibility)?;
         Some(CapturedTextTarget {
-            inserter: Arc::new(FrozenInserter(None)),
+            inserter: Arc::new(FrozenInserter {
+                target: None,
+                clipboard: self.clipboard.clone(),
+                references: self.references.clone(),
+            }),
             host_context: Arc::new(ActiveAppFallbackContext(app)),
         })
     }
@@ -77,8 +112,10 @@ impl TextInserter for LinuxTextInserter {
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let _ = (session, context);
-        Box::pin(async {
-            Ok(Arc::new(AccessibilitySession::new(None)) as Arc<dyn TextInsertionSession>)
+        let clipboard = self.clipboard.clone();
+        Box::pin(async move {
+            Ok(Arc::new(AccessibilitySession::new(None, clipboard))
+                as Arc<dyn TextInsertionSession>)
         })
     }
 }
@@ -100,72 +137,81 @@ impl openless_core::ports::HostContextAdapter for ActiveAppFallbackContext {
         })
     }
 }
-struct FrozenInserter(Option<Arc<InsertionTarget>>);
+struct FrozenInserter {
+    target: Option<Arc<InsertionTarget>>,
+    clipboard: crate::LinuxClipboard,
+    references: Registry,
+}
 impl TextInserter for FrozenInserter {
     fn enrich_dictation_text(&self, session: SessionId, text: String, duration_ms: u64) -> String {
-        crate::dictation_references::enrich(session, text, duration_ms)
+        self.references.enrich(session, text, duration_ms)
     }
     fn dictation_references(
         &self,
         session: SessionId,
     ) -> Vec<openless_core::dictation_references::Reference> {
-        crate::dictation_references::references(session)
+        self.references.references(session)
     }
     fn begin(
         &self,
         _: SessionId,
         _: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-        let target = self.0.clone();
+        let target = self.target.clone();
+        let clipboard = self.clipboard.clone();
         Box::pin(async move {
-            Ok(Arc::new(AccessibilitySession::new(target)) as Arc<dyn TextInsertionSession>)
+            Ok(Arc::new(AccessibilitySession::new(target, clipboard))
+                as Arc<dyn TextInsertionSession>)
         })
     }
 }
 #[derive(Clone)]
 struct AccessibilitySession {
+    clipboard: crate::LinuxClipboard,
     target: Option<Arc<InsertionTarget>>,
     closed: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     delivery: Arc<tokio::sync::Mutex<Option<BackendError>>>,
 }
 impl AccessibilitySession {
-    fn new(target: Option<Arc<InsertionTarget>>) -> Self {
+    fn new(target: Option<Arc<InsertionTarget>>, clipboard: crate::LinuxClipboard) -> Self {
         Self {
             target,
+            clipboard,
             closed: Arc::default(),
             finished: Arc::default(),
             delivery: Arc::default(),
         }
     }
     async fn deliver(&self, text: String) -> Result<InsertOutcome, BackendError> {
-        if let Some(target) = self.target.clone() {
+        let result = if let Some(target) = self.target.clone() {
             let closed = self.closed.clone();
-            tokio::task::spawn_blocking(move || target.insert(&text, &closed))
+            let insertion_text = text.clone();
+            tokio::task::spawn_blocking(move || target.insert(&insertion_text, &closed))
                 .await
                 .map_err(|_| {
                     BackendError::new(
                         BackendErrorCode::OutcomeUnknown,
                         "AT-SPI write result is unknown; inspect the original field",
                     )
-                })??;
-            return Ok(InsertOutcome::Inserted);
-        }
-        self.copy_text(text).await?;
-        Ok(InsertOutcome::CopiedFallback)
-    }
-    async fn copy_text(&self, text: String) -> Result<(), BackendError> {
-        tokio::task::spawn_blocking(move || {
-            crate::clipboard_fallback::copy_to_system_clipboard(&text)
-        })
+                })?
+                .map(|()| InsertOutcome::Inserted)
+        } else {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "no captured text target",
+            ))
+        };
+        openless_core::text_delivery::recover_rejected(
+            result,
+            !self.closed.load(Ordering::Acquire),
+            || {
+                self.clipboard
+                    .clone()
+                    .recover_text(text, self.closed.clone())
+            },
+        )
         .await
-        .map_err(|_| {
-            BackendError::new(
-                BackendErrorCode::OutcomeUnknown,
-                "Clipboard write result is unknown",
-            )
-        })??;
-        Ok(())
     }
 }
 fn unacknowledged() -> BackendError {
@@ -189,7 +235,11 @@ impl TextInsertionSession for AccessibilitySession {
                 return Err(error.clone());
             }
             *delivery = Some(unacknowledged());
-            let result = session.copy_text(text).await;
+            let result = session
+                .clipboard
+                .clone()
+                .recover_text(text, session.closed.clone())
+                .await;
             *delivery = result
                 .as_ref()
                 .err()
@@ -222,6 +272,9 @@ impl TextInsertionSession for AccessibilitySession {
                 .cloned();
             result
         })
+    }
+    fn request_cancel(&self) {
+        self.closed.store(true, Ordering::Release);
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.closed.store(true, Ordering::Release);

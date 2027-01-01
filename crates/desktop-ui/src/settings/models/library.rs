@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use openless_core::{SherpaLibrary, SherpaPhase as Phase, SherpaStatus};
 use std::sync::Arc;
 
@@ -52,7 +53,7 @@ impl Workspace {
                 && s.settings.models.support.is_some()
                 && let Err(e) = result
             {
-                s.toast(e.to_string(), true, cx);
+                s.toast_status(e.to_string(), ToastTone::Error, cx);
             }
         });
     }
@@ -67,7 +68,7 @@ impl Workspace {
                 && s.settings.models.support.is_some()
                 && let Err(e) = result
             {
-                s.toast(e.to_string(), true, cx);
+                s.toast_status(e.to_string(), ToastTone::Error, cx);
             }
         });
     }
@@ -87,7 +88,7 @@ impl Workspace {
                         )
                     })
                 {
-                    s.toast(e.to_string(), true, cx);
+                    s.toast_status(e.to_string(), ToastTone::Error, cx);
                 }
             },
         );
@@ -98,7 +99,7 @@ impl Workspace {
         self.model_op(
             "remove-sherpa-library".into(),
             async move { Ok(core.remove_sherpa_library().await?) },
-            |s, _, cx| s.toast(s.t("common.deleted"), false, cx),
+            |s, _, cx| s.toast_status(s.t("common.deleted"), ToastTone::Done, cx),
             cx,
         );
     }

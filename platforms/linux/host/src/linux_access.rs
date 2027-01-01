@@ -692,11 +692,14 @@ pub(crate) fn input_interface_ready(xml: &str) -> bool {
     document.descendants().any(|node| {
         node.has_tag_name("interface")
             && node.attribute("name") == Some(crate::fcitx5::INTERFACE)
-            && ["CommitText", "GetSelectionText"].iter().all(|name| {
-                node.children().any(|method| {
-                    method.has_tag_name("method") && method.attribute("name") == Some(*name)
+            && crate::fcitx5::dictation_protocol(node)
+            && ["CancelDictationTarget", "GetSelectionText"]
+                .iter()
+                .all(|name| {
+                    node.children().any(|method| {
+                        method.has_tag_name("method") && method.attribute("name") == Some(*name)
+                    })
                 })
-            })
     })
 }
 
@@ -723,9 +726,10 @@ mod tests {
         assert!(!input_interface_ready(
             "<node><interface name='org.freedesktop.DBus.Peer'/></node>"
         ));
-        assert!(!input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CommitText'/></interface></node>"));
+        assert!(!input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CaptureFocusedDictationTarget'/><method name='CommitDictationTarget'/><method name='CancelDictationTarget'/></interface></node>"));
+        assert!(!input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='GetSelectionText'/><method name='CommitDictationTarget'/></interface></node>"));
         assert!(!input_interface_ready("invalid XML"));
-        assert!(input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CommitText'/><method name='GetSelectionText'/></interface></node>"));
+        assert!(input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CaptureFocusedDictationTarget'><arg type='s'/><arg direction='out' type='i'/></method><method name='CommitDictationTarget'><arg type='s'/><arg type='s'/><arg direction='out' type='i'/></method><method name='CancelDictationTarget'/><method name='GetSelectionText'/></interface></node>"));
     }
 
     #[test]
@@ -734,7 +738,9 @@ mod tests {
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <node>
   <interface name="org.fcitx.Fcitx.OpenLess1">
-    <method name="CommitText"><arg direction="in" type="s"/><arg direction="out" type="b"/></method>
+    <method name="CaptureFocusedDictationTarget"><arg direction="in" type="s"/><arg direction="out" type="i"/></method>
+    <method name="CommitDictationTarget"><arg direction="in" type="s"/><arg direction="in" type="s"/><arg direction="out" type="i"/></method>
+    <method name="CancelDictationTarget"><arg direction="in" type="s"/><arg direction="out" type="b"/></method>
     <method name="GetSelectionText"><arg direction="out" type="s"/></method>
     <signal name="DictationKeyEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
   </interface>

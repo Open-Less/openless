@@ -74,6 +74,7 @@ pub enum WriteOutcome {
 /// Typed native clipboard failure, keeping transient unavailability distinct from empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardError {
+    Protected,
     Unavailable(String),
     OwnershipLost,
     ClearedBeforeFailure(WriteReceipt),
@@ -84,6 +85,7 @@ pub enum ClipboardError {
 impl fmt::Display for ClipboardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Protected => f.write_str("clipboard content is protected"),
             Self::Unavailable(detail) => write!(f, "clipboard unavailable: {detail}"),
             Self::OwnershipLost => f.write_str("clipboard ownership changed"),
             Self::ClearedBeforeFailure(_) => f.write_str("clipboard write failed after clearing"),
@@ -208,25 +210,27 @@ struct LeaseState {
 }
 
 /// Coordinates deferred paste consumption windows and clipboard restoration without
-/// holding the global delivery lock across the consumption wait.
+/// holding the session delivery lock across the consumption wait.
 ///
 /// Lock order invariant: whenever both locks are needed, always acquire
-/// `clipboard_delivery::lock()` (outer) BEFORE `LeaseCoordinator::state` (inner).
-pub struct LeaseCoordinator<B: LeaseBackend> {
-    backend: Arc<B>,
+/// `ClipboardSession::lock()` (outer) BEFORE `LeaseCoordinator::state` (inner).
+pub struct LeaseCoordinator {
+    pub(super) delivery: Mutex<()>,
+    backend: Arc<dyn LeaseBackend>,
     state: Mutex<LeaseState>,
     cv: Condvar,
     has_pending: AtomicBool,
     poll_slice: Duration,
 }
 
-impl<B: LeaseBackend> LeaseCoordinator<B> {
-    pub fn new(backend: Arc<B>) -> Arc<Self> {
+impl LeaseCoordinator {
+    pub fn new(backend: Arc<dyn LeaseBackend>) -> Arc<Self> {
         Self::with_poll_slice(backend, CONSUMPTION_POLL_SLICE)
     }
 
-    pub fn with_poll_slice(backend: Arc<B>, poll_slice: Duration) -> Arc<Self> {
+    pub fn with_poll_slice(backend: Arc<dyn LeaseBackend>, poll_slice: Duration) -> Arc<Self> {
         Arc::new(Self {
+            delivery: Mutex::new(()),
             backend,
             state: Mutex::new(LeaseState {
                 active: None,
@@ -241,7 +245,7 @@ impl<B: LeaseBackend> LeaseCoordinator<B> {
         })
     }
 
-    /// Registers a deferred paste lease. Must be called while holding `clipboard_delivery::lock()`.
+    /// Registers a deferred paste lease. Must be called while holding `ClipboardSession::lock()`.
     pub fn register(self: &Arc<Self>, lease: DeferredPasteLease) -> bool {
         let mut state = self.state.lock();
         if state.shutting_down {
@@ -274,7 +278,7 @@ impl<B: LeaseBackend> LeaseCoordinator<B> {
         true
     }
 
-    /// Waits OUTSIDE `clipboard_delivery::lock()` until any active paste lease's
+    /// Waits OUTSIDE `ClipboardSession::lock()` until any active paste lease's
     /// consumption window has elapsed or an external app has replaced the clipboard.
     pub fn wait_for_active_lease(&self) {
         if !self.has_pending.load(Ordering::Acquire) {
@@ -303,7 +307,7 @@ impl<B: LeaseBackend> LeaseCoordinator<B> {
         }
     }
 
-    /// Checks INSIDE `clipboard_delivery::lock()` whether an active paste lease is
+    /// Checks INSIDE `ClipboardSession::lock()` whether an active paste lease is
     /// still inside its consumption window.
     pub fn has_active_consuming_lease(&self) -> bool {
         if !self.has_pending.load(Ordering::Acquire) {
@@ -355,7 +359,7 @@ impl<B: LeaseBackend> LeaseCoordinator<B> {
         }
     }
 
-    /// Settles an expired pending restore immediately (while holding `clipboard_delivery::lock()`),
+    /// Settles an expired pending restore immediately (while holding `ClipboardSession::lock()`),
     /// unless the caller explicitly intends to CAS-replace `skip_if_revision`.
     pub fn settle_expired_restore_unless(&self, skip_if_revision: Option<u64>) {
         if !self.has_pending.load(Ordering::Acquire) {
@@ -443,7 +447,7 @@ impl<B: LeaseBackend> LeaseCoordinator<B> {
         }
         let lock_deadline = Instant::now() + EXIT_LOCK_WAIT;
         let delivery = loop {
-            if let Some(guard) = super::clipboard_delivery::try_lock() {
+            if let Some(guard) = self.delivery.try_lock() {
                 break Some(guard);
             }
             if Instant::now() >= lock_deadline {
@@ -522,7 +526,7 @@ impl<B: LeaseBackend> LeaseCoordinator<B> {
                 }
             };
 
-            let _delivery = super::clipboard_delivery::lock();
+            let _delivery = self.delivery.lock();
             let task = {
                 let mut state = self.state.lock();
                 match state.active.as_ref() {

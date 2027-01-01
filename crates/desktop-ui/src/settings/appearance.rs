@@ -19,9 +19,7 @@ const SCROLLBARS: [(ScrollbarVisibility, &str); 4] = [
 ];
 
 fn segments_fit(card_width: f32, text_widths: [f32; 3]) -> bool {
-    let track = text_widths.into_iter().map(f32::ceil).sum::<f32>()
-        + 6. * space::CONTROL
-        + 4. * space::INSET;
+    let track = crate::ui::UiSegments::width_for(&text_widths, space::CONTROL);
     card_width >= 516. && track <= (card_width * 0.64).min(360.)
 }
 
@@ -180,11 +178,10 @@ impl Workspace {
         gpui_component::set_locale(self.lang.code);
     }
 
-    pub fn set_interface(&mut self, locale: String, scale: String, cx: &mut Context<Self>) {
-        if self.locale == locale && self.scale == scale {
+    pub fn set_interface(&mut self, locale: String, cx: &mut Context<Self>) {
+        if self.locale == locale {
             return;
         }
-        self.scale = scale;
         self.apply_locale(locale);
         self.sync_tray();
         self.update_remote(cx);
@@ -202,7 +199,6 @@ impl Workspace {
         let revision = self.revision.clone();
         let boot = InterfaceBoot {
             locale: self.locale.clone(),
-            scale: self.scale.clone(),
         };
         let conflict_msg = self.t("desktop.interfaceConflict").to_string();
         self.work(
@@ -248,7 +244,7 @@ impl Workspace {
                 .text_width(w, text.clone(), type_size::SMALL, FontWeight::MEDIUM)
         });
         if segments_fit(super::settings_card_width(self.size.width), widths) {
-            let segments = self.p.segments();
+            let segments = self.p.segments(id);
             return div()
                 .id(id)
                 .child(
@@ -273,9 +269,11 @@ impl Workspace {
             .unwrap_or(&choices[0])
             .0
             .clone();
-        self.picker(id, selected, choices.into(), cx, move |s, i, _, cx| {
-            change(s, i, cx)
-        })
+        self.dropdown(
+            crate::ui::Dropdown::new(id, selected, choices.into()),
+            cx.weak_entity(),
+            move |s, i, _, cx| change(s, i, cx),
+        )
     }
 
     pub(super) fn appearance_page(&self, w: &Window, cx: &Context<Self>) -> Div {
@@ -288,7 +286,7 @@ impl Workspace {
             ("dark", "settings.theme.dark"),
         ];
         let current = serde_json::to_value(prefs.theme_mode).unwrap_or_default();
-        let segments = p.segments();
+        let segments = p.segments("appearance-theme");
         let mode = segments
             .track()
             .children(themes.into_iter().map(|(id, key)| {
@@ -296,7 +294,7 @@ impl Workspace {
                     .item(key, self.t(key), current == id)
                     .on_press(self.click(cx, move |s, _, cx| s.edit("/themeMode", id, cx)))
             }));
-        let segments = p.segments();
+        let segments = p.segments("appearance-scrollbars");
         let scrollbars = segments
             .track()
             .min_w_0()
@@ -335,27 +333,19 @@ impl Workspace {
             })
             .collect();
         let current = fonts.iter().find(|e| e.1).unwrap_or(&fonts[0]).0.clone();
-        let family = self.picker("font", current, fonts, cx, |s, index, _, cx| {
-            let mut next = s.settings.appearance.stored.clone();
-            let font = FONTS[index].0;
-            let f = &mut next.fonts;
-            f.ui = font.into();
-            f.body = font.into();
-            f.title = font.into();
-            f.numbers = font.into();
-            s.change_typography(next, cx)
-        });
-        let scales = [("small", "90%"), ("medium", "100%"), ("large", "110%")];
-        let selected_scale = scales
-            .iter()
-            .position(|&(id, _)| id == self.scale)
-            .unwrap_or(2);
-        let size = self.appearance_choice(
-            "scale",
-            scales.map(|(id, label)| (label.into(), id == scales[selected_scale].0)),
-            w,
-            cx,
-            move |s, i, cx| s.set_interface(s.locale.clone(), scales[i].0.into(), cx),
+        let family = self.dropdown(
+            crate::ui::Dropdown::new("font", current, fonts),
+            cx.weak_entity(),
+            |s, index, _, cx| {
+                let mut next = s.settings.appearance.stored.clone();
+                let font = FONTS[index].0;
+                let f = &mut next.fonts;
+                f.ui = font.into();
+                f.body = font.into();
+                f.title = font.into();
+                f.numbers = font.into();
+                s.change_typography(next, cx)
+            },
         );
         let widths = ["narrow", "comfortable", "wide"];
         let selected_width = widths
@@ -387,19 +377,21 @@ impl Workspace {
                 .iter()
                 .map(|(code, name)| (SharedString::from(*name), *code == self.locale)),
         );
-        let locale = self.picker(
-            "locale",
-            locales
-                .iter()
-                .find(|e| e.1)
-                .unwrap_or(&locales[0])
-                .0
-                .clone(),
-            locales,
-            cx,
+        let locale = self.dropdown(
+            crate::ui::Dropdown::new(
+                "locale",
+                locales
+                    .iter()
+                    .find(|e| e.1)
+                    .unwrap_or(&locales[0])
+                    .0
+                    .clone(),
+                locales,
+            ),
+            cx.weak_entity(),
             |s, i, _, cx| {
                 let code = if i == 0 { "system" } else { LANGUAGES[i - 1].0 };
-                s.set_interface(code.into(), s.scale.clone(), cx)
+                s.set_interface(code.into(), cx)
             },
         );
         col()
@@ -434,7 +426,6 @@ impl Workspace {
                 self.group_card("uiRefinement.typography")
                     .child(self.setting("uiRefinement.family", "uiRefinement.fontHint", family))
                     .child(p.divider())
-                    .child(self.setting("uiRefinement.fontSize", "", size))
                     .child(p.divider())
                     .child(self.setting("uiRefinement.width", "", width)),
             )

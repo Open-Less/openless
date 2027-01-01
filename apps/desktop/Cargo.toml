@@ -76,7 +76,7 @@ core-graphics = "0.24"
 dispatch2 = "0.3"
 coreaudio-sys = "0.2"
 objc2 = { version = "0.5", features = ["exception"] }
-objc2-foundation = {version = "0.2",features = ["NSString"]}
+objc2-foundation = {version = "0.2",features = ["NSString", "NSArray", "NSFileManager", "NSPathUtilities", "NSURL"]}
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

@@ -1,9 +1,9 @@
+use crate::ui::ToastTone;
 use crate::{
-    access::{Choice, Menu, MenuTrigger},
     locale::Language,
     overview::format_compact_count,
     shell::{SIDEBAR_WIDTH_DP, Workspace},
-    ui::{OdometerNumber, OverlayScroll, SemanticText, space, type_size},
+    ui::{OdometerNumber, OverlayScroll, SemanticText, UiSegments, space, type_size},
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -15,7 +15,6 @@ use openless_core::{
         report::{UsageReport, UsageSlice, UsageStage},
     },
 };
-use std::rc::Rc;
 
 pub struct Usage {
     tab: usize,
@@ -26,6 +25,14 @@ pub struct Usage {
     data: UsageReport,
     error: Option<String>,
 }
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+impl Usage {
+    pub(crate) fn visible_filters(&self) -> (usize, ReportPeriod, Option<ServicePurpose>) {
+        (self.tab, self.period, self.purpose_filter)
+    }
+}
+
 impl Default for Usage {
     fn default() -> Self {
         Self {
@@ -40,7 +47,6 @@ impl Default for Usage {
     }
 }
 
-const CONTROL_H: f32 = 34.;
 const KPI_H: f32 = 72.;
 const KPI_GAP: f32 = space::ITEM;
 const PANEL_GAP: f32 = space::CONTROL;
@@ -55,15 +61,9 @@ struct UsageLayout {
 }
 
 impl UsageLayout {
-    fn new(window: Size<f32>, scale: f32, force_stack: bool) -> Self {
-        // Workspace.size is in scaled design points. Breakpoints refer to the
-        // whole window, including the fixed sidebar and both content insets.
+    fn new(window: Size<f32>, force_stack: bool) -> Self {
         let width = window.width - SIDEBAR_WIDTH_DP - space::SECTION * 2.;
-        let stacked = force_stack
-            || window.width * scale < 880.
-            || window.height * scale < 640.
-            || width < 520.
-            || window.height < 570.;
+        let stacked = force_stack || window.width < 880. || window.height < 640.;
         Self {
             width,
             stacked,
@@ -407,7 +407,7 @@ impl Workspace {
                     |s, _, cx| {
                         s.usage.purpose_filter = None;
                         s.read_usage(cx);
-                        s.toast(s.t("usage.cleared"), false, cx);
+                        s.toast_status(s.t("usage.cleared"), ToastTone::Done, cx);
                     },
                 );
             },
@@ -415,15 +415,10 @@ impl Workspace {
     }
 }
 
-fn track_width(widths: &[f32], inset: f32) -> f32 {
-    let n = widths.len() as f32;
-    widths.iter().map(|v| v.ceil()).sum::<f32>() + 2. * inset * n + (n + 1.) * space::INSET
-}
-
 fn use_segments(widths: &[f32], available: f32, inset: f32) -> bool {
     (2..=4).contains(&widths.len())
         && widths.iter().all(|w| *w <= 96.)
-        && track_width(widths, inset) + space::INSET <= available
+        && UiSegments::width_for(widths, inset) + space::INSET <= available
 }
 
 #[derive(IntoElement)]
@@ -446,8 +441,11 @@ impl RenderOnce for UsageBar {
         };
         let tabs_w = tabs.each_ref().map(measure);
         let periods_w = periods.each_ref().map(measure);
-        let left_width =
-            |pad| track_width(&tabs_w, pad) + track_width(&periods_w, pad) + 2. * space::ITEM;
+        let left_width = |pad| {
+            UiSegments::width_for(&tabs_w, pad)
+                + UiSegments::width_for(&periods_w, pad)
+                + 2. * space::ITEM
+        };
         // Tabular digits and device-pixel snapping can add a few pixels to a
         // measured run. Reserve that slack before deciding to show a selector.
         let room = |pad| self.width - left_width(pad) - space::ITEM;
@@ -456,28 +454,18 @@ impl RenderOnce for UsageBar {
             .find(|pad| room(*pad) >= 100.)
             .unwrap_or(if self.width < 520. { 4. } else { 2. });
         let free = room(pad);
-        let nav =
-            row()
-                .flex_none()
-                .gap(dp(space::INSET))
-                .children(tabs.into_iter().enumerate().map(|(i, text)| {
-                    let active = u.tab == i;
-                    p.control(("usage-tab", i))
-                        .tab(text.clone(), active)
-                        .h(dp(CONTROL_H))
-                        .px(dp(pad))
-                        .rounded(radius::micro())
-                        .text_size(dp(type_size::SMALL))
-                        .text_color(if active { p.ink } else { p.secondary })
-                        .border_b_2()
-                        .border_color(if active { p.blue } else { transparent_black() })
-                        .child(text)
-                        .on_press(Workspace::ws_click(ws, move |s, _, cx| {
-                            s.usage.tab = i;
-                            cx.notify();
-                        }))
-                }));
-        let range = p.segments();
+        let nav = p.segments("usage-view");
+        let nav = nav
+            .track()
+            .children(tabs.into_iter().enumerate().map(|(i, text)| {
+                nav.item(("usage-tab", i), text, u.tab == i)
+                    .px(dp(pad))
+                    .on_press(Workspace::ws_click(ws, move |s, _, cx| {
+                        s.usage.tab = i;
+                        cx.notify();
+                    }))
+            }));
+        let range = p.segments("usage-period");
         let range = range.track().children(
             [ReportPeriod::Last7Days, ReportPeriod::Last30Days]
                 .into_iter()
@@ -514,7 +502,7 @@ impl RenderOnce for UsageBar {
         let widths: Vec<_> = names.iter().map(measure).collect();
         let filter =
             if use_segments(&widths, free, pad) {
-                let group = p.segments();
+                let group = p.segments("usage-purpose-filter");
                 group
                     .track()
                     .children(options.into_iter().zip(names).enumerate().map(
@@ -539,59 +527,24 @@ impl RenderOnce for UsageBar {
                     .position(|v| *v == u.purpose_filter)
                     .unwrap_or(0);
                 let label = names[selected].clone();
-                let view = ws.downgrade();
-                Menu {
-                    id: "usage-purpose".into(),
-                    name: format!("{} · {label}", s.t("ledger.purpose")).into(),
-                    palette: p,
-                    trigger: MenuTrigger::Custom(Box::new(move |open| {
-                        p.control("usage-purpose-trigger")
-                            .h(dp(CONTROL_H))
-                            .w(dp(width))
-                            .px(dp(space::CONTROL))
-                            .rounded(radius::md())
-                            .bg(p.ink.opacity(if p.dark { 0.075 } else { 0.055 }))
-                            .when(open, |d| d.bg(p.hover))
-                            .child(
-                                p.truncated(label, type_size::SMALL, FontWeight::MEDIUM, p.ink)
-                                    .flex_1(),
-                            )
-                            .child(crate::motion::chevron(
-                                "usage-filter-arrow",
-                                "chevDown",
-                                12.,
-                                p.secondary,
-                                open,
-                                0.5,
-                            ))
-                    })),
-                    anchor: Menu::DEFAULT_ANCHOR,
-                    search_placeholder: s.t("vocab.searchPlaceholder"),
-                    empty_label: s.t("emptyStates.noOptionsAvailable"),
-                    empty_query_label: s.t("emptyStates.noResults.optionsQuery"),
-                    choices: names
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, title)| Choice {
-                            title,
-                            checked: Some(i == selected),
-                            disabled: false,
-                            icon: None,
-                            search_text: None,
-                            divider: false,
-                            danger: false,
-                        })
-                        .collect(),
-                    select: Rc::new(move |i, _, cx| {
+                let name = format!("{} · {label}", s.t("ledger.purpose"));
+                let entries = names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, title)| (title, i == selected))
+                    .collect();
+                let picker = crate::ui::Dropdown::new("usage-purpose", label, entries)
+                    .named(name)
+                    .fill(p.ink.opacity(if p.dark { 0.075 } else { 0.055 }));
+                div()
+                    .w(dp(width))
+                    .child(s.dropdown(picker, ws.downgrade(), move |s, i, _, cx| {
                         if let Some(&target) = options.get(i) {
-                            let _ = view.update(cx, |s, cx| {
-                                s.usage.purpose_filter = target;
-                                cx.notify();
-                            });
+                            s.usage.purpose_filter = target;
+                            cx.notify();
                         }
-                    }),
-                }
-                .into_any_element()
+                    }))
+                    .into_any_element()
             } else {
                 div().into_any_element()
             };
@@ -616,11 +569,7 @@ impl Workspace {
     pub fn usage_page(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let u = &self.usage;
-        let layout = UsageLayout::new(
-            self.size,
-            crate::window_manager::parse_ui_scale(&self.scale),
-            self.prefs.stacked_row_layout,
-        );
+        let layout = UsageLayout::new(self.size, self.prefs.stacked_row_layout);
         let data = u.data.slice(u.purpose_filter);
         let title = p
             .header(self.t("shell.footer.usage"))
@@ -1384,14 +1333,14 @@ fn cache_transfers(t: &UsageMetrics) -> [(&'static str, Stat, Option<String>); 2
 #[cfg(test)]
 mod tests {
     use super::{
-        CACHE_EMPTY_NOTE_KEY, CONTROL_H, CacheTagTone, KPI_GAP, KPI_H, PANEL_GAP, ReportPeriod,
-        Stat, UsageLayout, UsageReport, cache_status_tags, cache_transfers,
-        format_cache_rate_detail, format_compact_count, format_covered_tokens, format_hit_rate,
-        format_reported_metric, format_sample_ratio, track_width, usage_metric_card_shell,
-        usage_stretched_row, use_segments,
+        CACHE_EMPTY_NOTE_KEY, CacheTagTone, KPI_GAP, KPI_H, PANEL_GAP, ReportPeriod, Stat,
+        UsageLayout, UsageReport, cache_status_tags, cache_transfers, format_cache_rate_detail,
+        format_compact_count, format_covered_tokens, format_hit_rate, format_reported_metric,
+        format_sample_ratio, usage_metric_card_shell, usage_stretched_row, use_segments,
     };
     use crate::{
         locale::{LANGUAGES, Language},
+        ui::UiSegments,
         widgets::Palette,
     };
     use gpui::{AlignItems, DefiniteLength, Display, FlexDirection, Length, Styled, px, size};
@@ -1675,7 +1624,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_dashboard_accounts_for_fixed_shell_and_default_zoom() {
+    fn desktop_dashboard_accounts_for_fixed_shell() {
         for (w, h) in [
             (880., 640.),
             (960., 680.),
@@ -1683,48 +1632,49 @@ mod tests {
             (1024., 720.),
             (1280., 800.),
         ] {
-            for zoom in [0.9, 1., 1.1] {
-                let layout = UsageLayout::new(size(w / zoom, h / zoom), zoom, false);
-                assert!(!layout.stacked, "{w}×{h} at {zoom}");
-                assert_eq!(layout.width, w / zoom - 226. - 48.);
-                for n in [6usize, 7] {
-                    let rows = n.div_ceil(layout.columns(n));
-                    let strip = rows as f32 * KPI_H + (rows - 1) as f32 * KPI_GAP;
-                    let panels = h / zoom - 38. - 24. - 33. - CONTROL_H - 3. * PANEL_GAP - strip;
-                    assert!(panels >= 256., "{w}×{h} at {zoom} leaves {panels} dp");
-                    assert!(layout.cache_width() >= 244.);
-                    assert!(layout.chart_width() >= 270.);
-                    assert!(
-                        (layout.chart_width() + PANEL_GAP + layout.cache_width() - layout.width)
-                            .abs()
-                            < 0.01
-                    );
-                    if zoom == 1. && w == 1000. {
-                        assert_eq!(panels, 383.);
-                        assert!((layout.chart_width() - 428.4).abs() < 0.01);
-                    }
-                    if zoom == 1. && w == 1280. {
-                        assert_eq!(panels, 563.);
-                        assert!((layout.chart_width() - 596.4).abs() < 0.01);
-                    }
+            let layout = UsageLayout::new(size(w, h), false);
+            assert!(!layout.stacked, "{w}×{h}");
+            assert_eq!(layout.width, w - 226. - 48.);
+            for n in [6usize, 7] {
+                let rows = n.div_ceil(layout.columns(n));
+                let strip = rows as f32 * KPI_H + (rows - 1) as f32 * KPI_GAP;
+                let panels = h
+                    - 38.
+                    - 24.
+                    - 33.
+                    - crate::ui::control_height::DEFAULT
+                    - 3. * PANEL_GAP
+                    - strip;
+                assert!(panels >= 256., "{w}×{h} leaves {panels} dp");
+                assert!(layout.cache_width() >= 244.);
+                assert!(layout.chart_width() >= 270.);
+                assert!(
+                    (layout.chart_width() + PANEL_GAP + layout.cache_width() - layout.width).abs()
+                        < 0.01
+                );
+                if w == 1000. {
+                    assert_eq!(panels, 383.);
+                    assert!((layout.chart_width() - 428.4).abs() < 0.01);
+                }
+                if w == 1280. {
+                    assert_eq!(panels, 563.);
+                    assert!((layout.chart_width() - 596.4).abs() < 0.01);
                 }
             }
         }
         for (w, h) in [(879., 720.), (1280., 639.), (740., 520.)] {
-            for zoom in [0.9, 1., 1.1] {
-                let layout = UsageLayout::new(size(w / zoom, h / zoom), zoom, false);
-                assert!(layout.stacked);
-                assert_eq!(layout.chart_width(), layout.width);
-                assert_eq!(layout.cache_width(), layout.width);
-            }
+            let layout = UsageLayout::new(size(w, h), false);
+            assert!(layout.stacked);
+            assert_eq!(layout.chart_width(), layout.width);
+            assert_eq!(layout.cache_width(), layout.width);
         }
-        assert!(UsageLayout::new(size(1280., 800.), 1., true).stacked);
+        assert!(UsageLayout::new(size(1280., 800.), true).stacked);
     }
 
     #[test]
     fn purpose_filter_measures_padding_and_all_options_before_choosing_segments() {
         let widths = [24.4, 39., 43.6];
-        let track = track_width(&widths, 12.);
+        let track = UiSegments::width_for(&widths, 12.);
         assert_eq!(track, 196.);
         assert!(use_segments(&widths, track + 4., 12.));
         assert!(!use_segments(&widths, track + 3., 12.));

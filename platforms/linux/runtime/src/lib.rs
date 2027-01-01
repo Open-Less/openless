@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 struct Host {
+    references: openless_linux_host::dictation_references::Registry,
+    clipboard: openless_linux_host::LinuxClipboard,
     headless: bool,
     shutdown: std::sync::Arc<lifecycle::Shutdown>,
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
@@ -106,7 +108,11 @@ pub fn run(renderer: Option<Renderer>) {
         std::process::exit(2);
     }
 
-    let _instance_guard = match host::claim_single_instance(&data_dir()) {
+    let paths = storage_paths().unwrap_or_else(|| {
+        eprintln!("OpenLess: need absolute XDG directories or an absolute HOME");
+        std::process::exit(1);
+    });
+    let _instance_guard = match host::claim_single_instance(&paths.data) {
         Ok(guard) => guard,
         Err(error)
             if (requested_intent.is_some() || (renderer.is_some() && !cli_headless))
@@ -130,9 +136,9 @@ pub fn run(renderer: Option<Renderer>) {
     if requested_intent == Some(openless_core::CliIntent::CancelDictation) {
         return;
     }
-    initialize_logging(&data_dir());
+    initialize_logging(&paths.data);
     let (sender, inbox) = mpsc::channel(256);
-    let host = std::sync::Arc::new(init_host(cli_headless, sender));
+    let host = std::sync::Arc::new(init_host(cli_headless, sender, paths));
     let startup_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let service_error = if cli_headless && requested_intent.is_some() {
         if host.runtime.is_none() {
@@ -493,16 +499,18 @@ fn spawn_platform_watchers(host: &std::sync::Arc<Host>) {
         });
 }
 
-fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OPENLESS_DATA_DIR") {
-        return PathBuf::from(dir);
+fn storage_paths() -> Option<openless_core::desktop_paths::DesktopPaths> {
+    use openless_core::desktop_paths::DesktopPaths;
+    let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    if let Some(root) = path("OPENLESS_DATA_DIR") {
+        return DesktopPaths::isolated(root);
     }
-    let home = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share")
-        });
-    home.join(openless_linux_host::INSTALL_DIRECTORY)
+    DesktopPaths::linux(
+        path("HOME").as_deref(),
+        path("XDG_DATA_HOME").as_deref(),
+        path("XDG_CACHE_HOME").as_deref(),
+        openless_linux_host::INSTALL_DIRECTORY,
+    )
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -511,9 +519,11 @@ fn read_json(path: &Path) -> Option<Value> {
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
+fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>, paths: openless_core::desktop_paths::DesktopPaths) -> Host {
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
+    let clipboard = openless_linux_host::LinuxClipboard::default();
     let mut host = Host {
+        references: Default::default(),
         headless,
         shutdown: Default::default(),
         backend: None,
@@ -523,9 +533,11 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         shortcut_recording_active: Default::default(),
         host_events,
         selection_preview_pending: Default::default(),
-        voice_edit: std::sync::Arc::new(voice_edit::VoiceEdit::with_text_access(
+        voice_edit: std::sync::Arc::new(voice_edit::VoiceEdit::with_input(
             std::sync::Arc::clone(&text_access),
+            clipboard.clone(),
         )),
+        clipboard,
         text_access,
         global_shortcuts: Default::default(),
         tray_active: Default::default(),
@@ -553,7 +565,8 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         )
     };
     let config = openless_core::BackendConfig {
-        data_dir: data_dir(),
+        data_dir: paths.data,
+        cache_dir: paths.cache,
         home_dir,
         ..openless_core::BackendConfig::for_profile(profile)
     };
@@ -603,11 +616,8 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     .and_then(|builder| {
         builder
             .with_host_actions(host_actions)
-            .with_text_access(host.text_access.clone())
+            .with_input(host.text_access.clone(), host.clipboard.clone())
             .with_platform_state(host.platform_state())
-            .with_text_inserter(std::sync::Arc::new(
-                openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
-            ))
             .build()
     }) {
         Ok(runtime_parts) => {
@@ -712,6 +722,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                 }
             });
             host.ask = Some(ask);
+            host.references = runtime_parts.references;
             host.backend = Some(runtime_parts.backend);
             host.settings_runtime = Some(runtime_parts.settings_runtime);
         }
@@ -977,6 +988,7 @@ mod runtime_tests {
         .unwrap();
         let (host_events, _) = mpsc::channel(16);
         Host {
+            references: Default::default(),
             headless: true,
             shutdown: Default::default(),
             backend: Some(Arc::new(backend)),
@@ -986,6 +998,7 @@ mod runtime_tests {
             host_events,
             selection_preview_pending: Default::default(),
             ask: None,
+            clipboard: Default::default(),
             voice_edit: Default::default(),
             text_access: Default::default(),
             global_shortcuts: Default::default(),
@@ -1343,6 +1356,7 @@ mod runtime_tests {
         };
         let (host_events, _) = mpsc::channel(16);
         let host = Host {
+            references: backend_runtime.references,
             headless: true,
             shutdown: Default::default(),
             backend: Some(backend_runtime.backend),
@@ -1352,6 +1366,7 @@ mod runtime_tests {
             host_events,
             selection_preview_pending: Default::default(),
             ask: None,
+            clipboard: Default::default(),
             voice_edit: Default::default(),
             text_access: Default::default(),
             global_shortcuts: Default::default(),

@@ -63,11 +63,13 @@ impl OpenLessBackend {
             ensure_active_session(&state, session_id)?;
             let ticket = self.dictation_delivery_queue.claim();
             let snapshot = std::mem::take(&mut state.dictation);
+            let reference_lease = state.reference_lease.take();
             state.clear_capture();
             state.processing_dictations.insert(
                 session_id,
                 SubmittedDictation {
                     snapshot,
+                    _reference_lease: reference_lease,
                     context: Arc::clone(context),
                     submitted_at: std::time::Instant::now(),
                 },

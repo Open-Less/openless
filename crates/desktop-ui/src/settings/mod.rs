@@ -159,7 +159,7 @@ impl Workspace {
             self.check_network(cx);
         }
         if page.id == "recording" {
-            self.load_devices(cx)
+            self.load_devices(None, cx)
         }
         if page.id == "phone" {
             self.load_pairing_code(cx)
@@ -172,7 +172,7 @@ impl Workspace {
             self.privacy_on_focus(cx);
         }
         if self.settings.sub == "recording" {
-            self.load_devices(cx);
+            self.load_devices(None, cx);
         }
         if !self.has_dialog() {
             if self.settings.section == "cloudServices" {
@@ -201,7 +201,7 @@ impl Workspace {
                     self.check_permissions(cx);
                 }
                 if self.page == Page::Settings && self.settings.sub == "recording" {
-                    self.load_devices(cx)
+                    self.load_devices(None, cx)
                 }
             }
             PermissionChanged(permissions) => {
@@ -216,7 +216,7 @@ impl Workspace {
                     self.shortcut_access_granted(cx);
                 }
                 if self.page == Page::Settings && self.settings.sub == "recording" {
-                    self.load_devices(cx);
+                    self.load_devices(Some(permissions.microphone), cx);
                 }
                 #[cfg(not(target_os = "macos"))]
                 if retry {

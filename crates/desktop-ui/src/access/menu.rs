@@ -13,7 +13,7 @@ use gpui::{
     deferred, div, point, px, size, transparent_black,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Instant};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const SEARCH_THRESHOLD: usize = 8;
@@ -54,7 +54,14 @@ pub(crate) struct Menu {
     pub select: SelectCallback,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Label {
+    Trigger,
+    Option(usize),
+}
+
 struct State {
+    hover: Option<(Label, Instant)>,
     open: bool,
     searchable: bool,
     highlighted: Option<usize>,
@@ -82,6 +89,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            hover: None,
             open: false,
             searchable: false,
             highlighted: None,
@@ -126,7 +134,19 @@ fn matches_folded(title_folded: &str, extra_folded: Option<&str>, tokens: &[Stri
 }
 
 impl State {
+    fn hover(&mut self, label: Label, entered: bool) {
+        if entered {
+            self.hover = Some((label, Instant::now()));
+            if let Label::Option(index) = label {
+                self.highlighted = Some(index);
+            }
+        } else if self.hover.is_some_and(|(active, _)| active == label) {
+            self.hover = None;
+        }
+    }
+
     fn close(&mut self, w: &mut Window, cx: &mut App) {
+        self.hover = None;
         self.open = false;
         self.highlighted = None;
         self.select = None;
@@ -207,10 +227,7 @@ pub(crate) fn menu_key(key: &str, w: &mut Window, cx: &mut App) -> bool {
     }
     match key {
         "escape" => {
-            state.update(cx, |s, cx| {
-                s.close(w, cx);
-                cx.notify();
-            });
+            dismiss_menu(w, cx);
             cx.stop_propagation();
             true
         }
@@ -285,13 +302,17 @@ pub(crate) fn menu_key(key: &str, w: &mut Window, cx: &mut App) -> bool {
     }
 }
 
-fn dismiss_other(current: &Entity<State>, w: &mut Window, cx: &mut App) {
-    if let Some(other) = presented(w, cx).filter(|other| other != current) {
-        other.update(cx, |s, cx| {
-            if s.open {
-                s.close(w, cx);
-                cx.notify();
-            }
+// Restore the menu owner before a new surface saves its return focus.
+pub(crate) fn focus_after_dismissing_menu(w: &mut Window, cx: &mut App) -> Option<FocusHandle> {
+    dismiss_menu(w, cx);
+    w.focused(cx)
+}
+
+pub(crate) fn dismiss_menu(w: &mut Window, cx: &mut App) {
+    if let Some(menu) = presented(w, cx).filter(|menu| menu.read(cx).open) {
+        menu.update(cx, |s, cx| {
+            s.close(w, cx);
+            cx.notify();
         });
     }
 }
@@ -304,11 +325,11 @@ fn open_menu(
     w: &mut Window,
     cx: &mut App,
 ) {
-    dismiss_other(state, w, cx);
-    let prev = w.focused(cx);
+    let prev = focus_after_dismissing_menu(w, cx);
     let mut focus_input: Option<Entity<InputState>> = None;
     state.update(cx, |s, cx| {
         s.open = true;
+        s.hover = None;
         s.popup_width = None;
         s.searchable = searchable;
         s.previous = prev;
@@ -321,6 +342,7 @@ fn open_menu(
                     let sub = cx.subscribe(&entity, |s: &mut State, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
                             s.highlighted = None;
+                            s.hover = None;
                             s.scroll.scroll_to_item(0);
                             cx.notify();
                         }
@@ -341,6 +363,59 @@ fn open_menu(
         });
     }
     cx.set_global(Presented(w.window_handle(), state.downgrade()));
+}
+
+fn menu_label(
+    p: Palette,
+    text: SharedString,
+    size: f32,
+    color: Hsla,
+    hover: Option<(Label, Instant)>,
+    label: Label,
+) -> Div {
+    if crate::capsule::reduced_motion() {
+        return p.truncated(text, size, FontWeight::MEDIUM, color).flex_1();
+    }
+    let base = super::text(div(), &text, false)
+        .flex_1()
+        .min_w_0()
+        .h(dp(size * 1.45))
+        .overflow_hidden()
+        .text_size(dp(size))
+        .line_height(dp(size * 1.45))
+        .text_color(color)
+        .font_weight(FontWeight::MEDIUM);
+    let Some((_, start)) = hover.filter(|(active, _)| *active == label) else {
+        return base.truncate().child(text);
+    };
+    base.child(
+        canvas(
+            move |_, w, _| {
+                let style = w.text_style();
+                w.text_system().shape_line(
+                    text.clone(),
+                    dp(size).to_pixels(w.rem_size()),
+                    &[style.to_run(text.len())],
+                    None,
+                )
+            },
+            move |bounds, line, w, cx| {
+                // Use the capsule's reading speed. Stop requesting frames at the end.
+                let overflow = (line.width - bounds.size.width).max(px(0.));
+                let offset = px((start.elapsed().as_secs_f32() - 0.55).max(0.) * 34.).min(overflow);
+                if offset < overflow {
+                    w.request_animation_frame();
+                }
+                let _ = line.paint(
+                    bounds.origin - point(offset, px(0.)),
+                    bounds.size.height,
+                    w,
+                    cx,
+                );
+            },
+        )
+        .size_full(),
+    )
 }
 
 const ROW_HEIGHT: f32 = 32.;
@@ -406,6 +481,18 @@ fn list_height(rows: usize, dividers: usize, rem: Pixels) -> Pixels {
 impl Menu {
     pub(crate) const DEFAULT_ANCHOR: Corner = Corner::TopRight;
 
+    pub(crate) fn assert_dropdown_alignment(w: &Window, cx: &App) {
+        let menu = presented(w, cx).expect("dropdown is open");
+        let state = menu.read(cx);
+        let trigger = state.bounds.get();
+        let list = state.scroll.bounds();
+        let inset = dp(space::INSET).to_pixels(w.rem_size()) + px(1.);
+        assert!(list.size.width > px(0.));
+        assert_eq!(list.left() - inset, trigger.left());
+        assert_eq!(list.right() + inset, trigger.right());
+        println!("PASS dropdown aligned: trigger {trigger:?}, options {list:?}");
+    }
+
     #[cfg(all(target_os = "macos", debug_assertions))]
     pub(crate) fn assert_open_font_menu(w: &Window, cx: &App, p: Palette) {
         let presented = presented(w, cx).expect("font menu open");
@@ -421,6 +508,7 @@ impl Menu {
             "Font menu right {right:?}, trigger right {:?}, label needs {required}dp in {room:?}",
             trigger.right()
         );
+        Self::assert_dropdown_alignment(w, cx);
         assert_eq!(right, trigger.right(), "menu drifted from outer border");
         assert!(
             room >= dp(required).to_pixels(rem),
@@ -527,6 +615,8 @@ impl Menu {
         let highlighted = state.read(cx).highlighted;
         let search_entity = state.read(cx).search_input.clone();
 
+        let hover = state.read(cx).hover;
+        let dropdown = matches!(trigger, MenuTrigger::Select { .. });
         let trigger_fill = matches!(trigger, MenuTrigger::Select { fill: true, .. });
         let trigger_el = match trigger {
             MenuTrigger::Select {
@@ -535,6 +625,7 @@ impl Menu {
                 fill,
                 bg,
             } => {
+                let trigger_hover = state.clone();
                 let trigger_width = (!fill).then(|| {
                     let mut h = DefaultHasher::new();
                     f32::from(w.rem_size()).to_bits().hash(&mut h);
@@ -571,7 +662,8 @@ impl Menu {
                             ));
                         }
                         let icon_pad = if leading_icon.is_some() { 20. } else { 0. };
-                        let target = (max_w + 48. + icon_pad).clamp(140., 240.);
+                        let target =
+                            (option_width(max_w, false, true) + 2. + icon_pad).clamp(140., 240.);
                         state.update(cx, |s, _| {
                             s.width_hash = key_hash;
                             s.width_target = target;
@@ -622,20 +714,13 @@ impl Menu {
                     .when_some(leading_icon, |d, name| {
                         d.child(icon(name, 13., if shown { p.ink } else { p.muted }))
                     })
-                    .child({
-                        use crate::hover::HoverExt as _;
-                        p.tabular(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(dp(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
-                                .hover_if_truncated(p, 13., FontWeight::MEDIUM, label.clone())
-                                .child(label),
-                        )
+                    .on_hover(move |entered, _, cx| {
+                        trigger_hover.update(cx, |s, cx| {
+                            s.hover(Label::Trigger, *entered);
+                            cx.notify();
+                        });
                     })
+                    .child(p.tabular(menu_label(p, label, 13., p.ink, hover, Label::Trigger)))
                     .child(chevron(
                         keyed("chev"),
                         "chevDown",
@@ -689,6 +774,11 @@ impl Menu {
             f32::from(rem).to_bits().hash(&mut hash);
             let key = hash.finish();
             let widest = state.update(cx, |s, cx| {
+                // Dropdowns already reserve a stable slot for the widest label.
+                // Only an action menu needs to grow past its icon button.
+                if dropdown {
+                    return 0.;
+                }
                 if let Some((cached, width)) = s.option_width
                     && key == cached
                 {
@@ -825,12 +915,10 @@ impl Menu {
                                     .hover(move |s| s.bg(item_hover))
                                     .active(move |s| s.bg(item_active))
                                     .on_hover(move |entered, _, cx| {
-                                        if *entered && hover_state.read(cx).highlighted != Some(i) {
-                                            hover_state.update(cx, |s, cx| {
-                                                s.highlighted = Some(i);
-                                                cx.notify();
-                                            });
-                                        }
+                                        hover_state.update(cx, |s, cx| {
+                                            s.hover(Label::Option(i), *entered);
+                                            cx.notify();
+                                        });
                                     })
                                     .on_click(move |_, w, cx| {
                                         cx.stop_propagation();
@@ -845,15 +933,14 @@ impl Menu {
                         .when_some(choice.icon, |d, glyph| {
                             d.child(icon(glyph, 14., if danger { p.red } else { p.secondary }))
                         })
-                        .child(
-                            p.truncated(
-                                title.clone(),
-                                type_size::CONTROL,
-                                FontWeight::MEDIUM,
-                                text_color,
-                            )
-                            .flex_1(),
-                        )
+                        .child(menu_label(
+                            p,
+                            title.clone(),
+                            type_size::CONTROL,
+                            text_color,
+                            hover,
+                            Label::Option(i),
+                        ))
                         .when(is_select, |d| {
                             d.child(
                                 hrow()

@@ -1,9 +1,10 @@
 #![allow(dead_code)]
-use openless_desktop_host::insertion::clipboard_delivery;
-use openless_desktop_host::selection::bound_native::{
+use openless_core::text_delivery::Permission;
+use openless_core::text_delivery::clipboard_delivery;
+use openless_core::text_delivery::bound_native::{
     self, Binding, Failure, Native, PasteBaseline, TextRange,
 };
-use openless_desktop_host::selection::direct_delivery;
+use openless_core::text_delivery::direct_delivery;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -14,6 +15,7 @@ struct Field {
 }
 
 struct Desktop {
+    session: clipboard_delivery::ClipboardSession,
     fields: RefCell<HashMap<u32, Field>>,
     focus: Cell<u32>,
     permission: Cell<bool>,
@@ -47,6 +49,7 @@ impl Desktop {
         let range = field.range;
         (
             Self {
+                session: Default::default(),
                 fields: RefCell::new(HashMap::from([(1, field.clone()), (2, field)])),
                 focus: Cell::new(1),
                 permission: Cell::new(true),
@@ -497,15 +500,29 @@ struct RecoveryClipboard<'a> {
 }
 
 impl clipboard_delivery::ClipboardDelivery for RecoveryClipboard<'_> {
-    fn text(&mut self) -> Result<Option<String>, String> { Ok(Some(self.text.clone())) }
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
+    fn session(&self) -> clipboard_delivery::ClipboardSession {
+        self.desktop.session.clone()
+    }
+    fn text(&mut self) -> Result<Option<String>, String> {
+        Ok(Some(self.text.clone()))
+    }
+    fn write_text(&mut self,text: &str,expected:Option<u64>, _:openless_core::text_delivery::lease::WriteIntent)->Result<bool,String>{
+        if expected.is_some() && self.sequence()!=expected {return Ok(false);}
         self.text = text.into();
         self.revision += 1;
         self.writes.push(text.into());
-        Ok(())
+        Ok(true)
     }
-    fn sequence(&self) -> Option<u64> { Some(self.revision) }
-    fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+    fn sequence(&self) -> Option<u64> {
+        Some(self.revision)
+    }
+    fn paste(
+        &mut self,
+        current: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<(), clipboard_delivery::DispatchError> {
+        if !current(self) {
+            return Err(clipboard_delivery::DispatchError::NotSent);
+        }
         self.pastes += 1;
         if self.accept_paste {
             self.desktop.submit_noop.set(false);
@@ -524,26 +541,60 @@ fn recover(
 ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
     use openless_core::{BackendError, BackendErrorCode, InsertOutcome};
     direct_delivery::deliver(
-        || direct_delivery::native_result(
-            bound_native::replace(desktop, binding, original, "replacement😀")
-                .map_err(|failure| failure.message().into()),
-        ),
-        |error| direct_delivery::recover_with_paste(
-            error,
-            || bound_native::confirm_replacement(desktop, binding, "replacement😀").is_ok(),
-            || clipboard_delivery::insert_with_confirmation(
-                &mut *clipboard.borrow_mut(), "replacement😀", false, Some(1),
-                || bound_native::verify(desktop, binding, original).is_ok(),
-                Some(|| bound_native::confirm_replacement(desktop, binding, "replacement😀").is_ok()),
-            ),
-            || {
-                let copied = clipboard_delivery::copy_if_current_with(
-                    &mut *clipboard.borrow_mut(), "replacement😀", Some(1), || true,
-                ).unwrap();
-                if copied { Ok(InsertOutcome::CopiedFallback) }
-                else { Err(BackendError::new(BackendErrorCode::InvalidState, "selectionResultInHistory")) }
-            },
-        ),
+        || {
+            direct_delivery::native_result(
+                bound_native::replace(desktop, binding, original, "replacement😀")
+                    .map_err(|failure| failure.message().into()),
+            )
+        },
+        |error| {
+            if error.code == BackendErrorCode::OutcomeUnknown
+                && bound_native::confirm_replacement(desktop, binding, "replacement😀").is_ok()
+            {
+                return Ok(InsertOutcome::Inserted);
+            }
+            direct_delivery::after_selection_rejection(
+                error,
+                || {
+                    clipboard_delivery::paste(
+                        &mut *clipboard.borrow_mut(),
+                        "replacement😀",
+                        false,
+                        clipboard_delivery::PasteMode::Guarded(Some(1)),
+                        || {
+                            if bound_native::verify(desktop, binding, original).is_ok() {
+                                Permission::Allowed
+                            } else {
+                                Permission::Moved
+                            }
+                        },
+                        Some(&mut || {
+                            bound_native::confirm_replacement(desktop, binding, "replacement😀")
+                                .is_ok()
+                        }),
+                    )
+                    .outcome()
+                },
+                || {
+                    let copied = clipboard_delivery::copy(
+                        &mut *clipboard.borrow_mut(),
+                        "replacement😀",
+                        clipboard_delivery::CopyMode::IfCurrent(Some(1)),
+                        || true,
+                    )
+                    .map(|revision| revision.is_some())
+                    .unwrap();
+                    if copied {
+                        Ok(InsertOutcome::CopiedFallback)
+                    } else {
+                        Err(BackendError::new(
+                            BackendErrorCode::InvalidState,
+                            "selectionResultInHistory",
+                        ))
+                    }
+                },
+            )
+        },
     )
 }
 
@@ -681,9 +732,8 @@ fn lost_native_ack_is_not_permission_to_replay_even_if_the_field_still_looks_unc
         openless_core::BackendErrorCode::OutcomeUnknown,
         Failure::WriteUnconfirmed.message(),
     );
-    let result = direct_delivery::recover_with_paste(
+    let result = direct_delivery::after_selection_rejection(
         error,
-        || false,
         || panic!("must not paste a second time while AX can still commit"),
         || panic!("must not replace the clipboard on a lost acknowledgement"),
     );

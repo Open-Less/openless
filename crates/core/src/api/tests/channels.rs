@@ -657,12 +657,19 @@ async fn raw_marker_only_and_unchanged_polish_correct_speech_once_and_keep_mater
 
     for mode in ["raw", "marker", "unknown", "punctuation", "echo", "echo-image", "echo-missing-image"] {
         let data = TestDataDir::new("material-corrections");
-        let store = ReferenceStore::for_process(data.path().join("copy")).unwrap();
+        let store = ReferenceStore::open(data.path(), &data.path().join("cache")).unwrap();
         let mut collector = Collector::default();
         let has_image = mode != "echo";
         if has_image {
-            collector.capture(&store.begin("test", 0).unwrap(), 10, ClipboardContent::Image(b"image".to_vec(), "png"));
+            collector.capture(&store, 10, ClipboardContent::Image(b"image".to_vec(), "png"), None);
         }
+        let image_name = collector.references.first().map(|entry| {
+            let name = entry.path.file_name().unwrap().to_str().unwrap();
+            let id = name.strip_prefix(".copy1-").unwrap().strip_suffix(".png").unwrap();
+            assert_eq!(uuid::Uuid::parse_str(id).unwrap().simple().to_string(), id);
+            name.to_owned()
+        });
+        assert_eq!(image_name.is_some(), has_image, "{mode}");
         let materials = PreparedMaterials::new("hello world", collector.references.clone(), 10);
         let reply = match mode {
             "unknown" => "[OPENLESS_MATERIAL_fake_42]",
@@ -693,7 +700,11 @@ async fn raw_marker_only_and_unchanged_polish_correct_speech_once_and_keep_mater
         assert_eq!(polisher.inputs().len(), usize::from(mode != "raw"));
         assert_eq!(result.polish_failed, matches!(mode, "marker" | "unknown" | "punctuation"), "{mode}");
         assert_eq!(result.polished_text.matches("world").count(), 1, "{mode}");
-        assert_eq!(result.polished_text.contains(".copy1.png"), has_image, "{mode}");
+        if let Some(name) = image_name {
+            assert_eq!(result.polished_text.matches(&name).count(), 1, "{mode}");
+        } else {
+            assert!(!result.polished_text.contains(".copy"), "{mode}");
+        }
         assert!(!result.polished_text.contains("OPENLESS_MATERIAL"));
         let history = backend.list_history().unwrap();
         assert_eq!(history[0].final_text, result.polished_text);

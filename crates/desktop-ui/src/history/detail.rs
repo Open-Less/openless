@@ -1,5 +1,5 @@
 use super::*;
-use crate::actions::MenuEntry;
+use crate::ui::MenuEntry;
 use gpui_component::text::TextView;
 use openless_core::history::record::{HistoryResult, RepolishAvailability, is_raw_only_entry};
 
@@ -77,7 +77,7 @@ fn document_tabs(
     tabs: Vec<(Tab, SharedString)>,
     selected: Tab,
 ) -> Div {
-    let segments = p.segments();
+    let segments = p.segments("history-document");
     segments
         .track()
         .flex_shrink()
@@ -296,12 +296,13 @@ impl Render for HistoryDocumentView {
             } else {
                 TextView::markdown(key, text.clone(), w, cx)
             };
+            // The outer viewport measures both sections. TextView defaults to its parent's height.
             body = body
                 .font_family(p.fonts.body)
-                .child(document.selectable(true));
+                .child(document.selectable(true).h_auto().flex_shrink_0());
         }
         if let Some(mats) = materials_el {
-            body = body.child(mats);
+            body = body.child(mats.flex_shrink_0());
         }
         let content = document_surface.show(
             (&r.id, tab),
@@ -429,7 +430,7 @@ impl Workspace {
                     Action::Export => s.export_audio(&id, notes, cx),
                     Action::Transcribe => s.retranscribe(&id, cx),
                     Action::Learn => s.learn(&id, w, cx),
-                    Action::Directory => s.select_recording_directory(cx),
+                    Action::Directory => s.select_recording_directory(w, cx),
                     Action::Reset => s.edit("/quickNoteExportDirectory", "", cx),
                     Action::Polish => s.show_repolish(&id, cx),
                 }
@@ -530,8 +531,7 @@ impl Workspace {
         r.style_pack_id.hash(&mut h);
         tab.hash(&mut h);
         has_audio.hash(&mut h);
-        self.copied.hash(&mut h);
-        self.copy_feedback_fingerprint().hash(&mut h);
+        self.copy_feedback.hash(&mut h);
         self.history.polish.is_some().hash(&mut h);
         if let Some(polish) = &self.history.polish {
             polish.pack.hash(&mut h);
@@ -926,8 +926,10 @@ impl Workspace {
             .gap(dp(6.))
             .flex_shrink_0()
             .when(has_packs, |d| {
-                d.child(
-                    self.picker("history-style", title, names, cx, move |s, i, _, cx| {
+                d.child(self.dropdown(
+                    crate::ui::Dropdown::new("history-style", title, names),
+                    cx.weak_entity(),
+                    move |s, i, _, cx| {
                         if s.history.pending.is_none()
                             && let Some(state) = &mut s.history.polish
                         {

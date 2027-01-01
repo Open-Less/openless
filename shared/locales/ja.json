@@ -239,7 +239,6 @@
     "assigned": "割り当て済み",
     "noResults": "一致するコマンドがありません",
     "shortcutHint": "キーをクリックして記録し、Esc でキャンセルします。アプリ内の競合は自動で検証されますが、他のアプリやブラウザ拡張機能との競合は完全には検出できません。",
-    "fontSize": "インターフェースのサイズ",
     "scrollbars": "スクロールバーの表示",
     "scrollbarsSystem": "システム",
     "scrollbarsScrolling": "スクロール時",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "原文",
-        "desc": "句読点と必要な区切りのみ補い、書き換えや拡張はしません。",
-        "sample": "元の話し言葉を保持。「えー」「あの」などの口癖は除去しますが、文の組み替えはしません。"
+        "desc": "元の言葉遣い、口調、語順、段落をそのまま残します。",
+        "sample": "今日の午後の会議はまだキャンセルしないで。後で確認するよ。"
       },
       "light": {
         "name": "軽い整文",
-        "desc": "口癖の除去、句読点の補完、自然な送信可能テキストへの整理。",
-        "sample": "原稿読み上げのようにならないよう、語気と表現の癖を残しつつ、文章をなめらかにします。"
+        "desc": "普段の言い回しを残し、話すリズムに合わせて文を区切ります。",
+        "sample": "この案でいいと思うよ。木曜にまた話そう。"
       },
       "structured": {
         "name": "明確な構造",
-        "desc": "完全な構造化と AI コーディング支援を統合し、誤認識を補正して見出しと番号付き階層に整理します。",
-        "sample": "1. 主要目的とモジュール更新\n   (a) 実行フローの分割...\n   (b) 正確なパラメータを保持..."
+        "desc": "一件なら端的に、複数なら見出しを付けずに一行ずつ番号を振ります。",
+        "sample": "1. 木曜の午後2時なら会議ができます。\n2. デモは社内限定で、公開はまだしないでください。"
       },
       "formal": {
         "name": "正式な表現",
-        "desc": "明快な整理と格調ある敬語表現を融合し、敬称と礼節を備えたビジネス文体に整えます。",
-        "sample": "適切な敬称と丁寧な敬語表現を用い、礼儀正しく明快な業務連絡・報告文を作成します。"
+        "desc": "仕事の連絡や依頼を簡潔で丁寧な言葉で書き、用件ごとに段落を分けます。",
+        "sample": "木曜までにデモの時間をご確認ください。"
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "すべての画面に表示",
       "capsuleDisplayModeRestartTitle": "表示モードを適用するには OpenLess を再起動してください",
       "capsuleDisplayModeRestartDesc": "すべての画面表示から切り替えるには、以前のカプセルウィンドウを閉じるため再起動が必要です。今すぐ再起動しますか？",
-      "capsuleStyleLabel": "カプセルスタイル",
-      "capsuleStyleSiri": "光条 Siri スタイル",
-      "capsuleStyleClassic": "デフォルトスタイル",
       "stableTranscriptionLabel": "安定モード（録音後に文字起こし）",
       "stableTranscriptionDesc": "有効にすると、録音中は ASR に接続せず、停止後に音声全体を送信します。結果は遅くなりますが、接続遅延や録音中のネットワーク変動に録音が影響されません。",
       "lowLatencyDictationLabel": "低遅延キャプチャ",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "起動時に自動起動",
       "startupAtBootDesc": "ログイン時に OpenLess を自動起動。",
       "startupAtBootError": "自動起動の切り替えに失敗：{{message}}",
-      "capsuleTranscriptStyleLabel": "ライブ字幕のスタイル",
-      "capsuleTranscriptStyleDesc": "標準のピル表示と、カプセルの上から広がる「オーロラ」スタイル（逐次表示と仕上げスイープ）を切り替えられます。",
-      "capsuleTranscriptStyleDefault": "デフォルト",
-      "capsuleTranscriptStyleAurora": "オーロラ",
       "enterToFinishLabel": "Enter キーで録音を終了",
       "enterToFinishDesc": "任意設定。トグルモードの録音中のみ、修飾なしの Enter で終了・文字起こしします。修飾キー＋Enter、Esc キャンセル、元のショートカット、待機中の Enter は変わりません。",
       "enterToFinishDescMacos": "任意設定。トグルモードの録音中のみ、修飾なしの Return で終了・文字起こしします（アクセシビリティ／入力監視の権限が必要）。修飾キー併用、Esc、元のショートカット、待機中の Return は変わりません。",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "リリースノート"
     },
     "personalize": {
-      "font": "フォントサイズ",
-      "fontDesc": "UI のフォントサイズを全体的にスケール。即時反映。",
-      "fontSmall": "小",
-      "fontMedium": "中",
-      "fontLarge": "大",
       "blur": "すりガラス強度",
       "blurDesc": "ウィンドウ内側の backdrop-filter 強度に影響（macOS のシステムフロスト層が動かない場合に調整）。"
     },
@@ -3459,7 +3446,7 @@
       "chef": "飲食と調理"
     },
     "intentPack": "つくる人のために",
-    "intentDescription": "話したアイデアをわかりやすい要件に整理します。",
+    "intentDescription": "依頼とその範囲を先に示し、現状や背景を後に続けます。関連する内容はまとめます。",
     "intentTag": "全体の意図",
     "capsulePreview": "録音カプセルをプレビュー",
     "capsulePreviewTitle": "プレビュー",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "未読 {{count}} 件",
     "notificationsTotal": "合計 {{count}} 件",
     "notificationsAllRead": "すべて既読",
-    "polishFallbackTitle": "整形に失敗したため原文で出力しました"
+    "polishFallbackTitle": "整形に失敗したため原文で出力しました",
+    "styleTags": {
+      "raw": [
+        "原文",
+        "元の語順"
+      ],
+      "light": [
+        "自然な口調",
+        "短い文"
+      ],
+      "structured": [
+        "番号付きリスト",
+        "明確な構成"
+      ],
+      "formal": [
+        "仕事の連絡",
+        "丁寧で簡潔"
+      ],
+      "intent": [
+        "要件説明",
+        "依頼を先に"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "句読点と必要な区切りのみ補い、書き換えや拡張はしません。",
+      "light": "口癖の除去、句読点の補完、自然な送信可能テキストへの整理。",
+      "structured": "完全な構造化と AI コーディング支援を統合し、誤認識を補正して見出しと番号付き階層に整理します。",
+      "formal": "明快な整理と格調ある敬語表現を融合し、敬称と礼節を備えたビジネス文体に整えます。",
+      "intent": "話したアイデアをわかりやすい要件に整理します。"
+    },
+    "intentSample": "まずオフライン保存の案をください。コードの変更はまだ不要です。現在、オフラインで保存すると内容が消えます。"
   }
 }

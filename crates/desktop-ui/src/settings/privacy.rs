@@ -1,13 +1,14 @@
 use crate::{
     shell::{Page, Workspace},
+    ui::permission_pane,
     widgets::*,
 };
 use gpui::{prelude::*, *};
 use openless_core::{
     HotkeyStatus, PermissionState as Permission,
     permissions::{
-        self, AfterPrompt, HotkeyIssue, PermissionAction, PermissionTarget, Prompt,
-        classify_hotkey_status, hotkey_healthy, input_monitoring_action,
+        self, HotkeyIssue, PermissionAction, PermissionTarget, classify_hotkey_status,
+        hotkey_healthy, input_monitoring_action,
     },
     settings::edits::StorageLimit,
     shared_types::HotkeyAdapterKind,
@@ -20,8 +21,7 @@ pub(crate) struct Privacy {
     pub(crate) accessibility: Option<Permission>,
     checking: bool,
     invalidated: bool,
-    requesting_mic: bool,
-    requesting_access: bool,
+    pending: Option<PermissionTarget>,
     hotkey: Option<HotkeyStatus>,
     network: Option<(Instant, Option<u64>)>,
     testing: bool,
@@ -33,22 +33,50 @@ pub(crate) struct Privacy {
     #[cfg(target_os = "linux")]
     updating: bool,
 }
+
+pub(crate) struct PromptCompletion {
+    pub(crate) refresh: bool,
+    pub(crate) toast: Option<SharedString>,
+}
+
 impl Privacy {
     pub(crate) fn requesting(&self) -> bool {
-        self.requesting_mic || self.requesting_access
+        self.pending.is_some()
     }
-    fn request_state(&self, target: PermissionTarget) -> (Option<Permission>, bool) {
+
+    pub(crate) fn permission(&self, target: PermissionTarget) -> Option<Permission> {
         match target {
-            PermissionTarget::Microphone => (self.microphone, self.requesting_mic),
-            PermissionTarget::Accessibility => (self.accessibility, self.requesting_access),
+            PermissionTarget::Microphone => self.microphone,
+            PermissionTarget::Accessibility => self.accessibility,
         }
     }
-    fn set_requesting(&mut self, target: PermissionTarget, active: bool) {
-        match target {
-            PermissionTarget::Microphone => self.requesting_mic = active,
-            PermissionTarget::Accessibility => self.requesting_access = active,
+
+    pub(crate) fn begin_prompt(&mut self, target: PermissionTarget) -> bool {
+        if self.requesting() {
+            return false;
+        }
+        self.pending = Some(target);
+        true
+    }
+
+    pub(crate) fn finish_prompt(
+        &mut self,
+        mut error: Option<SharedString>,
+        privacy_visible: bool,
+    ) -> PromptCompletion {
+        self.pending = None;
+        // A pending snapshot will clear any inline error on arrival.
+        self.error = if privacy_visible && !self.invalidated && !self.checking {
+            error.take()
+        } else {
+            None
+        };
+        PromptCompletion {
+            refresh: self.invalidated && !self.checking,
+            toast: error,
         }
     }
+
     fn start_query(&mut self) -> bool {
         if self.requesting() || self.checking {
             self.invalidated = true;
@@ -104,7 +132,7 @@ impl Privacy {
 
     fn needs_access_restart(&self) -> bool {
         !self.checking
-            && !self.requesting_access
+            && self.pending != Some(PermissionTarget::Accessibility)
             && permissions::needs_access_restart(self.accessibility, self.hotkey.as_ref())
     }
 }
@@ -148,13 +176,6 @@ fn permission_presentation(
         None => "indeterminate",
     };
     (label, permissions::permission_action(state, checking))
-}
-
-fn permission_pane(target: PermissionTarget) -> &'static str {
-    match target {
-        PermissionTarget::Microphone => "microphone",
-        PermissionTarget::Accessibility => "accessibility",
-    }
 }
 
 fn non_empty_text(text: &str) -> Option<SharedString> {
@@ -432,89 +453,6 @@ impl Workspace {
         self.update_linux_input(None, cx);
         cx.notify();
     }
-    pub fn open_permission(&mut self, pane: &str, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        {
-            let url = match pane {
-                "microphone" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-                }
-                "accessibility" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-                }
-                "input_monitoring" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-                }
-                "speech" => {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
-                }
-                _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
-            };
-            cx.open_url(url);
-            if pane == "accessibility"
-                && self.settings.privacy.accessibility != Some(Permission::Granted)
-            {
-                self.desktop.platform.permission_guide()
-            }
-        }
-        #[cfg(windows)]
-        cx.open_url(if pane == "microphone" {
-            "ms-settings:privacy-microphone"
-        } else {
-            "ms-settings:easeofaccess"
-        });
-        #[cfg(target_os = "linux")]
-        if let Err(error) = self
-            .desktop
-            .core
-            .request_host_action(openless_core::HostAction::OpenSystemSettings(pane.into()))
-        {
-            self.toast(error.to_string(), true, cx);
-        }
-    }
-    pub(crate) fn request_permission(&mut self, target: PermissionTarget, cx: &mut Context<Self>) {
-        let state = &mut self.settings.privacy;
-        let (prior, requesting) = state.request_state(target);
-        if requesting {
-            return;
-        }
-        let scoped = self.desktop.platform.scoped_app_access();
-        match target.prompt(crate::DESKTOP, prior, scoped) {
-            Prompt::NoDevice => return,
-            Prompt::OpenSettings => return self.open_permission(permission_pane(target), cx),
-            Prompt::Request => {}
-        }
-        state.set_requesting(target, true);
-        let core = self.desktop.core.clone();
-        self.work(
-            cx,
-            async move {
-                Ok(core
-                    .request_desktop_permission(crate::DESKTOP, target)
-                    .await?)
-            },
-            move |s, result, cx| {
-                s.settings.privacy.set_requesting(target, false);
-                match result {
-                    Ok(decision) => {
-                        s.settings.privacy.error = None;
-                        if decision == AfterPrompt::OpenSettings {
-                            s.open_permission(permission_pane(target), cx);
-                        }
-                    }
-                    Err(e) => {
-                        let msg: SharedString = e.to_string().into();
-                        s.settings.privacy.error = Some(msg.clone());
-                        if !(s.page == Page::Settings && s.settings.section == "privacy") {
-                            s.toast(msg, true, cx);
-                        }
-                    }
-                }
-                s.check_permissions(cx);
-            },
-        );
-        cx.notify()
-    }
     pub(super) fn retry_shortcuts(&mut self, cx: &mut Context<Self>) {
         if self.defer_platform_start || self.guide_waits_for_access() {
             return;
@@ -626,7 +564,7 @@ impl Workspace {
             .h(dp(30.))
             .child(title)
             .child(icon("external", 12., p.secondary))
-            .on_press(self.click(cx, move |s, _, cx| s.open_permission(pane, cx)))
+            .on_press(self.click(cx, move |s, _, cx| s.open_permission_settings(pane, cx)))
     }
 
     pub(crate) fn permission_controls(&self, target: PermissionTarget, cx: &Context<Self>) -> Div {
@@ -702,7 +640,8 @@ impl Workspace {
     ) -> Div {
         let state = &self.settings.privacy;
         let mic = target == PermissionTarget::Microphone;
-        let (perm, requesting) = state.request_state(target);
+        let perm = state.permission(target);
+        let requesting = state.pending == Some(target);
         let (text, action) = permission_presentation(perm, state.checking);
         let button = match action {
             PermissionAction::Request => Some("settings.permissions.grant"),
@@ -758,12 +697,8 @@ impl Workspace {
                             requesting,
                             |d| d.opacity(0.6).cursor_default(),
                             |d| {
-                                d.on_press(self.click(cx, move |s, _, cx| match action {
-                                    PermissionAction::OpenSettings => {
-                                        s.open_permission(permission_pane(target), cx)
-                                    }
-                                    PermissionAction::Retry => s.check_permissions(cx),
-                                    _ => s.request_permission(target, cx),
+                                d.on_press(self.click(cx, move |s, _, cx| {
+                                    s.activate_permission(target, action, perm, cx)
                                 }))
                             },
                         ),
@@ -894,7 +829,7 @@ impl Workspace {
                                         )
                                         .on_press(
                                             self.click(cx, |s, _, cx| {
-                                                s.open_permission("input_monitoring", cx)
+                                                s.open_permission_settings("input_monitoring", cx)
                                             }),
                                         ),
                                     )
@@ -1043,12 +978,12 @@ impl Workspace {
                 let (min, max) = (*bounds.start(), *bounds.end());
                 let initial = value.map(|n| n.to_string()).unwrap_or_default();
                 s.dialog(
-                    crate::actions::DialogSpec::new(
+                    crate::ui::DialogSpec::new(
                         title.clone(),
                         format!("{}\n{min} – {max}", s.t(hint)),
                         s.t("channelEditor.save"),
                     )
-                    .fields(vec![crate::actions::Field::new(title.clone(), initial)]),
+                    .fields(vec![crate::ui::Field::new(title.clone(), initial)]),
                     w,
                     cx,
                     move |s, values, _, cx| {
@@ -1343,14 +1278,72 @@ mod tests {
     }
 
     #[test]
+    fn a_permission_event_does_not_resubmit_the_prompt_or_request_a_poll() {
+        let mut p = Privacy::default();
+        assert!(p.begin_prompt(PermissionTarget::Accessibility));
+        p.permission_event();
+        assert!(!p.finish_prompt(None, true).refresh);
+        assert!(!p.requesting());
+        assert!(p.begin_prompt(PermissionTarget::Microphone));
+    }
+
+    #[test]
+    fn a_failed_prompt_preserves_one_requested_refresh_and_shows_the_error_once() {
+        let mut p = Privacy::default();
+        assert!(p.begin_prompt(PermissionTarget::Microphone));
+        for _ in 0..3 {
+            assert!(!p.start_query());
+        }
+        let completed = p.finish_prompt(Some("Unavailable".into()), true);
+        assert!(completed.refresh);
+        assert_eq!(
+            completed.toast.as_ref().map(|text| text.as_str()),
+            Some("Unavailable")
+        );
+        assert!(p.error.is_none());
+        assert!(!p.requesting());
+        assert!(p.start_query());
+        assert!(p.finish_query());
+    }
+
+    #[test]
+    fn a_prompt_error_stays_inline_only_if_the_page_can_keep_it_visible() {
+        for (visible, reading) in [(true, false), (false, false), (true, true)] {
+            let mut p = Privacy::default();
+            if reading {
+                assert!(p.start_query());
+            }
+            assert!(p.begin_prompt(PermissionTarget::Microphone));
+            let completed = p.finish_prompt(Some("Unavailable".into()), visible);
+            assert!(!completed.refresh);
+            assert!(!p.requesting());
+            if visible && !reading {
+                assert_eq!(
+                    p.error.as_ref().map(|text| text.as_str()),
+                    Some("Unavailable")
+                );
+                assert!(completed.toast.is_none());
+            } else {
+                assert!(p.error.is_none());
+                assert_eq!(
+                    completed.toast.as_ref().map(|text| text.as_str()),
+                    Some("Unavailable")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn prompt_and_external_authorization_events_supersede_a_pending_read() {
         let mut p = Privacy::default();
         assert!(p.start_query());
         p.permission_event();
         assert!(!p.finish_query());
-        p.requesting_mic = true;
+        assert!(p.begin_prompt(PermissionTarget::Microphone));
+        assert!(!p.begin_prompt(PermissionTarget::Microphone));
+        assert!(!p.begin_prompt(PermissionTarget::Accessibility));
         assert!(!p.start_query());
-        p.requesting_mic = false;
+        assert!(p.finish_prompt(None, true).refresh);
         assert!(p.start_query());
         assert!(p.finish_query());
     }

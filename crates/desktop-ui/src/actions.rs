@@ -1,63 +1,15 @@
-use crate::{shell::Workspace, widgets::*};
+use crate::ui::ToastTone;
+use crate::{
+    shell::Workspace,
+    ui::{
+        DialogSpec,
+        dialog::{DialogContent, SubmitGuard},
+    },
+    widgets::*,
+};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 use std::{collections::HashMap, rc::Rc};
-
-pub struct Field {
-    label: SharedString,
-    value: String,
-    placeholder: Option<SharedString>,
-    lines: usize,
-    secret: bool,
-}
-impl Field {
-    pub fn new(label: impl Into<SharedString>, value: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            value: value.into(),
-            placeholder: None,
-            lines: 1,
-            secret: false,
-        }
-    }
-    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.placeholder = Some(placeholder.into());
-        self
-    }
-    pub fn lines(mut self, lines: usize) -> Self {
-        self.lines = lines;
-        self
-    }
-    pub fn secret(mut self) -> Self {
-        self.secret = true;
-        self
-    }
-}
-
-pub struct DialogSpec {
-    pub title: SharedString,
-    pub message: SharedString,
-    pub accept: SharedString,
-    pub fields: Vec<Field>,
-}
-impl DialogSpec {
-    pub fn new(
-        title: impl Into<SharedString>,
-        message: impl Into<SharedString>,
-        accept: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            title: title.into(),
-            message: message.into(),
-            accept: accept.into(),
-            fields: Vec::new(),
-        }
-    }
-    pub fn fields(mut self, fields: Vec<Field>) -> Self {
-        self.fields = fields;
-        self
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CancelChoice {
@@ -240,9 +192,7 @@ pub(crate) fn warning_banner(
     )
 }
 
-type DialogContent = Rc<dyn Fn(&Workspace, &Context<Workspace>) -> Div>;
 type Submit = Rc<dyn Fn(&mut Workspace, Vec<String>, &mut Window, &mut Context<Workspace>)>;
-type SubmitGuard = Rc<dyn Fn(&Workspace, &App) -> bool>;
 struct Discard {
     focus: Option<FocusHandle>,
     quit: bool,
@@ -264,10 +214,8 @@ struct Dialog {
     title: SharedString,
     message: SharedString,
     accept: SharedString,
-    dismiss: Option<SharedString>,
     danger: bool,
     width: Option<f32>,
-    can_submit: bool,
     submit_when: Option<SubmitGuard>,
     fields: Vec<(SharedString, Entity<InputState>, usize, bool)>,
     submit: Submit,
@@ -281,6 +229,14 @@ struct Dialog {
     busy: bool,
     problem: Option<SharedString>,
 }
+impl Dialog {
+    fn can_submit(&self, workspace: &Workspace, cx: &App) -> bool {
+        self.submit_when
+            .as_ref()
+            .is_none_or(|check| check(workspace, cx))
+    }
+}
+
 impl Drop for Dialog {
     fn drop(&mut self) {
         if let Some(cancel) = self.cancel.take() {
@@ -297,7 +253,6 @@ pub struct Interaction {
     pub refocus: bool,
     pub restore_focus: Option<FocusHandle>,
     quit_requested: bool,
-    pub(crate) copy_seq: u64,
     pub(crate) last_click_pos: Option<Point<Pixels>>,
 }
 
@@ -407,145 +362,6 @@ impl Workspace {
             false,
         )
     }
-    pub fn picker(
-        &self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        entries: Vec<(SharedString, bool)>,
-        cx: &Context<Self>,
-        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let id = id.into();
-        let name = label.into();
-        self.picker_select(id, name.clone(), name, false, None, entries, cx, choose)
-    }
-    pub fn picker_with_icon(
-        &self,
-        id: impl Into<ElementId>,
-        leading_icon: &'static str,
-        label: impl Into<SharedString>,
-        entries: Vec<(SharedString, bool)>,
-        cx: &Context<Self>,
-        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let id = id.into();
-        let name = label.into();
-        self.picker_select_inner(
-            id,
-            name.clone(),
-            name,
-            Some(leading_icon),
-            false,
-            None,
-            self.t("vocab.searchPlaceholder"),
-            entries
-                .into_iter()
-                .map(|(title, checked)| (title, checked, None))
-                .collect(),
-            cx,
-            choose,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn picker_select(
-        &self,
-        id: ElementId,
-        name: SharedString,
-        label: SharedString,
-        fill: bool,
-        bg: Option<Hsla>,
-        entries: Vec<(SharedString, bool)>,
-        cx: &Context<Self>,
-        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        self.picker_select_searchable(
-            id,
-            name,
-            label,
-            fill,
-            bg,
-            self.t("vocab.searchPlaceholder"),
-            entries
-                .into_iter()
-                .map(|(title, checked)| (title, checked, None))
-                .collect(),
-            cx,
-            choose,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn picker_select_searchable(
-        &self,
-        id: ElementId,
-        name: SharedString,
-        label: SharedString,
-        fill: bool,
-        bg: Option<Hsla>,
-        search_placeholder: SharedString,
-        entries: Vec<(SharedString, bool, Option<String>)>,
-        cx: &Context<Self>,
-        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        self.picker_select_inner(
-            id,
-            name,
-            label,
-            None,
-            fill,
-            bg,
-            search_placeholder,
-            entries,
-            cx,
-            choose,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn picker_select_inner(
-        &self,
-        id: ElementId,
-        name: SharedString,
-        label: SharedString,
-        leading_icon: Option<&'static str>,
-        fill: bool,
-        bg: Option<Hsla>,
-        search_placeholder: SharedString,
-        entries: Vec<(SharedString, bool, Option<String>)>,
-        cx: &Context<Self>,
-        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let view = cx.weak_entity();
-        crate::access::Menu {
-            id,
-            name,
-            palette: self.p,
-            trigger: crate::access::MenuTrigger::Select {
-                label,
-                leading_icon,
-                fill,
-                bg,
-            },
-            anchor: crate::access::Menu::DEFAULT_ANCHOR,
-            search_placeholder,
-            empty_label: self.t("emptyStates.noOptionsAvailable"),
-            empty_query_label: self.t("emptyStates.noResults.optionsQuery"),
-            choices: entries
-                .into_iter()
-                .map(|(title, checked, search_text)| crate::access::Choice {
-                    title,
-                    search_text,
-                    checked: Some(checked),
-                    divider: false,
-                    disabled: false,
-                    danger: false,
-                    icon: None,
-                })
-                .collect(),
-            select: Rc::new(move |i, w, cx| {
-                let _ = view.update(cx, |s, cx| choose(s, i, w, cx));
-            }),
-        }
-        .into_any_element()
-    }
     pub fn destructive(
         &mut self,
         title: impl Into<SharedString>,
@@ -556,14 +372,11 @@ impl Workspace {
         submit: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.dialog(
-            DialogSpec::new(title, message, accept),
+            DialogSpec::new(title, message, accept).destructive(true),
             window,
             cx,
             move |s, _, w, cx| submit(s, w, cx),
         );
-        if let Some(dialog) = &mut self.ui.dialog {
-            dialog.danger = true;
-        }
     }
 
     pub fn dialog(
@@ -578,8 +391,12 @@ impl Workspace {
             message,
             accept,
             fields,
+            width,
+            danger,
+            submit_when,
+            extra,
         } = spec;
-        let return_focus = window.focused(cx);
+        let return_focus = crate::access::focus_after_dismissing_menu(window, cx);
         let mut inputs = Vec::with_capacity(fields.len());
         let protect = fields.iter().any(|f| f.lines > 1 && !f.secret);
         for f in fields {
@@ -633,19 +450,17 @@ impl Workspace {
             title,
             message,
             accept,
-            dismiss: None,
             fields: inputs,
             submit: Rc::new(submit),
             guard: None,
             discard: None,
             close_guard: None,
             return_focus,
-            extra: None,
+            extra,
             show_fields: true,
-            danger: false,
-            width: None,
-            can_submit: true,
-            submit_when: None,
+            danger,
+            width,
+            submit_when,
             busy: false,
             cancel: None,
             problem: None,
@@ -655,46 +470,13 @@ impl Workspace {
         }
         cx.notify();
     }
-    pub fn dialog_content(
-        &mut self,
-        render: impl Fn(&Workspace, &Context<Workspace>) -> Div + 'static,
-    ) {
+    pub(crate) fn begin_dialog_work(&mut self) {
         if let Some(modal) = self.ui.dialog.as_mut() {
-            modal.extra = Some(Rc::new(render));
-        }
-    }
-    pub fn dialog_dismiss_label(&mut self, label: SharedString) {
-        if let Some(dialog) = &mut self.ui.dialog {
-            dialog.dismiss = Some(label)
-        }
-    }
-    pub fn dialog_options(&mut self, width: f32, danger: bool, can_submit: bool) {
-        if let Some(modal) = self.ui.dialog.as_mut() {
-            modal.width = Some(width);
-            modal.danger = danger;
-            modal.can_submit = can_submit;
-        }
-    }
-    pub fn dialog_submit_when(&mut self, check: impl Fn(&Workspace, &App) -> bool + 'static) {
-        if let Some(modal) = self.ui.dialog.as_mut() {
-            modal.submit_when = Some(Rc::new(check));
-        }
-    }
-    pub fn dialog_field_value(&self, index: usize, cx: &App) -> String {
-        self.ui
-            .dialog
-            .as_ref()
-            .and_then(|d| d.fields.get(index))
-            .map(|(_, state, _, _)| state.read(cx).value().to_string())
-            .unwrap_or_default()
-    }
-    pub fn dialog_busy(&mut self, busy: bool) {
-        if let Some(modal) = self.ui.dialog.as_mut() {
-            modal.busy = busy;
+            modal.busy = true;
             modal.problem = None;
         }
     }
-    pub fn protect_draft(&mut self, warning: SharedString, cx: &App) {
+    fn protect_draft(&mut self, warning: SharedString, cx: &App) {
         let values = self.form_values(cx);
         if let Some(modal) = self.ui.dialog.as_mut() {
             modal.guard = Some((warning, values));
@@ -951,7 +733,7 @@ impl Workspace {
             dialog.busy = false;
             cx.notify();
         } else {
-            self.toast(text, true, cx);
+            self.toast_status(text, ToastTone::Error, cx);
         }
     }
     pub fn work<T: Send + 'static>(
@@ -993,7 +775,7 @@ impl Workspace {
                 finish(s, value, cx);
             }
             Err(error) if s.ui.serial == serial => s.problem(error.to_string(), cx),
-            Err(error) => s.toast(error.to_string(), true, cx),
+            Err(error) => s.toast_status(error.to_string(), ToastTone::Error, cx),
         });
     }
     fn submit(&mut self, origin: DialogSubmit, w: &mut Window, cx: &mut Context<Self>) {
@@ -1018,12 +800,7 @@ impl Workspace {
         {
             return;
         }
-        let can_submit = dialog.can_submit
-            && dialog
-                .submit_when
-                .as_ref()
-                .is_none_or(|check| check(self, cx));
-        if !can_submit {
+        if !dialog.can_submit(self, cx) {
             return;
         }
         let values = dialog
@@ -1165,14 +942,9 @@ impl Workspace {
                     ))
                 }),
         };
-        let can_submit = dialog.can_submit
-            && dialog
-                .submit_when
-                .as_ref()
-                .is_none_or(|check| check(self, cx));
+        let can_submit = dialog.can_submit(self, cx);
         let panel = col()
             .id("dialog-panel")
-            .occlude()
             .rounded(radius::dialog())
             .shadow(p.popup_shadow())
             .p(dp(20.))
@@ -1181,7 +953,6 @@ impl Workspace {
             .max_w(relative(0.94))
             .max_h(relative(0.91))
             .gap(dp(16.))
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 col()
                     .w_full()
@@ -1218,25 +989,11 @@ impl Workspace {
                             .gap(dp(8.))
                             .justify_end()
                             .flex_shrink_0()
-                            .child(
-                                p.button(
-                                    "cancel",
-                                    dialog
-                                        .dismiss
-                                        .clone()
-                                        .filter(|_| !discarding)
-                                        .unwrap_or_else(|| self.t("common.cancel")),
-                                )
-                                .when_else(
-                                    dialog.busy || show_close_guard,
-                                    |d| d.opacity(0.45).cursor_default(),
-                                    |d| {
-                                        d.on_press(
-                                            self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)),
-                                        )
-                                    },
-                                ),
-                            )
+                            .child(p.button("cancel", self.t("common.cancel")).when_else(
+                                dialog.busy || show_close_guard,
+                                |d| d.opacity(0.45).cursor_default(),
+                                |d| d.on_press(self.click(cx, |s, w, cx| s.cancel_dialog(w, cx))),
+                            ))
                             .child(
                                 p.morph(
                                     ("accept", self.modal_id()),
@@ -1260,23 +1017,17 @@ impl Workspace {
                     ),
             );
         Some(
-            row()
-                .id("backdrop")
-                .map(crate::access::modal)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .occlude()
-                .justify_center()
-                .on_click(self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)))
-                .child(layer.scrim(black().opacity(if p.dark { 0.46 } else { 0.25 }), w))
-                .child(layer.panel.show(
-                    (self.modal_id(), discarding),
-                    crate::motion::Effect::Dialog,
-                    panel,
-                    w,
-                ))
-                .into_any_element(),
+            p.modal(
+                "backdrop",
+                panel,
+                self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)),
+            )
+            .show(
+                layer,
+                (self.modal_id(), discarding),
+                crate::ui::ModalPresentation::Dialog,
+                w,
+            ),
         )
     }
     pub(crate) fn tab_form_field(&self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -1318,6 +1069,7 @@ impl Workspace {
             && e.keystroke.modifiers.shift
             && !e.keystroke.modifiers.alt
             && key.eq_ignore_ascii_case("m")
+            && !self.gallery.is_open()
             && !e.is_held
         {
             self.toggle_motion_tuning(cx);
@@ -1330,13 +1082,11 @@ impl Workspace {
             && key.eq_ignore_ascii_case("g")
             && !e.is_held
         {
-            self.toggle_gallery(cx);
-            cx.stop_propagation();
-            return;
-        }
-        if self.gallery.open && key == "escape" {
-            self.gallery.open = false;
-            cx.notify();
+            if self.gallery.is_open() {
+                self.close_gallery(window, cx);
+            } else {
+                self.open_gallery(window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -1347,12 +1097,14 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if key == "escape" && self.close_notification_inbox(cx) {
-            cx.stop_propagation();
+        if self.gallery.is_open() {
+            if key == "escape" {
+                self.close_gallery(window, cx);
+                cx.stop_propagation();
+            }
             return;
         }
-        if self.has_preview(cx) && key == "escape" {
-            self.close_preview(cx);
+        if key == "escape" && self.close_notification_inbox(cx) {
             cx.stop_propagation();
             return;
         }
@@ -1417,6 +1169,13 @@ impl Workspace {
                     }))
             {
                 self.submit(DialogSubmit::Keyboard, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.has_preview(cx) {
+            if key == "escape" {
+                self.close_preview(cx);
                 cx.stop_propagation();
             }
             return;
@@ -1513,47 +1272,6 @@ impl Workspace {
         }
     }
 }
-impl Workspace {
-    pub fn copy(&mut self, text: String, cx: &mut Context<Self>) {
-        self.copy_with_success(text, cx, |_, _, _| {});
-    }
-
-    pub(crate) fn is_copied(&self, key: &str) -> bool {
-        self.copied.as_deref() == Some(key)
-    }
-
-    pub(crate) fn copy_for(
-        &mut self,
-        key: impl Into<String>,
-        text: String,
-        cx: &mut Context<Self>,
-    ) {
-        let key = key.into();
-        self.copy_with_success(text, cx, move |s, seq, cx| {
-            s.ui.copy_seq = seq;
-            s.copied = Some(key.clone());
-            cx.spawn(async move |this, cx| {
-                Timer::after(std::time::Duration::from_millis(1500)).await;
-                let _ = this.update(cx, |s, cx| {
-                    if should_clear_copied(s.ui.copy_seq, seq, s.copied.as_deref(), &key) {
-                        s.copied = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        });
-    }
-}
-
-fn should_clear_copied(
-    current_seq: u64,
-    timer_seq: u64,
-    current_key: Option<&str>,
-    key: &str,
-) -> bool {
-    current_seq == timer_seq && current_key == Some(key)
-}
 pub(crate) fn search_key_for_page(page: crate::shell::Page) -> &'static str {
     use crate::shell::Page;
     match page {
@@ -1598,230 +1316,11 @@ impl Workspace {
             })
             .unwrap_or_default()
     }
-    pub fn choose_file(
-        &self,
-        prompt: SharedString,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
-    ) {
-        let request = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(prompt),
-        });
-        cx.spawn(async move |view, cx| match request.await {
-            Ok(Ok(Some(mut files))) if !files.is_empty() => {
-                let _ = view.update(cx, |s, cx| action(s, files.remove(0), cx));
-            }
-            Ok(Err(error)) => {
-                let _ = view.update(cx, |s, cx| s.problem(error.to_string(), cx));
-            }
-            _ => {}
-        })
-        .detach();
-    }
-    pub fn save_to(
-        &self,
-        filename: String,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(std::path::PathBuf) -> anyhow::Result<()> + Send + 'static,
-    ) {
-        let request =
-            cx.prompt_for_new_path(self.desktop.core.export_start_directory(), Some(&filename));
-        cx.spawn(async move |view, cx| {
-            let path = match request.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Err(error)) => {
-                    let _ = view.update(cx, |s, cx| s.toast(error.to_string(), true, cx));
-                    return;
-                }
-                _ => return,
-            };
-            let display = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| filename.clone());
-            let progress_id = view
-                .update(cx, |s, cx| {
-                    let msg = s
-                        .lang
-                        .fmt("desktop.exporting", &[("name", display.clone())]);
-                    s.start_progress_toast(msg, cx)
-                })
-                .unwrap_or(0);
-            let target = path.clone();
-            let result = tokio::task::spawn_blocking(move || action(target))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|r| r);
-            let _ = view.update(cx, |s, cx| match result {
-                Ok(()) => {
-                    let msg = s.lang.fmt("desktop.exported", &[("name", display.clone())]);
-                    let reveal_path = path.clone();
-                    let reveal = crate::toast::ToastAction {
-                        label: s.t("desktop.revealInFiles"),
-                        callback: std::rc::Rc::new(move |s, _, cx| {
-                            if let Err(error) = s.desktop.platform.reveal_file(&reveal_path) {
-                                s.toast(error.to_string(), true, cx);
-                            }
-                        }),
-                    };
-                    if !s.finish_progress_toast(
-                        progress_id,
-                        msg.clone(),
-                        crate::toast::ToastTone::Done,
-                        Some(reveal.clone()),
-                        cx,
-                    ) {
-                        let spec = crate::notifications::NotificationSpec::new(
-                            msg,
-                            path.display().to_string(),
-                            crate::notifications::NotifKind::Success,
-                        )
-                        .action(
-                            crate::notifications::NotifAction::primary(
-                                reveal.label,
-                                reveal.callback,
-                            ),
-                        );
-                        s.notify(spec, cx);
-                    }
-                }
-                Err(e) => {
-                    let err_text = e.to_string();
-                    if !s.finish_progress_toast(
-                        progress_id,
-                        err_text.clone(),
-                        crate::toast::ToastTone::Error,
-                        None,
-                        cx,
-                    ) {
-                        let spec = crate::notifications::NotificationSpec::new(
-                            s.t("common.operationFailed"),
-                            err_text,
-                            crate::notifications::NotifKind::Error,
-                        );
-                        s.notify(spec, cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-}
-
-pub(crate) struct MenuEntry<A> {
-    action: A,
-    title: SharedString,
-    glyph: &'static str,
-    disabled: bool,
-    divider: bool,
-    danger: bool,
-}
-impl<A> MenuEntry<A> {
-    pub fn new(action: A, glyph: &'static str, title: SharedString) -> Self {
-        Self {
-            action,
-            glyph,
-            title,
-            disabled: false,
-            divider: false,
-            danger: false,
-        }
-    }
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-    pub fn divider(mut self, divider: bool) -> Self {
-        self.divider = divider;
-        self
-    }
-    pub fn danger(mut self, danger: bool) -> Self {
-        self.danger = danger;
-        self
-    }
-}
-
-impl Workspace {
-    pub(crate) fn action_menu<A: Copy + 'static>(
-        &self,
-        id: &'static str,
-        hint: SharedString,
-        entries: Vec<MenuEntry<A>>,
-        cx: &Context<Self>,
-        select: impl Fn(&mut Self, A, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let p = self.p;
-        let tip_hint = hint.clone();
-        self.custom_action_menu(
-            id.into(),
-            hint,
-            entries,
-            cx,
-            move |open| {
-                p.control(id)
-                    .size(dp(34.))
-                    .rounded_full()
-                    .when(open, |d| d.bg(p.hover))
-                    .child(icon("more", 16., p.secondary))
-                    .hover_label(tip_hint)
-            },
-            select,
-        )
-    }
-    pub(crate) fn custom_action_menu<A: Copy + 'static>(
-        &self,
-        id: ElementId,
-        hint: SharedString,
-        entries: Vec<MenuEntry<A>>,
-        cx: &Context<Self>,
-        trigger: impl FnOnce(bool) -> Stateful<Div> + 'static,
-        select: impl Fn(&mut Self, A, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let view = cx.weak_entity();
-        let (actions, choices): (Vec<_>, Vec<_>) = entries
-            .into_iter()
-            .map(|entry| {
-                (
-                    entry.action,
-                    crate::access::Choice {
-                        title: entry.title,
-                        search_text: None,
-                        icon: Some(entry.glyph),
-                        disabled: entry.disabled,
-                        divider: entry.divider,
-                        danger: entry.danger,
-                        checked: None,
-                    },
-                )
-            })
-            .unzip();
-        crate::access::Menu {
-            id,
-            name: hint,
-            palette: self.p,
-            trigger: crate::access::MenuTrigger::Custom(Box::new(trigger)),
-            anchor: crate::access::Menu::DEFAULT_ANCHOR,
-            search_placeholder: self.t("vocab.searchPlaceholder"),
-            empty_label: self.t("emptyStates.noOptionsAvailable"),
-            empty_query_label: self.t("emptyStates.noResults.optionsQuery"),
-            choices,
-            select: Rc::new(move |i, w, cx| {
-                if let Some(&action) = actions.get(i) {
-                    let _ = view.update(cx, |s, cx| select(s, action, w, cx));
-                }
-            }),
-        }
-        .into_any_element()
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CancelChoice, CancelConfirm, DialogSubmit, should_clear_copied};
+    use super::{CancelChoice, CancelConfirm, DialogSubmit};
 
     #[test]
     fn enter_and_shortcuts_cannot_accept_destructive_or_discard_dialogs() {
@@ -1830,29 +1329,6 @@ mod tests {
             assert!(DialogSubmit::ConfirmButton.allowed(danger, discarding));
         }
         assert!(DialogSubmit::Keyboard.allowed(false, false));
-    }
-
-    #[test]
-    fn copy_clear_guard_prevents_stale_timer_from_clearing_newer_or_other_key() {
-        assert!(should_clear_copied(
-            3,
-            3,
-            Some("oauth-code:7"),
-            "oauth-code:7"
-        ));
-        assert!(!should_clear_copied(
-            4,
-            3,
-            Some("oauth-code:7"),
-            "oauth-code:7"
-        ));
-        assert!(!should_clear_copied(
-            3,
-            3,
-            Some("other-record"),
-            "oauth-code:7"
-        ));
-        assert!(!should_clear_copied(3, 3, None, "oauth-code:7"));
     }
 
     #[test]

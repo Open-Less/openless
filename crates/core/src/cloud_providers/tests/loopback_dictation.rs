@@ -17,10 +17,10 @@ use crate::{
 use std::{collections::HashSet, sync::Arc, time::Instant};
 
 const RAW: &str = "整理本周产品评审要点。";
-const POLISHED: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"本周产品评审要点。\"}}]}\n\n\
+const POLISHED: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"本周产品评审要点。\"},\"finish_reason\":\"stop\"}]}\n\n\
     data: {\"choices\":[],\"usage\":{\"prompt_tokens\":128,\"completion_tokens\":16,\"prompt_tokens_details\":{\"cached_tokens\":64}}}\n\n\
     data: [DONE]\n\n";
-const TRANSLATED: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"[[OPENLESS_POLISHED_SOURCE]]\\n本周产品评审要点。\\n[[OPENLESS_TRANSLATION]]\\nWeekly review notes.\"}}]}\n\n\
+const TRANSLATED: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"[[OPENLESS_POLISHED_SOURCE]]\\n本周产品评审要点。\\n[[OPENLESS_TRANSLATION]]\\nWeekly review notes.\"},\"finish_reason\":\"stop\"}]}\n\n\
     data: {\"choices\":[],\"usage\":{\"prompt_tokens\":256,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":192}}}\n\n\
     data: [DONE]\n\n";
 

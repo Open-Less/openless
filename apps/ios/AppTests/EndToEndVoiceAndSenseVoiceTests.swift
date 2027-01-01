@@ -269,9 +269,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let liveness = ToggleableMockLiveness()
     let context = RecordingMockKeyboardContext()
     let opener = RecordingMockURLOpener()
-    let suiteName = "openless.stress.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -385,9 +383,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
       observeActiveWebViews: { await capture.currentlyActiveCount }
     )
 
-    let suiteName = "openless.cold.plain.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -472,9 +468,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let opener = RecordingMockURLOpener()
     let transcriber = MockKeyboardSpeechTranscriber(result: "Safari 网页表单草稿内容")
 
-    let suiteName = "openless.cold.safari.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -536,9 +530,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let opener = RecordingMockURLOpener()
     let transcriber = MockKeyboardSpeechTranscriber(result: "微信消息本地原文")
 
-    let suiteName = "openless.cold.wechat.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -700,9 +692,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let opener = RecordingMockURLOpener()
     let transcriber = MockKeyboardSpeechTranscriber(result: "should not be called")
 
-    let suiteName = "openless.hot.pip.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -768,9 +758,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let context = RecordingMockKeyboardContext(hostBundleHint: "com.apple.mobilesafari")
     let opener = RecordingMockURLOpener()
     let transcriber = MockKeyboardSpeechTranscriber(result: "local fallback")
-    let suiteName = "openless.hot.staged.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -878,9 +866,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let opener = RecordingMockURLOpener()
     opener.shouldSucceed = true
 
-    let suiteName = "openless.liveness.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -936,9 +922,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let liveness = ToggleableMockLiveness()
     let context = RecordingMockKeyboardContext()
     let opener = RecordingMockURLOpener()
-    let suiteName = "openless.cancel-probe.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -973,9 +957,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
     let context = RecordingMockKeyboardContext()
     let opener = RecordingMockURLOpener()
-    let suiteName = "openless.cancel-webview.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
@@ -1093,7 +1075,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
       capturePort: capture,
       localTranscriber: MockKeyboardSpeechTranscriber(available: true, result: "local"),
       appGroupIdentifierProvider: { nil },
-      defaults: UserDefaults(suiteName: "test.dismiss.\(UUID().uuidString)") ?? .standard
+      defaults: MemoryDefaults()
     )
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
@@ -1294,9 +1276,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let opener = RecordingMockURLOpener()
     let transcriber = MockKeyboardSpeechTranscriber(result: "不应触发本地识别")
 
-    let suiteName = "openless.disabled.kb.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = MemoryDefaults()
 
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },

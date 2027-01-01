@@ -1,4 +1,4 @@
-use crate::{actions::MenuEntry, shell::Workspace, widgets::*};
+use crate::{shell::Workspace, ui::MenuEntry, widgets::*};
 use gpui::{prelude::*, *};
 pub(super) use openless_core::ShortcutCommand as Command;
 use openless_core::{ShortcutBinding as Binding, ShortcutEditError};
@@ -295,16 +295,43 @@ impl Workspace {
         let suspension = Rc::new(Suspended(self.desktop.platform.clone()));
         self.settings.keys.suspension = Rc::downgrade(&suspension);
         let title = command_title(&command, self);
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                title,
-                self.t("settings.recording.comboRecordHint"),
-                self.t("channelEditor.save"),
-            ),
-            w,
-            cx,
-            |s, _, _, cx| s.finish_binding(cx),
-        );
+        let spec = crate::ui::DialogSpec::new(
+            title,
+            self.t("settings.recording.comboRecordHint"),
+            self.t("channelEditor.save"),
+        )
+        .content(|s, _| {
+            let v = s.settings.keys.capture.as_ref().unwrap();
+            let binding = v
+                .pending
+                .as_ref()
+                .map(|value| s.lang.shortcut(value))
+                .unwrap_or_else(|| "…".into());
+            let p = s.p;
+            col()
+                .gap(dp(12.))
+                .child(
+                    row()
+                        .justify_center()
+                        .p(dp(16.))
+                        .bg(p.card)
+                        .rounded(radius::inner(radius::DIALOG, 20.))
+                        .child(label(binding, 18., p.ink).font_weight(FontWeight::SEMIBOLD)),
+                )
+                .child(paragraph(
+                    format!("Esc · {}", s.t("common.cancel")),
+                    12.,
+                    p.muted,
+                ))
+                .when(cfg!(windows) && v.command == Command::Record, |d| {
+                    d.child(paragraph(
+                        s.t("settings.recording.mouseSideHint"),
+                        12.,
+                        p.muted,
+                    ))
+                })
+        });
+        self.dialog(spec, w, cx, |s, _, _, cx| s.finish_binding(cx));
         let id = self.modal_id();
         self.settings.keys.capture = Some(Capture {
             dialog: id,
@@ -336,37 +363,6 @@ impl Workspace {
             });
         });
         self.on_cancel(move || drop((keys, blur, suspension)));
-        self.dialog_content(|s, _| {
-            let v = s.settings.keys.capture.as_ref().unwrap();
-            let binding = v
-                .pending
-                .as_ref()
-                .map(|value| s.lang.shortcut(value))
-                .unwrap_or_else(|| "…".into());
-            let p = s.p;
-            col()
-                .gap(dp(12.))
-                .child(
-                    row()
-                        .justify_center()
-                        .p(dp(16.))
-                        .bg(p.card)
-                        .rounded(radius::inner(radius::DIALOG, 20.))
-                        .child(label(binding, 18., p.ink).font_weight(FontWeight::SEMIBOLD)),
-                )
-                .child(paragraph(
-                    format!("Esc · {}", s.t("common.cancel")),
-                    12.,
-                    p.muted,
-                ))
-                .when(cfg!(windows) && v.command == Command::Record, |d| {
-                    d.child(paragraph(
-                        s.t("settings.recording.mouseSideHint"),
-                        12.,
-                        p.muted,
-                    ))
-                })
-        });
     }
 
     fn keycap(&self, text: impl Into<SharedString>, muted: bool) -> Div {
@@ -794,11 +790,13 @@ impl Workspace {
                     .map(|item| (self.style_label(item), false))
                     .collect();
                 let ids: Vec<_> = packs.iter().map(|item| item.id.clone()).collect();
-                let add = self.picker(
-                    "add-pack-binding",
-                    format!("+ {}", self.t("settings.shortcuts.stylePackAdd")),
-                    options,
-                    cx,
+                let add = self.dropdown(
+                    crate::ui::Dropdown::new(
+                        "add-pack-binding",
+                        format!("+ {}", self.t("settings.shortcuts.stylePackAdd")),
+                        options,
+                    ),
+                    cx.weak_entity(),
                     move |s, i, w, cx| s.capture_binding(StylePack(ids[i].clone()), w, cx),
                 );
                 list = list.child(

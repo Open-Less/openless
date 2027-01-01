@@ -1,7 +1,7 @@
 use openless_core::{BackendEvent, BackendEventKind, CapsulePayload, CapsuleState, DictationPhase};
 use openless_desktop_host::capsule::capsule_snapshot::*;
 use openless_core::{
-    CapsuleStyle, DictationStateSnapshot, LessComputerEvent, LessComputerEventKind,
+    DictationStateSnapshot, LessComputerEvent, LessComputerEventKind,
     LessComputerVoicePhase, QaRecordingLevel, QaStateEvent, QaStateKind, SessionId,
 };
 
@@ -21,7 +21,6 @@ fn payload(session_id: SessionId, state: CapsuleState) -> CapsulePayload {
         style_pack_name: None,
         operating: false,
         warming: false,
-        capsule_style: CapsuleStyle::Classic,
         selection_polish: false,
         qa: false,
     }

@@ -417,7 +417,7 @@ impl CoreSyncStore {
                             && pack.kind == crate::style_packs::StylePackKind::Builtin
                             && !known_builtin
                             && !recognized_projection
-                            && !crate::style_packs::is_shipped_dictation_style(&pack)
+                            && !crate::style_packs::releases::is_known_intent_release(&pack)
                     {
                         return Err(DocumentError::Unsupported);
                     }
@@ -504,6 +504,10 @@ impl CoreSyncStore {
             }
             None
         };
+        for record in &mut styles {
+            crate::style_packs::RawRepresentation::Local
+                .apply(record.pack.expose_mut(), &mut preferences);
+        }
         crate::UserPreferences::decode_value_with_profile(preferences.clone(), profile)
             .map_err(|_| DocumentError::Unsupported)?;
         if !ui.contains_key("locale") || !ui.contains_key("fontScale") {

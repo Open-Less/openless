@@ -50,11 +50,11 @@ impl PlatformApi for RecordingPermission {
     fn permission_snapshot(&self) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
         panic!("recording does not need an accessibility snapshot")
     }
-    fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        panic!("a recording key must not focus the settings window")
-    }
-    fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        panic!("a microphone request must not ask for accessibility")
+    fn request_permission(
+        &self,
+        _: crate::permissions::PermissionTarget,
+    ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
+        panic!("a recording key must not prompt via Settings or request accessibility")
     }
     fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
         panic!("capture should not reconfigure hotkeys")
@@ -289,4 +289,61 @@ async fn modifier_release_arms_once_and_device_denial_does_not_retry_the_microph
         .unwrap()
         .contains(&HostAction::OpenSystemSettings("microphone".into())));
     assert_eq!(core.snapshot().dictation.phase, DictationPhase::Idle);
+}
+
+#[tokio::test]
+async fn prompt_decision_and_event_use_the_same_snapshot_without_reprobing() {
+    use crate::permissions::{AfterPrompt, PermissionTarget};
+    use crate::{BackendEventKind, DesktopPlatform};
+    struct PromptOnly;
+    impl PlatformApi for PromptOnly {
+        fn capabilities(&self) -> BoxFuture<'static, Result<PlatformCapabilities, BackendError>> {
+            panic!("a permission action does not need new capabilities")
+        }
+        fn microphone_devices(
+            &self,
+        ) -> BoxFuture<'static, Result<Vec<MicrophoneDevice>, BackendError>> {
+            panic!("no device scan")
+        }
+        fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
+            panic!("no shortcut scan")
+        }
+        fn permission_snapshot(
+            &self,
+        ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
+            panic!("the native prompt already returned a decision")
+        }
+        fn request_permission(
+            &self,
+            target: PermissionTarget,
+        ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
+            boxed(async move {
+                assert_eq!(target, PermissionTarget::Microphone);
+                Ok(PermissionSnapshot {
+                    microphone: PermissionState::Restricted,
+                    accessibility: PermissionState::Granted,
+                })
+            })
+        }
+    }
+    let (mut test, _) = backend();
+    test.backend.deps.services.platform = Arc::new(PromptOnly);
+    let mut events = test.backend.subscribe();
+    let action = test
+        .backend
+        .request_desktop_permission(DesktopPlatform::MacOs, PermissionTarget::Microphone)
+        .await
+        .unwrap();
+    assert_eq!(action, AfterPrompt::OpenSettings);
+    assert!(matches!(
+        events.try_recv().unwrap().kind,
+        BackendEventKind::PermissionChanged(PermissionSnapshot {
+            microphone: PermissionState::Restricted,
+            accessibility: PermissionState::Granted,
+        })
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(crate::EventRecvError::Empty)
+    ));
 }

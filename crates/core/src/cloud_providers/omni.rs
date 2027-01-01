@@ -20,11 +20,9 @@ use super::{
 mod output;
 mod session;
 
-#[cfg(test)]
-pub(crate) use output::omni_prompts_for_context;
 pub use session::SharedOmniDictationEngine;
 
-use output::{build_omni_prompts, finalize_omni_output, PromptEcho};
+use output::{finalize_omni_output, PromptEcho};
 
 fn strategy_temperature(context: &DictationContext) -> Option<f32> {
     context
@@ -202,7 +200,10 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
             .map_err(crate::polish::LLMError::into_backend)?;
     }
     let provider = crate::omni::OmniProvider::with_task_spawner(config, task_spawner)
-        .with_cache_channel(provider_id)
+        .with_request_policy(
+            provider_id,
+            crate::polish::ModelRecovery::for_context(context),
+        )
         .with_transcription_hints(&context.polish.working_languages, &context.polish.hotwords);
     validate_omni_context(&provider, context)?;
     Ok(provider)
@@ -213,7 +214,7 @@ pub(super) fn omni_usage_purpose(
 ) -> crate::usage_ledger::ServicePurpose {
     use crate::dictation_context::DictationOutputTarget;
     use crate::usage_ledger::ServicePurpose;
-    if context.polish.selection_input {
+    if context.polish.input_kind.is_selection() {
         ServicePurpose::Selection
     } else if context.polish.translation_active {
         ServicePurpose::Translation
@@ -302,19 +303,26 @@ pub(super) async fn guarded_omni_text(
     let permit = context.document_request_permit();
     let reply = crate::polish::history_guard::for_context(
         context,
+        &provider.model_recovery(),
         raw,
         &|_| {},
         || false,
         |prompt, _| {
             let permit = permit.clone();
             async move {
+                if prompt.protocol == crate::ReplyProtocol::Translation {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Provider,
+                        "llmResponseIncomplete",
+                    ));
+                }
                 crate::host_document::permission::dispatch(
                     permit,
                     provider.complete(&prompt.system, &prompt.user, None),
                 )
                 .await?
                 .map_err(|error| {
-                    if context.polish.selection_input {
+                    if context.polish.input_kind.is_selection() {
                         map_selection_provider_error(error)
                     } else {
                         error.into_backend()
@@ -324,34 +332,25 @@ pub(super) async fn guarded_omni_text(
         },
     )
     .await?;
-    parse_omni_text(&reply, context.polish.translation_active)
+    parse_omni_text(reply)
 }
 
-fn parse_omni_text(reply: &str, translation: bool) -> Result<PolishOutput, BackendError> {
-    let cleaned = crate::output_cleaning::clean_polish_output(reply);
+fn parse_omni_text(mut reply: PolishOutput) -> Result<PolishOutput, BackendError> {
+    let cleaned = crate::output_cleaning::clean_polish_output(&reply.text);
     let invalid = || BackendError::new(BackendErrorCode::Provider, "llmResponseIncomplete");
-    let contains_wrapper = |text: &str| {
-        text.contains("[OPENLESS_")
-            || text.contains("[/OPENLESS_")
-            || text.contains("OPENLESS_TEXT]]")
-            || text.contains("OPENLESS_TRANSLATION]]")
-            || text.contains("OPENLESS_POLISHED_SOURCE]]")
-    };
-    let text = if translation && crate::prompt_compose::contains_translation_marker(&cleaned) {
-        let (source, target) = crate::split_polish_translate_output(&cleaned).ok_or_else(invalid)?;
-        if source.as_deref().is_some_and(contains_wrapper) {
-            return Err(invalid());
-        }
-        target
-    } else if let Some(body) = cleaned.strip_prefix(crate::prompts::OMNI_TEXT_MARKER) {
-        body.strip_suffix("[[/OPENLESS_TEXT]]").ok_or_else(invalid)?.trim().to_owned()
+    let text = if let Some(body) = cleaned.strip_prefix(crate::prompts::OMNI_TEXT_MARKER) {
+        body.strip_suffix("[[/OPENLESS_TEXT]]")
+            .ok_or_else(invalid)?
+            .trim()
+            .to_owned()
     } else {
         cleaned
     };
-    if text.is_empty() || contains_wrapper(&text) {
+    if text.is_empty() || crate::prompt_compose::contains_translation_marker(&text) {
         return Err(invalid());
     }
-    Ok(PolishOutput::text(text))
+    reply.text = text;
+    Ok(reply)
 }
 
 /// Plain-text completion on the Omni channel.
@@ -498,10 +497,15 @@ pub(crate) async fn retranscribe_omni_dictation_from_wav(
     wav_bytes: &[u8],
 ) -> Result<(String, Option<String>), BackendError> {
     let transcription_only = provider.is_transcription_only();
-    let (system_prompt, user_prompt) = if transcription_only {
+    let crate::CompiledPrompt {
+        system: system_prompt,
+        user: user_prompt,
+        protocol,
+        ..
+    } = if transcription_only {
         Default::default()
     } else {
-        build_omni_prompts(context)
+        context.compile_omni(false)
     };
     let raw = provider
         .complete_streaming(
@@ -517,7 +521,7 @@ pub(crate) async fn retranscribe_omni_dictation_from_wav(
         (raw.trim().to_string(), None)
     } else {
         let echo = PromptEcho::new(&[&system_prompt, &user_prompt]);
-        finalize_omni_output(&raw, context.polish.translation_active, None, &echo)
+        finalize_omni_output(&raw, protocol, None, &echo)?
     };
     Ok((text, source_text))
 }

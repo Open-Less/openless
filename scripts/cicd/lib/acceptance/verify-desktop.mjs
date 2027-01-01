@@ -44,7 +44,7 @@ function drive(executable, args, name, profile = home) {
   const command = [executable, ...args];
   const result = spawnSync(executable, args, {
     cwd: REPO_ROOT, timeout: 120000, encoding: 'utf8',
-    env: { ...env, HOME: profile, USERPROFILE: profile, APPDATA: profile, LOCALAPPDATA: profile,
+    env: { ...env, HOME: profile, CFFIXED_USER_HOME: profile, USERPROFILE: profile, APPDATA: profile, LOCALAPPDATA: profile,
       TMPDIR: profile, TEMP: profile, TMP: profile, OPENLESS_NO_GLOBAL_HOTKEYS: '1',
       XDG_CONFIG_HOME: join(profile, '.config'), XDG_CACHE_HOME: join(profile, '.cache'),
       XDG_DATA_HOME: join(profile, '.local', 'share'), XDG_RUNTIME_DIR: profile },
@@ -82,7 +82,7 @@ try {
       // A lock left by the first spelling proves nothing about the second.
       const profile = mkdtempSync(join(home, 'case-'));
       const support = process.platform === 'darwin' ? join(profile, 'Library/Application Support') : profile;
-      const dir = join(support, env.OPENLESS_APP_DIR_NAME);
+      const dir = join(support, env.OPENLESS_APP_DIR_NAME, process.platform === 'win32' ? 'Data' : '');
       assert.ok(!existsSync(dir));
       drive(binaryPath, [option], option.slice(2), profile);
       assert.ok(lstatSync(join(dir, 'desktop.lock'), { throwIfNoEntry: false })?.isFile(),

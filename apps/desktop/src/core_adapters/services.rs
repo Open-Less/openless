@@ -37,9 +37,8 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
     fn load_paired_browsers(
         &self,
     ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>> {
-        let app = self.app_handle();
         Box::pin(async move {
-            let directory = desktop_host::config_dir(&app?)
+            let directory = crate::persistence::config_dir()
                 .map_err(|e| BackendError::new(BackendErrorCode::Persistence, e.to_string()))?;
             openless_desktop_host::remote_server::browser::load_pairings(directory).await
         })
@@ -49,9 +48,8 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
         &self,
         devices: Vec<openless_core::domains::PairedBrowser>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let app = self.app_handle();
         Box::pin(async move {
-            let directory = desktop_host::config_dir(&app?)
+            let directory = crate::persistence::config_dir()
                 .map_err(|e| BackendError::new(BackendErrorCode::Persistence, e.to_string()))?;
             openless_desktop_host::remote_server::browser::save_pairings(directory, devices).await
         })
@@ -74,7 +72,6 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
             let handle = crate::remote_server::start(crate::remote_server::RemoteServerConfig {
                 port: config.port,
                 backend,
-                app,
             })
             .await
             .map_err(|message| BackendError::new(BackendErrorCode::Platform, message))?;
@@ -194,6 +191,21 @@ async fn permission_snapshot() -> Result<openless_core::PermissionSnapshot, Back
     .map_err(platform_error)
 }
 
+async fn microphone_snapshot(
+    current: openless_core::PermissionState,
+) -> Result<openless_core::PermissionSnapshot, BackendError> {
+    #[cfg(target_os = "macos")]
+    let current = crate::permissions::request_microphone(current).await;
+    // Accessibility may change while the microphone sheet is open.
+    let accessibility = runtime::spawn_blocking(crate::permissions::check_accessibility)
+        .await
+        .map_err(platform_error)?;
+    Ok(openless_core::PermissionSnapshot {
+        microphone: current,
+        accessibility,
+    })
+}
+
 fn publish_permissions(backend: &BackendSlot, snapshot: openless_core::PermissionSnapshot) {
     let core = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);
     if let Some(core) = core {
@@ -276,92 +288,67 @@ impl openless_core::PlatformApi for NativePlatformApi {
             let current = runtime::spawn_blocking(crate::permissions::recording_access)
                 .await
                 .map_err(platform_error)?;
+            #[cfg(windows)]
+            if crate::build_identity::is_verification() {
+                log::info!("[microphone] recording access: {current:?}");
+            }
             if current == PermissionState::Granted {
                 return Ok(Some(current));
             }
-            // Win32 desktop programs may have no declared WinRT capability.
-            // In that case the native device open is the authoritative check.
+            // Undeclared WinRT capability leaves the decision to native device open.
             #[cfg(windows)]
             if current == PermissionState::Unknown {
                 return Ok(None);
             }
-            // Unlike the explicit Settings button, a hotkey must not activate
-            // the main window and redirect the user's pending insertion.
-            #[cfg(target_os = "macos")]
-            let current =
-                request_undetermined_microphone(current, crate::permissions::request_microphone)
-                    .await;
-            let accessibility = runtime::spawn_blocking(crate::permissions::check_accessibility)
-                .await
-                .map_err(platform_error)?;
-            publish_permissions(
-                &backend,
-                openless_core::PermissionSnapshot {
-                    microphone: current,
-                    accessibility,
-                },
-            );
-            Ok(Some(current))
+            let snapshot = microphone_snapshot(current).await?;
+            let microphone = snapshot.microphone;
+            publish_permissions(&backend, snapshot);
+            Ok(Some(microphone))
         })
     }
 
-    fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+    fn request_permission(
+        &self,
+        target: openless_core::permissions::PermissionTarget,
+    ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
+        use openless_core::permissions::PermissionTarget;
         let app = self.app_handle();
-        let backend = self.backend.clone();
         Box::pin(async move {
-            let app = app?;
             #[cfg(target_os = "macos")]
-            {
-                let _ = app.queue_action(openless_core::HostAction::FocusMain);
-                let microphone = crate::permissions::request_microphone().await;
-                let accessibility =
-                    runtime::spawn_blocking(crate::permissions::check_accessibility)
+            match target {
+                PermissionTarget::Microphone => {
+                    app?.queue_action(openless_core::HostAction::FocusMain)?;
+                    let current = runtime::spawn_blocking(crate::permissions::check_microphone)
                         .await
                         .map_err(platform_error)?;
-                publish_permissions(
-                    &backend,
-                    openless_core::PermissionSnapshot {
-                        microphone,
-                        accessibility,
-                    },
-                );
+                    microphone_snapshot(current).await
+                }
+                PermissionTarget::Accessibility => {
+                    runtime::spawn_blocking(|| openless_core::PermissionSnapshot {
+                        accessibility: crate::permissions::request_accessibility(),
+                        microphone: crate::permissions::check_microphone(),
+                    })
+                    .await
+                    .map_err(platform_error)
+                }
             }
             #[cfg(windows)]
             {
+                if target == PermissionTarget::Accessibility {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Unsupported,
+                        "Windows has no global accessibility permission",
+                    ));
+                }
                 let snapshot = permission_snapshot().await?;
                 if snapshot.microphone != openless_core::PermissionState::Granted {
-                    app.try_action(openless_core::HostAction::OpenSystemSettings(
+                    app?.try_action(openless_core::HostAction::OpenSystemSettings(
                         "microphone".into(),
                     ))?;
                 }
-                publish_permissions(&backend, snapshot);
+                Ok(snapshot)
             }
-            Ok(())
         })
-    }
-
-    fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        #[cfg(windows)]
-        return Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "Windows has no global accessibility permission",
-            ))
-        });
-        #[cfg(target_os = "macos")]
-        {
-            let backend = self.backend.clone();
-            Box::pin(async move {
-                let snapshot = runtime::spawn_blocking(|| openless_core::PermissionSnapshot {
-                    accessibility: crate::permissions::request_accessibility(),
-                    microphone: crate::permissions::check_microphone(),
-                })
-                .await
-                .map_err(platform_error)?;
-                publish_permissions(&backend, snapshot);
-                Ok(())
-            })
-        }
     }
 
     fn hotkey_status(
@@ -370,51 +357,6 @@ impl openless_core::PlatformApi for NativePlatformApi {
         {
             let hotkey_status = Arc::clone(&self.hotkey_status);
             Box::pin(async move { Ok(hotkey_status.lock().clone()) })
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-async fn request_undetermined_microphone<
-    F: std::future::Future<Output = openless_core::PermissionState>,
->(
-    current: openless_core::PermissionState,
-    request: impl FnOnce() -> F,
-) -> openless_core::PermissionState {
-    if current == openless_core::PermissionState::Unknown {
-        request().await
-    } else {
-        current
-    }
-}
-
-#[cfg(test)]
-mod recording_permission_tests {
-    use super::*;
-    use openless_core::PermissionState::*;
-
-    #[tokio::test]
-    async fn only_undetermined_recordings_launch_a_prompt_and_keep_the_os_decision() {
-        for decision in [Granted, Denied, Restricted, Unknown, Unsupported] {
-            let mut requests = 0;
-            assert_eq!(
-                request_undetermined_microphone(Unknown, || {
-                    requests += 1;
-                    std::future::ready(decision)
-                })
-                .await,
-                decision
-            );
-            assert_eq!(requests, 1);
-        }
-        for existing in [Granted, Denied, Restricted, NoDevice, Unsupported] {
-            assert_eq!(
-                request_undetermined_microphone(existing, || async {
-                    panic!("a known decision must never prompt")
-                })
-                .await,
-                existing
-            );
         }
     }
 }

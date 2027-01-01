@@ -211,11 +211,63 @@ async fn projected_builtin_and_edited_alias_restore_without_losing_selection() {
                 "activeStylePackId",
                 json!(id),
             );
-            fixture
+            let restored = fixture
                 .store
                 .restore_scope(validate(set), fixture.context(&before))
                 .await
                 .unwrap();
+
+            // Use the restored selection immediately, before any writable reopen.
+            use crate::dictation_context::{
+                DictationProviderInvocations, DictationStartOptions, ProviderInvocation,
+            };
+            use crate::style_packs::{builtin_intent_pack, style_pack_prompt, StylePromptKind};
+            let prefs = fixture.repo.preferences.get();
+            let saved = fixture
+                .repo
+                .style_packs
+                .get_or_default_active(&prefs.active_style_pack_id)
+                .unwrap();
+            assert_eq!(saved.id, id);
+            assert_eq!(saved.version, "1.1.0");
+            let capture = crate::DictationContext::capture(
+                &prefs,
+                &saved,
+                DictationProviderInvocations::new(
+                    ProviderInvocation::for_provider("fixture-asr"),
+                    ProviderInvocation::for_provider("fixture-llm"),
+                    ProviderInvocation::for_provider("fixture-omni"),
+                ),
+                Vec::new(),
+                Vec::new(),
+                &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
+            );
+            let (system, user) = capture.effective_polish_prompts("这次只做演示。");
+            let current = builtin_intent_pack();
+            let expected = if edited { &saved } else { &current };
+            assert_eq!(capture.polish.style_pack_id, id);
+            assert_eq!(capture.polish.style_system_prompt, expected.prompt);
+            assert_eq!(system.matches(&expected.prompt).count(), 1);
+            assert!(user.contains("这次只做演示。"));
+            assert_eq!(
+                style_pack_prompt(&saved, StylePromptKind::Selection),
+                expected.selection_prompt
+            );
+            let preview =
+                crate::style_packs::build_style_pack_runtime_diagnostics(&saved, &prefs, vec![]);
+            assert_eq!(preview.pack_prompt, expected.prompt);
+            let after_read = fixture
+                .store
+                .export_scope(fixture.scope.clone())
+                .await
+                .unwrap();
+            assert_eq!(restored.generation, after_read.generation);
+            assert_eq!(
+                restored.documents.documents().documents,
+                after_read.documents.documents().documents
+            );
+            assert_eq!(fixture.repo.style_packs.get(id).unwrap(), saved);
             let fixture = fixture.reopened();
             let pack = fixture
                 .repo
@@ -253,6 +305,90 @@ async fn projected_builtin_and_edited_alias_restore_without_losing_selection() {
                 .get_or_default_active(&fixture.repo.preferences.get().active_style_pack_id)
                 .unwrap();
             assert_eq!(resolved.id, id);
+        }
+    }
+}
+
+#[tokio::test]
+async fn raw_passthrough_wire_round_trips_legacy_identifiers_without_rewriting_edits() {
+    use crate::style_packs::{builtin_style_pack_for_mode, releases, BUILTIN_STYLE_PACK_RAW_ID};
+    let id = BUILTIN_STYLE_PACK_RAW_ID;
+    let old = releases::PREVIOUS_MODES
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap();
+    let current = builtin_style_pack_for_mode(crate::PolishMode::Raw);
+    for edit in [
+        "none",
+        "prompt",
+        "selectionPrompt",
+        "both",
+        "unknown",
+        "newer",
+    ] {
+        let fixture = Fixture::new();
+        let before = fixture
+            .store
+            .export_scope(fixture.scope.clone())
+            .await
+            .unwrap();
+        let get_style = |docs: &DocumentSet| doc_value(docs, DocumentKind::StylePacks, id).clone();
+        let get_prefs = |docs: &DocumentSet| {
+            doc_value(docs, DocumentKind::Preferences, "styleSystemPrompts").clone()
+        };
+        let mut incoming = before.documents.documents().clone();
+        let mut style = get_style(&incoming);
+        let mut prefs = get_prefs(&incoming);
+        // Both released clients compare the corresponding slot by exact bytes.
+        assert_eq!(style["pack"]["version"], current.version);
+        assert_eq!(style["pack"]["prompt"], old.prompt);
+        assert_eq!(style["pack"]["selectionPrompt"], old.selection_prompt);
+        assert_eq!(prefs["raw"], old.prompt);
+        let mut expected_prompt = current.prompt.clone();
+        let mut expected_selection = current.selection_prompt.clone();
+        if edit == "prompt" || edit == "both" {
+            expected_prompt = format!("{}\n我的正文 ", old.prompt);
+            style["pack"]["prompt"] = json!(expected_prompt);
+            prefs["raw"] = json!(expected_prompt);
+        }
+        if edit == "selectionPrompt" || edit == "both" {
+            expected_selection = format!("{}\n只改选区 ", old.selection_prompt);
+            style["pack"]["selectionPrompt"] = json!(expected_selection);
+        }
+        if edit == "unknown" || edit == "newer" {
+            style["pack"]["version"] = json!(if edit == "unknown" { "0.8.0" } else { "9.0.0" });
+            expected_prompt = old.prompt.clone();
+            expected_selection = old.selection_prompt.clone();
+        }
+        set_doc(&mut incoming, DocumentKind::StylePacks, id, style.clone());
+        set_doc(
+            &mut incoming,
+            DocumentKind::Preferences,
+            "styleSystemPrompts",
+            prefs.clone(),
+        );
+        let restored = fixture
+            .store
+            .restore_scope(validate(incoming), fixture.context(&before))
+            .await
+            .unwrap();
+        let reopened = fixture.reopened();
+        for _ in 0..2 {
+            let local = reopened.repo.style_packs.get(id).unwrap();
+            assert_eq!(local.prompt, expected_prompt, "{edit}");
+            assert_eq!(local.selection_prompt, expected_selection, "{edit}");
+            assert_eq!(
+                reopened.repo.preferences.get().style_system_prompts.raw,
+                expected_prompt
+            );
+            let export = reopened
+                .store
+                .export_scope(reopened.scope.clone())
+                .await
+                .unwrap();
+            assert_eq!(get_style(export.documents.documents()), style, "{edit}");
+            assert_eq!(get_prefs(export.documents.documents()), prefs, "{edit}");
+            assert_eq!(restored.generation, export.generation, "{edit}");
         }
     }
 }

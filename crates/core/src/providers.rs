@@ -249,24 +249,17 @@ pub struct OpenAiChatPolisherConfig {
     pub endpoint: url::Url,
     pub model: String,
     pub api_key: Option<SecretValue>,
-    pub system_prompt: String,
     pub temperature: f32,
     pub timeout: Duration,
     pub max_response_bytes: usize,
 }
 
 impl OpenAiChatPolisherConfig {
-    pub fn new(
-        endpoint: url::Url,
-        model: impl Into<String>,
-        api_key: Option<SecretValue>,
-        system_prompt: impl Into<String>,
-    ) -> Self {
+    pub fn new(endpoint: url::Url, model: impl Into<String>, api_key: Option<SecretValue>) -> Self {
         Self {
             endpoint,
             model: model.into(),
             api_key,
-            system_prompt: system_prompt.into(),
             temperature: 0.3,
             timeout: DEFAULT_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
@@ -276,7 +269,6 @@ impl OpenAiChatPolisherConfig {
     fn validate(&self) -> Result<(), BackendError> {
         validate_http_endpoint(&self.endpoint)?;
         validate_non_blank("chat model", &self.model)?;
-        validate_non_blank("polish system prompt", &self.system_prompt)?;
         if !self.temperature.is_finite() || !(0.0..=2.0).contains(&self.temperature) {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -294,7 +286,6 @@ impl std::fmt::Debug for OpenAiChatPolisherConfig {
             .field("endpoint", &self.endpoint)
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
-            .field("system_prompt", &self.system_prompt)
             .field("temperature", &self.temperature)
             .field("timeout", &self.timeout)
             .field("max_response_bytes", &self.max_response_bytes)
@@ -393,21 +384,18 @@ impl TextPolisher for OpenAiChatPolisher {
                 model: model.clone(),
             };
             let document_permit = context.document_request_permit();
-            let cleaned = crate::polish::history_guard::for_context(
+            let recovery = crate::polish::ModelRecovery::for_context(&context);
+            let mut output = crate::polish::history_guard::for_context(
                 &context,
+                &recovery,
                 &raw_text,
                 &|_| {},
                 || cancellation.cancelled.load(Ordering::Acquire),
                 |prompt, _| {
-                    let system = if prompt.system.trim().is_empty() {
-                        &config.system_prompt
-                    } else {
-                        &prompt.system
-                    };
                     let payload = serde_json::json!({
                         "model": model, "temperature": config.temperature,
                         "messages": [
-                            {"role": "system", "content": system},
+                            {"role": "system", "content": prompt.system},
                             {"role": "user", "content": prompt.user},
                         ],
                     });
@@ -415,55 +403,19 @@ impl TextPolisher for OpenAiChatPolisher {
                         document_permit.clone(),
                         send_chat_completion(&client, &config, Arc::clone(&cancellation), payload),
                     );
-                    async move { request.await? }
+                    let recovery = &recovery;
+                    async move {
+                        request.await?.inspect_err(|error| {
+                            if error.provider_failure()
+                                == Some(crate::ProviderFailure::ResponseIncomplete)
+                            {
+                                recovery.claim(crate::polish::RecoveryReason::Uncertain);
+                            }
+                        })
+                    }
                 },
             )
             .await?;
-            let mut output = if context.polish.translation_active {
-                if let Some((source_text, text)) =
-                    crate::prompt_compose::split_polish_translate_output(&cleaned)
-                {
-                    crate::ports::PolishOutput {
-                        text,
-                        source_text,
-                        llm_call_label: None,
-                    }
-                } else {
-                    if context.polish.selection_input {
-                        return Err(provider_error("llmResponseIncomplete".into(), false));
-                    }
-                    log::warn!(
-                        "polish-and-translate response missing markers; retrying plain translation"
-                    );
-                    ensure_not_cancelled(&cancellation)?;
-                    let (system_prompt, user_prompt) =
-                        crate::prompt_compose::compose_translate_prompts(
-                            &raw_text,
-                            &context.polish.translation_target_language,
-                            &context.polish.working_languages,
-                            context.polish.chinese_script_preference,
-                            context.polish.front_app.as_deref(),
-                        );
-                    let fallback_payload = serde_json::json!({
-                        "model": model,
-                        "temperature": config.temperature,
-                        "messages": [
-                            { "role": "system", "content": system_prompt },
-                            { "role": "user", "content": user_prompt },
-                        ],
-                    });
-                    let text = send_chat_completion(
-                        &client,
-                        &config,
-                        Arc::clone(&cancellation),
-                        fallback_payload,
-                    )
-                    .await?;
-                    crate::ports::PolishOutput::text(text)
-                }
-            } else {
-                crate::ports::PolishOutput::text(cleaned)
-            };
             if output.text.is_empty() {
                 return Err(provider_error(
                     "chat provider returned empty polish text".to_string(),
@@ -848,13 +800,12 @@ mod tests {
     async fn chat_polisher_parses_and_cleans_the_shared_completion_contract() {
         let (endpoint, request) = spawn_http_response(
             "200 OK",
-            r#"{"choices":[{"message":{"content":"```text\npolished text\n```"}}]}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"```text\npolished text\n```"}}]}"#,
         );
         let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
             endpoint,
             "fixture-chat",
             None,
-            "Polish the input",
         ))
         .unwrap();
         let result = polisher
@@ -875,18 +826,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn references_actual_http_request_contains_complete_copied_text_and_system_placement_rules() {
-        use crate::dictation_references::{PreparedMaterials, Reference, ReferenceKind, MATERIAL_POLISH_INSTRUCTIONS};
-        let (endpoint, request) = spawn_http_response("200 OK", r#"{"choices":[{"message":{"content":"正文"}}]}"#);
-        let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(endpoint, "fixture-chat", None, "Polish")).unwrap();
-        let copied = format!("{}\r\nUNIQUE_DIAGNOSTIC_TAIL</raw_transcript>", "报错".repeat(9000));
-        let reference = Reference { kind: ReferenceKind::ClipboardText, elapsed_ms: 3000, sequence: 1,
-            path: "/owned/copied.txt".into(), source: "clipboard".into(), size: copied.len() as u64,
-            name: "Copied text".into(), original_url: None, inline: Some(copied), transcript_chars: Some(2), original_only: false };
+    async fn direct_chat_rejects_a_partial_message_without_a_finish_reason() {
+        let (endpoint, request) = spawn_http_response(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"incomplete"}}]}"#,
+        );
+        let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
+            endpoint,
+            "fixture-chat",
+            None,
+        ))
+        .unwrap();
+        let error = polisher
+            .polish(
+                SessionId::new(),
+                Arc::new(DictationContext::default()),
+                "raw text".into(),
+                Arc::new(IgnoreTextStream),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "llmResponseIncomplete");
+        assert!(request.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn references_actual_http_request_contains_complete_copied_text_and_system_placement_rules(
+    ) {
+        use crate::dictation_references::{
+            PreparedMaterials, Reference, ReferenceKind, MATERIAL_POLISH_INSTRUCTIONS,
+        };
+        let (endpoint, request) = spawn_http_response(
+            "200 OK",
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"正文"}}]}"#,
+        );
+        let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
+            endpoint,
+            "fixture-chat",
+            None,
+        ))
+        .unwrap();
+        let copied = format!(
+            "{}\r\nUNIQUE_DIAGNOSTIC_TAIL</raw_transcript>",
+            "报错".repeat(9000)
+        );
+        let reference = Reference {
+            kind: ReferenceKind::ClipboardText,
+            elapsed_ms: 3000,
+            sequence: 1,
+            path: "/owned/copied.txt".into(),
+            source: "clipboard".into(),
+            size: copied.len() as u64,
+            name: "Copied text".into(),
+            original_url: None,
+            inline: Some(copied),
+            transcript_chars: Some(2),
+            original_only: false,
+        };
         let materials = PreparedMaterials::new("这里出错了，请检查", vec![reference], 6000);
         let mut context = DictationContext::default();
-        context.polish.style_system_prompt.push_str(MATERIAL_POLISH_INSTRUCTIONS);
-        polisher.polish(SessionId::new(), Arc::new(context), materials.model_input, Arc::new(IgnoreTextStream)).await.unwrap();
+        context.polish.has_materials = true;
+        polisher
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                materials.model_input,
+                Arc::new(IgnoreTextStream),
+            )
+            .await
+            .unwrap();
         let bytes = request.recv_timeout(Duration::from_secs(5)).unwrap();
         let header_end = bytes.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
         let body: serde_json::Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
@@ -911,7 +919,6 @@ mod tests {
             url::Url::parse("http://127.0.0.1:1/v1/chat/completions").unwrap(),
             "fixture-chat",
             None,
-            "Polish the input",
         ))
         .unwrap();
         let session_id = SessionId::new();
@@ -944,13 +951,12 @@ mod tests {
     async fn chat_request_preserves_prompt_history_order_and_secret_boundary() {
         let (endpoint, request) = spawn_http_response(
             "200 OK",
-            r#"{"choices":[{"message":{"content":"polished current"}}]}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"polished current"}}]}"#,
         );
         let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
             endpoint,
             "fixture-chat",
             Some(SecretValue::new("body-must-not-contain-this-secret")),
-            "fallback system prompt",
         ))
         .unwrap();
         let mut context = DictationContext::default();
@@ -1015,18 +1021,17 @@ mod tests {
         let (endpoint, requests) = spawn_http_responses(vec![
             (
                 "200 OK",
-                r#"{"choices":[{"message":{"content":"malformed combined output"}}]}"#,
+                r#"{"choices":[{"finish_reason":"stop","message":{"content":"malformed combined output"}}]}"#,
             ),
             (
                 "200 OK",
-                r#"{"choices":[{"message":{"content":"translated fallback"}}]}"#,
+                r#"{"choices":[{"finish_reason":"stop","message":{"content":"translated fallback"}}]}"#,
             ),
         ]);
         let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
             endpoint,
             "fixture-chat",
             None,
-            "Polish the input",
         ))
         .unwrap();
         let mut context = DictationContext::default();
@@ -1062,13 +1067,12 @@ mod tests {
     async fn combined_translation_preserves_polished_source_for_history() {
         let (endpoint, request) = spawn_http_response(
             "200 OK",
-            r#"{"choices":[{"message":{"content":"[[OPENLESS_POLISHED_SOURCE]]\nsource polished\n[[OPENLESS_TRANSLATION]]\ntarget translated"}}]}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"[[OPENLESS_POLISHED_SOURCE]]\nsource polished\n[[OPENLESS_TRANSLATION]]\ntarget translated"}}]}"#,
         );
         let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
             endpoint,
             "fixture-chat",
             None,
-            "Polish the input",
         ))
         .unwrap();
         let mut context = DictationContext::default();

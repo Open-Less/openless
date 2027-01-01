@@ -508,6 +508,7 @@ impl OpenLessBackend {
         }
         Ok(Self(Arc::new(BackendInner {
             config,
+            reference_store: Default::default(),
             startup_error: None,
             deps,
             clock,
@@ -515,6 +516,7 @@ impl OpenLessBackend {
             state: Arc::new(RwLock::new(MutableState {
                 running: false,
                 dictation: DictationStateSnapshot::default(),
+                reference_lease: None,
                 processing_dictations: HashMap::new(),
                 dictation_context: None,
                 dictation_start_output_target: None,

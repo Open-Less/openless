@@ -377,11 +377,11 @@ async fn passive_startup_verifies_a_transient_denial_without_prompting_or_scanni
         ) -> BoxFuture<'static, Result<Vec<MicrophoneDevice>, BackendError>> {
             panic!("a denied microphone must not be scanned")
         }
-        fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-            panic!("passive checks must not request microphone permission")
-        }
-        fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-            panic!("passive checks must not request accessibility permission")
+        fn request_permission(
+            &self,
+            _: crate::permissions::PermissionTarget,
+        ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
+            panic!("passive checks must not request permission")
         }
         fn permission_snapshot(
             &self,
@@ -428,7 +428,10 @@ async fn passive_startup_verifies_a_transient_denial_without_prompting_or_scanni
         startup.route(true, MacOs, true),
         StartupAction::Proceed
     ));
-    let (permission, devices) = core.scan_microphones(MacOs).await.unwrap();
+    let (permission, devices) = core.scan_microphones(MacOs, Some(Denied)).await.unwrap();
+    assert_eq!(permission, Denied);
+    assert!(devices.is_empty());
+    let (permission, devices) = core.scan_microphones(MacOs, None).await.unwrap();
     assert_eq!(permission, Restricted);
     assert!(devices.is_empty());
 }

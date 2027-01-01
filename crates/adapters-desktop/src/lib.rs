@@ -5,7 +5,6 @@ pub mod coordinator;
 pub mod endpoint_security;
 pub mod external_url;
 pub mod hotkey_events;
-pub mod insertion;
 pub mod live_settings;
 pub mod qa;
 pub mod remote_server;

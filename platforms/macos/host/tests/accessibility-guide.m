@@ -4,6 +4,60 @@
 #include <math.h>
 #import "../src/accessibility_guide_macos.m"
 
+// A named defaults suite can leave a plist after its last key is removed.
+@interface OLMemoryGrantDefaults : NSUserDefaults {
+    NSMutableDictionary<NSString *, id> *_entries;
+}
+@end
+
+@implementation OLMemoryGrantDefaults
+- (void)setObject:(id)value forKey:(NSString *)key {
+    if (!_entries) _entries = [NSMutableDictionary dictionary];
+    _entries[key] = value;
+}
+- (void)removeObjectForKey:(NSString *)key {
+    [_entries removeObjectForKey:key];
+}
+- (id)objectForKey:(NSString *)key {
+    return _entries[key];
+}
+- (NSData *)dataForKey:(NSString *)key {
+    id value = _entries[key];
+    return [value isKindOfClass:NSData.class] ? value : nil;
+}
+@end
+
+static void OLAssertGrantLifecycle(NSData *older, NSData *newer) {
+    OLMemoryGrantDefaults *prefs = [OLMemoryGrantDefaults new];
+    assert([prefs isMemberOfClass:OLMemoryGrantDefaults.class]);
+    __block NSUInteger removals = 0;
+    __block BOOL success = NO;
+    BOOL (^remove)(void) = ^BOOL{
+        removals++;
+        return success;
+    };
+    [prefs setObject:@"2.0.5" forKey:@"OpenLessLastTrustedBuild"];
+    assert(!OLReconcileGrant(prefs, newer, NO, NO, remove));
+    assert(removals == 0);
+    OLRememberGrant(prefs, older);
+    assert([[prefs dataForKey:OLGrantKey] isEqualToData:older]);
+    assert([prefs objectForKey:@"OpenLessLastTrustedBuild"] == nil);
+    assert(!OLReconcileGrant(prefs, newer, NO, YES, remove));
+    assert(!OLReconcileGrant(prefs, newer, YES, NO, remove));
+    assert(removals == 0);
+    assert([[prefs dataForKey:OLGrantKey] isEqualToData:newer]);
+    OLRememberGrant(prefs, older);
+    assert(!OLReconcileGrant(prefs, newer, NO, NO, remove));
+    assert(removals == 1);
+    assert([[prefs dataForKey:OLGrantKey] isEqualToData:older]);
+    success = YES;
+    assert(OLReconcileGrant(prefs, newer, NO, NO, remove));
+    assert([prefs dataForKey:OLGrantKey] == nil);
+    assert(!OLReconcileGrant(prefs, newer, NO, NO, remove));
+    assert(removals == 2);
+    puts("PASS grant lifecycle: restored trust, other instance, failed and successful removal, no repeat");
+}
+
 static void OLAssertNoticeFits(NSString *text, CGFloat width, CGFloat maxHeight) {
     NSTextField *probe = [NSTextField wrappingLabelWithString:text];
     probe.font = [NSFont systemFontOfSize:12];
@@ -31,7 +85,7 @@ static void OLAssertControllerCase(NSURL *appURL, BOOL scoped, BOOL chinese, BOO
             [[OLAccessibilityGuideController alloc] initWithApplicationURL:appURL
                                                                     scoped:scoped
                                                                    chinese:chinese
-                                                                   granted:granted];
+                                                                   granted:granted stale:YES];
         closed = controller.window;
         NSView *content = controller.window.contentView;
         assert((controller.window.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0);
@@ -324,26 +378,43 @@ int main(int argc, const char **argv) {
                 assert(![step.lowercaseString containsString:@"drag"] && ![step containsString:@"拖"]);
             }
         }
-        NSString *older = OLGrantBuildIdentity(@"2.0.5", @"2.0.5-Beta.3");
-        NSString *newer = OLGrantBuildIdentity(@"2.0.5", @"2.0.5-Beta.4");
-        assert(OLGrantBuildIdentity(nil, @"2.0.5-Beta.4") == nil);
-        assert([OLGrantBuildIdentity(@"42", nil) isEqualToString:@"42"]);
-        assert([OLGrantBuildIdentity(@"42", @"42") isEqualToString:@"42"]);
-        assert(OLCanRemoveGrant(newer, older, NO, NO, NO));
-        assert(!OLCanRemoveGrant(newer, newer, NO, NO, NO));
-        assert(!OLCanRemoveGrant(newer, older, YES, NO, NO));
-        assert(!OLCanRemoveGrant(newer, older, NO, YES, NO));
-        assert(!OLCanRemoveGrant(nil, @"old", NO, NO, YES));
-        assert(!OLCanRemoveGrant(@"new", @"old", YES, NO, YES));
-        assert(!OLCanRemoveGrant(@"new", @"old", NO, YES, YES));
-        assert(!OLCanRemoveGrant(@"new", nil, NO, NO, NO));
-        assert(!OLCanRemoveGrant(@"same", @"same", NO, NO, NO));
-        assert(OLCanRemoveGrant(@"new", @"old", NO, NO, NO));
-        assert(OLCanRemoveGrant(@"new", nil, NO, NO, YES));
+        NSData *older = [@"01234567890123456789" dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *newer = [@"98765432109876543210" dataUsingEncoding:NSUTF8StringEncoding];
+        NSMutableDictionary *info = [@{
+            (__bridge NSString *)kSecCodeInfoFlags: @(kSecCodeSignatureAdhoc),
+            (__bridge NSString *)kSecCodeInfoIdentifier: @"com.openless.app",
+            (__bridge NSString *)kSecCodeInfoUnique: newer,
+        } mutableCopy];
+        assert([OLAdHocCDHash(info) isEqualToData:newer]);
+        info[(__bridge NSString *)kSecCodeInfoFlags] = @0;
+        assert(OLAdHocCDHash(info) == nil);
+        info[(__bridge NSString *)kSecCodeInfoFlags] = @(kSecCodeSignatureAdhoc);
+        info[(__bridge NSString *)kSecCodeInfoIdentifier] = @"com.openless.test";
+        assert(OLAdHocCDHash(info) == nil);
+        info[(__bridge NSString *)kSecCodeInfoIdentifier] = @"com.openless.app";
+        info[(__bridge NSString *)kSecCodeInfoUnique] = [NSData data];
+        assert(OLAdHocCDHash(info) == nil);
+        assert(OLAdHocCDHash(@{}) == nil);
+        assert(OLCanRemoveGrant(newer, older, NO, NO));
+        assert(!OLCanRemoveGrant(newer, newer, NO, NO));
+        assert(!OLCanRemoveGrant(newer, older, YES, NO));
+        assert(!OLCanRemoveGrant(newer, older, NO, YES));
+        assert(!OLCanRemoveGrant(nil, older, NO, NO));
+        assert(!OLCanRemoveGrant(newer, nil, NO, NO));
+        assert(!OLCanRemoveGrant(newer, [NSData data], NO, NO));
+        assert(!OLCanRemoveGrant([NSData data], older, NO, NO));
+        OLAssertGrantLifecycle(older, newer);
+        assert(OLCurrentCDHash() == nil); // The test executable is not the packaged app.
         if (argc > 1) {
             [NSApplication sharedApplication];
             NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
             NSURL *appURL = [NSURL fileURLWithPath:@"/Applications/OpenLess.app"];
+            OLAccessibilityGuideController *fresh = [[OLAccessibilityGuideController alloc]
+                initWithApplicationURL:appURL scoped:YES chinese:YES granted:NO stale:NO];
+            assert(fresh.repair.hidden);
+            [fresh repairAccess:nil];
+            assert(!fresh.armed);
+            [fresh close];
             NSString *outputDir = [NSString stringWithUTF8String:argv[1]];
             NSArray<NSDictionary *> *cases = @[
                 @{@"scoped": @NO, @"chinese": @NO, @"prefix": @"legacy-en"},

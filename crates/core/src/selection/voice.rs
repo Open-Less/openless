@@ -26,6 +26,7 @@ use super::intent::{
     selection_voice_instruction_looks_like_translation, SelectionVoiceIntent,
 };
 use crate::shared_types::{PipelineMode, SelectionPolishOutputMode};
+use crate::prompt_compose::PromptInputKind;
 use crate::style_packs::{style_pack_prompt, StylePromptKind};
 use crate::types::{DictationSession, HistoryInsertStatus, HistorySource, PolishMode, SessionId};
 
@@ -554,6 +555,14 @@ impl SelectionVoiceService {
     }
 }
 
+enum VoiceTask<'a> {
+    PolishInstruction,
+    Classify,
+    EditPlan(String),
+    Translate(&'a str),
+    Compose,
+}
+
 struct DiscardTextStream;
 
 impl TextStreamSink for DiscardTextStream {
@@ -573,9 +582,7 @@ impl SelectionVoiceWorkflow {
         session_id: SessionId,
         preferences: &crate::shared_types::UserPreferences,
         input: String,
-        system_prompt: String,
-        translation_target: Option<&str>,
-        edit_plan_input: bool,
+        task: VoiceTask<'_>,
     ) -> Result<String, BackendError> {
         let text = crate::provider_resolution::resolve_selection_text_provider(
             &self.resources.credential_store,
@@ -607,7 +614,7 @@ impl SelectionVoiceWorkflow {
                 ProviderInvocation::for_provider("selection-voice-unused-omni"),
             ),
         };
-        let translation_only = translation_target.is_some();
+        let translation_only = matches!(task, VoiceTask::Translate(_));
         let style_pack = crate::style_packs::builtin_style_pack_for_mode(if translation_only {
             PolishMode::Raw
         } else {
@@ -630,21 +637,33 @@ impl SelectionVoiceWorkflow {
             ),
         );
         context.asr.prompt = None;
-        context.polish.mode = if translation_only {
-            PolishMode::Raw
-        } else {
-            PolishMode::Light
+        let (kind, system, target) = match task {
+            VoiceTask::PolishInstruction => (
+                PromptInputKind::DirectSystem,
+                crate::prompts::selection_voice_instruction_polish_prompt(),
+                None,
+            ),
+            VoiceTask::Classify => (
+                PromptInputKind::DirectSystem,
+                crate::prompts::selection_voice_intent_classification_prompt(),
+                None,
+            ),
+            VoiceTask::EditPlan(prompt) => (PromptInputKind::EditPlan, prompt, None),
+            VoiceTask::Translate(language) => (
+                PromptInputKind::SelectedText,
+                style_pack_prompt(&style_pack, StylePromptKind::Selection),
+                Some(language),
+            ),
+            VoiceTask::Compose => (
+                PromptInputKind::VoiceCompose,
+                crate::prompts::voice_compose_system_prompt(),
+                None,
+            ),
         };
-        context.polish.style_system_prompt = if translation_only {
-            style_pack.prompt
-        } else {
-            system_prompt
-        };
-        context.polish.translation_active = translation_only;
-        context.polish.edit_plan_input = edit_plan_input;
-        context.polish.direct_system_prompt = !translation_only && !edit_plan_input;
-        context.polish.selection_input = edit_plan_input || translation_only;
-        context.polish.translation_target_language = translation_target.unwrap_or_default().into();
+        context.polish.input_kind = kind;
+        context.polish.style_system_prompt = system;
+        context.polish.translation_active = target.is_some();
+        context.polish.translation_target_language = target.unwrap_or_default().into();
         context.polish.hotwords.clear();
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;
@@ -698,9 +717,7 @@ impl SelectionVoiceWorkflow {
             session_id,
             preferences,
             instruction,
-            crate::prompts::selection_voice_instruction_polish_prompt(),
-            None,
-            false,
+            VoiceTask::PolishInstruction,
         )
         .await
     }
@@ -719,9 +736,7 @@ impl SelectionVoiceWorkflow {
                 session_id,
                 preferences,
                 instruction.to_string(),
-                crate::prompts::selection_voice_intent_classification_prompt(),
-                None,
-                false,
+                VoiceTask::Classify,
             )
             .await
         {
@@ -784,7 +799,12 @@ impl SelectionVoiceWorkflow {
             format,
         );
         let raw = self
-            .model_text(session_id, &preferences, input, system_prompt, None, true)
+            .model_text(
+                session_id,
+                &preferences,
+                input,
+                VoiceTask::EditPlan(system_prompt),
+            )
             .await?;
         match parse_edit_plan_with_priority(&raw, format) {
             Ok(plan) => Ok(plan),
@@ -824,9 +844,7 @@ impl SelectionVoiceWorkflow {
                 session_id,
                 preferences,
                 draft.to_string(),
-                crate::prompts::translate_system_prompt(target_language),
-                Some(target_language),
-                false,
+                VoiceTask::Translate(target_language),
             )
             .await?;
         let translated = clean_selection_voice_translation_output(&translated_raw);
@@ -854,10 +872,13 @@ impl SelectionVoiceWorkflow {
         instruction: &str,
     ) -> Result<(String, Option<String>), BackendError> {
         let preferences = self.resources.preferences.get();
-        let input = crate::prompts::voice_compose_user_prompt(instruction, None);
-        let system_prompt = crate::prompts::voice_compose_system_prompt();
         let raw = self
-            .model_text(session_id, &preferences, input, system_prompt, None, false)
+            .model_text(
+                session_id,
+                &preferences,
+                instruction.to_owned(),
+                VoiceTask::Compose,
+            )
             .await?;
         let text = clean_selection_voice_compose_output(&raw);
         if text.is_empty() {

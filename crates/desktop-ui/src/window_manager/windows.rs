@@ -1,8 +1,7 @@
 #![cfg(windows)]
 
 use super::geometry::{
-    OverlayAnchor, PhysicalRect, fit_bounds_in_work_area, fit_outer_window_physical,
-    place_popup_physical, scale_input_rects,
+    OverlayAnchor, PhysicalRect, fit_outer_window_physical, place_popup_physical, scale_input_rects,
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, DisplayId, Pixels, PlatformDisplay, Size, Window, WindowBounds,
@@ -11,7 +10,7 @@ use openless_core::shared_types::ThemeMode;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, time::Instant};
 use windows::Win32::{
-    Foundation::{BOOL, HWND, LPARAM, POINT, RECT},
+    Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
         DwmSetWindowAttribute,
@@ -21,8 +20,9 @@ use windows::Win32::{
         MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
     },
     UI::{
-        HiDpi::{GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+        HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{SetActiveWindow, SetFocus},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
 };
@@ -69,7 +69,7 @@ fn monitors() -> Vec<HMONITOR> {
     monitors
 }
 
-fn monitor_work_and_scale(monitor: HMONITOR) -> Option<(PhysicalRect, f32)> {
+fn monitor_work(monitor: HMONITOR) -> Option<PhysicalRect> {
     if monitor.is_invalid() {
         return None;
     }
@@ -80,20 +80,21 @@ fn monitor_work_and_scale(monitor: HMONITOR) -> Option<(PhysicalRect, f32)> {
     if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         return None;
     }
+    let r = info.rcWork;
+    Some(PhysicalRect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    })
+}
+
+fn monitor_work_and_scale(monitor: HMONITOR) -> Option<(PhysicalRect, f32)> {
+    let work = monitor_work(monitor)?;
     let mut x_dpi = 96;
     let mut y_dpi = 96;
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x_dpi, &mut y_dpi) };
-    let scale = x_dpi.max(96) as f32 / 96.0;
-    let r = info.rcWork;
-    Some((
-        PhysicalRect {
-            left: r.left,
-            top: r.top,
-            right: r.right,
-            bottom: r.bottom,
-        },
-        scale,
-    ))
+    Some((work, x_dpi.max(96) as f32 / 96.0))
 }
 
 fn monitor_for_display_id(id: DisplayId, fallback_hwnd: Option<HWND>) -> HMONITOR {
@@ -111,39 +112,84 @@ fn monitor_for_display_id(id: DisplayId, fallback_hwnd: Option<HWND>) -> HMONITO
 
 pub(super) fn set_dock_visible(_visible: bool) {}
 
-pub(super) fn register_main_window(_w: &Window, _cx: &App) {}
+pub(super) fn register_main_window(w: &Window, _cx: &App) {
+    if let Some(handle) = hwnd(w)
+        && !unsafe { SetWindowSubclass(handle, Some(main_size_proc), 1, 0) }.as_bool()
+    {
+        log::warn!("Could not attach the main window size handler");
+    }
+}
+
+fn main_monitor(handle: HWND) -> Option<(PhysicalRect, f32)> {
+    let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) };
+    let work = monitor_work(monitor)?;
+    let dpi = unsafe { GetDpiForWindow(handle) };
+    (dpi > 0).then_some((work, dpi as f32 / 96.))
+}
+
+pub(super) fn main_work_area(w: &Window, _cx: &App) -> Option<Bounds<Pixels>> {
+    let (work, scale) = main_monitor(hwnd(w)?)?;
+    Some(work.to_logical(scale))
+}
+
+unsafe extern "system" fn main_size_proc(
+    handle: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        unsafe {
+            let _ = RemoveWindowSubclass(handle, Some(main_size_proc), id);
+        }
+    }
+    // Let GPUI supply the maximize bounds and other tracking limits first.
+    let result = unsafe { DefSubclassProc(handle, message, wparam, lparam) };
+    if message == WM_GETMINMAXINFO
+        && lparam.0 != 0
+        && let Some((work, scale)) = main_monitor(handle)
+    {
+        let (x, y) = super::minimum_track_size(work, scale, frame_size(handle));
+        // WM_GETMINMAXINFO owns this writable structure for the call.
+        unsafe {
+            (*(lparam.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
+        }
+        return LRESULT(0);
+    }
+    result
+}
+
+fn frame_size(hwnd: HWND) -> (i32, i32) {
+    let mut win_rect = RECT::default();
+    let mut cli_rect = RECT::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut win_rect).is_ok() && GetClientRect(hwnd, &mut cli_rect).is_ok()
+        {
+            (
+                ((win_rect.right - win_rect.left) - (cli_rect.right - cli_rect.left)).max(0),
+                ((win_rect.bottom - win_rect.top) - (cli_rect.bottom - cli_rect.top)).max(0),
+            )
+        } else {
+            (0, 0)
+        }
+    }
+}
+
+pub(super) fn client_limit(w: &Window, available: Size<Pixels>) -> Size<Pixels> {
+    let Some(handle) = hwnd(w) else {
+        return available;
+    };
+    let (width, height) = frame_size(handle);
+    let scale = w.scale_factor();
+    gpui::size(
+        (available.width - gpui::px(width as f32 / scale)).max(gpui::px(1.)),
+        (available.height - gpui::px(height as f32 / scale)).max(gpui::px(1.)),
+    )
+}
 
 pub(super) fn set_app_appearance(_mode: ThemeMode) {}
-
-/// Fits initial main-window bounds to the primary monitor's actual per-monitor work area.
-pub(super) fn fit_main_bounds(bounds: Bounds<Pixels>, _cx: &App) -> Bounds<Pixels> {
-    let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-    if let Some((work, scale)) = monitor_work_and_scale(primary) {
-        let work_logical = work.to_logical(scale);
-        return fit_bounds_in_work_area(bounds, work_logical, 32.0, 62.0, 400.0, 320.0);
-    }
-    let mut work = RECT::default();
-    let result = unsafe {
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some((&mut work as *mut RECT).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    if result.is_err() {
-        return bounds;
-    }
-    let scale = (unsafe { GetDpiForSystem() } as f32 / 96.0).max(1.0);
-    let work_logical = PhysicalRect {
-        left: work.left,
-        top: work.top,
-        right: work.right,
-        bottom: work.bottom,
-    }
-    .to_logical(scale);
-    fit_bounds_in_work_area(bounds, work_logical, 32.0, 62.0, 400.0, 320.0)
-}
 
 #[derive(Default)]
 struct PendingPresentations(HashMap<AnyWindowHandle, Presentation>);
@@ -275,19 +321,7 @@ fn apply_framed_window_bounds(
     let Some((work, scale)) = monitor_work_and_scale(monitor) else {
         return;
     };
-    let mut win_rect = RECT::default();
-    let mut cli_rect = RECT::default();
-    let (frame_w, frame_h) = unsafe {
-        if GetWindowRect(hwnd, &mut win_rect).is_ok() && GetClientRect(hwnd, &mut cli_rect).is_ok()
-        {
-            (
-                ((win_rect.right - win_rect.left) - (cli_rect.right - cli_rect.left)).max(0),
-                ((win_rect.bottom - win_rect.top) - (cli_rect.bottom - cli_rect.top)).max(0),
-            )
-        } else {
-            (0, 0)
-        }
-    };
+    let (frame_w, frame_h) = frame_size(hwnd);
     let target = fit_outer_window_physical(logical_bounds, work, scale, frame_w, frame_h);
     unsafe {
         let _ = SetWindowPos(

@@ -48,7 +48,7 @@ pub(super) fn dispatch_control(
         "copy_text_to_clipboard" => {
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
             if !text.is_empty() {
-                let destination = openless_linux_host::copy_to_system_clipboard(text)?;
+                let destination = host.clipboard.copy_text(text)?;
                 log::info!(
                     "Copied {} characters to {}",
                     text.chars().count(),
@@ -186,8 +186,8 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
     if let Some(result) = dispatch_sync(host, command, _args) {
         return result.map_err(|error| error.message);
     }
-    let dir = data_dir();
     let backend = host.backend.as_deref();
+    let data_dir = || backend.map(|core| core.data_dir()).ok_or("Backend unavailable");
     if let Some(result) = system::dispatch(host, command, _args) {
         return result;
     }
@@ -1007,8 +1007,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             std::fs::create_dir_all(&downloads)
                 .map_err(|error| format!("创建 Downloads 目录失败：{error}"))?;
             let destination = downloads.join(file_name);
-            let dir = data_dir();
-            openless_linux_host::export_error_logs(&dir, &destination)
+            openless_linux_host::export_error_logs(data_dir()?, &destination)
                 .map_err(|error| format!("{error}"))?;
             Ok(json!({ "written": destination.display().to_string() }))
         }
@@ -1439,11 +1438,8 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .clone()
                 .ok_or_else(|| "运行时未就绪".to_string())?;
             let platform = &backend.services().platform;
-            runtime
-                .block_on(platform.request_microphone_permission())
-                .map_err(|error| error.to_string())?;
             let snapshot = runtime
-                .block_on(platform.permission_snapshot())
+                .block_on(platform.request_permission(openless_core::permissions::PermissionTarget::Microphone))
                 .map_err(|error| error.to_string())?;
             Ok(json!(permission_status(snapshot.microphone)))
         }
@@ -1768,13 +1764,13 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             Ok(json_value(status))
         }
         "get_desktop_onboarding_state" => {
-            let state = openless_application::desktop_files::onboarding(&data_dir())
+            let state = openless_application::desktop_files::onboarding(data_dir()?)
                 .map_err(|error| error.to_string())?;
             Ok(json!({ "finished": state["finished"].as_bool().unwrap_or(false) }))
         }
         "set_desktop_onboarding_finished" => {
             let finished = arg_bool(_args, "finished")?;
-            openless_application::desktop_files::update_onboarding(&data_dir(), |state| {
+            openless_application::desktop_files::update_onboarding(data_dir()?, |state| {
                 state["finished"] = finished.into();
                 state["dismissed"] = false.into();
             }).map_err(|error| error.to_string())?;
@@ -1912,11 +1908,8 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .clone()
                 .ok_or_else(|| "运行时未就绪".to_string())?;
             let platform = &backend.services().platform;
-            runtime
-                .block_on(platform.request_accessibility_permission())
-                .map_err(|error| error.to_string())?;
             let snapshot = runtime
-                .block_on(platform.permission_snapshot())
+                .block_on(platform.request_permission(openless_core::permissions::PermissionTarget::Accessibility))
                 .map_err(|error| error.to_string())?;
             Ok(json!(permission_status(snapshot.accessibility)))
         }
@@ -2069,7 +2062,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             ))
         }
         "get_history" | "history_list" => {
-            let history = read_json(&dir.join("history.json")).unwrap_or_else(|| json!([]));
+            let history = read_json(&data_dir()?.join("history.json")).unwrap_or_else(|| json!([]));
             Ok(json!({ "entries": history, "revision": 0 }))
         }
         other => Err(format!("未实现的命令：{other}")),
@@ -2123,6 +2116,7 @@ mod remote_input_command_tests {
         .unwrap();
         let (host_events, _) = mpsc::channel(16);
         let host = Host {
+            references: Default::default(),
             headless: true,
             shutdown: Default::default(),
             backend: Some(Arc::new(backend)),
@@ -2132,6 +2126,7 @@ mod remote_input_command_tests {
             host_events,
             selection_preview_pending: Default::default(),
             ask: None,
+            clipboard: Default::default(),
             voice_edit: Default::default(),
             text_access: Default::default(),
             global_shortcuts: Default::default(),

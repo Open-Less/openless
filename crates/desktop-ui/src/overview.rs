@@ -270,7 +270,7 @@ impl Workspace {
         o.report.activity_unavailable.hash(&mut h);
         o.report.recent.hash(&mut h);
         self.history.snapshot_generation.hash(&mut h);
-        self.copied.hash(&mut h);
+        self.copy_feedback.hash(&mut h);
         self.loading.hash(&mut h);
         self.ready.hash(&mut h);
         self.history_unavailable.hash(&mut h);
@@ -552,7 +552,7 @@ impl Workspace {
         let (total, daily_average) = o.report.trend(o.period, o.metric);
         let n = o.points().len().max(1);
         let average = o.number(daily_average, l);
-        let segments = p.segments();
+        let segments = p.segments("activity-period");
         let buttons = segments
             .track()
             .children([false, true].into_iter().map(|month| {
@@ -574,7 +574,7 @@ impl Workspace {
                         cx.notify();
                     }))
             }));
-        let segments = p.segments();
+        let segments = p.segments("activity-metric");
         let metrics = segments.track().children(
             [
                 (ActivityMetric::Count, "overview.metricName.count"),
@@ -935,6 +935,7 @@ impl Workspace {
                         .surface(p.card)
                         .flex_1()
                         .min_h_0()
+                        .px(dp(space::CONTROL))
                         .pb(dp(6.)),
                     )
                 },
@@ -944,7 +945,7 @@ impl Workspace {
         let r = &self.records[i];
         let id = r.id.clone();
         let copy = id.clone();
-        let copied = self.copied.as_deref() == Some(id.as_str());
+        let copied = self.is_copied(id.as_str());
         let p = self.p;
         let metadata = format!(
             "{} · {} · {}",
@@ -976,7 +977,8 @@ impl Workspace {
             .h(dp(RECENT_ROW_HEIGHT))
             .justify_center()
             .gap(dp(3.))
-            .px(dp(14.))
+            .px(dp(14. - space::CONTROL))
+            .rounded(radius::inner(radius::CARD, space::CONTROL))
             .border_b_1()
             .border_color(p.hairline())
             .hover(move |s| s.bg(p.hover.opacity(0.65)))

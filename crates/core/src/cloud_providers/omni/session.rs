@@ -18,9 +18,7 @@ use crate::ports::{
 };
 use crate::types::SessionId;
 
-use super::output::{
-    build_realtime_omni_prompt, finalize_omni_output, OmniDictationStream, PromptEcho,
-};
+use super::output::{finalize_omni_output, OmniDictationStream, PromptEcho};
 use super::{
     attach_omni_usage_observer, build_omni_provider_with_task_spawner, cancelled_omni_error,
     omni_usage_purpose, validate_omni_context,
@@ -338,7 +336,7 @@ impl OmniSession {
         let (system_prompt, document_permit) = if provider.is_realtime() {
             let context = self.context.read();
             (
-                build_realtime_omni_prompt(&context),
+                context.compile_omni(false).system,
                 context.document_request_permit(),
             )
         } else {
@@ -634,12 +632,15 @@ impl DictationEngine for SharedOmniDictationEngine {
             let model_accepts_materials =
                 !transcription_only && (!is_live || !provider.is_realtime());
             let sends_materials = model_accepts_materials && !request_materials.is_empty();
-            let (system_prompt, omni_user_prompt) = if transcription_only {
+            let crate::CompiledPrompt {
+                system: system_prompt,
+                user: omni_user_prompt,
+                protocol,
+                ..
+            } = if transcription_only {
                 Default::default()
-            } else if provider.is_realtime() {
-                (build_realtime_omni_prompt(&context), String::new())
             } else {
-                context.effective_omni_prompts(sends_materials)
+                context.compile_omni(sends_materials)
             };
             let user_text = if sends_materials {
                 if omni_user_prompt.is_empty() {
@@ -673,7 +674,7 @@ impl DictationEngine for SharedOmniDictationEngine {
             };
             let echo = Arc::new(PromptEcho::new(&[&system_prompt, &omni_user_prompt]));
             let stream = Arc::new(Mutex::new(OmniDictationStream::new(
-                context.polish.translation_active,
+                protocol == crate::ReplyProtocol::TranslationSections,
                 Arc::clone(&echo),
             )));
             let on_delta = {
@@ -733,16 +734,11 @@ impl DictationEngine for SharedOmniDictationEngine {
             let live_text = (!sends_materials)
                 .then(|| stream.lock().live_text())
                 .flatten();
-            let result = result.map(|output| {
+            let result = result.and_then(|output| {
                 if transcription_only {
-                    (live_text.unwrap_or_else(|| output.trim().to_string()), None)
+                    Ok((live_text.unwrap_or_else(|| output.trim().to_string()), None))
                 } else {
-                    finalize_omni_output(
-                        &output,
-                        context.polish.translation_active,
-                        live_text,
-                        &echo,
-                    )
+                    finalize_omni_output(&output, protocol, live_text, &echo)
                 }
             });
             let (output, source_text) = match result {

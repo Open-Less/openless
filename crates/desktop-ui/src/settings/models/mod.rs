@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 mod catalog;
 mod experimental;
 mod library;
@@ -308,7 +309,7 @@ impl Workspace {
                     s.settings.models.error = Some(msg.clone());
                     s.settings.models.error_from_scan = false;
                     if !s.on_models() {
-                        s.toast(msg, true, cx);
+                        s.toast_status(msg, ToastTone::Error, cx);
                     }
                 }
             }
@@ -421,11 +422,9 @@ impl Workspace {
         self.setting(
             "settings.providers.localModelLabel",
             "",
-            self.picker(
-                "local-model-choice",
-                name,
-                options,
-                cx,
+            self.dropdown(
+                crate::ui::Dropdown::new("local-model-choice", name, options),
+                cx.weak_entity(),
                 move |s, index, _, cx| {
                     s.use_local_model(targets[index].clone(), ModelSelection::RuntimeOnly, cx)
                 },

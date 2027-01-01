@@ -212,15 +212,16 @@ impl Workspace {
             .unwrap_or_else(|| target.clone().into());
         let id: ElementId = "translation-target".into();
         let name = self.t("translation.target.title");
-        let select = self.picker_select_searchable(
-            id,
-            format!("{name} · {selected}").into(),
-            selected,
-            true,
-            Some(p.bg),
-            self.t("translation.searchLanguages"),
-            entries,
-            cx,
+        let select = self.dropdown(
+            crate::ui::Dropdown::from_options(
+                id,
+                selected.clone(),
+                entries,
+                Some(self.t("translation.searchLanguages")),
+            )
+            .named(format!("{name} · {selected}"))
+            .fill(p.bg),
+            cx.weak_entity(),
             move |s, index, _, cx| {
                 let next = if index == 0 {
                     String::new()

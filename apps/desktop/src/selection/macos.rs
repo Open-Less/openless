@@ -1,6 +1,6 @@
 pub(crate) use crate::build_identity::newline_policy::is_terminal_target_metadata;
-pub(crate) use openless_desktop_host::selection::bound_native;
-use openless_desktop_host::selection::{direct_delivery, target_position};
+pub(crate) use openless_core::text_delivery::bound_native;
+use openless_core::text_delivery::target_position;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -59,7 +59,7 @@ impl SelectionInsertionTarget {
         unsafe { crate::host_document::macos::captured_input_position(element.raw(), bundle) }
     }
 
-    fn is_native_bound(&self) -> bool {
+    pub(crate) fn is_native_bound(&self) -> bool {
         !self.captured_via_clipboard
             && self.dictation_position.is_some()
             && self.macos.as_ref().is_some_and(|captured| {
@@ -178,8 +178,6 @@ pub(crate) fn capture_current_caret(
 ) -> SelectionInsertionTarget {
     let mut current = capture_insertion_target(CapturePurpose::Delivery);
     current.cancelled = std::sync::Arc::clone(&original.cancelled);
-    // Bind only the newly selected destination, never the recording-time field.
-    current.bind_replacement(selected_fingerprint);
     current
 }
 
@@ -250,18 +248,13 @@ fn capture_insertion_target(purpose: CapturePurpose) -> SelectionInsertionTarget
 }
 
 pub(crate) fn capture_selection_text(
+    clipboard: &crate::insertion::Clipboard,
     target: &mut SelectionInsertionTarget,
 ) -> Result<Option<String>, openless_core::BackendError> {
     if !macos_ax::is_accessibility_trusted() {
         return Err(openless_core::BackendError::new(
             openless_core::BackendErrorCode::Platform,
             "selectionPolishAccessibilityRequired",
-        ));
-    }
-    if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
-        return Err(openless_core::BackendError::new(
-            openless_core::BackendErrorCode::InvalidArgument,
-            "selectionPolishSecureInputBlocked",
         ));
     }
     let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly();
@@ -285,6 +278,9 @@ pub(crate) fn capture_selection_text(
         return Ok(None);
     }
 
+    if is_terminal(target) {
+        return Ok(None);
+    }
     if !material_insertion_target_is_current(target) {
         return Err(openless_core::BackendError::new(
             openless_core::BackendErrorCode::Cancelled,
@@ -292,137 +288,20 @@ pub(crate) fn capture_selection_text(
         ));
     }
 
-    match crate::insertion::capture_selection_via_clipboard() {
-        Ok(Some(text)) if !text.is_empty() => {
+    match clipboard.capture_selection(target) {
+        Ok((Some(text), _)) if !text.is_empty() => {
             target.captured_via_clipboard = true;
             Ok(Some(text))
         }
         Ok(_) => Ok(None),
         Err(error) => {
             log::warn!("[selection] macOS clipboard selection capture failed: {error}");
-            Ok(None)
-        }
-    }
-}
-
-pub(crate) fn protect_selection_original(
-    target: &SelectionInsertionTarget,
-    text: &str,
-) -> Result<(), String> {
-    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("selection session cancelled".into());
-    }
-    let revision = crate::insertion::copy_text_to_clipboard_guarded(text, || {
-        !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
-    })?;
-    *target.original_clipboard.lock() = revision;
-    if target.original_clipboard.lock().is_none() {
-        return Err("selectionOriginalCopyFailed".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn selection_result_fallback(
-    target: &SelectionInsertionTarget,
-    text: &str,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-        return Err(openless_core::BackendError::new(
-            openless_core::BackendErrorCode::Cancelled,
-            "selection session cancelled",
-        ));
-    }
-    let expected = *target.original_clipboard.lock();
-    if crate::insertion::copy_text_to_clipboard_if_current(text, expected, || {
-        !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
-    })
-    .map_err(|error| {
-        openless_core::BackendError::new(openless_core::BackendErrorCode::Platform, error)
-    })? {
-        Ok(openless_core::InsertOutcome::CopiedFallback)
-    } else {
-        Err(openless_core::BackendError::new(
-            openless_core::BackendErrorCode::InvalidState,
-            "selectionResultInHistory",
-        )
-        .target_unavailable())
-    }
-}
-
-fn map_selection_paste_status(
-    status: crate::types::InsertStatus,
-    fallback: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    match status {
-        crate::types::InsertStatus::Inserted => Ok(openless_core::InsertOutcome::Inserted),
-        crate::types::InsertStatus::PasteSent => Ok(openless_core::InsertOutcome::PasteSent),
-        crate::types::InsertStatus::CopiedFallback => {
-            Ok(openless_core::InsertOutcome::CopiedFallback)
-        }
-        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested => fallback(),
-    }
-}
-
-pub(crate) fn insert_selection_result(
-    target: &SelectionInsertionTarget,
-    source_text: &str,
-    text: &str,
-    inserter: &crate::insertion::TextInserter,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if target.read_only_target {
-        return selection_result_fallback(target, text);
-    }
-
-    let paste = |native: bool| {
-        let expected = *target.original_clipboard.lock();
-        let status = inserter.insert_selection_guarded(text, expected, || {
-            if native {
-                selection_insertion_target_is_current(target)
-            } else {
-                non_native_paste_is_current(target)
-            }
-        });
-        map_selection_paste_status(status, || selection_result_fallback(target, text))
-    };
-    if !target.is_native_bound() {
-        return paste(false);
-    }
-
-    direct_delivery::deliver(
-        || {
-            let _delivery = crate::insertion::clipboard_delivery::lock();
-            direct_delivery::native_result(crate::host_document::replace_selection_direct(
-                source_text,
-                text,
-                || selection_insertion_target_is_current(target),
-                target,
-            ))
-        },
-        |error| {
-            after_selection_rejection(
+            Err(openless_core::BackendError::new(
+                openless_core::BackendErrorCode::Platform,
                 error,
-                || paste(true),
-                || selection_result_fallback(target, text),
-            )
-        },
-    )
-}
-
-fn after_selection_rejection(
-    error: openless_core::BackendError,
-    paste: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
-    backup: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if error.code != openless_core::BackendErrorCode::Platform {
-        // AX may still be processing the write. The caller can read the
-        // original control again, but must never post Cmd+V here.
-        return Err(error);
+            ))
+        }
     }
-    if error.message != bound_native::Failure::Unavailable.message() {
-        return backup();
-    }
-    // A rejected preflight has made no edit. Send exactly one guarded paste.
-    paste()
 }
 
 fn opaque_target_token(domain: &str, value: impl std::hash::Hash) -> String {
@@ -681,16 +560,19 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
     }
 }
 
-fn terminal_destination_is_current(
-    target: &SelectionInsertionTarget,
+fn terminal_window_matches(
     app: &MacosSelectionTarget,
+    front: Option<i32>,
+    window_for: impl FnOnce(i32) -> Option<u32>,
 ) -> bool {
-    !selection_insertion_target_is_cancelled(target)
-        && !target.read_only_target
-        && app.dictation_window.is_some()
-        && app.dictation_element.is_some()
-        && app.dictation_ax_window.is_some()
-        && delivery_focus_is_current(target)
+    let (Some(pid), Some(window)) = (app.front_app_pid, app.dictation_window) else {
+        return false;
+    };
+    pid > 0 && window != 0 && front == Some(pid) && window_for(pid) == Some(window)
+}
+
+pub(crate) fn is_terminal(target: &SelectionInsertionTarget) -> bool {
+    target.macos.as_ref().is_some_and(is_terminal_destination)
 }
 
 fn is_terminal_destination(app: &MacosSelectionTarget) -> bool {
@@ -704,28 +586,27 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     if selection_insertion_target_is_cancelled(target) || app.front_app_pid.is_none() {
         return false;
     }
-    // Terminals gate document/caret reads, so they never expose a native text
-    // binding. Like Beta.2, verify only the captured app/window/element identity
-    // and focus rather than requiring a caret range.
+    // Window identity authorizes dispatch. A subsequent receipt binds the echoed span separately.
     if is_terminal_destination(app) {
-        return terminal_destination_is_current(target, app);
+        return terminal_window_matches(app, current_front_app_pid(), macos_front_window_id);
     }
-    // A process and window cannot distinguish two editors in the same app.
-    // A user who pinned the recording-time field must still have that field.
-    if (!app.bound_at_delivery && !target.is_native_bound())
-        || target.read_only_target
-        || !app
-            .dictation_element
-            .as_ref()
-            .is_some_and(|element| element.accepts_text())
-        || target.dictation_position != target.current_position()
-    {
-        return false;
-    }
-    if !delivery_focus_is_current(target) {
-        return false;
-    }
-    target.replacement_unchanged(selected_fingerprint)
+    target.dictation_position == target.current_position()
+        && delivery_focus_is_current(target)
+        && editor_binding_matches(target)
+}
+
+/// A receipt verifies the current range and text separately. Preserve the
+/// original fingerprint when replacing a recording-time selection.
+pub(crate) fn editor_binding_matches(target: &SelectionInsertionTarget) -> bool {
+    target.macos.as_ref().is_some_and(|app| {
+        (app.bound_at_delivery || target.is_native_bound())
+            && !target.read_only_target
+            && app
+                .dictation_element
+                .as_ref()
+                .is_some_and(|element| element.accepts_text())
+            && target.replacement_unchanged(selected_fingerprint)
+    })
 }
 
 /// Re-verifies that the captured foreground application, window, and (when
@@ -869,7 +750,7 @@ fn non_native_paste_flags_allowed(
         && !bundle_id.is_some_and(crate::host_document::is_terminal_bundle_id)
 }
 
-fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
+pub(crate) fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     let Some(captured) = target.macos.as_ref() else {
         return false;
     };
@@ -889,34 +770,6 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     {
         return false;
     }
-    if !material_insertion_target_is_current(target) {
-        return false;
-    }
-    if captured
-        .front_app
-        .as_deref()
-        .is_some_and(|name| current_front_app().as_deref() != Some(name))
-    {
-        return false;
-    }
-    let Some(pid) = captured.front_app_pid else {
-        return false;
-    };
-    if let Some(window) = captured.dictation_ax_window.as_ref() {
-        if !window.is_focused_window(pid) {
-            return false;
-        }
-    }
-    if let Some(element) = captured.dictation_element.as_ref() {
-        if !element.is_current() {
-            return false;
-        }
-        if let Some(window) = captured.dictation_ax_window.as_ref() {
-            if !element.belongs_to_window(window) {
-                return false;
-            }
-        }
-    }
     if target.dictation_position.is_some()
         && !target_position::unchanged(target.dictation_position, target.current_position())
     {
@@ -927,10 +780,11 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
 }
 
 pub(crate) fn validate_selection_insertion_target(
+    clipboard: &crate::insertion::Clipboard,
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
-    use openless_desktop_host::selection::non_native::{self, NonNativeOutcome};
+    use openless_core::text_delivery::non_native::{self, NonNativeOutcome};
 
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return SelectionInsertionTargetValidation::TargetChanged;
@@ -947,7 +801,7 @@ pub(crate) fn validate_selection_insertion_target(
             || non_native_paste_is_current(target),
             read_selection_for_validation,
             crate::insertion::clipboard_sequence,
-            crate::insertion::capture_selection_via_clipboard_with_receipt,
+            || clipboard.capture_selection(target),
         ) {
             NonNativeOutcome::Valid => SelectionInsertionTargetValidation::Valid,
             NonNativeOutcome::TargetChanged => SelectionInsertionTargetValidation::TargetChanged,
@@ -2223,7 +2077,7 @@ mod tests {
             BackendErrorCode::OutcomeUnknown,
             "selectionPolishWriteUnconfirmed",
         );
-        let result = after_selection_rejection(
+        let result = openless_core::text_delivery::direct_delivery::after_selection_rejection(
             unknown.clone(),
             || panic!("the asynchronous AX write may already have succeeded"),
             || panic!("the caller must check the receipt before copying"),
@@ -2234,7 +2088,7 @@ mod tests {
             "selectionPolishSelectionChanged",
         );
         assert_eq!(
-            after_selection_rejection(
+            openless_core::text_delivery::direct_delivery::after_selection_rejection(
                 changed,
                 || panic!("selection changed"),
                 || Ok(InsertOutcome::CopiedFallback)
@@ -2242,18 +2096,20 @@ mod tests {
             Ok(InsertOutcome::CopiedFallback)
         );
         let cancelled = BackendError::new(BackendErrorCode::Cancelled, "cancelled");
-        assert!(after_selection_rejection(
-            cancelled,
-            || panic!("cancellation cannot authorize a paste"),
-            || panic!("cancellation cannot authorize a copy"),
-        )
-        .is_err());
+        assert!(
+            openless_core::text_delivery::direct_delivery::after_selection_rejection(
+                cancelled,
+                || panic!("cancellation cannot authorize a paste"),
+                || panic!("cancellation cannot authorize a copy"),
+            )
+            .is_err()
+        );
         let unavailable = BackendError::new(
             BackendErrorCode::Platform,
             "selectionPolishTargetUnavailable",
         );
         assert_eq!(
-            after_selection_rejection(
+            openless_core::text_delivery::direct_delivery::after_selection_rejection(
                 unavailable,
                 || Ok(InsertOutcome::PasteSent),
                 || panic!("preflight only")
@@ -2266,35 +2122,47 @@ mod tests {
     fn macos_paste_status_mapping_handles_inserted_paste_sent_copied_and_fallback() {
         let mut fallback_calls = 0usize;
         assert_eq!(
-            map_selection_paste_status(crate::types::InsertStatus::Inserted, || {
-                fallback_calls += 1;
-                Ok(openless_core::InsertOutcome::CopiedFallback)
-            })
+            openless_core::text_delivery::direct_delivery::finish_selection_paste(
+                openless_core::text_delivery::clipboard_delivery::PasteResult::Confirmed,
+                || {
+                    fallback_calls += 1;
+                    Ok(openless_core::InsertOutcome::CopiedFallback)
+                }
+            )
             .unwrap(),
             openless_core::InsertOutcome::Inserted
         );
         assert_eq!(
-            map_selection_paste_status(crate::types::InsertStatus::PasteSent, || {
-                fallback_calls += 1;
-                Ok(openless_core::InsertOutcome::CopiedFallback)
-            })
+            openless_core::text_delivery::direct_delivery::finish_selection_paste(
+                openless_core::text_delivery::clipboard_delivery::PasteResult::Sent,
+                || {
+                    fallback_calls += 1;
+                    Ok(openless_core::InsertOutcome::CopiedFallback)
+                }
+            )
             .unwrap(),
             openless_core::InsertOutcome::PasteSent
         );
         assert_eq!(
-            map_selection_paste_status(crate::types::InsertStatus::CopiedFallback, || {
-                fallback_calls += 1;
-                Ok(openless_core::InsertOutcome::CopiedFallback)
-            })
+            openless_core::text_delivery::direct_delivery::finish_selection_paste(
+                openless_core::text_delivery::clipboard_delivery::PasteResult::Copied,
+                || {
+                    fallback_calls += 1;
+                    Ok(openless_core::InsertOutcome::CopiedFallback)
+                }
+            )
             .unwrap(),
             openless_core::InsertOutcome::CopiedFallback
         );
         assert_eq!(fallback_calls, 0);
         assert_eq!(
-            map_selection_paste_status(crate::types::InsertStatus::NotRequested, || {
-                fallback_calls += 1;
-                Ok(openless_core::InsertOutcome::CopiedFallback)
-            })
+            openless_core::text_delivery::direct_delivery::finish_selection_paste(
+                openless_core::text_delivery::clipboard_delivery::PasteResult::Skipped,
+                || {
+                    fallback_calls += 1;
+                    Ok(openless_core::InsertOutcome::CopiedFallback)
+                }
+            )
             .unwrap(),
             openless_core::InsertOutcome::CopiedFallback
         );
@@ -2407,15 +2275,27 @@ mod tests {
         // Pinned terminal targets have no caret range and no native binding.
         assert!(!target.is_native_bound());
         assert!(target.dictation_position.is_none());
-        // Without a captured element/window the terminal cannot be verified.
-        assert!(!terminal_destination_is_current(&target, &app));
+        assert!(terminal_window_matches(&app, Some(11), |pid| {
+            assert_eq!(pid, 11);
+            Some(7)
+        }));
+        assert!(!terminal_window_matches(&app, Some(11), |_| Some(8)));
+        assert!(!terminal_window_matches(&app, Some(11), |_| None));
+        assert!(!terminal_window_matches(&app, Some(12), |_| panic!(
+            "wrong application"
+        )));
         assert!(!dictation_destination_is_current(&target));
         let mut read_only = target.clone();
         read_only.read_only_target = true;
-        assert!(!terminal_destination_is_current(&read_only, &app));
+        assert!(!dictation_destination_is_current(&read_only));
+        assert!(terminal_window_matches(
+            read_only.macos.as_ref().unwrap(),
+            Some(11),
+            |_| Some(7)
+        ));
         let mut cancelled = target;
         cancelled.cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        assert!(!terminal_destination_is_current(&cancelled, &app));
+        assert!(selection_insertion_target_is_cancelled(&cancelled));
         assert!(!dictation_destination_is_current(&cancelled));
     }
 

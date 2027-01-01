@@ -6,6 +6,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "windows-smoke.ps1")
+Assert-DisposableSmokeAccount
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -ReferencedAssemblies @("System.Windows.Forms") @"
 using System;
@@ -45,32 +47,22 @@ public sealed class DelayedClipboardReader {
 }
 "@
 
-function Restore-ClipboardValue($Value) {
-  if ($null -eq $Value) {
-    cmd /c "echo off | clip" | Out-Null
-    return
-  }
-  Set-Clipboard -Value $Value
-}
+$sequence = Set-SmokeClipboard $InsertedText
+$reader = [DelayedClipboardReader]::new($ConsumerDelayMs)
+$reader.Start()
 
-$originalClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
-try {
-  Set-Clipboard -Value $InsertedText
-  $reader = [DelayedClipboardReader]::new($ConsumerDelayMs)
-  $reader.Start()
-
-  Start-Sleep -Milliseconds $RestoreDelayMs
-  Restore-ClipboardValue $PreviousText
-  $observedText = $reader.JoinAndGetResult()
-  $result = [pscustomobject]@{
-    consumerDelayMs = $ConsumerDelayMs
-    restoreDelayMs = $RestoreDelayMs
-    insertedText = $InsertedText
-    previousText = $PreviousText
-    observedText = $observedText
-    matchedInserted = ($observedText -eq $InsertedText)
-  }
-  $result | ConvertTo-Json -Compress
-} finally {
-  Restore-ClipboardValue $originalClipboard
+Start-Sleep -Milliseconds $RestoreDelayMs
+Set-SmokeClipboard $PreviousText $sequence | Out-Null
+$observedText = $reader.JoinAndGetResult()
+if ($observedText -cne $InsertedText -and $observedText -cne $PreviousText) {
+  throw 'Clipboard consumer saw an unexpected value.'
 }
+$result = [pscustomobject]@{
+  consumerDelayMs = $ConsumerDelayMs
+  restoreDelayMs = $RestoreDelayMs
+  insertedText = $InsertedText
+  previousText = $PreviousText
+  observedText = $observedText
+  matchedInserted = ($observedText -eq $InsertedText)
+}
+$result | ConvertTo-Json -Compress

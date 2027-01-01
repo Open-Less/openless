@@ -1,5 +1,5 @@
 use openless_core::{
-    CapsulePayload, CapsuleState, CapsuleStyle, DictationInsertStatus, DictationPhase,
+    CapsulePayload, CapsuleState, DictationInsertStatus, DictationPhase,
     DictationResult, DictationStateSnapshot, VoiceActivationPhase, VoiceActivationStateSnapshot,
 };
 
@@ -16,7 +16,6 @@ pub fn core_capsule_hide_delay(state: CapsuleState) -> Option<u64> {
 pub fn dictation_completion_payload(
     result: &DictationResult,
     current: &DictationStateSnapshot,
-    style: CapsuleStyle,
 ) -> Option<CapsulePayload> {
     if current
         .session_id
@@ -47,7 +46,6 @@ pub fn dictation_completion_payload(
         style_pack_name: None,
         operating: false,
         warming: false,
-        capsule_style: style,
         selection_polish: false,
         qa: false,
     })
@@ -118,7 +116,7 @@ pub fn can_present_feedback(
         )
 }
 
-pub fn voice_activation_payload(enabled: bool, style: CapsuleStyle) -> CapsulePayload {
+pub fn voice_activation_payload(enabled: bool) -> CapsulePayload {
     CapsulePayload {
         reference_count: 0,
         reference_notice: None,
@@ -141,7 +139,6 @@ pub fn voice_activation_payload(enabled: bool, style: CapsuleStyle) -> CapsulePa
         style_pack_name: None,
         operating: false,
         warming: false,
-        capsule_style: style,
         selection_polish: false,
         qa: false,
     }

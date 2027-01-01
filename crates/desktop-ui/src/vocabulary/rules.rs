@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use gpui_component::input::Input;
 use openless_core::{BackendError, BackendErrorCode, RuleSource};
 
@@ -57,7 +58,7 @@ impl Workspace {
                     if s.vocabulary.editing_rule_id.as_ref() == Some(&id) {
                         s.reset_rule_form();
                     }
-                    s.toast(s.t("vocab.corrections.deleted"), false, cx);
+                    s.toast_status(s.t("vocab.corrections.deleted"), ToastTone::Done, cx);
                     if s.vocabulary.removal.as_ref() == Some(&target)
                         && s.vocabulary.staged.is_none()
                     {
@@ -66,7 +67,7 @@ impl Workspace {
                 }
                 Err(error) => {
                     s.vocabulary.finish_removal(&target);
-                    s.toast(error.to_string(), true, cx);
+                    s.toast_status(error.to_string(), ToastTone::Error, cx);
                 }
             },
         );
@@ -103,7 +104,7 @@ impl Workspace {
                         {
                             s.reset_rule_form();
                         }
-                        s.toast(s.t("vocab.corrections.deleted"), false, cx);
+                        s.toast_status(s.t("vocab.corrections.deleted"), ToastTone::Done, cx);
                     },
                 );
             },
@@ -194,7 +195,7 @@ impl Workspace {
                             |s, result, cx| match result {
                                 Ok(_) => {
                                     s.reset_rule_form();
-                                    s.toast(s.t("common.saved"), false, cx);
+                                    s.toast_status(s.t("common.saved"), ToastTone::Done, cx);
                                 }
                                 Err(e) => {
                                     s.vocabulary.rule_error = Some(format_rule_error(&e, s.lang));
@@ -396,7 +397,7 @@ impl Workspace {
                                     async move { Ok(core.set_correction_rule_enabled(&key, yes)?) },
                                     |s, r, cx| {
                                         if let Err(e) = r {
-                                            s.toast(e.to_string(), true, cx);
+                                            s.toast_status(e.to_string(), ToastTone::Error, cx);
                                         }
                                     },
                                 );

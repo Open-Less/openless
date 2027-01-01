@@ -8,7 +8,7 @@ use super::{
     TOOLBAR_SURFACE_TRANSFORM_MS, TOOLTIP_DURATION_MS, TOOLTIP_OFFSET, bezier_peak, config,
     trigger_replay, update_config,
 };
-use crate::{shell::Workspace, widgets::*};
+use crate::{shell::Workspace, ui::ToastTone, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use openless_capsule::motion::Ease;
@@ -475,7 +475,15 @@ impl Workspace {
                 self.packs.market.loaded_at = std::time::Instant::now();
             }
             MotionKind::Toast => {
-                self.toast(format!("Motion · {} ({:.2}x)", kind.label(), config().effective_speed()), false, cx);
+                self.toast_status(
+                    format!(
+                        "Motion · {} ({:.2}x)",
+                        kind.label(),
+                        config().effective_speed()
+                    ),
+                    ToastTone::Done,
+                    cx,
+                );
             }
             MotionKind::Page => {
                 self.motion.page.replay(w);
@@ -577,7 +585,7 @@ impl Workspace {
         let tab = self.tuning.tab;
         let dirty = cfg.kind_dirty(tab);
 
-        let speed_seg = p.segments();
+        let speed_seg = p.segments("motion-speed");
         let speed_switch = speed_seg
             .track()
             .child(
@@ -599,7 +607,7 @@ impl Workspace {
                     })),
             );
 
-        let tabs_seg = p.segments();
+        let tabs_seg = p.segments("motion-tuning-tabs");
         let tabs = row()
             .id("motion-tabs")
             .w_full()
@@ -794,7 +802,11 @@ impl Workspace {
                                     ))
                                     .hover_label_in("motion-header", Placement::Bottom, hint)
                                     .on_press(self.click(cx, |s, _, cx| {
-                                        s.copy_for("motion-tokens", config().format_tokens(), cx);
+                                        s.copy_for_key(
+                                            "motion-tokens",
+                                            config().format_tokens(),
+                                            cx,
+                                        );
                                     }))
                             })
                             .child(

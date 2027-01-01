@@ -5,6 +5,7 @@ use crate::{
         TOAST_ICON_SWAP_MS, TOAST_LINE_IN_DELAY_MS, TOAST_LINE_IN_END_MS, TOAST_LINE_OUT_MS,
         TOAST_OPACITY_MS,
     },
+    notifications::{NotifAction, NotifKind, NotificationSpec},
     shell::Workspace,
     widgets::*,
 };
@@ -26,30 +27,147 @@ pub(crate) enum ToastTone {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToastKind {
+enum ToastKind {
     Status(ToastTone),
     Action { undo: bool },
     Progress,
 }
 
 #[derive(Clone)]
-pub(crate) struct ToastAction {
-    pub(crate) label: SharedString,
-    pub(crate) callback: ToastCallback,
+struct ToastAction {
+    label: SharedString,
+    callback: ToastCallback,
 }
 
 #[derive(Clone)]
-pub(crate) struct ToastRequest {
-    pub(crate) id: u64,
-    pub(crate) message: SharedString,
-    pub(crate) kind: ToastKind,
-    pub(crate) action: Option<ToastAction>,
-    pub(crate) restored_label: Option<SharedString>,
-    pub(crate) duration_ms: Option<f32>,
+struct ToastRequest {
+    id: u64,
+    message: SharedString,
+    kind: ToastKind,
+    action: Option<ToastAction>,
+    restored_label: Option<SharedString>,
+    duration_ms: Option<f32>,
+}
+
+/// Consuming the token prevents two finish handlers from resolving one request.
+pub(crate) struct ProgressToast(u64);
+
+pub(crate) struct CompletionNotice {
+    message: SharedString,
+    tone: ToastTone,
+    action: Option<ToastAction>,
+    inbox: Option<NotificationSpec>,
+    background: bool,
+}
+
+impl CompletionNotice {
+    pub(crate) fn inline(message: impl Into<SharedString>, tone: ToastTone) -> Self {
+        Self {
+            message: message.into(),
+            tone,
+            action: None,
+            inbox: None,
+            background: false,
+        }
+    }
+
+    pub(crate) fn done(title: SharedString, detail: impl Into<SharedString>) -> Self {
+        let mut result = Self::inline(title.clone(), ToastTone::Done);
+        result.inbox = Some(NotificationSpec::new(title, detail, NotifKind::Success));
+        result
+    }
+
+    pub(crate) fn failed(title: SharedString, detail: impl Into<SharedString>) -> Self {
+        let detail = detail.into();
+        let mut result = Self::inline(detail.clone(), ToastTone::Error);
+        result.inbox = Some(NotificationSpec::new(title, detail, NotifKind::Error));
+        result
+    }
+
+    pub(crate) fn action(mut self, label: SharedString, callback: ToastCallback) -> Self {
+        if let Some(inbox) = self.inbox.take() {
+            self.inbox = Some(inbox.action(NotifAction::primary(label.clone(), callback.clone())));
+        }
+        self.action = Some(ToastAction { label, callback });
+        self
+    }
+
+    pub(crate) fn background(mut self, background: bool) -> Self {
+        self.background = background;
+        self
+    }
+}
+
+impl Workspace {
+    fn push_toast(&self, request: ToastRequest, cx: &mut Context<Self>) -> u64 {
+        self.toasts_view
+            .update(cx, |overlay, cx| overlay.push(request, cx))
+    }
+
+    pub(crate) fn toast_status(
+        &self,
+        message: impl Into<SharedString>,
+        tone: ToastTone,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast(ToastRequest::status(message, tone), cx);
+    }
+
+    pub(crate) fn toast_action(
+        &self,
+        message: impl Into<SharedString>,
+        action_label: impl Into<SharedString>,
+        callback: ToastCallback,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast(ToastRequest::action(message, action_label, callback), cx);
+    }
+
+    pub(crate) fn toast_undo(
+        &self,
+        message: impl Into<SharedString>,
+        callback: ToastCallback,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast(
+            ToastRequest::undo(
+                message,
+                self.t("desktop.undo"),
+                self.t("desktop.restored"),
+                callback,
+            ),
+            cx,
+        );
+    }
+
+    pub(crate) fn start_progress_toast(
+        &self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> ProgressToast {
+        ProgressToast(self.push_toast(ToastRequest::progress(message), cx))
+    }
+
+    pub(crate) fn finish_progress_toast(
+        &mut self,
+        progress: ProgressToast,
+        notice: CompletionNotice,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let displayed = self.toasts_view.update(cx, |overlay, cx| {
+            overlay.resolve_progress(progress.0, notice.message, notice.tone, notice.action, cx)
+        });
+        if (notice.background || !displayed)
+            && let Some(inbox) = notice.inbox
+        {
+            self.notify(inbox, cx);
+        }
+        displayed
+    }
 }
 
 impl ToastRequest {
-    pub(crate) fn status(message: impl Into<SharedString>, tone: ToastTone) -> Self {
+    fn status(message: impl Into<SharedString>, tone: ToastTone) -> Self {
         let message = message.into();
         let duration = adaptive_status_ms(&message, tone);
         Self {
@@ -62,7 +180,7 @@ impl ToastRequest {
         }
     }
 
-    pub(crate) fn action(
+    fn action(
         message: impl Into<SharedString>,
         action_label: impl Into<SharedString>,
         callback: ToastCallback,
@@ -80,7 +198,7 @@ impl ToastRequest {
         }
     }
 
-    pub(crate) fn undo(
+    fn undo(
         message: impl Into<SharedString>,
         undo_label: impl Into<SharedString>,
         restored_label: impl Into<SharedString>,
@@ -99,7 +217,7 @@ impl ToastRequest {
         }
     }
 
-    pub(crate) fn progress(message: impl Into<SharedString>) -> Self {
+    fn progress(message: impl Into<SharedString>) -> Self {
         Self {
             id: 0,
             message: message.into(),
@@ -349,7 +467,7 @@ impl ToastOverlay {
         push_queue_item(&mut self.queue, req);
     }
 
-    pub(crate) fn push(&mut self, mut req: ToastRequest, cx: &mut Context<Self>) -> u64 {
+    fn push(&mut self, mut req: ToastRequest, cx: &mut Context<Self>) -> u64 {
         self.seq = self.seq.wrapping_add(1).max(1);
         let id = self.seq;
         req.id = id;
@@ -389,7 +507,7 @@ impl ToastOverlay {
         id
     }
 
-    pub(crate) fn resolve_progress(
+    fn resolve_progress(
         &mut self,
         progress_id: u64,
         message: SharedString,

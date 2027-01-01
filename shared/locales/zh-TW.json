@@ -239,7 +239,6 @@
     "assigned": "已指派",
     "noResults": "沒有符合的命令",
     "shortcutHint": "點擊按鍵錄製，Esc 取消。會自動校驗應用程式內衝突；其他應用程式或瀏覽器擴充功能佔用無法完全偵測。",
-    "fontSize": "介面大小",
     "scrollbars": "顯示捲軸",
     "scrollbarsSystem": "跟隨系統",
     "scrollbarsScrolling": "捲動時顯示",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "原文",
-        "desc": "只補標點和必要分句，不改寫不擴寫。",
-        "sample": "保留原始口語；嗯、那個等口癖會被去除，但不會重組語句。"
+        "desc": "沿用原句用詞、語氣和語序，保留原有分段。",
+        "sample": "今天下午那場會先別取消，我晚點再確認一下。"
       },
       "light": {
         "name": "輕度潤色",
-        "desc": "去口癖、補標點，整理為可傳送的自然文字。",
-        "sample": "讓轉寫聽起來不像念稿——保留語氣和表達習慣，但行文流暢。"
+        "desc": "像平常傳訊息一樣，保留日常說法，按說話節奏分句。",
+        "sample": "我覺得這個方案還行，我們週四再聊聊吧。"
       },
       "structured": {
         "name": "清晰結構",
-        "desc": "融合「語修」完全結構化整理與 AI 程式輔助，精準糾錯並按標題與編號分層輸出。",
-        "sample": "1. 核心目標與模組調整\n   (a) 拆分執行邏輯...\n   (b) 保留完整參數..."
+        "desc": "一件事直接說清，多件事逐行編號，每項直接寫正文。",
+        "sample": "1. 週四下午兩點可以開會。\n2. 只做內部示範，先別發布。"
       },
       "formal": {
         "name": "正式表達",
-        "desc": "融匯「語修」整理能力與正式書面風範，運用「您」「貴方」等敬語得體表達。",
-        "sample": "運用「您」「貴方」「煩請」「敬請」等敬語規範表達，清晰彙報、禮貌得體。"
+        "desc": "工作訊息簡潔得體，請求用「請您」，多件事分段。",
+        "sample": "請您週四前確認示範時間。"
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "所有螢幕顯示",
       "capsuleDisplayModeRestartTitle": "重新啟動 OpenLess 以套用顯示模式",
       "capsuleDisplayModeRestartDesc": "從所有螢幕顯示切換需要重新啟動軟體，才能清理先前的膠囊視窗。現在重新啟動嗎？",
-      "capsuleStyleLabel": "膠囊樣式",
-      "capsuleStyleSiri": "流光 Siri 風格",
-      "capsuleStyleClassic": "預設風格",
       "stableTranscriptionLabel": "穩定模式（先錄音後辨識）",
       "stableTranscriptionDesc": "開啟後，錄音期間不連接 ASR，停止後才提交整段音訊。結果會較晚出現，但錄音不受連線延遲和錄音期間的網路波動影響。",
       "lowLatencyDictationLabel": "低延遲錄音",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "開機自啟",
       "startupAtBootDesc": "登入系統時自動啟動 OpenLess。",
       "startupAtBootError": "開機自啟切換失敗：{{message}}",
-      "capsuleTranscriptStyleLabel": "即時字幕樣式",
-      "capsuleTranscriptStyleDesc": "可在預設膠囊條帶與「極光」樣式之間切換：極光樣式從膠囊上方展開寬幅藍紫粉光帶，支援逐字浮現與潤飾掃光過渡。",
-      "capsuleTranscriptStyleDefault": "預設",
-      "capsuleTranscriptStyleAurora": "極光",
       "enterToFinishLabel": "按 Enter 結束錄音",
       "enterToFinishDesc": "可選。僅在點按切換模式活動錄音時，按普通 Enter 結束並轉寫；組合鍵 Enter、Esc 取消、原聽寫快速鍵及閒置 Enter 維持原義。",
       "enterToFinishDescMacos": "可選。僅在點按切換模式活動錄音時，按普通 Return 結束並轉寫（需輔助使用／輸入監控權限）；修飾鍵組合、Esc 取消、原快速鍵及閒置 Return 維持原義。",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "釋出日誌"
     },
     "personalize": {
-      "font": "字型大小",
-      "fontDesc": "整體縮放介面字號，立即生效。",
-      "fontSmall": "小",
-      "fontMedium": "中",
-      "fontLarge": "大",
       "blur": "毛玻璃強度",
       "blurDesc": "影響視窗內層 backdrop-filter 強度（macOS 系統磨砂層無法執行時調）。"
     },
@@ -3459,7 +3446,7 @@
       "chef": "餐飲與料理"
     },
     "intentPack": "專為建構而生",
-    "intentDescription": "將口述想法整理成清晰、有條理的需求。",
+    "intentDescription": "先寫請求和範圍，再寫現況與背景，同一主題集中表達。",
     "intentTag": "整體意圖",
     "capsulePreview": "預覽錄音膠囊",
     "capsulePreviewTitle": "預覽",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "{{count}} 則未讀",
     "notificationsTotal": "共 {{count}} 則",
     "notificationsAllRead": "全部已讀",
-    "polishFallbackTitle": "潤色失敗，已回退原文"
+    "polishFallbackTitle": "潤色失敗，已回退原文",
+    "styleTags": {
+      "raw": [
+        "原文",
+        "原有語序"
+      ],
+      "light": [
+        "自然口吻",
+        "短句"
+      ],
+      "structured": [
+        "分項編號",
+        "層次清楚"
+      ],
+      "formal": [
+        "職場溝通",
+        "禮貌簡潔"
+      ],
+      "intent": [
+        "需求說明",
+        "請求在前"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "只補標點和必要分句，不改寫不擴寫。",
+      "light": "去口癖、補標點，整理為可傳送的自然文字。",
+      "structured": "融合「語修」完全結構化整理與 AI 程式輔助，精準糾錯並按標題與編號分層輸出。",
+      "formal": "融匯「語修」整理能力與正式書面風範，運用「您」「貴方」等敬語得體表達。",
+      "intent": "將口述想法整理成清晰、有條理的需求。"
+    },
+    "intentSample": "請先提供離線儲存方案，暫時別改程式碼。目前斷網儲存會遺失內容。"
   }
 }

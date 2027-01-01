@@ -3,7 +3,6 @@ param(
   [switch]$FreshBuild,
   [switch]$PreferDebug,
   [switch]$ShowMain,
-  [switch]$KeepLogs,
   [switch]$ForceImmediateShow
 )
 
@@ -67,7 +66,6 @@ if (-not $env:ProgramData) {
   $env:ProgramData = Join-Path $env:SystemDrive "ProgramData"
 }
 
-$logPath = Join-Path $env:LOCALAPPDATA "OpenLess\Logs\openless.log"
 $workingDirectory = Split-Path $ExePath -Parent
 
 Add-Type @"
@@ -96,18 +94,12 @@ function Show-OpenLessWindow($Process) {
 Write-Host "== Windows cold start =="
 Write-Host "ExePath: $ExePath"
 
-$running = Get-Process openless -ErrorAction SilentlyContinue
-if ($running) {
-  Write-Host "Stopping existing OpenLess processes..."
-  $running | Stop-Process -Force
-  Start-Sleep -Milliseconds 600
+if (Get-Process -Name openless -ErrorAction SilentlyContinue) {
+  throw "Cannot measure a cold start while OpenLess is already running."
 }
 
-if (-not $KeepLogs -and (Test-Path $logPath)) {
-  Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
-  Write-Host "Cleared log: $logPath"
-}
-
+$originalPath = $env:PATH
+$originalShow = $env:OPENLESS_SHOW_MAIN_ON_START
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\scoop\persist\rustup\.cargo\bin;$env:USERPROFILE\scoop\apps\rustup\current\.cargo\bin;$env:USERPROFILE\scoop\apps\mingw\current\bin;$env:PATH"
 $useImmediateShow = $ShowMain -and $ForceImmediateShow
 if ($useImmediateShow) {
@@ -117,13 +109,11 @@ if ($useImmediateShow) {
 try {
   $process = Start-Process -FilePath $ExePath -WorkingDirectory $workingDirectory -PassThru
 } finally {
-  if ($useImmediateShow) {
-    Remove-Item Env:OPENLESS_SHOW_MAIN_ON_START -ErrorAction SilentlyContinue
-  }
+  $env:PATH = $originalPath
+  $env:OPENLESS_SHOW_MAIN_ON_START = $originalShow
 }
 
 Write-Host "Started OpenLess cold. pid=$($process.Id)"
-Write-Host "Log path: $logPath"
 if ($ShowMain) {
   if ($ForceImmediateShow) {
     Write-Host "Mode: backend immediate show (debug-only, may expose startup shell)"
@@ -132,8 +122,9 @@ if ($ShowMain) {
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
       Start-Sleep -Milliseconds 250
-      $current = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
-      if (Show-OpenLessWindow $current) {
+      if ($process.HasExited) { throw "OpenLess exited before showing its window." }
+      $process.Refresh()
+      if (Show-OpenLessWindow $process) {
         Write-Host "OpenLess main window became visible and was brought to foreground. pid=$($current.Id)"
         break
       }

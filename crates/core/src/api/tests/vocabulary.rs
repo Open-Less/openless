@@ -117,8 +117,7 @@ async fn expression_prompt_requires_consent_and_clear_removes_stable_directions(
     assert!(!capture()
         .await
         .unwrap()
-        .polish
-        .style_system_prompt
+        .effective_polish_system_prompt()
         .contains("用户经多次编辑"));
     let mut prefs = backend.get_preferences();
     prefs.expression_learning_enabled = true;
@@ -129,22 +128,39 @@ async fn expression_prompt_requires_consent_and_clear_removes_stable_directions(
     let context = capture().await.unwrap();
     assert!(
         context
-            .polish
-            .style_system_prompt
+            .effective_polish_system_prompt()
             .contains("用户经多次编辑"),
         "translation={} prompt={:?}",
         context.polish.translation_active,
-        context.polish.style_system_prompt
+        context.effective_polish_system_prompt()
     );
-    let translated = context.with_translation_requested(true);
-    assert!(!translated
+    assert!(!context
         .polish
         .style_system_prompt
+        .contains("用户经多次编辑"));
+    assert_eq!(
+        context
+            .effective_polish_system_prompt()
+            .matches("用户经多次编辑")
+            .count(),
+        1
+    );
+    let translated = context.with_translation_requested(true);
+    assert_eq!(
+        translated.polish.style_system_prompt,
+        context.polish.style_system_prompt
+    );
+    assert!(!translated
+        .effective_polish_system_prompt()
         .contains("用户经多次编辑"));
     let normal = translated.with_translation_requested(false);
     assert_eq!(
         normal.polish.style_system_prompt,
         context.polish.style_system_prompt
+    );
+    assert_eq!(
+        normal.effective_polish_system_prompt(),
+        context.effective_polish_system_prompt()
     );
     let mut translated_options = options.clone();
     translated_options.translation_requested = true;
@@ -159,21 +175,18 @@ async fn expression_prompt_requires_consent_and_clear_removes_stable_directions(
         .unwrap();
     assert!(translated_start.polish.translation_active);
     assert!(!translated_start
-        .polish
-        .style_system_prompt
+        .effective_polish_system_prompt()
         .contains("用户经多次编辑"));
     backend.clear_expression_profile().unwrap();
     assert!(translated_start
         .with_translation_requested(false)
-        .polish
-        .style_system_prompt
+        .effective_polish_system_prompt()
         .contains("用户经多次编辑"));
     assert!(backend.expression_profile_directions().unwrap().is_empty());
     assert!(!capture()
         .await
         .unwrap()
-        .polish
-        .style_system_prompt
+        .effective_polish_system_prompt()
         .contains("用户经多次编辑"));
 }
 
@@ -205,8 +218,7 @@ async fn expression_capture_does_not_wait_for_busy_settings_gate() {
     release_tx.send(()).unwrap();
     holder.join().unwrap();
     assert!(!context
-        .polish
-        .style_system_prompt
+        .effective_polish_system_prompt()
         .contains("用户经多次编辑"));
 }
 

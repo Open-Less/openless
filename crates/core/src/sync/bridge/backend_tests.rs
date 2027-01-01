@@ -113,6 +113,70 @@ fn provider_received(device: &Device) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn core_only_vault_creation_publishes_portable_settings_and_words_immediately() {
+    let dav = Dav::start().await;
+    let first = Device::new().await;
+    let second = Device::new().await;
+    let (a, b) = (&first.backend, &second.backend);
+    configure(a, &dav).await;
+    let word = a.add_vocabulary("before-creation".into(), None).unwrap();
+    let local = b.get_preferences();
+    let mut prefs = a.get_preferences();
+    prefs.cursor_context_enabled = !local.cursor_context_enabled;
+    prefs.streaming_insert = !local.streaming_insert;
+    prefs.streaming_insert_save_clipboard = !local.streaming_insert_save_clipboard;
+    prefs.history_retention_days = 30;
+    prefs.history_max_entries = Some(100);
+    prefs.record_audio_for_debug = !local.record_audio_for_debug;
+    prefs.insert_at_current_cursor = !local.insert_at_current_cursor;
+    prefs.restore_clipboard_after_paste = !local.restore_clipboard_after_paste;
+    a.set_preferences(prefs).unwrap();
+    seed_sensitive_data(&first);
+    let source = a.get_preferences();
+    let device =
+        |p: &crate::UserPreferences| (p.insert_at_current_cursor, p.restore_clipboard_after_paste);
+    assert_eq!(
+        device(&source),
+        (
+            !local.insert_at_current_cursor,
+            !local.restore_clipboard_after_paste
+        )
+    );
+    let created = a.sync_create_vault(None).await.unwrap();
+    assert_eq!(created.status.scopes, [SyncScope::Core].into());
+    // No explicit sync or approval on the writer can publish missing initial data.
+    a.shutdown().await.unwrap();
+
+    configure(b, &dav).await;
+    let restored = b
+        .sync_recover_with_phrase(created.recovery_phrase.clone(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(restored.state, SyncState::Ready);
+    assert_eq!(b.list_vocabulary().unwrap(), [word]);
+    let received = b.get_preferences();
+    assert_ne!(
+        received.cursor_context_enabled,
+        local.cursor_context_enabled
+    );
+    assert_ne!(received.streaming_insert, local.streaming_insert);
+    assert_ne!(
+        received.streaming_insert_save_clipboard,
+        local.streaming_insert_save_clipboard
+    );
+    assert_eq!(received.history_retention_days, 30);
+    assert_eq!(received.history_max_entries, Some(100));
+    assert_ne!(
+        received.record_audio_for_debug,
+        local.record_audio_for_debug
+    );
+    assert_eq!(device(&received), device(&local));
+    assert!(b.list_history().unwrap().is_empty());
+    assert!(!provider_received(&second));
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_backends_sync_merge_revoke_recover_and_disconnect_over_dav() {
     let dav = Dav::start().await;
     let first = Device::new().await;

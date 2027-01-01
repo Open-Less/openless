@@ -1,4 +1,5 @@
 use crate::shell::Workspace;
+use crate::ui::ToastTone;
 use gpui::Context;
 use openless_core::settings::patch::{PreferenceEdits, PreferencePatch};
 use serde_json::Value;
@@ -26,7 +27,7 @@ impl Workspace {
     }
     pub(crate) fn request_restart(&mut self, cx: &mut Context<Self>) {
         if !self.can_restart() || self.has_dialog() {
-            self.toast(self.t("desktop.updateBusy"), true, cx);
+            self.toast_status(self.t("desktop.updateBusy"), ToastTone::Error, cx);
             return;
         }
         cx.restart();
@@ -88,7 +89,7 @@ impl Workspace {
                 }));
                 cx.notify()
             }
-            Err(e) => self.toast(e.to_string(), true, cx),
+            Err(e) => self.toast_status(e.to_string(), ToastTone::Error, cx),
         }
     }
 

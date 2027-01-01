@@ -188,7 +188,7 @@ impl Transition {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openless_capsule::{CapsulePopupState, ThemeMode, TranscriptStyle};
+    use openless_capsule::{CapsulePopupState, ThemeMode};
 
     fn frame(phase: &str, leaving: bool, selection_polish: bool) -> Frame {
         Frame {
@@ -202,8 +202,7 @@ mod tests {
             transcript: String::new(),
             show_transcript: false,
             transcript_hidden: false,
-            transcript_font_size: 14.,
-            transcript_style: TranscriptStyle::Default,
+            transcript_font_size: 16.,
             processing_count: 0,
             processing_translation: false,
             processing_session_id: None,

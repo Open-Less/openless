@@ -1767,46 +1767,34 @@ impl PipelineDictationEngine {
                     },
                 );
                 if !materials.is_empty() {
-                    let mut updated = (*polish_context).clone();
-                    updated.polish.has_materials = true;
-                    polish_context = Arc::new(updated);
+                    Arc::make_mut(&mut polish_context).polish.has_materials = true;
+                }
+                if use_backups {
+                    Arc::make_mut(&mut polish_context).model_recovery =
+                        Some(Default::default());
                 }
                 let output = if let Some(error) = context.deferred_llm_error.clone() {
                     Err(error)
+                } else if long_recording {
+                    polish_recording_chunks(
+                        Arc::clone(&polisher),
+                        session_id,
+                        polish_context,
+                        materials.model_chunks(),
+                        &session.cancelled,
+                    )
+                    .await
                 } else {
-                    let run = |route: Arc<DictationContext>, partials: Arc<dyn TextStreamSink>| async {
-                        if long_recording {
-                            polish_recording_chunks(
-                                Arc::clone(&polisher),
-                                session_id,
-                                route,
-                                materials.model_chunks(),
-                                &session.cancelled,
-                            )
-                            .await
-                        } else {
-                            polisher
-                                .polish(session_id, route, materials.model_input.clone(), partials)
-                                .await
-                                .map(|output| (output, false))
-                        }
-                    };
-                    let mut result = run(Arc::clone(&polish_context), polish_partials).await;
-                    if use_backups {
-                        for backup in &context.failover.llm {
-                            if !matches!(&result, Err(error) if error.code == BackendErrorCode::Provider)
-                                || session.cancelled.load(Ordering::Acquire)
-                                || !context.can_retry_polish()
-                            {
-                                break;
-                            }
-                            let mut alternate = (*polish_context).clone();
-                            alternate.llm = backup.clone();
-                            alternate.discard_invalid_document_context();
-                            result = run(Arc::new(alternate), Arc::new(DiscardTextStream)).await;
-                        }
-                    }
-                    result
+                    polish_on_channel(
+                        polisher.as_ref(),
+                        session_id,
+                        &mut polish_context,
+                        &materials.model_input,
+                        polish_partials,
+                        &session.cancelled,
+                    )
+                    .await
+                    .map(|output| (output, false))
                 };
                 let result = match output {
                     Ok((text, chunks_unchanged)) => (text, false, true, chunks_unchanged),
@@ -2568,6 +2556,46 @@ pub(crate) async fn polish_long_recording(
     .map(|(output, _)| output)
 }
 
+async fn polish_on_channel(
+    polisher: &dyn TextPolisher,
+    session_id: SessionId,
+    context: &mut Arc<DictationContext>,
+    input: &str,
+    partials: Arc<dyn TextStreamSink>,
+    cancelled: &AtomicBool,
+) -> Result<crate::ports::PolishOutput, BackendError> {
+    let primary = polisher
+        .polish(session_id, Arc::clone(context), input.to_owned(), partials)
+        .await;
+    let Err(error) = &primary else {
+        return primary;
+    };
+    let (Some(recovery), Some(backup)) = (&context.model_recovery, context.failover.llm.first())
+    else {
+        return primary;
+    };
+    if context.polish.has_materials
+        || cancelled.load(Ordering::Acquire)
+        || !context.can_retry_polish()
+        || !recovery.claim_backup(error)
+    {
+        return primary;
+    }
+    let mut alternate = (**context).clone();
+    alternate.llm = backup.clone();
+    alternate.discard_invalid_document_context();
+    // Keep the approved destination for any remaining recording chunks.
+    *context = Arc::new(alternate);
+    polisher
+        .polish(
+            session_id,
+            Arc::clone(context),
+            input.to_owned(),
+            Arc::new(DiscardTextStream),
+        )
+        .await
+}
+
 async fn polish_recording_chunks(
     polisher: Arc<dyn TextPolisher>,
     session_id: SessionId,
@@ -2582,7 +2610,11 @@ async fn polish_recording_chunks(
     if let Some(overrides) = &mut context.polish.polish_request_overrides {
         overrides.reasoning_effort = None;
     }
-    let context = Arc::new(context);
+    let recovery = context
+        .model_recovery
+        .get_or_insert_with(Default::default)
+        .clone();
+    let mut context = Arc::new(context);
     let mut result = crate::ports::PolishOutput::text(String::new());
     let mut sources = Vec::new();
     let mut all_have_source = true;
@@ -2593,41 +2625,41 @@ async fn polish_recording_chunks(
             sources.push(chunk.to_string());
             continue;
         }
-        let mut accepted = None;
-        for attempt in 0..2 {
+        // Route only this chunk. Replaying the recording would resubmit
+        // earlier chunks that have already completed.
+        let output = loop {
             if cancelled.load(Ordering::Acquire) {
                 return Err(cancelled_error("long recording polishing was cancelled"));
             }
-            // Unverified or abandoned attempts must never reach native input.
-            let output = polisher
-                .polish(
-                    session_id,
-                    Arc::clone(&context),
-                    chunk.to_string(),
-                    Arc::new(DiscardTextStream),
-                )
-                .await;
-            match output {
-                Ok(output) if crate::dictation_references::preserves_speech(&chunk, &output.text) => {
-                    accepted = Some(output);
-                    break;
+            let output = polish_on_channel(
+                polisher.as_ref(),
+                session_id,
+                &mut context,
+                &chunk,
+                Arc::new(DiscardTextStream),
+                cancelled,
+            )
+            .await;
+            let error = match output {
+                Ok(output)
+                    if crate::dictation_references::preserves_speech(&chunk, &output.text) =>
+                {
+                    break output
                 }
+                Ok(_) => BackendError::new(BackendErrorCode::Provider, "llmResponseIncomplete"),
                 Err(error)
-                    if attempt == 0
-                        && error.code != BackendErrorCode::Cancelled
-                        && (error.retryable || error.message.contains("llmResponseIncomplete")) => {
+                    if error.code == BackendErrorCode::Provider
+                        && error.provider_failure()
+                            == Some(crate::ProviderFailure::ResponseIncomplete) =>
+                {
+                    error
                 }
                 Err(error) => return Err(error),
-                Ok(_) if attempt == 0 => {}
-                Ok(_) => {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Provider,
-                        "llmResponseIncomplete",
-                    ))
-                }
+            };
+            if !recovery.claim(crate::polish::RecoveryReason::RetryChunk) {
+                return Err(error);
             }
-        }
-        let output = accepted.expect("a polishing attempt either returned or completed");
+        };
         all_chunks_unchanged &= output.text.trim() == chunk.trim();
         if !result.text.is_empty() {
             result.text.push_str("\n\n");
@@ -3754,6 +3786,7 @@ impl TextStreamSink for PolishProgressForwarder {
 
 #[cfg(test)]
 mod tests {
+    mod model_recovery;
     mod startup;
 
     use std::collections::VecDeque;
@@ -6057,7 +6090,7 @@ mod tests {
             BackendError::new(BackendErrorCode::Provider, "service unavailable")
         }
 
-        fn context() -> Arc<DictationContext> {
+        pub(super) fn context() -> Arc<DictationContext> {
             let mut ctx = (*polishing_fallback_context()).clone();
             ctx.asr_fallback = None;
             ctx.llm = Route::new("primary", "openai");
@@ -6086,7 +6119,7 @@ mod tests {
                         offset: 0,
                     })?;
                     if name == "primary" {
-                        return Err(error());
+                        return Err(BackendError::provider_http(503, None));
                     }
                     let mut output = PolishOutput::text("finished");
                     output.llm_call_label = Some(crate::polish::LlmCallLabel {
@@ -6231,8 +6264,11 @@ mod tests {
         #[tokio::test]
         async fn exhausted_backups_keep_audio_or_raw_text_without_extra_attempts() {
             for fails_asr in [true, false] {
-                let (mut engine, progress, _, polish_calls) =
-                    fallback_polish_test_engine(vec![], vec![], Err(error()));
+                let (mut engine, progress, _, polish_calls) = fallback_polish_test_engine(
+                    vec![],
+                    vec![],
+                    Err(BackendError::provider_http(503, None)),
+                );
                 let starts = Arc::new(AtomicUsize::new(0));
                 let pcm = Arc::new(Mutex::new(vec![]));
                 let outputs = if fails_asr {

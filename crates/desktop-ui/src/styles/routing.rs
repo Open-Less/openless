@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 pub(super) use openless_core::app_style_routing::query::RouteTarget;
 use openless_core::app_style_routing::{
     AppStyleAssignment as Assignment,
@@ -10,7 +11,7 @@ const NARROW_WIDTH_DP: f32 = 860.;
 const SPLIT_WIDTH_DP: f32 = 980.;
 const PICKER_WIDTH_DP: f32 = 220.;
 const ROUTING_LIST_WIDTH_DP: f32 = 320.;
-const DETAIL_PICKER_WIDTH_DP: f32 = 320.;
+
 const ROW_HEIGHT_DP: f32 = 52.;
 const MEMBER_ROW_STRIDE_DP: f32 = 44.;
 
@@ -330,7 +331,7 @@ impl Workspace {
                     Err(e) => {
                         let raw = e.to_string();
                         if s.packs.routing.is_some() {
-                            s.toast(raw, true, cx);
+                            s.toast_status(raw, ToastTone::Error, cx);
                         } else {
                             s.packs.route_initial_error = Some(raw.into());
                         }
@@ -417,7 +418,11 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn seed_routes_for_selftest(&mut self, routing: AppStyleRouting, cx: &mut Context<Self>) {
+    pub(crate) fn seed_routes_for_selftest(
+        &mut self,
+        routing: AppStyleRouting,
+        cx: &mut Context<Self>,
+    ) {
         self.show_routes(routing, cx);
     }
 
@@ -488,7 +493,7 @@ impl Workspace {
                             cb(s, cx);
                         }
                     }
-                    Err(error) => s.toast(error.to_string(), true, cx),
+                    Err(error) => s.toast_status(error.to_string(), ToastTone::Error, cx),
                 }
                 if let Some(pending_net) = s.packs.route_pending.take() {
                     s.routing(pending_net, cx);
@@ -518,7 +523,7 @@ impl Workspace {
             move |s, result, cx| match result {
                 Ok(routes) => {
                     s.packs.route_busy = false;
-                    s.toast(s.t("common.deleted"), false, cx);
+                    s.toast_status(s.t("common.deleted"), ToastTone::Done, cx);
                     s.show_routes(routes, cx);
                     if let Some(network) = s.packs.route_pending.take() {
                         s.routing(network, cx);
@@ -527,7 +532,7 @@ impl Workspace {
                 }
                 Err(error) => {
                     s.packs.route_busy = false;
-                    s.toast(error.to_string(), true, cx);
+                    s.toast_status(error.to_string(), ToastTone::Error, cx);
                     if let Some(network) = s.packs.route_pending.take() {
                         s.routing(network, cx);
                     }
@@ -561,14 +566,11 @@ impl Workspace {
             .find(|(_, yes)| *yes)
             .map_or_else(|| self.t("appStyles.missingPack"), |(name, _)| name.clone());
         let update = target.clone();
-        let picker = self.picker_select(
-            id.clone(),
-            accessible_name.clone(),
-            label.clone(),
-            true,
-            Some(self.p.bg),
-            choices,
-            cx,
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new(id.clone(), label.clone(), choices)
+                .named(accessible_name.clone())
+                .fill(self.p.bg),
+            cx.weak_entity(),
             move |s, i, _, cx| {
                 if let Some(Some(pack)) = ids.get(i) {
                     s.assign(Some(update.assignment(Some(pack.clone()))), cx);
@@ -624,14 +626,11 @@ impl Workspace {
             .map(|pack| self.style_label(pack))
             .unwrap_or_else(|| self.t("appStyles.missingPack"));
         let bar_title = self.t("appStyles.currentDefault");
-        let picker = self.picker_select(
-            ("default-style-picker", 0usize).into(),
-            bar_title.clone(),
-            trigger_label,
-            true,
-            Some(p.bg),
-            choices,
-            cx,
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new(("default-style-picker", 0usize), trigger_label, choices)
+                .named(bar_title.clone())
+                .fill(p.bg),
+            cx.weak_entity(),
             move |s, i, _, cx| {
                 if let Some(id) = ids.get(i) {
                     s.activate_dictation_style(id.clone(), cx);
@@ -692,7 +691,7 @@ impl Workspace {
 
     fn route_scope_control(&self, cx: &Context<Self>) -> Div {
         let scope = self.packs.route_scope;
-        let segments = self.p.segments();
+        let segments = self.p.segments("route-mode");
         segments.track().children(
             [
                 (RouteScope::All, "appStyles.scopeAll"),
@@ -1037,6 +1036,7 @@ impl Workspace {
         icon_tile: Div,
         title: SharedString,
         subtitle: SharedString,
+        picker: AnyElement,
         cx: &Context<Self>,
     ) -> Div {
         let p = self.p;
@@ -1069,37 +1069,31 @@ impl Workspace {
                         .gap(dp(2.))
                         .child(p.truncated(title, 18., FontWeight::SEMIBOLD, p.ink))
                         .child(p.truncated(subtitle, 12.5, FontWeight::NORMAL, p.muted)),
+                )
+                .child(
+                    div()
+                        .w(relative(0.55))
+                        .max_w(dp(PICKER_WIDTH_DP))
+                        .min_w_0()
+                        .child(picker),
                 ),
         )
     }
 
-    fn route_style_section(
+    fn route_style_picker(
         &self,
         target: RouteTarget,
         name: SharedString,
         current: Option<&String>,
         inherit: SharedString,
         cx: &Context<Self>,
-    ) -> Div {
-        let p = self.p;
+    ) -> AnyElement {
         let caption = self
             .lang
             .fmt("appStyles.selectFor", &[("name", name.to_string())]);
         let picker_id =
             ElementId::NamedChild(Box::new("routing-detail".into()), route_key(&target));
-        let picker =
-            self.assignment_picker(picker_id, caption.clone(), current, target, inherit, cx);
-        col()
-            .w_full()
-            .flex_shrink_0()
-            .gap(dp(8.))
-            .child(label(caption, 12.5, p.secondary).font_weight(FontWeight::SEMIBOLD))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(dp(DETAIL_PICKER_WIDTH_DP))
-                    .child(picker),
-            )
+        self.assignment_picker(picker_id, caption, current, target, inherit, cx)
     }
 
     fn app_detail(&self, app_id: &str, narrow: bool, cx: &Context<Self>) -> Div {
@@ -1141,7 +1135,7 @@ impl Workspace {
                 )
             },
         );
-        let style = self.route_style_section(
+        let style = self.route_style_picker(
             RouteTarget::App(app.id.clone()),
             title.clone(),
             entry.style_pack_id.as_ref(),
@@ -1154,8 +1148,7 @@ impl Workspace {
             .min_h_0()
             .gap(dp(16.))
             .overflow_hidden()
-            .child(self.route_detail_header(narrow, icon_tile, title, subtitle, cx))
-            .child(style)
+            .child(self.route_detail_header(narrow, icon_tile, title, subtitle, style, cx))
             .child(
                 paragraph(self.t("appStyles.priority"), 12.5, p.muted)
                     .max_w(Palette::prose_max_w(12.5, 52.)),
@@ -1198,14 +1191,14 @@ impl Workspace {
             .bg(p.bg)
             .justify_center()
             .child(icon(category_icon_name(&id), 20., p.secondary));
-        let style = self.route_style_section(
+        let style = self.route_style_picker(
             RouteTarget::Category(id.clone()),
             title.clone(),
             routes.categories.get(&id),
             self.t("appStyles.useCurrent"),
             cx,
         );
-        let header = self.route_detail_header(narrow, icon_tile, title, subtitle, cx);
+        let header = self.route_detail_header(narrow, icon_tile, title, subtitle, style, cx);
         let members = self.member_panel(id, member_search, w, cx);
         p.card()
             .flex_1()
@@ -1214,7 +1207,6 @@ impl Workspace {
             .gap(dp(14.))
             .overflow_hidden()
             .child(header)
-            .child(style)
             .child(members)
     }
 
@@ -1570,7 +1562,7 @@ impl Workspace {
                     .child(
                         div()
                             .w_full()
-                            .max_w(dp(DETAIL_PICKER_WIDTH_DP))
+                            .max_w(dp(PICKER_WIDTH_DP))
                             .h(dp(34.))
                             .rounded(radius::md())
                             .bg(p.bg)

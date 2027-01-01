@@ -1000,6 +1000,12 @@ fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError
     let path = home_dir
         .join(env!("OPENLESS_BUILD_LEGACY_DIR"))
         .join("credentials.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() && home_dir.is_absolute()
+            && path.parent().is_some_and(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())) => {}
+        _ => return Err(BackendError::new(BackendErrorCode::Persistence, "unsafe legacy credential source")),
+    }
     match std::fs::read_to_string(path) {
         Ok(payload) => Ok(Some(SecretValue::new(payload))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

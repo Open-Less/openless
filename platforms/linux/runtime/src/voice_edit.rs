@@ -14,6 +14,7 @@ use std::{
 };
 
 pub struct VoiceEdit {
+    clipboard: openless_linux_host::LinuxClipboard,
     armed: Mutex<Option<Instant>>,
     state: Mutex<State>,
     epoch: Arc<AtomicU64>,
@@ -168,13 +169,18 @@ impl Default for VoiceEdit {
             state: Mutex::new(State::default()),
             epoch: Arc::new(AtomicU64::new(0)),
             access: None,
+            clipboard: Default::default(),
         }
     }
 }
 impl VoiceEdit {
-    pub fn with_text_access(access: Arc<openless_linux_host::TextAccess>) -> Self {
+    pub fn with_input(
+        access: Arc<openless_linux_host::TextAccess>,
+        clipboard: openless_linux_host::LinuxClipboard,
+    ) -> Self {
         Self {
             access: Some(access),
+            clipboard,
             ..Default::default()
         }
     }
@@ -445,11 +451,9 @@ impl VoiceEdit {
         let operation = self.new_operation().map_err(text)?;
         let ticket = operation.ticket.clone();
         let access = self.access.clone();
+        let clipboard = self.clipboard.clone();
         let job = tokio::spawn(async move {
-            let runtime = Arc::new(match access {
-                Some(access) => LinuxSelectionRuntime::focused_with_text_access(access),
-                None => LinuxSelectionRuntime::focused_only(),
-            });
+            let runtime = Arc::new(LinuxSelectionRuntime::new(clipboard, access, true));
             let selection = Arc::new(Selection {
                 runtime,
                 ticket: SessionId::new(),

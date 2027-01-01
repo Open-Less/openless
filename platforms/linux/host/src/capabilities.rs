@@ -799,16 +799,6 @@ impl LinuxPlatformApi {
             state: Some(state),
         }
     }
-
-    fn request_settings(&self, pane: &str) -> BoxFuture<'static, Result<(), BackendError>> {
-        let pane = pane.to_owned();
-        let headless = self.state.as_ref().is_some_and(|state| state.headless);
-        Box::pin(async move {
-            crate::open_permission_settings_async(pane, headless)
-                .await
-                .map(|_| ())
-        })
-    }
 }
 
 impl PlatformApi for LinuxPlatformApi {
@@ -874,19 +864,22 @@ impl PlatformApi for LinuxPlatformApi {
         Box::pin(async move { Ok(snapshot) })
     }
 
-    fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        self.request_settings("microphone")
-    }
-
-    fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        if self
-            .state
-            .as_ref()
-            .is_some_and(|state| state.permissions().accessibility == PermissionState::Granted)
-        {
-            return Box::pin(async { Ok(()) });
-        }
-        self.request_settings("accessibility")
+    fn request_permission(
+        &self,
+        target: openless_core::permissions::PermissionTarget,
+    ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
+        use openless_core::permissions::PermissionTarget;
+        let state = self.state.clone().unwrap_or_default();
+        let snapshot = state.permissions();
+        Box::pin(async move {
+            let pane = match target {
+                PermissionTarget::Microphone => "microphone",
+                PermissionTarget::Accessibility if snapshot.accessibility == PermissionState::Granted => return Ok(snapshot),
+                PermissionTarget::Accessibility => "accessibility",
+            };
+            crate::open_permission_settings_async(pane.into(), state.headless).await?;
+            Ok(snapshot)
+        })
     }
 
     fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
@@ -1133,75 +1126,6 @@ fn probe_wayland_registry_protocols(
     Some((state.ext_foreign_toplevel_list, state.xdg_activation))
 }
 
-// During capture, enumerate only the selected CPAL host. The settings inventory
-// remains passive and never opens a device to probe its configuration.
-#[cfg(target_os = "linux")]
-pub(super) fn enumerate_microphones_on_host(
-    host: &cpal::Host,
-) -> Result<Vec<MicrophoneDevice>, BackendError> {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    let default_name = host.default_input_device().map(|device| device.to_string());
-    // PipeWire reports a moving alias as the default. Resolve it once so an
-    // excluded room cannot re-enter the mix under a second, generic name.
-    let default_name = match default_name.as_deref() {
-        Some("default_input") => discover_microphones()
-            .and_then(|devices| devices.into_iter().find(|device| device.is_default))
-            .map(|device| device.name),
-        _ => default_name,
-    };
-    let devices = host.input_devices().map_err(|error| {
-        crate::audio::classify_audio_error("enumerate Linux microphones", error)
-    })?;
-    let mut microphones = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (index, device) in devices.enumerate() {
-        let name = device.to_string();
-        if !selectable_microphone(&name)
-            || crate::audio::is_playback_monitor(&device)
-            || !seen.insert(name.clone())
-        {
-            continue;
-        }
-        microphones.push(MicrophoneDevice {
-            id: device
-                .id()
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| format!("cpal:{index}:{name}")),
-            is_default: default_name.as_deref() == Some(name.as_str()),
-            name,
-        });
-    }
-    Ok(microphones)
-}
-
-#[cfg(target_os = "linux")]
-fn selectable_microphone(name: &str) -> bool {
-    let name = name.trim().to_ascii_lowercase();
-    !matches!(
-        name.as_str(),
-        "" | "unknown" | "default_input" | "default_sink"
-    ) && !name.starts_with("sink-")
-        && !name.starts_with("sink_")
-        && !name.ends_with(".monitor")
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn smart_microphone_skips_default_aliases_and_output_nodes() {
-    for name in [
-        "",
-        "Unknown",
-        "default_input",
-        "default_sink",
-        "sink-1",
-        "sink_1",
-        "USB.monitor",
-    ] {
-        assert!(!selectable_microphone(name), "{name}");
-    }
-    assert!(selectable_microphone("Office USB"));
-}
-
 #[cfg(target_os = "linux")]
 fn discover_microphones() -> Option<Vec<MicrophoneDevice>> {
     use cpal::traits::{DeviceTrait, HostTrait};
@@ -1290,17 +1214,38 @@ fn discover_microphones() -> Option<Vec<MicrophoneDevice>> {
                 if !id.id().starts_with("hw:") && !id.id().starts_with("plughw:") {
                     return None;
                 }
-                Some(MicrophoneDevice {
-                    is_default: default.as_ref() == Some(&id),
-                    name: device.to_string(),
-                    id: id.to_string(),
-                })
+                inventory_device(
+                    id.to_string(),
+                    device.to_string(),
+                    default.as_ref() == Some(&id),
+                )
             })
             .collect(),
     )
 }
 
-#[cfg(target_os = "linux")]
+// Server aliases move with the default device. They are never a stable input.
+#[cfg(any(target_os = "linux", test))]
+fn inventory_device(id: String, name: String, is_default: bool) -> Option<MicrophoneDevice> {
+    fn is_input(value: &str) -> bool {
+        let value = value.trim().to_ascii_lowercase();
+        !matches!(value.as_str(), "" | "unknown" | "default_input" | "default_sink")
+            && !value.starts_with("sink-")
+            && !value.starts_with("sink_")
+            && !value.ends_with(".monitor")
+    }
+    let endpoint = id.split_once(':').map_or(id.as_str(), |(_, value)| value);
+    if !is_input(endpoint) || !is_input(&name) {
+        return None;
+    }
+    Some(MicrophoneDevice {
+        id,
+        name,
+        is_default,
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn pulse_microphones(sources: &[Value], default: Option<&str>) -> Vec<MicrophoneDevice> {
     sources
         .iter()
@@ -1312,16 +1257,16 @@ fn pulse_microphones(sources: &[Value], default: Option<&str>) -> Vec<Microphone
             if !monitor.is_null() && monitor.as_str() != Some("") {
                 return None;
             }
-            Some(MicrophoneDevice {
-                id: format!("pulseaudio:{id}"),
-                name: item["description"].as_str().unwrap_or(id).into(),
-                is_default: default == Some(id),
-            })
+            inventory_device(
+                format!("pulseaudio:{id}"),
+                item["description"].as_str().unwrap_or(id).into(),
+                default == Some(id),
+            )
         })
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn pipewire_microphones(graph: &[Value], default: Option<&str>) -> Vec<MicrophoneDevice> {
     graph
         .iter()
@@ -1341,11 +1286,11 @@ fn pipewire_microphones(graph: &[Value], default: Option<&str>) -> Vec<Microphon
                 return None;
             }
             let id = props["node.name"].as_str()?;
-            Some(MicrophoneDevice {
-                id: format!("pipewire:{id}"),
-                name: props["node.description"].as_str().unwrap_or(id).into(),
-                is_default: default == Some(id),
-            })
+            inventory_device(
+                format!("pipewire:{id}"),
+                props["node.description"].as_str().unwrap_or(id).into(),
+                default == Some(id),
+            )
         })
         .collect()
 }
@@ -1688,9 +1633,34 @@ mod hotkey_status_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_inventory_excludes_default_aliases_and_output_nodes() {
+        for name in [
+            "",
+            "Unknown",
+            "default_input",
+            "default_sink",
+            "sink-1",
+            "sink_1",
+            "USB.monitor",
+            "Office USB",
+        ] {
+            for (id, label) in [(name, "Office USB"), ("input", name)] {
+                let pulse = json!({"name":id, "monitor_source":null, "description":label});
+                let node = json!({
+                    "type":"PipeWire:Interface:Node",
+                    "info":{"props":{"media.class":"Audio/Source", "node.name":id, "node.description":label}},
+                });
+                let valid = name == "Office USB";
+                assert_eq!(!pulse_microphones(&[pulse], Some(id)).is_empty(), valid, "{id} {label}");
+                assert_eq!(!pipewire_microphones(&[node], Some(id)).is_empty(), valid, "{id} {label}");
+            }
+        }
+    }
 
     #[test]
     fn pulse_device_inventory_excludes_playback_monitors() {
@@ -1708,6 +1678,7 @@ mod tests {
         assert!(devices[1].is_default);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn inventory_helpers_have_a_deadline_and_reap_hung_process_groups() {
         use std::{

@@ -3,12 +3,54 @@ use std::{time::{Duration, Instant}, collections::HashMap, sync::Arc};
 use x11rb::{connection::Connection, protocol::{Event, xproto::{self, ConnectionExt, AtomEnum, EventMask, PropMode, SelectionNotifyEvent, WindowClass}}, wrapper::ConnectionExt as _};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+// A new copy can arrive between the owner reply and the next XFixes event drain.
+struct Selection {
+    owner: u32,
+    revision: u64,
+}
+
+impl Selection {
+    fn snapshot(
+        self,
+        window: u32,
+        observed: Option<u64>,
+        read_external: impl FnOnce(Self) -> Option<Snapshot>,
+    ) -> Option<Snapshot> {
+        if observed? != self.revision {
+            return None;
+        }
+        match self.owner {
+            0 => Some(Snapshot::empty(self.revision)),
+            owner if owner == window => Some(Snapshot::offer(self.revision, true, None, false)),
+            _ => read_external(self),
+        }
+    }
+}
+
 pub(in crate::clipboard) struct Clipboard {
-    connection: x11rb::rust_connection::RustConnection, window: u32,
-    selection: u32, property: u32, targets: u32, timestamp: u32,
-    own: u32, mime: u32, bytes: Arc<Vec<u8>>, revision: u64, incr: u32,
+    connection: Arc<x11rb::rust_connection::RustConnection>,
+    window: u32,
+    selection: u32,
+    property: u32,
+    targets: u32,
+    timestamp: u32,
+    own: u32,
+    mime: u32,
+    bytes: Arc<Vec<u8>>,
+    revision: u64,
+    incr: u32,
     transfers: HashMap<(u32, u32), Transfer>,
     token: String,
+    plain_targets: [u32; 8],
+    private_hint: u32,
+}
+pub(super) struct ServerGrab(Arc<x11rb::rust_connection::RustConnection>);
+impl Drop for ServerGrab {
+    fn drop(&mut self) {
+        let _ = self.0.ungrab_server();
+        let _ = self.0.flush();
+    }
 }
 struct Transfer { bytes: Arc<Vec<u8>>, offset: usize, target: u32, last_progress: Instant }
 impl Clipboard {
@@ -23,11 +65,46 @@ impl Clipboard {
         let targets = atom(b"TARGETS")?; let timestamp = atom(b"TIMESTAMP")?;
         let utf8 = atom(b"UTF8_STRING")?; let own = atom(b"application/x-openless-clipboard")?;
         let incr = atom(b"INCR")?;
+        let private_hint = atom(b"x-kde-passwordManagerHint")?;
+        let plain_targets = [
+            targets,
+            timestamp,
+            utf8,
+            atom(b"text/plain")?,
+            atom(b"text/plain;charset=utf-8")?,
+            atom(b"MULTIPLE")?,
+            atom(b"SAVE_TARGETS")?,
+            atom(b"STRING")?,
+        ];
         connection.xfixes_query_version(5, 0).ok()?.reply().ok()?;
-        connection.xfixes_select_selection_input(window, selection, SelectionEventMask::SET_SELECTION_OWNER
-            | SelectionEventMask::SELECTION_WINDOW_DESTROY | SelectionEventMask::SELECTION_CLIENT_CLOSE).ok()?.check().ok()?;
-        Some(Self { connection, window, selection, property, targets, timestamp, own,
-            mime: utf8, bytes: Arc::new(Vec::new()), revision: 1, incr, transfers: HashMap::new(), token: String::new() })
+        connection
+            .xfixes_select_selection_input(
+                window,
+                selection,
+                SelectionEventMask::SET_SELECTION_OWNER
+                    | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                    | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+            )
+            .ok()?
+            .check()
+            .ok()?;
+        Some(Self {
+            connection: Arc::new(connection),
+            window,
+            selection,
+            property,
+            targets,
+            timestamp,
+            own,
+            plain_targets,
+            private_hint,
+            mime: utf8,
+            bytes: Arc::new(Vec::new()),
+            revision: 1,
+            incr,
+            transfers: HashMap::new(),
+            token: String::new(),
+        })
     }
     fn reclaim_transfers(&mut self, now: Instant) {
         self.transfers.retain(|_, transfer| now.saturating_duration_since(transfer.last_progress) < TRANSFER_IDLE_TIMEOUT);
@@ -131,27 +208,82 @@ impl Clipboard {
         }
         None
     }
+    pub fn revision(&mut self) -> Option<u64> {
+        self.connection
+            .get_selection_owner(self.selection)
+            .ok()?
+            .reply()
+            .ok()?;
+        self.observed_revision()
+    }
+    pub(super) fn begin_change(&self) -> Option<ServerGrab> {
+        self.connection.grab_server().ok()?.check().ok()?;
+        Some(ServerGrab(self.connection.clone()))
+    }
+    pub fn clear_if_owned(&mut self, expected: &Receipt) -> bool {
+        let Some(_grab) = self.begin_change() else {
+            return false;
+        };
+        self.owns(expected)
+            && self
+                .connection
+                .set_selection_owner(x11rb::NONE, self.selection, x11rb::CURRENT_TIME)
+                .ok()
+                .and_then(|cookie| cookie.check().ok())
+                .is_some()
+    }
     pub fn read(&mut self) -> Option<Snapshot> {
-        self.pump();
+        let revision = self.observed_revision()?;
         let owner = self.connection.get_selection_owner(self.selection).ok()?.reply().ok()?.owner;
-        self.pump();
-        let revision = self.revision;
-        if owner == self.window || owner == 0 { return Some(Snapshot { revision, own: owner == self.window, content: None }); }
+        let selection = Selection { owner, revision };
+        selection.snapshot(self.window, self.observed_revision(), |source| {
+            self.read_external(source)
+        })
+    }
+
+    fn observed_revision(&mut self) -> Option<u64> {
+        self.pump().then_some(self.revision)
+    }
+
+    fn read_external(&mut self, Selection { owner, revision }: Selection) -> Option<Snapshot> {
         let available = self.receive(self.targets)?;
-        let atoms = available.as_chunks::<4>().0.iter().map(|a| u32::from_ne_bytes(*a)).collect::<Vec<_>>();
-        if atoms.contains(&self.own) { return Some(Snapshot { revision, own: true, content: None }); }
+        let atoms = available
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|a| u32::from_ne_bytes(*a))
+            .collect::<Vec<_>>();
+        if atoms.contains(&self.private_hint) {
+            return Some(Snapshot::offer(revision, false, None, false));
+        }
+        if atoms.contains(&self.own) {
+            return Some(Snapshot::offer(revision, true, None, false));
+        }
+        let text_only = atoms.iter().all(|atom| self.plain_targets.contains(atom));
         let mut selected = None;
         for mime in ["text/uri-list", "image/png", "image/jpeg", "image/tiff", "UTF8_STRING", "text/plain;charset=utf-8", "text/plain"] {
             let atom = self.connection.intern_atom(false, mime.as_bytes()).ok()?.reply().ok()?.atom;
             if atoms.contains(&atom) { selected = Some((mime, atom)); break; }
         }
-        let Some((mime, atom)) = selected else { return Some(Snapshot { revision, own: false, content: None }); };
+        let Some((mime, atom)) = selected else {
+            return Some(Snapshot::offer(revision, false, None, false));
+        };
+        // The new owner may mark its data private in a different TARGETS list.
+        if self.observed_revision()? != revision {
+            return None;
+        }
         let bytes = self.receive(atom)?;
         let current = self.connection.get_selection_owner(self.selection).ok()?.reply().ok()?.owner;
         if current != owner { return None; }
-        self.pump();
-        if self.revision != revision { return None; }
-        Some(Snapshot { revision, own: false, content: super::content(mime, bytes) })
+        if self.observed_revision()? != revision {
+            return None;
+        }
+        Some(Snapshot::offer(
+            revision,
+            false,
+            super::content(mime, bytes),
+            text_only,
+        ))
     }
     pub fn write(&mut self, text: String) -> Option<Receipt> {
         self.write_bytes("UTF8_STRING", text.into_bytes())
@@ -168,17 +300,13 @@ impl Clipboard {
         let receipt = Receipt { revision: self.revision, token: self.token.clone() };
         self.owns(&receipt).then_some(receipt)
     }
+    pub(super) fn source_bytes(&self) -> Arc<Vec<u8>> {
+        self.bytes.clone()
+    }
     pub fn owns(&mut self, receipt: &Receipt) -> bool {
         if !self.pump() || self.token != receipt.token { return false; }
         let owner = self.connection.get_selection_owner(self.selection).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| reply.owner);
         self.pump() && owner == Some(self.window) && self.revision == receipt.revision
-    }
-    pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
-        self.connection.grab_server().ok()?.check().ok()?;
-        let result = if self.owns(expected) { self.write(text) } else { None };
-        let _ = self.connection.ungrab_server();
-        let _ = self.connection.flush();
-        result
     }
 }
 
@@ -186,6 +314,23 @@ impl Clipboard {
 mod tests {
     use super::*;
     use std::{io::Write, process::{Child, Command, Stdio}, sync::mpsc};
+
+    #[test]
+    fn references_x11_only_a_stable_empty_selection_allows_an_empty_backup() {
+        let sample = |owner, observed| {
+            Selection { owner, revision: 7 }.snapshot(1, observed, |_| panic!("stale selection"))
+        };
+        assert_eq!(
+            sample(0, Some(7)).unwrap().backup(),
+            Some((ClipboardSnapshot::Empty, 7))
+        );
+        for observed in [Some(8), None] {
+            for owner in [0, 1, 2] {
+                assert!(sample(owner, observed).is_none());
+            }
+        }
+    }
+
     struct UserCopy(Child);
     impl Drop for UserCopy { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
     fn user_copy(mime: &str, bytes: &[u8]) -> UserCopy {
@@ -300,8 +445,22 @@ mod tests {
         drop(user);
         let user_again = user_copy("UTF8_STRING", text.as_bytes());
         let second = wait_external(&mut board);
-        assert!(!board.owns(&own), "external B replaced the app offer before native dispatch");
-        assert!(board.write_if_owned("must not overwrite external B".into(), &own).is_none());
+        assert!(
+            !board.owns(&own),
+            "external B replaced the app offer before native dispatch"
+        );
+        let mut guarded = super::super::Clipboard::X11(Box::new(board));
+        let stale = WriteGuard::Owned(tagged(own, 1));
+        let rejected = guarded.publish(
+            Offer::Text("must not overwrite external B".into()),
+            stale,
+            1,
+            &RevisionClock::default(),
+        );
+        assert_eq!(rejected.unwrap(), None);
+        let super::super::Clipboard::X11(mut board) = guarded else {
+            unreachable!()
+        };
         let preserved = wait_external(&mut board);
         assert!(matches!(preserved.content, Some(ClipboardContent::Text(ref body)) if body == &text));
         assert_ne!(second.revision, first.revision);

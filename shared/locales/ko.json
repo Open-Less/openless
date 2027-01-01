@@ -239,7 +239,6 @@
     "assigned": "지정됨",
     "noResults": "일치하는 명령이 없습니다",
     "shortcutHint": "키를 클릭해 기록하고 Esc로 취소합니다. 앱 내 충돌은 자동으로 검사하지만, 다른 앱이나 브라우저 확장 프로그램과의 충돌은 완전히 감지할 수 없습니다.",
-    "fontSize": "인터페이스 크기",
     "scrollbars": "스크롤 막대 표시",
     "scrollbarsSystem": "시스템",
     "scrollbarsScrolling": "스크롤할 때",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "원문",
-        "desc": "구두점과 필요한 문장 구분만 보충하고 다시 쓰거나 확장하지 않습니다.",
-        "sample": "원래 구어체 유지. \"음\", \"그게\" 같은 입버릇은 제거하지만 문장을 재구성하지 않습니다."
+        "desc": "원래 표현과 말투, 어순, 문단을 유지합니다.",
+        "sample": "오늘 오후 회의는 아직 취소하지 마. 나중에 확인할게."
       },
       "light": {
         "name": "가벼운 정리",
-        "desc": "입버릇 제거, 구두점 보충, 자연스럽게 보낼 수 있는 텍스트로 정리합니다.",
-        "sample": "원고를 읽는 듯한 느낌이 들지 않도록 어조와 표현 습관은 남기되, 문장이 매끄럽게 흐르도록 합니다."
+        "desc": "평소 쓰는 표현을 살리고 말하는 리듬에 맞춰 문장을 나눕니다.",
+        "sample": "이 안이 괜찮은 것 같아. 목요일에 다시 얘기하자."
       },
       "structured": {
         "name": "명확한 구조",
-        "desc": "완전한 구조화와 AI 코딩 지원을 결합해 오류를 교정하고 제목·번호 계층으로 정리합니다.",
-        "sample": "1. 핵심 목표 및 모듈 변경\n   (a) 실행 흐름 분리...\n   (b) 정확한 파라미터 유지..."
+        "desc": "한 가지는 바로 말하고 여러 가지는 제목 없이 한 줄씩 번호를 붙입니다.",
+        "sample": "1. 목요일 오후 2시에 회의할 수 있어요.\n2. 내부 시연만 하고 아직 공개하지 마세요."
       },
       "formal": {
         "name": "정식 표현",
-        "desc": "명확한 정리와 격식 있는 경어 문체를 결합해 높임말과 예의를 갖춘 공식 문장으로 다듬습니다.",
-        "sample": "정중한 높임말과 공손한 경어 표현을 적용해 단정하고 명확한 업무 보고·소통문을 작성합니다."
+        "desc": "업무 메시지와 요청은 간결하고 정중하게 쓰고 주제별로 문단을 나눕니다.",
+        "sample": "목요일까지 시연 시간을 확인해 주세요."
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "모든 화면에 표시",
       "capsuleDisplayModeRestartTitle": "표시 모드를 적용하려면 OpenLess를 다시 시작하세요",
       "capsuleDisplayModeRestartDesc": "모든 화면 표시에서 전환하려면 이전 캡슐 창을 정리하기 위해 다시 시작해야 합니다. 지금 다시 시작할까요?",
-      "capsuleStyleLabel": "캡슐 스타일",
-      "capsuleStyleSiri": "시리 광선 스타일",
-      "capsuleStyleClassic": "기본 스타일",
       "stableTranscriptionLabel": "안정 모드 (녹음 후 전사)",
       "stableTranscriptionDesc": "켜면 녹음 중에는 ASR에 연결하지 않고 중지한 뒤 전체 오디오를 전송합니다. 결과는 늦게 표시되지만 연결 지연이나 녹음 중 네트워크 불안정이 녹음에 영향을 주지 않습니다.",
       "lowLatencyDictationLabel": "저지연 캡처",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "부팅 시 자동 시작",
       "startupAtBootDesc": "로그인 시 OpenLess 자동 시작.",
       "startupAtBootError": "자동 시작 전환 실패: {{message}}",
-      "capsuleTranscriptStyleLabel": "실시간 자막 스타일",
-      "capsuleTranscriptStyleDesc": "기본 스타일과 캡슐 위로 부드럽게 펼쳐지며 글자가 순차 표시되는 오로라 스타일 중 선택합니다.",
-      "capsuleTranscriptStyleDefault": "기본",
-      "capsuleTranscriptStyleAurora": "오로라",
       "enterToFinishLabel": "Enter 키로 녹음 종료",
       "enterToFinishDesc": "선택 사항. 토글 모드 녹음 중에만 일반 Enter로 녹음을 종료하고 전사합니다. 보조 키+Enter, Esc 취소, 기존 단축키 및 대기 중 Enter 동작은 유지됩니다.",
       "enterToFinishDescMacos": "선택 사항. 토글 모드 녹음 중에만 일반 Return으로 종료하고 전사합니다(손쉬운 사용/입력 모니터링 권한 필요). 보조 키 조합, Esc, 기존 단축키 및 대기 중 Return은 유지됩니다.",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "릴리스 노트"
     },
     "personalize": {
-      "font": "글꼴 크기",
-      "fontDesc": "UI 글꼴 크기를 전체 스케일. 즉시 반영.",
-      "fontSmall": "소",
-      "fontMedium": "중",
-      "fontLarge": "대",
       "blur": "서리유리 강도",
       "blurDesc": "창 내부 backdrop-filter 강도에 영향(macOS 시스템 서리 레이어가 작동하지 않을 때 조정)."
     },
@@ -3459,7 +3446,7 @@
       "chef": "외식 및 요리"
     },
     "intentPack": "만드는 사람을 위해",
-    "intentDescription": "말로 설명한 아이디어를 명확한 요구사항으로 정리합니다.",
+    "intentDescription": "요청과 범위를 먼저 쓰고 현황과 배경을 덧붙입니다. 같은 주제는 한데 모읍니다.",
     "intentTag": "전체 의도",
     "capsulePreview": "녹음 캡슐 미리 보기",
     "capsulePreviewTitle": "미리 보기",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "읽지 않음 {{count}}",
     "notificationsTotal": "전체 {{count}}",
     "notificationsAllRead": "모두 읽음",
-    "polishFallbackTitle": "다듬기 실패로 원문을 사용했습니다"
+    "polishFallbackTitle": "다듬기 실패로 원문을 사용했습니다",
+    "styleTags": {
+      "raw": [
+        "원문",
+        "원래 어순"
+      ],
+      "light": [
+        "자연스러운 말투",
+        "짧은 문장"
+      ],
+      "structured": [
+        "번호 목록",
+        "명확한 구성"
+      ],
+      "formal": [
+        "업무 소통",
+        "정중하고 간결하게"
+      ],
+      "intent": [
+        "요구 사항",
+        "요청 먼저"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "구두점과 필요한 문장 구분만 보충하고 다시 쓰거나 확장하지 않습니다.",
+      "light": "입버릇 제거, 구두점 보충, 자연스럽게 보낼 수 있는 텍스트로 정리합니다.",
+      "structured": "완전한 구조화와 AI 코딩 지원을 결합해 오류를 교정하고 제목·번호 계층으로 정리합니다.",
+      "formal": "명확한 정리와 격식 있는 경어 문체를 결합해 높임말과 예의를 갖춘 공식 문장으로 다듬습니다.",
+      "intent": "말로 설명한 아이디어를 명확한 요구사항으로 정리합니다."
+    },
+    "intentSample": "먼저 오프라인 저장 방안을 제안해 주세요. 코드는 아직 수정하지 마세요. 현재 오프라인에서 저장하면 내용이 사라집니다."
   }
 }

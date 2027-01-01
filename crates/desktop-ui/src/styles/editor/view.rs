@@ -221,9 +221,7 @@ impl Workspace {
                         .shadow_xl()
                 },
             )
-            .occlude()
             .overflow_hidden()
-            .on_click(|_, _, cx| cx.stop_propagation())
             .when(narrow, |d| {
                 d.child(
                     row().flex_shrink_0().pl(dp(12.)).pt(dp(12.)).child(
@@ -243,32 +241,17 @@ impl Workspace {
             .child(header)
             .child(content)
             .children(dock);
-        let effect = if narrow {
-            crate::motion::Effect::Section(1)
+        let presentation = if narrow {
+            crate::ui::ModalPresentation::Pane
         } else {
-            crate::motion::Effect::Drawer
+            crate::ui::ModalPresentation::Drawer
         };
-        row()
-            .id("style-backdrop")
-            .map(crate::access::modal)
-            .absolute()
-            .inset_0()
-            .size_full()
-            .justify_end()
-            .occlude()
-            .when_else(
-                narrow,
-                |d| d.pl(dp(crate::shell::SIDEBAR_WIDTH_DP)),
-                |d| {
-                    d.p(px(16.)).child(layer.scrim(
-                        Hsla::from(rgb(0x03050a)).opacity(if p.dark { 0.58 } else { 0.26 }),
-                        w,
-                    ))
-                },
-            )
-            .on_click(self.click(cx, |s, w, cx| s.close_style_editor(false, w, cx)))
-            .child(layer.panel.show(opened, effect, panel, w))
-            .into_any_element()
+        p.modal(
+            "style-backdrop",
+            panel,
+            self.click(cx, |s, w, cx| s.close_style_editor(false, w, cx)),
+        )
+        .show(layer, opened, presentation, w)
     }
 
     fn style_editor_loading_layer(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
@@ -913,7 +896,6 @@ impl Workspace {
             .px(dp(if narrow { 8. } else { 16. }))
             .py(dp(if narrow { 8. } else { 10. }))
             .flex_shrink_0()
-            .bg(p.card)
             .border_t_1()
             .border_color(p.hairline())
             .gap(dp(10.))

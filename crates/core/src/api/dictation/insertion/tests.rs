@@ -1129,3 +1129,86 @@ async fn finalization_wakes_the_coalescer_and_never_accepts_late_deltas() {
         .collect();
     assert_eq!(written, "中🙂尾");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_rejected_first_chunk_is_never_sent_again_as_a_final_edit() {
+    struct FirstWrite {
+        result: Option<BackendErrorCode>,
+        calls: Mutex<Vec<String>>,
+    }
+    impl TextInsertionSession for FirstWrite {
+        fn write(
+            &self,
+            text: String,
+        ) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+            self.calls.lock().unwrap().push(format!("write {text}"));
+            let result = self.result;
+            boxed(async move {
+                match result {
+                    None => Ok(InsertWriteResult { written_chars: 0 }),
+                    Some(code) => Err(BackendError::new(code, "first write stopped")),
+                }
+            })
+        }
+        fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+            self.calls.lock().unwrap().push(format!("final {text}"));
+            boxed(async { Ok(InsertOutcome::Inserted) })
+        }
+        fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+            self.calls.lock().unwrap().push(format!("copy {text}"));
+            boxed(async { Ok(()) })
+        }
+        fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+            self.calls.lock().unwrap().push("release".into());
+            boxed(async { Ok(()) })
+        }
+    }
+    use BackendErrorCode::{Cancelled, OutcomeUnknown, PermissionDenied, Unsupported};
+    for (offset, result) in [
+        (0, None),
+        (0, Some(Unsupported)),
+        (0, Some(Cancelled)),
+        (0, Some(PermissionDenied)),
+        (0, Some(OutcomeUnknown)),
+        (3, None),
+    ] {
+        let session = SessionId::new();
+        let gate = Arc::new(crate::voice_session::VoiceSessionGate::default());
+        gate.acquire(session, crate::voice_session::VoiceSessionKind::Dictation)
+            .unwrap();
+        let native = Arc::new(FirstWrite {
+            result,
+            calls: Default::default(),
+        });
+        let mut context = DictationContext::default();
+        context.insertion.allow_streaming = true;
+        context.insertion.streaming = true;
+        context.insertion.composition_input = false;
+        context.polish.mode = crate::types::PolishMode::Formal;
+        let insertion = ActiveTextInsertion::new(
+            session,
+            native.clone(),
+            &context,
+            Arc::new(TokioTaskSpawner),
+            gate.hold_resources(session).unwrap(),
+        );
+        assert!(insertion.streaming);
+        insertion.push(&crate::types::PolishDelta {
+            offset,
+            text: "first".into(),
+            is_final: false,
+        });
+        let outcome = insertion.finish("first and last".into()).await;
+        let calls = native.calls.lock().unwrap();
+        if offset != 0 {
+            assert_eq!(outcome.unwrap(), InsertOutcome::Inserted);
+            assert_eq!(*calls, ["final first and last"]);
+        } else if let Some(code @ (Cancelled | PermissionDenied | OutcomeUnknown)) = result {
+            assert_eq!(outcome.unwrap_err().code, code);
+            assert_eq!(*calls, ["write first", "release"]);
+        } else {
+            assert_eq!(outcome.unwrap(), InsertOutcome::CopiedFallback);
+            assert_eq!(*calls, ["write first", "release", "copy first and last"]);
+        }
+    }
+}

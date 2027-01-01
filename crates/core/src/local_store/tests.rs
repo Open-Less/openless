@@ -1391,7 +1391,6 @@ async fn a_delayed_refresh_does_not_overwrite_the_committed_startup_cache() {
     assert_ne!(old, current);
     let boot = InterfaceBoot {
         locale: "fr".into(),
-        scale: "small".into(),
     };
     fixture
         .store

@@ -134,7 +134,6 @@ async fn workspace_rejects_stale_interface_writes() {
     assert_eq!(initial.boot, InterfaceBoot::default());
     let requested = InterfaceBoot {
         locale: "en".into(),
-        scale: "medium".into(),
     };
     let revision = core
         .commit_interface(requested.clone(), initial.revision.clone())

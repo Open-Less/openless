@@ -117,8 +117,8 @@ impl Workspace {
     pub(crate) fn export_diagnostics(&self, cx: &mut Context<Self>) {
         let when = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
         let platform = self.desktop.platform.clone();
-        self.save_to(format!("openless-{when}.log"), cx, move |path| {
-            platform.export_log(&path)
+        self.export_file(format!("openless-{when}.log"), None, cx, move |path| {
+            platform.export_log(path)
         })
     }
     pub(super) fn startup_report(&self, cx: &Context<Self>) -> Div {
@@ -175,7 +175,7 @@ impl Workspace {
             row().justify_end().child(
                 p.copy_button("copy-timings", self.t("common.copy"), timings_copied)
                     .on_press(self.click(cx, move |s, _, cx| {
-                        s.copy_for("diag-timings", text.clone(), cx)
+                        s.copy_for_key("diag-timings", text.clone(), cx)
                     })),
             ),
         )
@@ -428,10 +428,7 @@ impl Workspace {
                 "Component Gallery",
                 gallery_shortcut,
                 p.button("open-gallery", "Open")
-                    .on_press(self.click(cx, |s, _, cx| {
-                        s.gallery.open = true;
-                        cx.notify();
-                    })),
+                    .on_press(self.click(cx, Self::open_gallery)),
             ))
             .child(self.setting(
                 "modal.about.exportErrorLog",

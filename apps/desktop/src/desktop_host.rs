@@ -2,7 +2,7 @@ use crate::core_adapters::{AppHandleSlot, BackendSlot};
 use openless_core::{BackendError, BackendErrorCode, HostAction, HostActions, OpenLessBackend};
 use openless_ui::HostMessage;
 use parking_lot::Mutex;
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 pub(crate) mod runtime {
     use std::{future::Future, sync::OnceLock};
@@ -83,17 +83,6 @@ impl AppHandle {
     }
 }
 
-pub(crate) fn config_dir(_: &AppHandle) -> anyhow::Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let path =
-        PathBuf::from(std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("Missing HOME"))?)
-            .join("Library/Application Support");
-    #[cfg(windows)]
-    let path = PathBuf::from(
-        std::env::var_os("APPDATA").ok_or_else(|| anyhow::anyhow!("Missing APPDATA"))?,
-    );
-    Ok(path.join(crate::build_identity::BUNDLE_ID))
-}
 pub(crate) fn microphone(host: &AppHandle) -> &Monitor {
     &host.mic
 }

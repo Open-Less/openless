@@ -251,6 +251,9 @@ impl FileSystemPort for MemoryFs {
             },
         )
     }
+    fn create_hidden_private_file(&self, path: &Path) -> io::Result<File> {
+        self.create_private_file(path)
+    }
     fn open_file_for_sync(&self, path: &Path) -> io::Result<File> {
         self.open(
             path,

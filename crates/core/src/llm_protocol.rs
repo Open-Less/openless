@@ -544,7 +544,7 @@ pub(crate) fn extract_text(format: LlmRequestFormat, text: &str) -> Result<Strin
 
 pub(crate) fn extract_text_raw(format: LlmRequestFormat, text: &str) -> Result<String, LLMError> {
     if format == LlmRequestFormat::ChatCompletions {
-        return crate::polish::extract_assistant_content_raw(text);
+        return crate::polish::extract_assistant_content_raw(text, false);
     }
     let value: Value =
         serde_json::from_str(text).map_err(|_| response_error("invalid LLM JSON"))?;
@@ -1082,7 +1082,7 @@ impl TextEventStream {
                         return Err(response_error("llmResponseIncomplete"));
                     }
                     Some(ChatFinishReason::Stop) => {}
-                    None if self.done => {}
+                    None if self.done && !self.require_complete => {}
                     None => return Err(response_error("llmResponseIncomplete")),
                 }
                 if let Some(text) = full_text {

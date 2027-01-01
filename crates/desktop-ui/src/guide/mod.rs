@@ -16,6 +16,7 @@ use openless_core::{
         self, GuideAction, GuideMove, GuideSave, GuideSession, GuideStep, RecoveryAction,
         SetupService, Startup, StartupAction, Tutorial,
     },
+    permissions::PermissionAction,
 };
 use serde::Deserialize;
 use std::sync::LazyLock;
@@ -309,7 +310,10 @@ impl Workspace {
             None => {}
             Some(GuideAction::Continue) => self.guide_move(GuideMove::Done, cx),
             Some(GuideAction::Finish) => self.leave_guide(true, cx),
-            Some(GuideAction::Authorize(target)) => self.request_permission(target, cx),
+            Some(GuideAction::Authorize(target)) => {
+                let observed = self.settings.privacy.permission(target);
+                self.activate_permission(target, PermissionAction::Request, observed, cx)
+            }
             Some(GuideAction::Check(service)) => {
                 let core = self.desktop.core.clone();
                 self.guide.checking = true;

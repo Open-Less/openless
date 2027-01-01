@@ -265,14 +265,12 @@ impl Typography {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct InterfaceBoot {
     pub locale: String,
-    pub scale: String,
 }
 
 impl Default for InterfaceBoot {
     fn default() -> Self {
         Self {
             locale: "system".into(),
-            scale: "large".into(),
         }
     }
 }
@@ -281,11 +279,15 @@ impl InterfaceBoot {
     const FILE: &'static str = "interface-boot.json";
     pub fn load(dir: &Path) -> Option<Self> {
         let bytes = read_bounded(&dir.join(Self::FILE), 512).ok()?;
-        let value: Self = serde_json::from_slice(&bytes).ok()?;
-        (!value.locale.is_empty()
-            && value.locale.len() <= 32
-            && matches!(value.scale.as_str(), "small" | "medium" | "large"))
-        .then_some(value)
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        // Validate the old cache format without applying its zoom.
+        if raw.get("scale").is_some_and(|scale| {
+            !matches!(scale.as_str(), Some("small" | "medium" | "large"))
+        }) {
+            return None;
+        }
+        let value: Self = serde_json::from_value(raw).ok()?;
+        (!value.locale.is_empty() && value.locale.len() <= 32).then_some(value)
     }
 
     pub fn write(&self, dir: &Path) -> io::Result<()> {

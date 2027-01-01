@@ -5,6 +5,11 @@ pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 pub(crate) const BUNDLE_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 pub(crate) const SIWC_SERVICE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".siwc");
 
+#[cfg(windows)]
+pub(crate) fn is_verification() -> bool {
+    BUNDLE_ID.starts_with("com.openless.verify.")
+}
+
 pub(crate) use openless_core::provider_settings::RETIRED_ASR_PROVIDERS;
 
 pub(crate) fn is_retired_asr_provider(provider: &str) -> bool {

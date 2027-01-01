@@ -351,6 +351,24 @@ impl OpenLessBackend {
         self.preferences.dictation_references_enabled()
     }
 
+    /// Keep the capture registered through delivery and failure archiving.
+    /// Dropping the lease must not block on I/O or call back into Core.
+    pub fn retain_dictation_references(
+        &self,
+        id: SessionId,
+        lease: impl Send + Sync + 'static,
+    ) -> bool {
+        let mut state = self.state.write().expect("backend state lock poisoned");
+        if state.dictation.session_id != Some(id)
+            || !matches!(state.dictation.phase, DictationPhase::Starting | DictationPhase::Recording)
+            || state.reference_lease.is_some()
+        {
+            return false;
+        }
+        state.reference_lease = Some(Box::new(lease));
+        true
+    }
+
     /// Cheap status for clipboard workers. Reading a flag must not clone
     /// channels, prompts, style packs and queued jobs on each polling tick.
     pub fn collecting_dictation_references(&self, id: SessionId) -> bool {

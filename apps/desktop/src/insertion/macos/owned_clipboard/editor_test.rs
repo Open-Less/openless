@@ -62,5 +62,9 @@ fn private_pasteboard_delivers_short_and_long_dictation_to_a_separate_appkit_edi
             Ok(WriteOutcome::Written(_))
         ));
         assert_eq!(read_text().unwrap().as_deref(), Some("sample-copy"));
+        assert_eq!(
+            super::snapshot().unwrap().0,
+            ClipboardSnapshot::Text(previous)
+        );
     }
 }

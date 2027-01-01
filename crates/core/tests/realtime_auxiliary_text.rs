@@ -79,7 +79,7 @@ async fn text_server(
             assert_eq!(request["model"], MODEL);
             assert_eq!(request["stream"], true);
             requests.push(request);
-            let event = json!({"choices":[{"delta":{"content":response}}]});
+            let event = json!({"choices":[{"delta":{"content":response},"finish_reason":"stop"}]});
             let body = format!("data: {event}\n\ndata: [DONE]\n\n");
             let reply = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

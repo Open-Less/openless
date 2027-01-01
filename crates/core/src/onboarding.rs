@@ -275,7 +275,6 @@ impl OpenLessBackend {
                 .as_ref()
                 .is_some_and(|s| needs_startup_recheck(s, platform == DesktopPlatform::MacOs))
         {
-            tokio::time::sleep(Duration::from_millis(250)).await;
             if let Ok(Ok(fresh)) = check().await {
                 snapshot = Some(fresh);
             }

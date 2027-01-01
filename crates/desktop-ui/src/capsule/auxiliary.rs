@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 
 impl Workspace {
     pub(crate) fn control_recording(&self, id: SessionId, cancel: bool) {
@@ -43,7 +44,15 @@ impl Workspace {
         if self.overlay.audio.is_none() && !self.overlay.preview {
             self.selection_notice(phase, text, 0, cx);
         } else {
-            self.toast(text, phase == Phase::Error, cx);
+            self.toast_status(
+                text,
+                if phase == Phase::Error {
+                    ToastTone::Error
+                } else {
+                    ToastTone::Done
+                },
+                cx,
+            );
         }
     }
 

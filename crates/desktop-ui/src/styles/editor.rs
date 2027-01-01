@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 mod view;
 
 use super::*;
@@ -288,17 +289,17 @@ impl Workspace {
                             s.ui.change_surface();
                             s.ui.refocus = true;
                         }
-                        s.toast(s.t("style.pack.createSuccess"), false, cx)
+                        s.toast_status(s.t("style.pack.createSuccess"), ToastTone::Done, cx)
                     }
                     Err(e) => {
                         if active {
                             s.ui.change_surface();
                             s.ui.refocus = true;
                         }
-                        s.toast(
+                        s.toast_status(
                             s.lang
                                 .fmt("style.pack.createFailed", &[("err", e.to_string())]),
-                            true,
+                            ToastTone::Error,
                             cx,
                         );
                     }
@@ -607,7 +608,7 @@ impl Workspace {
                         }
                         s.show_saved_style(&saved);
                         if !export {
-                            s.toast(s.t("style.pack.saveSuccess"), false, cx);
+                            s.toast_status(s.t("style.pack.saveSuccess"), ToastTone::Done, cx);
                         }
                         if publish && !s.packs.editor.as_ref().is_some_and(|e| e.quit) {
                             s.publish(&saved.id, None, w, cx);

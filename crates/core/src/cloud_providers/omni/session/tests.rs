@@ -128,8 +128,12 @@ async fn omni_dictation_without_speech_fails_without_a_request() {
 async fn run_openai_omni_dictation(
     translation: bool,
     deltas: &[&str],
-) -> (EngineResult, Vec<crate::PolishDelta>, serde_json::Value) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+) -> (
+    Result<EngineResult, EngineFailure>,
+    Vec<crate::PolishDelta>,
+    serde_json::Value,
+) {
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let mut events = deltas
@@ -139,31 +143,12 @@ async fn run_openai_omni_dictation(
             format!("data: {event}\n\n")
         })
         .collect::<String>();
-    events.push_str("data: [DONE]\n\n");
+    events.push_str(
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    );
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buf = [0_u8; 4096];
-        let body = loop {
-            let read = socket.read(&mut buf).await.unwrap();
-            assert_ne!(read, 0, "request ended before body");
-            request.extend_from_slice(&buf[..read]);
-            let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
-                continue;
-            };
-            let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-            let length: usize = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length:"))
-                .and_then(|length| length.trim().parse().ok())
-                .unwrap();
-            if request.len() >= end + 4 + length {
-                break serde_json::from_slice::<serde_json::Value>(
-                    &request[end + 4..end + 4 + length],
-                )
-                .unwrap();
-            }
-        };
+        let (socket, _) = listener.accept().await.unwrap();
+        let (mut socket, body) = crate::testing::read_stream_post(socket).await;
         socket
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -211,7 +196,7 @@ async fn run_openai_omni_dictation(
         .await
         .unwrap();
     engine.feed_audio(session_id, &speech_pcm()).unwrap();
-    let result = engine.finish(session_id, progress).await.unwrap();
+    let result = engine.finish(session_id, progress).await;
     let published = observed.0.lock().clone();
     (result, published, server.await.unwrap())
 }
@@ -219,6 +204,7 @@ async fn run_openai_omni_dictation(
 async fn omni_dictation_strips_json_and_xml_wrappers_end_to_end() {
     let (result, published, request) =
         run_openai_omni_dictation(false, &["{\"final", "_text\": \"你好\\n", "世界\"}"]).await;
+    let result = result.unwrap();
     assert_eq!(result.polished_text, "你好\n世界");
     assert_eq!(result.raw_text, "你好\n世界");
     assert_eq!(result.polish_source, None);
@@ -230,6 +216,7 @@ async fn omni_dictation_strips_json_and_xml_wrappers_end_to_end() {
         &["<raw_transcript>\n你好，", "世界。\n</raw_transcript>"],
     )
     .await;
+    let xml_result = xml_result.unwrap();
     assert_eq!(xml_result.polished_text, "你好，世界。");
     assert!(xml_published.iter().all(|delta| delta.is_final));
 }
@@ -240,6 +227,7 @@ async fn omni_translation_streams_and_inserts_only_the_target_section() {
         format!("{POLISH_TRANSLATE_SRC_MARKER}\n你好。\n{POLISH_TRANSLATE_TGT_MARKER}\nHello.");
     let (head, tail) = reply.split_at(reply.len() - 4);
     let (result, published, _) = run_openai_omni_dictation(true, &[head, tail]).await;
+    let result = result.unwrap();
     assert_eq!(result.polished_text, "Hello.");
     assert_eq!(result.polish_source.as_deref(), Some("你好。"));
     assert_eq!(result.raw_text, "你好。");
@@ -249,4 +237,18 @@ async fn omni_translation_streams_and_inserts_only_the_target_section() {
         .map(|delta| delta.text.as_str())
         .collect::<String>();
     assert_eq!(streamed, "Hello.");
+}
+
+#[tokio::test]
+async fn batch_audio_never_commits_unmarked_or_truncated_translation() {
+    for text in [
+        "只有源文。",
+        "[[OPENLESS_TRANSLATION]]Hello.[[OPENLESS_TRANSL",
+    ] {
+        let (result, published, _) = run_openai_omni_dictation(true, &[text]).await;
+        let failure = result.unwrap_err();
+        assert_eq!(failure.stage, EngineFailureStage::Polishing);
+        assert_eq!(failure.error.message, "llmResponseIncomplete");
+        assert!(published.iter().all(|delta| !delta.is_final));
+    }
 }

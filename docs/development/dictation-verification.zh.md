@@ -68,12 +68,19 @@ cargo run --locked -p openless-sherpa-engine --example dictation_replay -- \
 以约束通过率、请求中位耗时、费用、命中率作比较，四组均未被另一组在所有维度同时超越。Flash 基线请求中位耗时和费用最低，Pro 基线命中率最高，Pro 修改版通过规则最多。Flash 修改版在通过率和费用之间取舍。最终对照中，两款模型从首字到流末的中位耗时缩短，TTFT 与请求总耗时中位数都上升。样本量不足以确定普遍最优配置，保留用户的模型选择。没有用猜测性的重复模型调用或提前提交未定稿文本换取速度。
 
 ```sh
-cargo build --locked -p openless-core --example dictation_prompt
+cargo build --locked -p openless-core --example style_probe
 node scripts/dictation-ab.mjs "$CANDIDATE" "$BASELINE" --ablate
+node scripts/dictation-ab.mjs "$CANDIDATE" "$BASELINE" --ablate --local 31753 --rounds 5 > results.jsonl
 node scripts/dictation-ab.mjs --score < results.jsonl
 ```
 
-CANDIDATE 与 BASELINE 分别指向同一 dictation_prompt 示例链接两版核心库的可执行文件。可省略基线。默认离线检查稳定前缀与素材完整性。显式追加 `--run` 才会计费，从非交互标准输入读取密钥，标准输出为 JSONL。通过 OPENLESS_BENCH_MODEL 选择 deepseek-flash 或 deepseek-v4-pro。消融仅删除系统意图规则，保留末尾输出约束。勿将密钥或测试输出提交到版本库。
+CANDIDATE 与 BASELINE 分别指向当前版和基线的 style_probe。可省略基线。离线或本地运行还可在基线后传第三个原型探针。默认离线核对固定前缀和输入完整性。脚本只发送仓库中的固定样本。
+
+`--local 31753` 使用本机独立的 llama-server，地址固定为 127.0.0.1。给服务分配一个槽位，每组先发送冷启动请求，随后复用前缀。不同轮次轮换分组和输入顺序。`--cold` 关闭本地前缀复用。`--style` 可选 light、structured、formal 或 intent。原样转写通常不发模型请求。
+
+`--ablate` 分别去掉系统意图段、用户消息末尾的输出提醒。原指标 `intentAccuracy` 要求逐项保留且没有已知禁项。`strict.passRate` 在此基础上检查转述归属、范围、旧值与修改过程、条件绑定、背景与模板泄漏及已知臆造样式。`strict.issues` 逐条列出命中的问题，涉及旧值的题数单列为 `strict.retractionCases`。这两项通过率都需要对照匿名原文复核。约束保留率按 121 个独立词组和模式命中数计，过期值可能与有效值并存。缓存命中率是复用 token 总数除以输入 token 总数。首字取首个有内容的流事件，总耗时计至流结束，P50 和 P95 使用最近秩。脚本拒绝缺样、重复、请求错误和缺少缓存计数的结果。达到输出上限的样本算失败，保留原文与耗时，约束记零。截断延迟单列，运行和计分命令都以非零状态退出。逐条复核模型原文，固定规则可能漏掉同义表达或作用域错误。
+
+使用付费 DeepSeek 接口时以 `--run` 替换本地参数，从非交互标准输入提供密钥。通过 OPENLESS_BENCH_MODEL 选择 deepseek-flash 或 deepseek-v4-pro。勿将密钥或测试输出提交到版本库。
 
 ### 2026-12-31 内核与内置风格包职责分离对照
 

@@ -1,5 +1,5 @@
 use crate::access::Toggle;
-use crate::{actions::Field, shell::Workspace, widgets::*};
+use crate::{shell::Workspace, ui::Field, widgets::*};
 use gpui::{prelude::*, *};
 use openless_core::settings::edits::NumberSetting;
 use serde::Serialize;
@@ -66,10 +66,23 @@ impl Workspace {
         description: impl Into<SharedString>,
         control: impl IntoElement,
     ) -> Div {
+        self.setting_row(
+            name.into(),
+            description.into(),
+            control,
+            self.prefs.stacked_row_layout || self.size.width < 830.,
+        )
+    }
+
+    pub(super) fn setting_row(
+        &self,
+        name: SharedString,
+        desc: SharedString,
+        control: impl IntoElement,
+        stacked: bool,
+    ) -> Div {
         let p = self.p;
-        let desc = description.into();
-        let name = name.into();
-        let stacked = self.prefs.stacked_row_layout || self.size.width < 830.;
+
         let heading = row()
             .gap(dp(6.))
             .when_else(stacked, |d| d.w_full(), |d| d.flex_1())
@@ -103,7 +116,7 @@ impl Workspace {
             .child(
                 row()
                     .min_w_0()
-                    .max_w(relative(if stacked { 1. } else { 0.67 }))
+                    .when_else(stacked, |d| d.w_full(), |d| d.max_w(relative(0.67)))
                     .child(control),
             )
     }
@@ -158,9 +171,11 @@ impl Workspace {
             .find(|(_, selected)| *selected)
             .map(|e| e.0.clone())
             .unwrap_or_else(|| "—".into());
-        self.picker(key, selected, entries, cx, move |s, index, _, cx| {
-            s.edit(key, items[index].0, cx)
-        })
+        self.dropdown(
+            crate::ui::Dropdown::new(key, selected, entries),
+            cx.weak_entity(),
+            move |s, index, _, cx| s.edit(key, items[index].0, cx),
+        )
     }
     pub fn option_row<T: Serialize>(
         &self,
@@ -190,9 +205,11 @@ impl Workspace {
             .iter()
             .map(|(value, t)| (t.clone(), *value == selected))
             .collect();
-        self.picker(key, title, options, cx, move |s, index, _, cx| {
-            s.edit(key, values[index].0.clone(), cx)
-        })
+        self.dropdown(
+            crate::ui::Dropdown::new(key, title, options),
+            cx.weak_entity(),
+            move |s, index, _, cx| s.edit(key, values[index].0.clone(), cx),
+        )
     }
     pub fn string_row(
         &self,
@@ -236,7 +253,7 @@ impl Workspace {
                 .child(icon("pencil", 14., p.secondary))
                 .on_press(self.click(cx, move |s, w, cx| {
                     s.dialog(
-                        crate::actions::DialogSpec::new(
+                        crate::ui::DialogSpec::new(
                             s.t(name),
                             if description.is_empty() {
                                 SharedString::default()
@@ -281,7 +298,7 @@ impl Workspace {
                 .on_press(self.click(cx, move |s, w, cx| {
                     let range = range.clone();
                     s.dialog(
-                        crate::actions::DialogSpec::new(
+                        crate::ui::DialogSpec::new(
                             title.clone(),
                             range.clone(),
                             s.t("channelEditor.save"),

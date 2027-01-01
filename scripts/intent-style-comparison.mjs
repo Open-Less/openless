@@ -13,7 +13,9 @@ export function comparisonTemplate() {
     schemaVersion: evaluation.schemaVersion,
     provenance: evaluation.provenance,
     baselineVersion: '1.3.0',
-    candidateVersion: '2.1.0',
+    candidateVersion: JSON.parse(readFileSync(
+      new URL('../crates/core/src/builtin_styles/catalog.json', import.meta.url), 'utf8',
+    )).find((pack) => pack.id === 'openless.intent-reconstruction').version,
     semanticReview: 'pending human review; no real model requests have been made',
     cases: evaluation.cases.map((entry) => ({ ...entry, old: null, new: null })),
   };

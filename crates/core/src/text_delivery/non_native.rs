@@ -47,7 +47,7 @@ pub fn revalidate(
 
     let expected_clip = *original_clipboard.lock();
     if expected_clip.is_some()
-        && !crate::insertion::clipboard_delivery::revision_matches(
+        && !super::clipboard_delivery::revision_matches(
             expected_clip,
             clipboard_sequence(),
         )

@@ -1,6 +1,5 @@
 use super::{Workspace, rail, transcript_tail};
 use gpui::Context;
-use openless_capsule::TranscriptStyle;
 use openless_core::ports::{WindowCommand, WindowState};
 use std::rc::Rc;
 
@@ -68,10 +67,7 @@ impl Workspace {
                 let frame = Rc::make_mut(frame);
                 frame.transcript_hidden = !visible;
                 frame.transcript = if visible {
-                    transcript_tail(
-                        overlay.transcript.text(),
-                        rail::tail_limit(frame.transcript_style),
-                    )
+                    transcript_tail(overlay.transcript.text(), rail::TAIL)
                 } else {
                     String::new()
                 };
@@ -86,18 +82,7 @@ impl Workspace {
         Ok(WindowState {
             session: active.and(overlay.owner),
             transcript_visible: active.is_some_and(|f| {
-                if f.transcript_style == TranscriptStyle::Aurora {
-                    rail::aurora_band_present(
-                        f.show_transcript,
-                        f.transcript_hidden,
-                        f.state.selection_polish,
-                        f.leaving,
-                        &f.state.phase,
-                        f.state.warming,
-                    )
-                } else {
-                    f.show_transcript && !f.transcript_hidden && !f.transcript.is_empty()
-                }
+                f.show_transcript && !f.transcript_hidden && !f.transcript.is_empty()
             }),
             menu: overlay
                 .windows

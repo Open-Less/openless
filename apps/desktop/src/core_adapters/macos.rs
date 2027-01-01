@@ -1,4 +1,8 @@
 use super::*;
+use openless_core::text_delivery::{
+    clipboard_delivery::{PasteMode, PasteResult},
+    Destination,
+};
 
 pub(super) fn retire_models(model_store: Option<&openless_core::ModelStore>) {
     if let Some(store) = model_store {
@@ -25,8 +29,10 @@ pub(super) fn install(
     transcription: &openless_core::TranscriptionRouter,
     model_store: Option<Arc<openless_core::ModelStore>>,
     preferences: Arc<openless_core::PreferencesStore>,
+    clipboard: crate::insertion::Clipboard,
 ) {
-    let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new(preferences);
+    let runtime =
+        crate::asr::local::experimental::ExperimentalNativeRuntime::new(Arc::clone(&preferences));
     dependencies.services.experimental_asr = model_store.as_ref().and_then(|store| {
         let path = crate::persistence::data_dir()
             .ok()?
@@ -92,7 +98,11 @@ pub(super) fn install(
     dependencies.local_asr_runtime = Some(Arc::new(NativeLocalAsrRuntimeAdapter { runtime }));
     dependencies.services.host_context = Arc::new(NativeHostContextAdapter::default());
     dependencies.services.edit_observation = Arc::new(NativeEditObservationAdapter::default());
-    dependencies.text_inserter = Arc::new(NativeTextInserter::new(app.clone(), backend.clone()));
+    dependencies.text_inserter = Arc::new(NativeTextInserter::new(
+        app.clone(),
+        clipboard,
+        Arc::new(move || preferences.get().cursor_context_enabled),
+    ));
 }
 
 struct NativeLocalAsrRuntimeAdapter {
@@ -282,9 +292,10 @@ impl FrozenNativeInsertionParams {
 
 #[derive(Clone)]
 pub(crate) struct NativeTextInserter {
+    clipboard: crate::insertion::Clipboard,
     references: Option<Arc<crate::dictation_references::TargetLease>>,
     app: AppHandleSlot,
-    backend: BackendSlot,
+    document_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
     frozen_params: Option<FrozenNativeInsertionParams>,
 }
@@ -314,10 +325,15 @@ impl EditObservationAdapter for NativeEditObservationAdapter {
 }
 
 impl NativeTextInserter {
-    fn new(app: AppHandleSlot, backend: BackendSlot) -> Self {
+    fn new(
+        app: AppHandleSlot,
+        clipboard: crate::insertion::Clipboard,
+        document_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
         Self {
+            clipboard,
             app,
-            backend,
+            document_allowed,
             insertion_target: None,
             references: None,
             frozen_params: None,
@@ -360,7 +376,11 @@ mod frozen_native_insertion_tests {
                         &crate::build_identity::platform_profile(),
                     )
                 };
-                let mut inserter = NativeTextInserter::new(app_handle_slot(), backend_slot());
+                let mut inserter = NativeTextInserter::new(
+                    app_handle_slot(),
+                    crate::insertion::Clipboard::new(),
+                    Arc::new(|| false),
+                );
                 inserter.frozen_params = Some(FrozenNativeInsertionParams::from_preferences(
                     &captured, None,
                 ));
@@ -404,7 +424,11 @@ mod frozen_native_insertion_tests {
             &captured,
             Some("Terminal (com.apple.Terminal)"),
         );
-        let mut inserter = NativeTextInserter::new(app_handle_slot(), backend_slot());
+        let mut inserter = NativeTextInserter::new(
+            app_handle_slot(),
+            crate::insertion::Clipboard::new(),
+            Arc::new(|| false),
+        );
         inserter.frozen_params = Some(frozen.clone());
         let mut later = DictationContext::default();
         later.insertion.macos_newline_mode = MacosNewlineMode::ShiftReturn;
@@ -511,45 +535,6 @@ struct PendingReturn {
     target: crate::selection::SelectionInsertionTarget,
     baseline: Option<Arc<crate::host_document::macos::PasteReceipt>>,
     text: zeroize::Zeroizing<String>,
-}
-
-/// Reading the editor and submitting Return are separate decisions. A sent
-/// shortcut alone proves neither. Never issue another edit from this path.
-fn settle_mac_paste(
-    outcome: InsertOutcome,
-    epoch: Option<u64>,
-    allow_return: bool,
-    current: impl Fn() -> bool,
-    readback: impl FnOnce() -> bool,
-) -> (InsertOutcome, Option<u64>) {
-    if outcome != InsertOutcome::PasteSent || !current() || !readback() || !current() {
-        return (outcome, None);
-    }
-    (InsertOutcome::Inserted, epoch.filter(|_| allow_return))
-}
-
-fn observe_mac_paste(
-    outcome: InsertOutcome,
-    target: &crate::selection::SelectionInsertionTarget,
-    text: &str,
-    baseline: Option<&crate::host_document::macos::PasteReceipt>,
-    epoch: Option<u64>,
-    allow_return: bool,
-) -> (InsertOutcome, Option<u64>) {
-    let Some(baseline) = baseline else {
-        return (outcome, None);
-    };
-    let current = || {
-        !crate::selection::selection_insertion_target_is_cancelled(target)
-            && openless_core::dictation_references::observed_input_epoch() == epoch
-    };
-    settle_mac_paste(
-        outcome,
-        epoch,
-        allow_return && baseline.permits_return(),
-        current,
-        || crate::host_document::macos::observe_paste_receipt(target, text, baseline, epoch),
-    )
 }
 
 #[derive(Default)]
@@ -693,16 +678,10 @@ impl NativeTextInserter {
         let freeze = |prefs: &crate::types::UserPreferences| {
             FrozenNativeInsertionParams::from_preferences(prefs, front_app.as_deref())
         };
-        let frozen = preferences.map(freeze).or_else(|| {
-            self.backend
-                .lock()
-                .as_ref()
-                .and_then(std::sync::Weak::upgrade)
-                .map(|backend| freeze(&backend.get_preferences()))
-        });
+        let frozen = preferences.map(freeze);
         let references = session_id
             .filter(|_| crate::selection::selection_insertion_target_is_captured(&insertion_target))
-            .map(crate::dictation_references::bind_target);
+            .map(|id| self.clipboard.references.bind_target(id));
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
                 insertion_target: Some(insertion_target.clone()),
@@ -713,7 +692,10 @@ impl NativeTextInserter {
             }),
             host_context: Arc::new(NativeHostContextAdapter {
                 follow_epoch,
-                ..NativeHostContextAdapter::for_target(insertion_target, self.backend.clone())
+                ..NativeHostContextAdapter::for_target(
+                    insertion_target,
+                    self.document_allowed.clone(),
+                )
             }),
         })
     }
@@ -791,10 +773,10 @@ impl CoreTextInserter for NativeTextInserter {
         &self,
         session_id: SessionId,
     ) -> Vec<openless_core::dictation_references::Reference> {
-        crate::dictation_references::references(session_id)
+        self.clipboard.references.list(session_id)
     }
     fn discard_unpublished_references(&self, session_id: SessionId) -> BoxFuture<'static, ()> {
-        crate::dictation_references::discard_unpublished(session_id)
+        self.clipboard.references.discard_unpublished(session_id)
     }
     fn enrich_dictation_text(
         &self,
@@ -802,7 +784,7 @@ impl CoreTextInserter for NativeTextInserter {
         text: String,
         duration_ms: u64,
     ) -> String {
-        crate::dictation_references::enrich(session_id, text, duration_ms)
+        self.clipboard.references.enrich(session_id, text, duration_ms)
     }
     fn defer_preparation_until_stop(&self) -> bool {
         true
@@ -829,6 +811,7 @@ impl CoreTextInserter for NativeTextInserter {
         let app = Arc::clone(&self.app);
         let insertion_target = self.insertion_target.clone();
         let references = self.references.clone();
+        let clipboard = self.clipboard.clone();
         let frozen_params = self.native_params(&context);
 
         Box::pin(async move {
@@ -841,7 +824,7 @@ impl CoreTextInserter for NativeTextInserter {
                 )
             })?;
             let streaming_policy_ok = context.insertion.streaming
-                && !crate::dictation_references::active(session_id)
+                && !references.as_ref().is_some_and(|lease| lease.active())
                 && context.uses_llm_polisher()
                 && !context.insertion.composition_input
                 && openless_core::streaming_insert::streaming_insert_eligible(
@@ -926,8 +909,10 @@ impl CoreTextInserter for NativeTextInserter {
                 };
 
             let session = Arc::new(NativeTextInsertionSession {
+                can_post: crate::permissions::can_post_events,
+                clipboard,
                 session_id,
-                _references: references,
+                references,
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
@@ -948,7 +933,9 @@ impl CoreTextInserter for NativeTextInserter {
 
 #[derive(Clone)]
 struct NativeTextInsertionSession {
-    _references: Option<Arc<crate::dictation_references::TargetLease>>,
+    can_post: fn() -> bool,
+    clipboard: crate::insertion::Clipboard,
+    references: Option<Arc<crate::dictation_references::TargetLease>>,
     session_id: SessionId,
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
@@ -975,8 +962,12 @@ pub(crate) async fn finish_live_fixture_twice(
     );
     runtime::install(tokio::runtime::Handle::current());
     let session = NativeTextInsertionSession {
+        // Private test pasteboards are not the board consumed by Cmd+V.
+        // Exercise the real AX setter without sending global events.
+        can_post: || false,
+        clipboard: crate::insertion::Clipboard::new(),
         session_id: SessionId::new(),
-        _references: None,
+        references: None,
         insertion_target,
         frozen_params: FrozenNativeInsertionParams {
             restore_clipboard_after_paste: true,
@@ -998,102 +989,9 @@ pub(crate) async fn finish_live_fixture_twice(
     assert!(session.write("late".into()).await.is_err());
 }
 
-fn delivery_target(
-    original: &crate::selection::SelectionInsertionTarget,
-    follow_cursor: bool,
-) -> crate::selection::SelectionInsertionTarget {
-    if follow_cursor {
-        crate::selection::capture_current_caret(original)
-    } else {
-        original.clone()
-    }
-}
-
-fn insert_without_clipboard(
-    target: &crate::selection::SelectionInsertionTarget,
-    text: &str,
-    epoch: Option<u64>,
-    baseline: Option<&crate::host_document::macos::PasteReceipt>,
-) -> Result<InsertOutcome, BackendError> {
-    if let Some(proof) = baseline {
-        if try_direct(target, text, epoch, proof)? {
-            return Ok(InsertOutcome::Inserted);
-        }
-    }
-    Err(BackendError::new(
-        BackendErrorCode::Platform,
-        "insert_clipboard_protected",
-    ))
-}
-
-fn try_direct(
-    target: &crate::selection::SelectionInsertionTarget,
-    text: &str,
-    epoch: Option<u64>,
-    proof: &crate::host_document::macos::PasteReceipt,
-) -> Result<bool, BackendError> {
-    use crate::selection::bound_native::Failure;
-    crate::host_document::macos::try_direct_dictation(target, text, epoch, proof).map_err(
-        |failure| match failure {
-            Failure::WriteUnconfirmed => BackendError::new(
-                BackendErrorCode::OutcomeUnknown,
-                "editor did not acknowledge the write",
-            ),
-            _ if crate::selection::selection_insertion_target_is_cancelled(target) => {
-                BackendError::new(BackendErrorCode::Cancelled, "dictation cancelled")
-            }
-            _ => BackendError::new(BackendErrorCode::InvalidState, "input target changed")
-                .target_unavailable(),
-        },
-    )
-}
-
-fn copy_fallback_outcome(text: &str) -> Result<InsertOutcome, BackendError> {
-    map_insert_status(crate::insertion::TextInserter::new().copy_fallback(text))
-}
-
-fn validate_mac_destination(
-    target: &crate::selection::SelectionInsertionTarget,
-) -> Result<(), BackendError> {
-    let bundle = crate::selection::bundle_id_for_target(target);
-    if !crate::permissions::accessibility_allows(bundle.as_deref()) {
-        return Err(BackendError::new(
-            BackendErrorCode::PermissionDenied,
-            "insert_access_required",
-        ));
-    }
-    if crate::selection::is_read_only_target(target) || crate::selection::secure_input_focused() {
-        return Err(
-            BackendError::new(BackendErrorCode::InvalidState, "input target unavailable")
-                .target_unavailable(),
-        );
-    }
-    Ok(())
-}
-
 impl NativeTextInsertionSession {
-    fn verify_insertion_target(&self) -> Result<(), BackendError> {
-        if self.frozen_params.insert_at_current_cursor {
-            if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "dictation was cancelled before text insertion",
-                ));
-            }
-            return Ok(());
-        }
-        crate::selection::dictation_destination_is_current(&self.insertion_target)
-            .then_some(())
-            .ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::Platform,
-                    "original text insertion target is unavailable",
-                )
-            })
-    }
-
     async fn write_chunk(&self, text: String) -> Result<InsertWriteResult, BackendError> {
-        if crate::dictation_references::active(self.session_id) {
+        if self.references.as_ref().is_some_and(|lease| lease.active()) {
             return Err(BackendError::new(
                 BackendErrorCode::Unsupported,
                 "materials require ordered final delivery",
@@ -1118,244 +1016,173 @@ impl NativeTextInsertionSession {
     }
 
     async fn insert_final(&self, text: String) -> Result<InsertOutcome, BackendError> {
-        {
-            let parts = crate::dictation_references::delivery_plan(self.session_id, &text);
-            if let Some(parts) = crate::insertion::material_delivery::prepare(parts, || {
-                self.verify_insertion_target()
-            })? {
-                let target = self.insertion_target.clone();
-                let cancelled = Arc::clone(&self.explicitly_cancelled);
-                let restore = self.frozen_params.restore_clipboard_after_paste;
-                let shortcut = self.frozen_params.paste_shortcut;
-                let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
-                return runtime::spawn_blocking(move || {
-                    if crate::selection::selection_insertion_target_is_cancelled(&target) {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Cancelled,
-                            "dictation was cancelled before material delivery",
-                        ));
-                    }
-                    let epoch = openless_core::dictation_references::observed_input_epoch();
-                    let bound = delivery_target(&target, insert_at_current_cursor);
-                    validate_mac_destination(&bound)?;
-                    if !crate::selection::dictation_destination_is_current(&bound)
-                        || openless_core::dictation_references::observed_input_epoch() != epoch
-                    {
-                        return Err(BackendError::new(
-                            BackendErrorCode::InvalidState,
-                            "original material target changed",
-                        )
-                        .target_unavailable());
-                    }
-                    let direct = || {
-                        let baseline =
-                            crate::host_document::macos::dictation_paste_baseline(&bound, &text);
-                        insert_without_clipboard(&bound, &text, epoch, baseline.as_ref())
-                    };
-                    if !crate::permissions::can_post_events() {
-                        return direct();
-                    }
-                    match crate::insertion::native::paste_materials(
-                        &parts, restore, shortcut, &bound, epoch, &cancelled,
-                    ) {
-                        Some(status) => map_insert_status(status?),
-                        None => direct(),
-                    }
-                })
-                .await
-                .map_err(|error| {
-                    BackendError::new(BackendErrorCode::Internal, error.to_string())
-                })?;
-            }
-        }
-
-        // Field inspection is blocking IPC. Bind once on the delivery
-        // worker, without a second foreground lookup on the async executor.
-        {
-            let restore = self.frozen_params.restore_clipboard_after_paste;
-            let shortcut = self.frozen_params.paste_shortcut;
-            let target = self.insertion_target.clone();
-            let follow_cursor = self.frozen_params.insert_at_current_cursor;
-            let auto_enter = self.frozen_params.auto_enter_after_insert;
-            let (outcome, post_insert_snapshot) = runtime::spawn_blocking(move || {
-                if crate::selection::selection_insertion_target_is_cancelled(&target) {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Cancelled,
-                        "dictation cancelled",
-                    ));
-                }
-                let epoch = openless_core::dictation_references::observed_input_epoch();
-                let bound = delivery_target(&target, follow_cursor);
-                validate_mac_destination(&bound)?;
-                let cancelled_now =
-                    || crate::selection::selection_insertion_target_is_cancelled(&bound);
-                let current = || {
-                    if follow_cursor {
-                        // Follow-cursor delivery targets whatever field currently
-                        // has focus. Never gate it on the recording-time field,
-                        // its caret/position binding, or the input epoch.
-                        !cancelled_now() && !crate::selection::secure_input_focused()
-                    } else {
-                        let epoch_same =
-                            || openless_core::dictation_references::observed_input_epoch() == epoch;
-                        epoch_same()
-                            && crate::selection::dictation_destination_is_current(&bound)
-                            && epoch_same()
-                    }
-                };
-                if cancelled_now() {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Cancelled,
-                        "dictation cancelled",
-                    ));
-                }
-                if !current() {
-                    if !follow_cursor {
-                        // Original field lost focus before any write: nothing
-                        // was pasted, so leave text on clipboard (Beta.2).
-                        return Ok((copy_fallback_outcome(&text)?, None));
-                    }
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "input target changed",
-                    )
-                    .target_unavailable());
-                }
-                let can_post = crate::permissions::can_post_events();
-                let baseline = crate::host_document::macos::dictation_paste_baseline(&bound, &text)
-                    .map(Arc::new);
-                // A terminal deliberately disallows document reads. It can
-                // report a sent event, never verified text or automatic Return.
-                let terminal = crate::selection::is_terminal_target_metadata(
-                    crate::selection::bundle_id_for_target(&bound).as_deref(),
-                    crate::selection::front_app_for_target(&bound).as_deref(),
-                );
-                if baseline.is_none() && !terminal {
-                    // The destination cannot be verified before writing, so it
-                    // was never pasted. Leave the text on the clipboard instead
-                    // of surfacing an opaque insertion error.
-                    let outcome = copy_fallback_outcome(&text)?;
-                    return Ok((outcome, None));
-                }
-                // Prefer a control-bound write when the user wants the
-                // clipboard preserved. Explicit clipboard copies and automatic
-                // Return retain their established paste and receipt policies.
-                let prefer_direct = !can_post || (restore && !auto_enter);
-                if prefer_direct {
-                    if let Some(proof) = baseline.as_deref() {
-                        match try_direct(&bound, &text, epoch, proof) {
-                            Ok(true) => return Ok((InsertOutcome::Inserted, None)),
-                            Ok(false) => {}
-                            Err(error)
-                                if error.code == BackendErrorCode::Cancelled || cancelled_now() =>
-                            {
-                                return Err(BackendError::new(
-                                    BackendErrorCode::Cancelled,
-                                    "dictation cancelled",
-                                ));
-                            }
-                            // The direct write was rejected before any text
-                            // could be written; copy instead of pasting twice.
-                            Err(error) if error.code == BackendErrorCode::InvalidState => {
-                                return Ok((copy_fallback_outcome(&text)?, None));
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    if !can_post {
-                        return Ok((copy_fallback_outcome(&text)?, None));
-                    }
-                }
-                if baseline.as_deref().is_some_and(|proof| {
-                    !crate::host_document::macos::unchanged_before_write(&bound, proof)
-                }) {
-                    if cancelled_now() {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Cancelled,
-                            "dictation cancelled",
-                        ));
-                    }
-                    return Ok((copy_fallback_outcome(&text)?, None));
-                }
-                // A foreign clipboard change or cancellation must survive
-                // a simultaneous focus change after the initial target check.
-                let delivery = crate::insertion::native::paste_dictation(
-                    &text,
-                    restore,
-                    shortcut,
-                    &bound,
-                    epoch,
-                    baseline.clone(),
-                    follow_cursor,
-                );
-                let dispatched = delivery.as_ref().is_some_and(|delivery| {
-                    crate::insertion::native::paste_was_dispatched(
-                        delivery.status,
-                        delivery.dispatch_confirmed,
-                    )
-                });
-                if cancelled_now() && !dispatched {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Cancelled,
-                        "dictation cancelled",
-                    ));
-                }
-                if crate::insertion::native::should_copy_fallback_after_paste(
-                    delivery.as_ref(),
-                    cancelled_now(),
-                ) {
-                    // Paste was not dispatched (clipboard protected/backup
-                    // unavailable, target check unavailable, or explicit
-                    // NotSent). Never retry a paste; copy the text instead.
-                    return Ok((copy_fallback_outcome(&text)?, None));
-                }
-                let delivery = delivery.ok_or_else(|| {
-                    BackendError::new(BackendErrorCode::Platform, "desktop text insertion failed")
-                })?;
-                let outcome = map_insert_status(delivery.status)?;
-                let allow_return = auto_enter
-                    && delivery.dispatch_confirmed
-                    && epoch.is_some()
-                    && crate::selection::has_frozen_ax_binding(&bound);
-                let (outcome, return_epoch) = observe_mac_paste(
-                    outcome,
-                    &bound,
-                    &text,
-                    baseline.as_deref(),
-                    epoch,
-                    allow_return,
-                );
-                let receipt = return_epoch.map(|epoch| PendingReturn {
-                    epoch,
-                    target: bound,
-                    baseline,
-                    text: zeroize::Zeroizing::new(text),
-                });
-                Ok::<_, BackendError>((outcome, receipt))
-            })
+        let session = self.clone();
+        runtime::spawn_blocking(move || session.deliver(&text))
             .await
             .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!("join desktop insertion task: {error}"),
-                )
-            })??;
-            *self.terminal.pending_return.lock() = post_insert_snapshot;
-            Ok(outcome)
-        }
+                BackendError::new(BackendErrorCode::OutcomeUnknown, error.to_string())
+            })?
     }
 
-    async fn copy_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
-        runtime::spawn_blocking(move || {
-            map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
-        })
-        .await
-        .map_err(|error| {
-            BackendError::new(
-                BackendErrorCode::Internal,
-                format!("join desktop clipboard fallback task: {error}"),
+    fn deliver(&self, text: &str) -> Result<InsertOutcome, BackendError> {
+        use crate::host_document::macos as ax;
+        use crate::selection;
+        use openless_core::dictation_references::observed_input_epoch;
+
+        let params = &self.frozen_params;
+        let original = &self.insertion_target;
+        let cancelled = || {
+            self.explicitly_cancelled.load(Ordering::Acquire)
+                || selection::selection_insertion_target_is_cancelled(original)
+        };
+        if cancelled() {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation cancelled",
+            ));
+        }
+        let destination = Destination::dictation(
+            params.insert_at_current_cursor,
+            selection::is_terminal(original),
+        );
+        let epoch = observed_input_epoch();
+        let pinned = (destination != Destination::Cursor).then_some(original);
+        // The active field supplies optional evidence. It does not authorize
+        // a current-cursor paste or require a terminal to keep the same caret.
+        let target = match destination {
+            Destination::Cursor => selection::capture_current_caret(original),
+            Destination::Terminal if selection::dictation_destination_is_current(original) => {
+                selection::capture_current_caret(original)
+            }
+            _ => original.clone(),
+        };
+
+        if let Some(plan) = self
+            .references
+            .as_ref()
+            .and_then(|lease| lease.material_plan(text))
+        {
+            use crate::insertion::material_delivery::{
+                EditPhase, MaterialBinding, TargetContinuity,
+            };
+            let binding = MaterialBinding::for_destination(
+                destination,
+                || original.initial_position(),
+                epoch,
+            );
+            let continuity = TargetContinuity::new(
+                binding,
+                |phase| {
+                    destination.check(
+                        cancelled,
+                        selection::secure_input_focused,
+                        || selection::dictation_destination_is_current(original),
+                        || {
+                            selection::delivery_focus_is_current(original)
+                                && (phase == EditPhase::Continuation
+                                    || selection::editor_binding_matches(original))
+                        },
+                    )
+                },
+                || original.current_position(),
+                observed_input_epoch,
+            );
+            return self
+                .clipboard
+                .paste_materials(
+                    pinned,
+                    &plan,
+                    params.restore_clipboard_after_paste,
+                    params.paste_shortcut,
+                    continuity,
+                )?
+                .outcome();
+        }
+
+        let is_terminal = selection::is_terminal(&target);
+        let terminal = is_terminal
+            .then(|| ax::terminal_position(&target))
+            .flatten();
+        let editor = (!is_terminal)
+            .then(|| ax::dictation_paste_baseline(&target, text))
+            .flatten()
+            .map(Arc::new);
+        let check = || {
+            destination.check(
+                cancelled,
+                selection::secure_input_focused,
+                || selection::dictation_destination_is_current(original),
+                || {
+                    observed_input_epoch() == epoch
+                        && selection::editor_binding_matches(original)
+                        && editor
+                            .as_ref()
+                            .is_some_and(|proof| ax::unchanged_before_write(original, proof))
+                        && selection::delivery_focus_is_current(original)
+                        && observed_input_epoch() == epoch
+                },
             )
-        })?
+        };
+        // AX setters can acknowledge without editing a web or Electron
+        // control. Only use a native setter when posting is unavailable.
+        if !(self.can_post)() {
+            return openless_core::text_delivery::direct_delivery::direct_or_copy(
+                || match (destination, editor.as_ref()) {
+                    (Destination::Editor, Some(proof)) => ax::try_direct_dictation(
+                        original,
+                        text,
+                        epoch,
+                        proof,
+                        &self.clipboard.session(),
+                        cancelled,
+                    ),
+                    _ => Ok(false),
+                },
+                || {
+                    self.clipboard
+                        .recover_text(text, original, &self.explicitly_cancelled)
+                },
+            );
+        }
+
+        let result = self.clipboard.paste(
+            pinned,
+            text,
+            params.restore_clipboard_after_paste,
+            params.paste_shortcut,
+            PasteMode::Dictation,
+            check,
+        );
+        let allow_return = params.auto_enter_after_insert
+            && result == PasteResult::Sent
+            && editor
+                .as_deref()
+                .is_some_and(ax::PasteReceipt::permits_return)
+            && selection::has_frozen_ax_binding(&target);
+        let (outcome, return_epoch) = openless_core::text_delivery::settle_paste(
+            result.outcome()?,
+            epoch,
+            allow_return,
+            || !cancelled() && observed_input_epoch() == epoch,
+            || match (&editor, terminal) {
+                (Some(proof), _) => ax::observe_paste_receipt(&target, text, proof, epoch),
+                (None, Some(before)) => ax::observe_terminal_paste(&target, text, before, epoch),
+                (None, None) => false,
+            },
+        );
+        log::info!(
+            "[insert-diagnostics] session_id={} destination={destination:?} terminal={is_terminal} dispatch={result:?} confirmed={}",
+            self.session_id, outcome==InsertOutcome::Inserted,
+        );
+        if let Some(epoch) = return_epoch {
+            *self.terminal.pending_return.lock() = Some(PendingReturn {
+                epoch,
+                target,
+                baseline: editor,
+                text: zeroize::Zeroizing::new(text.to_owned()),
+            });
+        }
+        Ok(outcome)
     }
 
     async fn restore_platform_state(&self) -> Result<(), BackendError> {
@@ -1373,9 +1200,6 @@ impl NativeTextInsertionSession {
         final_text: Option<String>,
     ) -> Result<MacInsertionCompletion, BackendError> {
         let is_cancel = final_text.is_none();
-        if is_cancel {
-            self.explicitly_cancelled.store(true, Ordering::Release);
-        }
         self.finished.store(true, Ordering::Release);
         let terminal = Arc::clone(&self.terminal);
         let cancel_requested = Arc::clone(&self.cancel_requested);
@@ -1474,10 +1298,6 @@ impl TextInsertionSession for NativeTextInsertionSession {
         true
     }
 
-    fn supports_zero_typed_final_fallback(&self) -> bool {
-        true
-    }
-
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         if self.finished.load(Ordering::Acquire) {
             return Box::pin(async {
@@ -1492,8 +1312,8 @@ impl TextInsertionSession for NativeTextInsertionSession {
     }
 
     fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
-        let session = self.clone();
-        Box::pin(async move { session.copy_fallback(text).await.map(|_| ()) })
+        self.clipboard
+            .preserve_transcript(text, self.explicitly_cancelled.clone())
     }
 
     fn finish(
@@ -1620,17 +1440,29 @@ mod mac_insertion_lifecycle_tests {
             (Some(3), true, Some(3)),
         ] {
             assert_eq!(
-                settle_mac_paste(PasteSent, epoch, allow_return, || true, || true),
+                openless_core::text_delivery::settle_paste(
+                    PasteSent,
+                    epoch,
+                    allow_return,
+                    || true,
+                    || true
+                ),
                 (Inserted, expected_return)
             );
             assert_eq!(
-                settle_mac_paste(PasteSent, epoch, allow_return, || true, || false),
+                openless_core::text_delivery::settle_paste(
+                    PasteSent,
+                    epoch,
+                    allow_return,
+                    || true,
+                    || false
+                ),
                 (PasteSent, None)
             );
         }
         for status in [CopiedFallback, Inserted] {
             assert_eq!(
-                settle_mac_paste(
+                openless_core::text_delivery::settle_paste(
                     status,
                     Some(3),
                     true,
@@ -1647,7 +1479,7 @@ mod mac_insertion_lifecycle_tests {
         use InsertOutcome::PasteSent;
         let current = std::cell::Cell::new(true);
         assert_eq!(
-            settle_mac_paste(
+            openless_core::text_delivery::settle_paste(
                 PasteSent,
                 Some(3),
                 true,
@@ -1660,7 +1492,7 @@ mod mac_insertion_lifecycle_tests {
             (PasteSent, None)
         );
         assert_eq!(
-            settle_mac_paste(
+            openless_core::text_delivery::settle_paste(
                 PasteSent,
                 Some(3),
                 true,
@@ -1697,6 +1529,8 @@ mod mac_insertion_lifecycle_tests {
             std::env::var("OPENLESS_P6_CONTROLLED_EDITOR").as_deref() == Ok("1"),
             "open the dedicated editor fixture described in p6-context-acceptance.md"
         );
+        crate::filesystem::install();
+        runtime::install(tokio::runtime::Handle::current());
         let data = tempfile::tempdir().unwrap();
         let backend = Arc::new(
             openless_core::OpenLessBackend::new(
@@ -1717,10 +1551,12 @@ mod mac_insertion_lifecycle_tests {
                 &openless_core::NoopSettingsRuntime,
             )
             .unwrap();
-        let slot = backend_slot();
-        *slot.lock() = Some(Arc::downgrade(&backend));
         let target = crate::selection::capture_selection_insertion_target();
-        let host = NativeHostContextAdapter::for_target(target, slot);
+        let prefs_backend = Arc::clone(&backend);
+        let host = NativeHostContextAdapter::for_target(
+            target,
+            Arc::new(move || prefs_backend.get_preferences().cursor_context_enabled),
+        );
         let document = host
             .capture_document_context()
             .await
@@ -2164,7 +2000,11 @@ mod mac_insertion_lifecycle_tests {
         );
         assert!(base.insert_at_current_cursor);
         base.insert_at_current_cursor = false;
-        let inserter = NativeTextInserter::new(app_handle_slot(), backend_slot());
+        let inserter = NativeTextInserter::new(
+            app_handle_slot(),
+            crate::insertion::Clipboard::new(),
+            Arc::new(|| false),
+        );
         assert!(
             inserter
                 .resolve_session_policy(&base, Some("Notes (com.apple.Notes)"))
@@ -2205,7 +2045,7 @@ struct NativeHostContextAdapter {
 
     document_range: Option<(u64, u64)>,
 
-    backend: BackendSlot,
+    document_allowed: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl NativeHostContextAdapter {
@@ -2215,7 +2055,7 @@ impl NativeHostContextAdapter {
 
     fn for_target(
         target: crate::selection::SelectionInsertionTarget,
-        backend: BackendSlot,
+        document_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         let document_range = crate::selection::target_identity(&target)
             .and_then(|identity| identity.selection)
@@ -2226,7 +2066,7 @@ impl NativeHostContextAdapter {
             follow_epoch: None,
             document_range,
 
-            backend,
+            document_allowed: Some(document_allowed),
         }
     }
 }
@@ -2238,7 +2078,7 @@ impl openless_core::HostContextAdapter for NativeHostContextAdapter {
     ) -> Option<BoxFuture<'static, openless_core::BackgroundInputContext>> {
         let origin = self.target.clone()?;
         let epoch = self.follow_epoch;
-        let backend = self.backend.clone();
+        let document_allowed = self.document_allowed.clone();
         Some(Box::pin(async move {
             // Never fall through to a fresh AX query on a missing monitor.
             if !Self::same_input_epoch(
@@ -2256,13 +2096,7 @@ impl openless_core::HostContextAdapter for NativeHostContextAdapter {
                                 epoch,
                                 openless_core::dictation_references::observed_input_epoch(),
                             )
-                            && backend
-                                .lock()
-                                .as_ref()
-                                .and_then(std::sync::Weak::upgrade)
-                                .is_some_and(|backend| {
-                                    backend.get_preferences().cursor_context_enabled
-                                })
+                            && document_allowed.as_ref().is_some_and(|allowed| allowed())
                     };
                     if !allowed() {
                         return None;
@@ -2298,17 +2132,13 @@ impl openless_core::HostContextAdapter for NativeHostContextAdapter {
     ) -> BoxFuture<'static, Option<openless_core::host_document::CursorContext>> {
         let target = self.target.clone();
         let range = self.document_range;
-        let backend = self.backend.clone();
+        let document_allowed = self.document_allowed.clone();
         Box::pin(async move {
             let (target, range) = (target?, range?);
             tokio::time::timeout(
                 std::time::Duration::from_millis(250),
                 runtime::spawn_blocking(move || {
-                    let allowed = || {
-                        let backend = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);
-                        backend
-                            .is_some_and(|backend| backend.get_preferences().cursor_context_enabled)
-                    };
+                    let allowed = || document_allowed.as_ref().is_some_and(|allowed| allowed());
                     if !allowed() {
                         return None;
                     }

@@ -1,9 +1,11 @@
 //! A write receipt belongs to the original editor. Observation never posts an event.
-use crate::selection::bound_native::{Failure, Native, PasteBaseline, TextRange};
-use openless_core::host_document::same_inserted_text;
+use super::bound_native::{Failure, Native, PasteBaseline, TextRange};
+use crate::host_document::same_inserted_text;
 use zeroize::Zeroizing;
 
-pub(crate) enum PasteReceipt {
+pub const MAX_REPLACEMENT_UNITS: usize = 20_000;
+
+pub enum PasteReceipt {
     /// A native range and document length let us derive the editor's *actual*
     /// inserted UTF-16 length, including CRLF and decomposed Unicode.
     Anchored {
@@ -25,7 +27,7 @@ pub(crate) enum PasteReceipt {
 }
 
 impl PasteReceipt {
-    pub(super) fn capture<N: Native>(
+    pub fn capture<N: Native>(
         native: &N,
         control: &N::Control,
         window: &N::Window,
@@ -81,7 +83,7 @@ impl PasteReceipt {
         let Some(total) = native.text_length(control) else {
             let previous = if range.length == 0 {
                 None
-            } else if range.length <= super::FULL_TEXT_MAX_UTF16 as u64 {
+            } else if range.length <= MAX_REPLACEMENT_UNITS as u64 {
                 Some(Zeroizing::new(native.text(control, range).ok()?))
             } else {
                 return None;
@@ -98,7 +100,7 @@ impl PasteReceipt {
         if range.start > retained || native.selected_range(control) != Ok(range) {
             return None;
         }
-        let previous = if range.length > 0 && range.length <= super::FULL_TEXT_MAX_UTF16 as u64 {
+        let previous = if range.length > 0 && range.length <= MAX_REPLACEMENT_UNITS as u64 {
             native.text(control, range).ok().map(Zeroizing::new)
         } else {
             None
@@ -118,7 +120,7 @@ impl PasteReceipt {
 
     /// Revalidate just before the physical event. The caller separately
     /// checks focus, clipboard ownership and the observed input epoch.
-    pub(super) fn unchanged<N: Native>(&self, native: &N, control: &N::Control) -> bool {
+    pub fn unchanged<N: Native>(&self, native: &N, control: &N::Control) -> bool {
         match self {
             Self::Anchored {
                 initial,
@@ -164,15 +166,17 @@ impl PasteReceipt {
         }
     }
 
-    pub(crate) fn permits_return(&self) -> bool {
+    pub fn permits_return(&self) -> bool {
         match self {
-            Self::Anchored { .. } => true,
+            // A single displayed line break may be a placeholder. Even if the
+            // text is visible, this baseline cannot authorize a second key.
+            Self::Anchored { initial, edges, .. } => !edges.only_empty_line(*initial),
             Self::ValueOnly { .. } => false,
             Self::Exact { proof, .. } => proof.permits_return(),
         }
     }
 
-    pub(super) fn confirm<N: Native>(
+    pub fn confirm<N: Native>(
         &self,
         native: &N,
         control: &N::Control,
@@ -211,10 +215,23 @@ impl PasteReceipt {
                 return Err(Failure::SelectionChanged);
             }
             furthest = current.start;
-            let total = retained
+            let expected = retained
                 .checked_add(length)
                 .ok_or(Failure::SelectionChanged)?;
-            if length == 0 || native.text_length(control) != Some(total) {
+            let Some(total) = native.text_length(control) else {
+                return Ok(false);
+            };
+            // Some accessibility providers expose an empty editor as one LF.
+            // Its replacement must be the entire value, with no possible
+            // contribution from that previous LF.
+            let whole_value = total != expected;
+            if length == 0
+                || (whole_value
+                    && (total != length
+                        || !edges.only_empty_line(initial)
+                        || text.trim().is_empty()
+                        || text.ends_with(['\r', '\n'])))
+            {
                 return Ok(false);
             }
             let inserted = TextRange {
@@ -228,7 +245,13 @@ impl PasteReceipt {
             {
                 return Ok(false);
             }
-            if !edges.matches(native, control, inserted)
+            let context_matches = if whole_value {
+                actual.as_str() == text
+                    && Zeroizing::new(native.text(control, inserted)?).as_str() == text
+            } else {
+                edges.matches(native, control, inserted)
+            };
+            if !context_matches
                 || native.selected_range(control)? != current
                 || native.text_length(control) != Some(total)
             {
@@ -243,12 +266,19 @@ impl PasteReceipt {
 
 // Length, caret and inserted text alone cannot detect a same-size edit
 // on either side. Keep only bounded, ephemeral evidence from this control.
-pub(crate) struct Edges {
+pub struct Edges {
     left: Zeroizing<String>,
     right: Zeroizing<String>,
 }
 
 impl Edges {
+    fn only_empty_line(&self, initial: TextRange) -> bool {
+        initial.start == 0
+            && initial.length == 0
+            && self.left.is_empty()
+            && self.right.as_str() == "\n"
+    }
+
     fn capture<N: Native>(
         native: &N,
         control: &N::Control,
@@ -375,5 +405,10 @@ fn observe_until(
     }
 }
 
-#[cfg(test)]
-pub(super) mod tests;
+#[test]
+fn value_only_overlap_and_duplicate_paste_are_not_receipts() {
+    assert_eq!(unique_change("aaa", "aa", "aa", "a"), None);
+    assert_eq!(unique_change("a", "abb", "", "b"), None);
+    assert_eq!(unique_change("a", "ab", "", "b"), Some(2));
+    assert_eq!(unique_change("🙂ab", "🙂b", "ab", "b"), Some(3));
+}

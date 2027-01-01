@@ -1,5 +1,5 @@
-use openless_desktop_host::insertion::clipboard_delivery;
-use openless_desktop_host::selection::{direct_delivery, target_position};
+use openless_core::text_delivery::clipboard_delivery;
+use openless_core::text_delivery::{direct_delivery, target_position};
 use openless_host_profiles::HostProfiles;
 
 use futures_util::future::BoxFuture;
@@ -27,6 +27,7 @@ enum Fault {
 }
 
 struct State {
+    session: clipboard_delivery::ClipboardSession,
     control: String,
     captured_identity: (u32, u64, u64), // PID, window, control
     identity: (u32, u64, u64),
@@ -55,20 +56,37 @@ impl State {
 #[derive(Clone)]
 struct Clipboard(Arc<Mutex<State>>);
 impl clipboard_delivery::ClipboardDelivery for Clipboard {
+    fn session(&self) -> clipboard_delivery::ClipboardSession {
+        self.0.lock().unwrap().session.clone()
+    }
     fn text(&mut self) -> Result<Option<String>, String> {
         Ok(Some(self.0.lock().unwrap().clipboard.clone()))
     }
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
+    fn write_text(
+        &mut self,
+        text: &str,
+        expected: Option<u64>,
+        _: openless_core::text_delivery::lease::WriteIntent,
+    ) -> Result<bool, String> {
+        if expected.is_some() && self.sequence() != expected {
+            return Ok(false);
+        }
         let mut state = self.0.lock().unwrap();
         state.clipboard = text.into();
         state.revision += 1;
         state.copies.push(text.into());
-        Ok(())
+        Ok(true)
     }
     fn sequence(&self) -> Option<u64> {
         Some(self.0.lock().unwrap().revision)
     }
-    fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+    fn paste(
+        &mut self,
+        current: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<(), clipboard_delivery::DispatchError> {
+        if !current(self) {
+            return Err(clipboard_delivery::DispatchError::NotSent);
+        }
         panic!("selection writes must not paste")
     }
     fn wait_for_consumption(&mut self) {
@@ -118,9 +136,13 @@ impl SelectionRuntimeAdapter for Runtime {
             let rows = openless_core::HistoryStore::at_data_dir(this.data_dir).list()?;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].raw_transcript, text);
-            let revision =
-                clipboard_delivery::copy_with(&mut Clipboard(this.state.clone()), &text, || true)
-                    .unwrap();
+            let revision = clipboard_delivery::copy(
+                &mut Clipboard(this.state.clone()),
+                &text,
+                clipboard_delivery::CopyMode::Explicit,
+                || true,
+            )
+            .unwrap();
             this.state.lock().unwrap().protected_revision = revision;
             Ok(revision)
         })
@@ -226,25 +248,25 @@ impl SelectionRuntimeAdapter for Runtime {
                     result
                 },
                 |error| {
+                    if error.code != BackendErrorCode::Platform {
+                        return Err(error);
+                    }
                     let revision = this.state.lock().unwrap().protected_revision;
-                    let copied = clipboard_delivery::copy_if_current_with(
+                    let copied = clipboard_delivery::copy(
                         &mut Clipboard(this.state.clone()),
                         &replacement,
-                        revision,
+                        clipboard_delivery::CopyMode::IfCurrent(revision),
                         || !this.state.lock().unwrap().cancelled,
                     )
                     .unwrap();
-                    direct_delivery::fallback_result(
-                        error,
-                        if copied {
-                            Ok(InsertOutcome::CopiedFallback)
-                        } else {
-                            Err(BackendError::new(
-                                BackendErrorCode::InvalidState,
-                                "selectionResultInHistory",
-                            ))
-                        },
-                    )
+                    if copied.is_some() {
+                        Ok(InsertOutcome::CopiedFallback)
+                    } else {
+                        Err(BackendError::new(
+                            BackendErrorCode::InvalidState,
+                            "selectionResultInHistory",
+                        ))
+                    }
                 },
             )
         })
@@ -284,6 +306,7 @@ async fn fixture_for(
     let position = Some((offset, original.encode_utf16().count() as u64));
     let runtime = Runtime {
         state: Arc::new(Mutex::new(State {
+            session: Default::default(),
             control: control_text(win32, &original),
             captured_identity: (11, 22, 33),
             identity: (11, 22, 33),
@@ -354,7 +377,7 @@ async fn close_fixture(backend: OpenLessBackend, directory: tempfile::TempDir) {
 }
 
 #[tokio::test]
-async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
+async fn post_submission_faults_keep_the_original_or_newer_copy_without_resubmission() {
     for fault in [
         Fault::SetterAfterWrite,
         Fault::ReadbackError,
@@ -366,9 +389,10 @@ async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
         for later_copy in [false, true] {
             let (backend, runtime, directory, id) = fixture(fault).await;
             if later_copy {
-                clipboard_delivery::copy_with(
+                clipboard_delivery::copy(
                     &mut Clipboard(runtime.state.clone()),
                     &runtime.original,
+                    clipboard_delivery::CopyMode::Explicit,
                     || true,
                 )
                 .unwrap();
@@ -381,13 +405,7 @@ async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
                 .unwrap_err();
             assert_eq!(error.code, BackendErrorCode::OutcomeUnknown, "{fault:?}");
             assert_eq!(error.message, "selectionPolishWriteUnconfirmed");
-            assert_eq!(
-                error.details,
-                Some(serde_json::json!({
-                    "original_saved": true,
-                    "result_copied": !later_copy && fault != Fault::CancelledAfterWrite,
-                }))
-            );
+            assert_eq!(error.details, None, "no copy receipt was produced");
             let snapshot = backend.services().selection.snapshot().await.unwrap();
             assert_eq!(snapshot.phase, SelectionPhase::Failed);
             assert_ne!(snapshot.insert_outcome, Some(InsertOutcome::CopiedFallback));
@@ -421,22 +439,12 @@ async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
                     "the original range is only a pre-write fence"
                 );
                 assert_eq!(
-                    state.copies.len(),
-                    if fault == Fault::CancelledAfterWrite && !later_copy {
-                        1
-                    } else {
-                        2
-                    }
+                    state.copies,
+                    vec![runtime.original.clone(); 1 + usize::from(later_copy)]
                 );
                 assert_eq!(state.copies[0], runtime.original);
-                assert_eq!(
-                    state.clipboard,
-                    if later_copy || fault == Fault::CancelledAfterWrite {
-                        runtime.original.as_str()
-                    } else {
-                        "XYZ"
-                    }
-                );
+                assert_eq!(state.clipboard, runtime.original);
+                assert_eq!(state.revision, 1 + u64::from(later_copy));
                 assert_eq!(
                     state.control,
                     if fault == Fault::ReadbackMismatch {
@@ -636,9 +644,10 @@ async fn win32_post_submission_faults_are_terminal_and_respect_clipboard_revisio
         for later_copy in [false, true] {
             let (backend, runtime, directory, id) = fixture_for(fault, true).await;
             if later_copy {
-                clipboard_delivery::copy_with(
+                clipboard_delivery::copy(
                     &mut Clipboard(runtime.state.clone()),
                     &runtime.original,
+                    clipboard_delivery::CopyMode::Explicit,
                     || true,
                 )
                 .unwrap();
@@ -651,13 +660,7 @@ async fn win32_post_submission_faults_are_terminal_and_respect_clipboard_revisio
                 .unwrap_err();
             assert_eq!(error.code, BackendErrorCode::OutcomeUnknown, "{fault:?}");
             assert_eq!(error.message, "selectionPolishWriteUnconfirmed");
-            assert_eq!(
-                error.details,
-                Some(serde_json::json!({
-                    "original_saved": true,
-                    "result_copied": !later_copy && fault != Fault::CancelledAfterWrite,
-                }))
-            );
+            assert_eq!(error.details, None, "no copy receipt was produced");
             let snapshot = backend.services().selection.snapshot().await.unwrap();
             assert_eq!(snapshot.phase, SelectionPhase::Failed);
             assert_ne!(snapshot.insert_outcome, Some(InsertOutcome::CopiedFallback));
@@ -692,21 +695,11 @@ async fn win32_post_submission_faults_are_terminal_and_respect_clipboard_revisio
                 );
                 assert_eq!(state.copies[0], runtime.original);
                 assert_eq!(
-                    state.copies.len(),
-                    if fault == Fault::CancelledAfterWrite && !later_copy {
-                        1
-                    } else {
-                        2
-                    }
+                    state.copies,
+                    vec![runtime.original.clone(); 1 + usize::from(later_copy)]
                 );
-                assert_eq!(
-                    state.clipboard,
-                    if later_copy || fault == Fault::CancelledAfterWrite {
-                        runtime.original.as_str()
-                    } else {
-                        "XYZ"
-                    }
-                );
+                assert_eq!(state.clipboard, runtime.original);
+                assert_eq!(state.revision, 1 + u64::from(later_copy));
                 let expected = control_text(true, "XYZ");
                 assert_eq!(
                     state.control == expected,

@@ -7,12 +7,9 @@ use std::time::Duration;
 use base64::Engine;
 use serde_json::{json, Value};
 
-use crate::polish::{
-    clean_polish_output, compose_qa_system_prompt, compose_translate_prompts,
-    llm_error_from_reqwest, safe_str_slice, LLMError,
-};
+use crate::polish::{clean_polish_output, llm_error_from_reqwest, safe_str_slice, LLMError};
+use crate::prompt_compose::compose_qa_system_prompt;
 use crate::shared_types::{ChineseScriptPreference, OutputLanguagePreference, QaChatMessage};
-use crate::types::PolishMode;
 
 const DEFAULT_TEMPERATURE: f32 = 0.3;
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -81,6 +78,7 @@ pub struct GeminiProvider {
     config: GeminiConfig,
     client: reqwest::Client,
     call_observer: Option<crate::polish::LlmCallObserver>,
+    pub(crate) recovery: Option<crate::polish::ModelRecovery>,
 }
 
 impl GeminiProvider {
@@ -102,7 +100,12 @@ impl GeminiProvider {
             config,
             client,
             call_observer: None,
+            recovery: None,
         }
+    }
+
+    pub(crate) fn set_recovery(&mut self, recovery: crate::polish::ModelRecovery) {
+        self.recovery = Some(recovery);
     }
 
     pub(crate) fn set_call_observer(&mut self, observer: crate::polish::LlmCallObserver) {
@@ -114,38 +117,6 @@ impl GeminiProvider {
             crate::prompt_cache::service_id(&self.config.base_url).into(),
             "gemini_generate_content".into(),
         )
-    }
-
-    pub async fn polish(
-        &self,
-        raw_text: &str,
-        _mode: PolishMode,
-        hotwords: &[String],
-        style_system_prompt: &str,
-        working_languages: &[String],
-        chinese_script_preference: ChineseScriptPreference,
-        output_language_preference: OutputLanguagePreference,
-        front_app: Option<&str>,
-        cursor_context: Option<&str>,
-        prior_turns: &[(String, String)],
-        edit_plan_input: bool,
-    ) -> Result<String, LLMError> {
-        crate::polish::history_guard::direct(
-            raw_text,
-            hotwords,
-            style_system_prompt,
-            working_languages,
-            chinese_script_preference,
-            output_language_preference,
-            front_app,
-            cursor_context,
-            prior_turns,
-            edit_plan_input,
-            &|_| {},
-            || false,
-            |prompt, _| self.complete_compiled(prompt.system, prompt.user),
-        )
-        .await
     }
 
     pub(crate) async fn complete_compiled(
@@ -179,7 +150,7 @@ impl GeminiProvider {
                     }
                 }
             }
-            let raw = extract_assistant_content(&body_text)?;
+            let raw = extract_assistant_content(&body_text, self.recovery.as_ref())?;
             Ok(clean_polish_output(&raw))
         }
         .await;
@@ -192,37 +163,7 @@ impl GeminiProvider {
         result
     }
 
-    pub async fn translate_to(
-        &self,
-        raw_text: &str,
-        target_language: &str,
-        working_languages: &[String],
-        chinese_script_preference: ChineseScriptPreference,
-        _output_language_preference: OutputLanguagePreference,
-        front_app: Option<&str>,
-    ) -> Result<String, LLMError> {
-        let (system_prompt, user_prompt) = compose_translate_prompts(
-            raw_text,
-            target_language,
-            working_languages,
-            chinese_script_preference,
-            front_app,
-        );
-
-        let contents = vec![user_content(&user_prompt)];
-        let body = self.build_generate_body(&system_prompt, contents);
-        let url = generate_content_url(&self.config.base_url, &self.config.model);
-
-        log::info!(
-            "[llm] POST {} provider=gemini model={} translate=true",
-            crate::net::sanitized_url_for_logs(&url),
-            self.config.model
-        );
-
-        self.complete_unary(&url, &body).await
-    }
-
-    pub(crate) async fn selection_streaming<F, C>(
+    pub(crate) async fn complete_compiled_streaming<F, C>(
         &self,
         system: String,
         user: String,
@@ -234,74 +175,6 @@ impl GeminiProvider {
         C: Fn() -> bool + Send + Sync,
     {
         let body = self.build_generate_body(&system, vec![user_content(&user)]);
-        let url = stream_generate_content_url(&self.config.base_url, &self.config.model);
-        self.send_streaming(&url, &body, on_delta, should_cancel)
-            .await
-    }
-
-    pub async fn polish_streaming<F, C>(
-        &self,
-        raw_text: &str,
-        _mode: PolishMode,
-        hotwords: &[String],
-        style_system_prompt: &str,
-        working_languages: &[String],
-        chinese_script_preference: ChineseScriptPreference,
-        output_language_preference: OutputLanguagePreference,
-        front_app: Option<&str>,
-        cursor_context: Option<&str>,
-        prior_turns: &[(String, String)],
-        edit_plan_input: bool,
-        on_delta: F,
-        should_cancel: C,
-    ) -> Result<String, LLMError>
-    where
-        F: Fn(&str) + Send + Sync,
-        C: Fn() -> bool + Send + Sync,
-    {
-        crate::polish::history_guard::direct(
-            raw_text,
-            hotwords,
-            style_system_prompt,
-            working_languages,
-            chinese_script_preference,
-            output_language_preference,
-            front_app,
-            cursor_context,
-            prior_turns,
-            edit_plan_input,
-            &on_delta,
-            &should_cancel,
-            |prompt, publish| {
-                self.selection_streaming(prompt.system, prompt.user, publish, &should_cancel)
-            },
-        )
-        .await
-    }
-
-    pub async fn translate_to_streaming<F, C>(
-        &self,
-        raw_text: &str,
-        target_language: &str,
-        working_languages: &[String],
-        chinese_script_preference: ChineseScriptPreference,
-        _output_language_preference: OutputLanguagePreference,
-        front_app: Option<&str>,
-        on_delta: F,
-        should_cancel: C,
-    ) -> Result<String, LLMError>
-    where
-        F: Fn(&str) + Send + Sync,
-        C: Fn() -> bool + Send + Sync,
-    {
-        let (system_prompt, user_prompt) = compose_translate_prompts(
-            raw_text,
-            target_language,
-            working_languages,
-            chinese_script_preference,
-            front_app,
-        );
-        let body = self.build_generate_body(&system_prompt, vec![user_content(&user_prompt)]);
         let url = stream_generate_content_url(&self.config.base_url, &self.config.model);
         self.send_streaming(&url, &body, on_delta, should_cancel)
             .await
@@ -440,6 +313,11 @@ impl GeminiProvider {
         body: &Value,
         sse: bool,
     ) -> bool {
+        // Dictation must not submit the recording or transcript a second
+        // time for a diagnostic. Preserve the provider's actual 400 error.
+        if self.recovery.is_some() {
+            return false;
+        }
         let Some(probe_body) = body_without_thinking_config(status, body) else {
             return false;
         };
@@ -492,6 +370,7 @@ impl GeminiProvider {
         let request_id = uuid::Uuid::new_v4();
         let mut reported = crate::usage_ledger::ReportedTokens::default();
         let mut cancelled = false;
+        let mut explicitly_truncated = false;
         let result: Result<String, LLMError> = async {
             let mut response = self.post(url, body, true).await?;
             let status = response.status();
@@ -551,6 +430,9 @@ impl GeminiProvider {
                     }
                     let v: Value = match serde_json::from_str(&payload) {
                         Ok(v) => v,
+                        Err(_) if self.recovery.is_some() => {
+                            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+                        }
                         Err(e) => {
                             log::warn!("[llm] gemini SSE parse skip: {e}");
                             continue;
@@ -576,6 +458,7 @@ impl GeminiProvider {
                     }
                     if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
                         if reason != "STOP" {
+                            explicitly_truncated = reason == "MAX_TOKENS";
                             if reason == "MAX_TOKENS"
                                 && saw_thought
                                 && clean_polish_output(&full_text).trim().is_empty()
@@ -610,6 +493,11 @@ impl GeminiProvider {
             Ok(full_text)
         }
         .await;
+        if !explicitly_truncated && matches!(&result, Err(LLMError::ParseError(_))) {
+            if let Some(recovery) = &self.recovery {
+                recovery.claim(crate::polish::RecoveryReason::Uncertain);
+            }
+        }
         let outcome = if cancelled {
             crate::usage_ledger::ServiceOutcome::Cancelled
         } else if result.is_ok() {
@@ -634,11 +522,6 @@ fn http_failure(status: reqwest::StatusCode, body_text: &str) -> LLMError {
 
 fn user_content(text: &str) -> Value {
     json!({ "role": "user", "parts": [{ "text": text }] })
-}
-
-#[cfg(test)]
-fn model_content(text: &str) -> Value {
-    json!({ "role": "model", "parts": [{ "text": text }] })
 }
 
 fn system_instruction(system_prompt: &str) -> Value {
@@ -675,21 +558,6 @@ fn drain_complete_sse_events(buffer: &mut Vec<u8>) -> Vec<String> {
         buffer.drain(..end + delim_len);
     }
     events
-}
-
-/// Build chronological `contents` from newest-first `prior_turns` (legacy test helper).
-#[cfg(test)]
-fn build_polish_history_contents(
-    prior_turns: &[(String, String)],
-    user_prompt: &str,
-) -> Vec<Value> {
-    let mut contents: Vec<Value> = Vec::with_capacity(prior_turns.len() * 2 + 1);
-    for (raw, polished) in prior_turns.iter().rev() {
-        contents.push(user_content(&crate::polish::prompts::user_prompt(raw)));
-        contents.push(model_content(polished));
-    }
-    contents.push(user_content(user_prompt));
-    contents
 }
 
 /// Build a Gemini multimodal turn with text and optional base64 WAV `inlineData`.
@@ -807,7 +675,10 @@ fn gemini_thoughts_tokens(value: &Value) -> bool {
         .is_some_and(|count| count > 0)
 }
 
-fn extract_assistant_content(body: &str) -> Result<String, LLMError> {
+fn extract_assistant_content(
+    body: &str,
+    recovery: Option<&crate::polish::ModelRecovery>,
+) -> Result<String, LLMError> {
     let json: Value = serde_json::from_str(body)
         .map_err(|e| LLMError::ParseError(format!("not valid JSON: {}", e)))?;
     let candidates = json
@@ -840,8 +711,16 @@ fn extract_assistant_content(body: &str) -> Result<String, LLMError> {
             {
                 return Err(crate::llm_protocol::reasoning_no_text_error());
             }
+            if reason != "MAX_TOKENS" {
+                if let Some(recovery) = recovery {
+                    recovery.claim(crate::polish::RecoveryReason::Uncertain);
+                }
+            }
             return Err(LLMError::ParseError("llmResponseIncomplete".into()));
         }
+    } else if let Some(recovery) = recovery {
+        recovery.claim(crate::polish::RecoveryReason::Uncertain);
+        return Err(LLMError::ParseError("llmResponseIncomplete".into()));
     }
     if parts.is_none() {
         if saw_thought {
@@ -978,6 +857,7 @@ mod tests {
                 .with_thinking_enabled(thinking_enabled),
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             call_observer: None,
+            recovery: None,
         }
     }
 
@@ -1010,6 +890,29 @@ mod tests {
         assert_eq!(bodies.len(), 4);
         assert!(!bodies[1].contains("thinkingConfig"));
         assert!(!bodies[3].contains("thinkingConfig"));
+    }
+
+    #[tokio::test]
+    async fn dictation_does_not_resubmit_a_rejected_transcript_to_diagnose_thinking() {
+        let (base_url, bodies) = gemini_server(|_| true, Duration::ZERO).await;
+        let mut provider = provider_for(&base_url, false);
+        provider.set_recovery(crate::polish::ModelRecovery::default());
+        let body = provider.build_generate_body("SYS", vec![user_content("fixture transcript")]);
+        let result = provider
+            .send_streaming(
+                &stream_generate_content_url(&base_url, "m"),
+                &body,
+                |_| {},
+                || false,
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(LLMError::InvalidResponse { status: 400, .. })
+        ));
+        let seen = bodies.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("fixture transcript"));
     }
 
     #[tokio::test]
@@ -1136,23 +1039,38 @@ mod tests {
     #[test]
     fn extract_assistant_content_concatenates_multiple_parts() {
         let body = r#"{"candidates":[{"content":{"parts":[{"text":"hello "},{"text":"world"}]}}]}"#;
-        assert_eq!(extract_assistant_content(body).unwrap(), "hello world");
+        assert_eq!(
+            extract_assistant_content(body, None).unwrap(),
+            "hello world"
+        );
     }
 
     #[test]
     fn extract_assistant_content_empty_array_errors() {
         let body = r#"{"candidates":[]}"#;
-        assert!(extract_assistant_content(body).is_err());
+        assert!(extract_assistant_content(body, None).is_err());
+    }
+
+    #[test]
+    fn dictation_rejects_unary_gemini_text_without_a_finish_reason() {
+        let recovery = crate::polish::ModelRecovery::default();
+        let body = r#"{"candidates":[{"content":{"parts":[{"text":"unverified"}]}}]}"#;
+        let error = extract_assistant_content(body, Some(&recovery)).unwrap_err();
+        assert!(matches!(error, LLMError::ParseError(reason) if reason == "llmResponseIncomplete"));
+        assert!(!recovery.claim(crate::polish::RecoveryReason::RetryChunk));
     }
 
     #[test]
     fn extract_assistant_content_excludes_thoughts_and_reports_reasoning_exhaustion() {
         let mixed = r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"secret plan"},{"text":"final text"}]}}]}"#;
-        assert_eq!(extract_assistant_content(mixed).unwrap(), "final text");
+        assert_eq!(
+            extract_assistant_content(mixed, None).unwrap(),
+            "final text"
+        );
 
         let thought_only = r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"secret plan"}]}}]}"#;
         assert_eq!(
-            extract_assistant_content(thought_only)
+            extract_assistant_content(thought_only, None)
                 .unwrap_err()
                 .to_string(),
             format!(
@@ -1163,7 +1081,7 @@ mod tests {
 
         let max_tokens_no_parts = r#"{"candidates":[{"finishReason":"MAX_TOKENS","content":{}}],"usageMetadata":{"thoughtsTokenCount":128}}"#;
         assert_eq!(
-            extract_assistant_content(max_tokens_no_parts)
+            extract_assistant_content(max_tokens_no_parts, None)
                 .unwrap_err()
                 .to_string(),
             format!(
@@ -1229,26 +1147,37 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_polish_history_contents_orders_oldest_to_newest_and_uses_model_role() {
-        let prior = vec![
-            ("raw-newest".into(), "polished-newest".into()),
-            ("raw-mid".into(), "polished-mid".into()),
-            ("raw-oldest".into(), "polished-oldest".into()),
-        ];
-        let contents = build_polish_history_contents(&prior, "USER_NOW");
-        assert_eq!(contents.len(), 7);
+    #[tokio::test]
+    async fn polish_sends_only_the_two_latest_outputs_in_one_chronological_user_message() {
+        let (url, bodies) = gemini_server(|_| false, Duration::ZERO).await;
+        let provider = provider_for(&url, true);
+        let mut context = crate::DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        context.polish.prior_turns = ["newest", "mid", "oldest"]
+            .map(|name| crate::PolishHistoryTurn {
+                raw_text: format!("raw-{name}"),
+                polished_text: format!("polished-{name}"),
+            })
+            .into();
+        let prompt = context.compile_polish("USER_NOW", true);
+        assert_eq!(
+            provider
+                .complete_compiled(prompt.system, prompt.user)
+                .await
+                .unwrap(),
+            "ok"
+        );
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let body: Value = serde_json::from_str(&bodies[0]).unwrap();
+        let contents = body["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
         assert_eq!(contents[0]["role"], "user");
-        assert!(contents[0]["parts"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("raw-oldest"));
-        assert_eq!(contents[1]["role"], "model");
-        assert_eq!(contents[1]["parts"][0]["text"], "polished-oldest");
-        assert_eq!(contents[5]["role"], "model");
-        assert_eq!(contents[5]["parts"][0]["text"], "polished-newest");
-        assert_eq!(contents[6]["role"], "user");
-        assert_eq!(contents[6]["parts"][0]["text"], "USER_NOW");
+        let message = contents[0]["parts"][0]["text"].as_str().unwrap();
+        assert!(message.contains("<recent>\npolished-mid\npolished-newest\n</recent>"));
+        assert!(message.contains("<speech>\nUSER_NOW\n</speech>"));
+        assert!(!message.contains("oldest"));
+        assert!(!message.contains("raw-"));
     }
 
     #[test]
@@ -1438,7 +1367,7 @@ mod tests {
         );
         assert_eq!(
             provider
-                .selection_streaming("sys".into(), "user".into(), |_| {}, || false)
+                .complete_compiled_streaming("sys".into(), "user".into(), |_| {}, || false)
                 .await
                 .unwrap(),
             "stream ok"

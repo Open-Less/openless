@@ -305,13 +305,12 @@ pub(super) fn load_keyring_credentials_with(
 
 pub(super) fn load_desktop_credentials_readonly_with(
     mut read: impl FnMut(&str) -> Result<Option<String>>,
-    legacy_file: impl FnOnce() -> Result<Option<CredsRoot>>,
     prefer_single: bool,
-) -> Result<CredsRoot> {
+) -> Result<Option<CredsRoot>> {
     if prefer_single {
         if let Some(json) = read(KEYRING_SINGLE_CREDENTIALS_ACCOUNT)? {
             let json = Zeroizing::new(json);
-            return decode_single_credentials(&json);
+            return decode_single_credentials(&json).map(Some);
         }
     }
     if let Some(root) = load_keyring_credentials_with(
@@ -320,28 +319,50 @@ pub(super) fn load_desktop_credentials_readonly_with(
         false,
         |_| {},
     )? {
-        return Ok(root);
+        return Ok(Some(root));
     }
-    if let Some(root) = legacy_file()? {
-        return Ok(root);
-    }
+    read_legacy_accounts_with(read)
+}
+
+pub(super) fn read_legacy_accounts_with(
+    mut read: impl FnMut(&str) -> Result<Option<String>>,
+) -> Result<Option<CredsRoot>> {
     let mut root = CredsRoot::default();
+    let mut found = false;
     for account in CredentialAccount::all() {
         if let Some(value) = read(account.keyring_account())? {
+            found = true;
             write_account(&mut root, *account, Some(value));
         }
     }
-    Ok(clean_credentials(&root))
+    Ok(found.then(|| clean_credentials(&root)))
 }
 
-pub(super) fn read_legacy_credentials_file_checked(path: &Path) -> Result<Option<CredsRoot>> {
+pub(super) fn read_legacy_credentials_file_checked(
+    path: &Path,
+) -> Result<Option<(CredsRoot, [u8; 32])>> {
+    use sha2::{Digest, Sha256};
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(metadata.is_file() && metadata.len() <= MAX_CREDENTIAL_PAYLOAD_BYTES as u64,
+        "unsafe legacy credential file");
+    anyhow::ensure!(path.parent().is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())),
+        "unsafe legacy credential directory");
     match std::fs::read(path) {
         Ok(bytes) => {
             let bytes = Zeroizing::new(bytes);
             let json = std::str::from_utf8(&bytes).map_err(|error| {
                 anyhow::Error::new(error).context("invalid legacy credential encoding")
             })?;
-            decode_single_credentials(json).map(Some)
+            let parsed = decode_single_credentials(json)?;
+            anyhow::ensure!(
+                serde_json::from_str::<Value>(json)?.get(MACOS_LOCAL_SYNC_KEYS_FIELD).is_none(),
+                "unexpected device-specific credential material"
+            );
+            Ok(Some((parsed, Sha256::digest(&*bytes).into())))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => {
@@ -351,14 +372,6 @@ pub(super) fn read_legacy_credentials_file_checked(path: &Path) -> Result<Option
             );
             Err(anyhow::Error::new(error).context("read legacy credential source"))
         }
-    }
-}
-
-pub(super) fn remove_legacy_credentials_file(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(anyhow::Error::new(error).context("remove legacy credential file")),
     }
 }
 

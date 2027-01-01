@@ -122,6 +122,7 @@ mod tests {
         .unwrap();
         let (host_events, _) = tokio::sync::mpsc::channel(16);
         std::sync::Arc::new(crate::Host {
+            references: Default::default(),
             headless: true,
             shutdown: Default::default(),
             ask: None,
@@ -131,6 +132,7 @@ mod tests {
             shortcut_recording_active: Default::default(),
             host_events,
             selection_preview_pending: Default::default(),
+            clipboard: Default::default(),
             voice_edit: Default::default(),
             text_access: Default::default(),
             global_shortcuts: Default::default(),

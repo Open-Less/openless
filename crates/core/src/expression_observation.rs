@@ -447,7 +447,7 @@ pub fn prompt_instructions(directions: &[StableExpressionDirection]) -> Option<S
     if statements.is_empty() {
         return None;
     }
-    Some(format!("\n\n用户经多次编辑形成的形式偏好（仅供参考；不得改变事实、否定、原意、语气、明确指令或必要结构）：\n{}", statements.join("\n")))
+    Some(format!("用户经多次编辑形成的形式偏好（仅供参考；不得改变事实、否定、原意、语气、明确指令或必要结构）：\n{}", statements.join("\n")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

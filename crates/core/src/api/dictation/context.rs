@@ -262,7 +262,7 @@ impl OpenLessBackend {
                                 if let Some(instructions) =
                                     crate::expression_observation::prompt_instructions(&directions)
                                 {
-                                    context = context.with_expression_instructions(instructions);
+                                    context.expression_instructions = Some(instructions);
                                 }
                             }
                             Err(error) => log::warn!("expression profile unavailable: {error}"),

@@ -210,7 +210,7 @@ async fn cancellation_emits_cancelled_state_and_clears_the_session() {
 #[tokio::test]
 async fn cancellation_discards_only_unpublished_reference_copies_and_preserves_history_urls() {
     use crate::dictation_references::{self, ClipboardContent, Collector, Reference, ReferenceStore};
-    struct Materials(Mutex<Collector>);
+    struct Materials(Mutex<Collector>, std::sync::Weak<()>);
     impl TextInserter for Materials {
         fn begin(&self, id: SessionId, context: Arc<DictationContext>)
             -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>>
@@ -224,38 +224,43 @@ async fn cancellation_discards_only_unpublished_reference_copies_and_preserves_h
             dictation_references::enrich(&text, &self.0.lock().unwrap().references, duration)
         }
         fn discard_unpublished_references(&self, _: SessionId) -> BoxFuture<'static, ()> {
+            assert!(self.1.upgrade().is_some(), "capture must still be registered for cleanup");
             let collector = std::mem::take(&mut *self.0.lock().unwrap());
             boxed(async move { collector.discard_unpublished(); })
         }
     }
-    let materials = Arc::new(Materials(Mutex::new(Collector::default())));
+    let registration = Arc::new(());
+    let materials = Arc::new(Materials(Mutex::new(Collector::default()), Arc::downgrade(&registration)));
     let (data, backend, _) = cancellation_test_backend("cancel-copies", Arc::new(FakeEngine), materials.clone());
-    let store = ReferenceStore::for_process(data.path().join("copies")).unwrap();
-    let dir = store.begin("first", 0).unwrap();
+    let store = ReferenceStore::open(data.path(), &data.path().join("cache")).unwrap();
     let source = data.path().join("source.log");
     crate::fs_ops::write(&source, b"original").unwrap();
     backend.start().await.unwrap();
     let first = backend.start_dictation().await.unwrap();
     let saved = {
         let mut collector = materials.0.lock().unwrap();
-        collector.capture(&dir, 0, ClipboardContent::Files(vec![source.clone()]));
+        collector.capture(&store, 0, ClipboardContent::Files(vec![source.clone()]), None);
         collector.references[0].path.clone()
     };
     backend.stop_dictation_session(first).await.unwrap();
     let history = backend.list_history().unwrap();
     assert!(history[0].final_text.contains(".copy1.log"));
     let second = backend.start_dictation().await.unwrap();
+    assert!(backend.retain_dictation_references(second, registration));
+    assert!(!backend.retain_dictation_references(second, ()));
     let copies = {
         let mut collector = materials.0.lock().unwrap();
         *collector = Collector::default();
-        collector.capture(&dir, 0, ClipboardContent::Files(vec![source.clone()]));
-        collector.capture(&dir, 1, ClipboardContent::Image(b"image".to_vec(), "png"));
-        collector.capture(&dir, 2, ClipboardContent::Text("temporary".into()));
-        collector.capture(&dir, 3, ClipboardContent::Image(b"another".to_vec(), "png"));
+        collector.capture(&store, 0, ClipboardContent::Files(vec![source.clone()]), None);
+        collector.capture(&store, 1, ClipboardContent::Image(b"image".to_vec(), "png"), None);
+        collector.capture(&store, 2, ClipboardContent::Text("temporary".into()), None);
+        collector.capture(&store, 3, ClipboardContent::Image(b"another".to_vec(), "png"), None);
         collector.references.iter().map(|r| r.path.clone()).collect::<Vec<_>>()
     };
     crate::fs_ops::write(&copies[3], b"user edit").unwrap();
     backend.cancel_dictation(Some(second)).await.unwrap();
+    assert!(materials.1.upgrade().is_none());
+    assert!(!backend.retain_dictation_references(second, ()));
     assert!(copies[..3].iter().all(|path| !path.exists()));
     assert_eq!(crate::fs_ops::read(&copies[3]).unwrap(), b"user edit");
     assert_eq!(crate::fs_ops::read(&source).unwrap(), b"original");

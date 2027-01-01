@@ -1,6 +1,7 @@
 //! Exercise the production host lifecycle without native windows or microphones.
 #![allow(dead_code)]
 
+use openless_core::text_delivery::Permission;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,10 +19,11 @@ use openless_core::{
 };
 use tokio::sync::Semaphore;
 
-use openless_desktop_host::insertion::clipboard_delivery;
+use openless_core::text_delivery::clipboard_delivery;
 
 #[derive(Default)]
 struct ClipboardState {
+    session: clipboard_delivery::ClipboardSession,
     text: Option<String>,
     sequence: u64,
     dispatched: Vec<String>,
@@ -30,19 +32,36 @@ struct ClipboardState {
 struct ClipboardAdapter(Arc<Mutex<ClipboardState>>);
 
 impl clipboard_delivery::ClipboardDelivery for ClipboardAdapter {
+    fn session(&self) -> clipboard_delivery::ClipboardSession {
+        self.0.lock().unwrap().session.clone()
+    }
     fn text(&mut self) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().text.clone())
     }
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
+    fn write_text(
+        &mut self,
+        text: &str,
+        expected: Option<u64>,
+        _: openless_core::text_delivery::lease::WriteIntent,
+    ) -> Result<bool, String> {
+        if expected.is_some() && self.sequence() != expected {
+            return Ok(false);
+        }
         let mut clipboard = self.0.lock().unwrap();
         clipboard.text = Some(text.into());
         clipboard.sequence += 1;
-        Ok(())
+        Ok(true)
     }
     fn sequence(&self) -> Option<u64> {
         Some(self.0.lock().unwrap().sequence)
     }
-    fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+    fn paste(
+        &mut self,
+        current: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<(), clipboard_delivery::DispatchError> {
+        if !current(self) {
+            return Err(clipboard_delivery::DispatchError::NotSent);
+        }
         let mut clipboard = self.0.lock().unwrap();
         let text = clipboard.text.clone().unwrap();
         clipboard.dispatched.push(text);
@@ -54,21 +73,29 @@ impl clipboard_delivery::ClipboardDelivery for ClipboardAdapter {
 #[derive(Default)]
 struct FakeInserter(Arc<Mutex<ClipboardState>>);
 impl FakeInserter {
-    fn insert_guarded<T>(
+    fn paste<T>(
         &self,
         text: &str,
         restore: bool,
         _: T,
         expected: Option<u64>,
-        still_current: impl FnMut() -> bool,
+        mut still_current: impl FnMut() -> bool,
     ) -> openless_core::shared_types::InsertStatus {
-        clipboard_delivery::insert_with(
+        clipboard_delivery::paste(
             &mut ClipboardAdapter(Arc::clone(&self.0)),
             text,
             restore,
-            expected,
-            still_current,
+            clipboard_delivery::PasteMode::Guarded(expected),
+            || {
+                if still_current() {
+                    Permission::Allowed
+                } else {
+                    Permission::Moved
+                }
+            },
+            None,
         )
+        .status()
     }
 }
 struct Inner {
@@ -104,7 +131,7 @@ impl voice_edit_session::VoiceEditHost for Inner {
         let mut status = HistoryInsertStatus::Inserted;
         host_document::apply_voice_edit_target(target, text, |text, still_current| {
             let preferences = self.backend.get_preferences();
-            status = self.inserter.insert_guarded(
+            status = self.inserter.paste(
                 text,
                 preferences.restore_clipboard_after_paste,
                 preferences.paste_shortcut,
@@ -397,8 +424,9 @@ async fn commit_revalidates_prepared_native_target_after_waiting_for_clipboard_d
         let notify = Arc::clone(&gate_entered);
         let (release, wait) = std::sync::mpsc::channel();
         // Another host delivery owns the shared gate while voice-edit prepares its target.
+        let session = inner.inserter.0.lock().unwrap().session.clone();
         let holder = std::thread::spawn(move || {
-            let _gate = clipboard_delivery::lock();
+            let _gate = session.lock();
             notify.add_permits(1);
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
         });

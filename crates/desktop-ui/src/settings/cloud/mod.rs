@@ -13,9 +13,9 @@ mod surface;
 mod tests;
 
 use crate::{
-    actions::{DialogSpec, Field},
     locale::Language,
     shell::{Page, Workspace},
+    ui::{DialogSpec, Field},
     widgets::*,
 };
 use gpui::{prelude::*, *};

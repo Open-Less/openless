@@ -1,3 +1,4 @@
+use crate::ui::ToastTone;
 mod cards;
 mod editor;
 mod files;
@@ -15,26 +16,60 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-static DEFAULTS: LazyLock<serde_json::Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../assets/styles.json")).expect("style metadata")
+static BUILTINS: LazyLock<Vec<StylePack>> = LazyLock::new(openless_core::builtin_style_packs);
+static LEGACY: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../assets/styles.json")).expect("legacy style metadata")
 });
-static INTENT: LazyLock<StylePack> = LazyLock::new(openless_core::builtin_intent_pack);
 
-fn shipped_intent(pack: &StylePack) -> bool {
-    pack.kind == StylePackKind::Builtin && pack.id == openless_core::BUILTIN_INTENT_ID
+struct BuiltinLabels {
+    source: &'static StylePack,
+    key: &'static str,
+    current: bool,
 }
 
-fn mode_key(mode: PolishMode) -> &'static str {
-    match mode {
-        PolishMode::Raw => "raw",
-        PolishMode::Light => "light",
-        PolishMode::Formal => "formal",
-        PolishMode::Structured => "structured",
+fn builtin_labels(pack: &StylePack) -> Option<BuiltinLabels> {
+    if pack.kind != StylePackKind::Builtin {
+        return None;
     }
-}
-fn original(pack: &StylePack) -> bool {
-    pack.kind == StylePackKind::Builtin
-        && pack.id == openless_core::builtin_style_pack_id(pack.base_mode)
+    let source = BUILTINS.iter().find(|source| {
+        source.base_mode == pack.base_mode
+            && source.origin_pack_id == pack.origin_pack_id
+            && source.origin_author_login == pack.origin_author_login
+            && (source.id == pack.id
+                || (source.id == openless_core::BUILTIN_INTENT_ID
+                    && !pack.id.is_empty()
+                    && !pack.id.starts_with("builtin.")
+                    && pack.version == source.version
+                    && pack.prompt == source.prompt
+                    && pack.selection_prompt == source.selection_prompt
+                    && pack.voice_edit_prompt == source.voice_edit_prompt
+                    && pack.examples == source.examples
+                    && pack.recommended_model == source.recommended_model))
+    })?;
+    let key = if source.id == openless_core::BUILTIN_INTENT_ID {
+        "intent"
+    } else {
+        match source.base_mode {
+            PolishMode::Raw => "raw",
+            PolishMode::Light => "light",
+            PolishMode::Formal => "formal",
+            PolishMode::Structured => "structured",
+        }
+    };
+    let current = pack.version == source.version;
+    if !current
+        && !LEGACY["versions"][key]
+            .as_array()?
+            .iter()
+            .any(|version| version == pack.version.as_str())
+    {
+        return None;
+    }
+    Some(BuiltinLabels {
+        source,
+        key,
+        current,
+    })
 }
 
 fn narrow_detail(width: f32) -> bool {
@@ -75,34 +110,59 @@ pub struct Packs {
 
 impl crate::locale::Language {
     pub fn style_label(&self, pack: &StylePack) -> SharedString {
-        if shipped_intent(pack) && pack.name == INTENT.name {
-            self.t("desktop.intentPack")
-        } else if original(pack) && DEFAULTS["names"][mode_key(pack.base_mode)] == pack.name.trim()
-        {
-            self.mode(pack.base_mode)
-        } else {
-            pack.name.trim().to_string().into()
+        match builtin_labels(pack) {
+            Some(labels) if pack.name == labels.source.name => {
+                if labels.key == "intent" {
+                    self.t("desktop.intentPack")
+                } else {
+                    self.mode(pack.base_mode)
+                }
+            }
+            _ => pack.name.clone().into(),
         }
+    }
+
+    fn style_description(&self, pack: &StylePack) -> SharedString {
+        if let Some(labels) = builtin_labels(pack) {
+            let key = labels.key;
+            if labels.current && pack.description == labels.source.description {
+                return if key == "intent" {
+                    self.t("desktop.intentDescription")
+                } else {
+                    self.t(&format!("style.modes.{key}.desc"))
+                };
+            }
+            if !labels.current
+                && LEGACY["descriptions"][key]
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|v| v == pack.description.as_str()))
+            {
+                return self.t(&format!("desktop.legacyStyleDescriptions.{key}"));
+            }
+        }
+        pack.description.clone().into()
+    }
+
+    fn style_tag(&self, pack: &StylePack, index: usize) -> SharedString {
+        let tag = &pack.tags[index];
+        if let Some(labels) = builtin_labels(pack) {
+            // A custom tag list may reuse a shipped word in a different context.
+            if labels.current && pack.tags == labels.source.tags {
+                return self.t(&format!("desktop.styleTags.{}.{index}", labels.key));
+            }
+            if !labels.current
+                && let Some(key) = LEGACY["tags"][labels.key][tag.as_str()].as_str()
+            {
+                return self.t(key);
+            }
+        }
+        tag.clone().into()
     }
 }
 
 impl Workspace {
     pub fn style_label(&self, pack: &StylePack) -> SharedString {
         self.lang.style_label(pack)
-    }
-    fn style_description(&self, pack: &StylePack) -> SharedString {
-        let mode = mode_key(pack.base_mode);
-        if shipped_intent(pack) && pack.description == INTENT.description {
-            self.t("desktop.intentDescription")
-        } else if original(pack)
-            && DEFAULTS["descriptions"][mode]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|d| d == pack.description.trim()))
-        {
-            self.t(&format!("style.modes.{mode}.desc"))
-        } else {
-            pack.description.clone().into()
-        }
     }
     pub fn fetch_icons(&mut self, cx: &mut Context<Self>) {
         let authors: Vec<String> = self
@@ -172,13 +232,13 @@ impl Workspace {
             |s, r, cx| {
                 s.packs.activating = false;
                 if let Err(e) = r {
-                    s.toast(
+                    s.toast_status(
                         crate::error_map::map_toast(
                             &s.lang,
                             crate::error_map::ErrorScope::Generic,
                             &e.to_string(),
                         ),
-                        true,
+                        ToastTone::Error,
                         cx,
                     );
                 }
@@ -199,6 +259,62 @@ pub(crate) fn png_data(url: &str) -> Option<Arc<Image>> {
 
 #[cfg(test)]
 mod tests {
+    use super::builtin_labels;
+    use crate::locale::{LANGUAGES, Language};
+    use openless_core::StylePackKind;
+
+    #[test]
+    fn builtin_labels_are_localized_only_for_exact_fields_and_verified_origins() {
+        let en = Language::new("en");
+        for mut pack in openless_core::builtin_style_packs() {
+            let labels = builtin_labels(&pack).unwrap();
+            let key = labels.key;
+            for &(code, _) in LANGUAGES {
+                let lang = Language::new(code);
+                let (name, desc) = if key == "intent" {
+                    (lang.t("desktop.intentPack"), lang.t("desktop.intentDescription"))
+                } else {
+                    (lang.mode(pack.base_mode), lang.t(&format!("style.modes.{key}.desc")))
+                };
+                assert_eq!(lang.style_label(&pack), name);
+                assert_eq!(lang.style_description(&pack), desc);
+                for i in 0..pack.tags.len() {
+                    assert_eq!(
+                        lang.style_tag(&pack, i),
+                        lang.t(&format!("desktop.styleTags.{key}.{i}"))
+                    );
+                }
+            }
+            let mut copy = pack.clone();
+            copy.kind = StylePackKind::Imported;
+            assert!(builtin_labels(&copy).is_none());
+            copy = pack.clone();
+            copy.version = "99.0.0".into();
+            assert!(builtin_labels(&copy).is_none());
+            copy = pack.clone();
+            copy.id = "imported.alias".into();
+            if key == "intent" {
+                assert_eq!(en.style_label(&copy), en.style_label(&pack));
+                copy.prompt.push('!');
+                assert!(builtin_labels(&copy).is_none());
+                copy = pack.clone();
+                copy.origin_author_login = Some("other".into());
+                assert!(builtin_labels(&copy).is_none());
+                copy = pack.clone();
+                copy.origin_pack_id = None;
+            }
+            assert!(builtin_labels(&copy).is_none());
+            pack.name.push(' ');
+            pack.description.push('!');
+            pack.tags[0] = "强纠错".into();
+            assert_eq!(en.style_label(&pack).to_string(), pack.name);
+            assert_eq!(en.style_description(&pack).to_string(), pack.description);
+            for i in 0..pack.tags.len() {
+                assert_eq!(en.style_tag(&pack, i).to_string(), pack.tags[i]);
+            }
+        }
+    }
+
     #[test]
     fn narrow_style_editor_and_market_preview_leave_room_for_the_sidebar() {
         assert!(super::narrow_detail(800.));

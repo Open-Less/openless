@@ -15,6 +15,7 @@ fn host(directory: &std::path::Path) -> crate::Host {
     runtime.block_on(backend.start()).unwrap();
     let ask = Arc::new(AskHost::new(backend.clone()));
     crate::Host {
+        references: Default::default(),
         headless: true,
         shutdown: Default::default(),
         backend: Some(backend),
@@ -24,6 +25,7 @@ fn host(directory: &std::path::Path) -> crate::Host {
         shortcut_recording_active: Default::default(),
         host_events: tokio::sync::mpsc::channel(32).0,
         selection_preview_pending: Default::default(),
+        clipboard: Default::default(),
         voice_edit: Default::default(),
         text_access: Default::default(),
         global_shortcuts: Default::default(),

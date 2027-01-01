@@ -1286,7 +1286,7 @@ fn sync_gate_lease_capture_restore_and_readonly_legacy_recovery() {
     assert_eq!(restored.web_search.as_deref(), Some(r#"{"provider":"tavily"}"#));
     assert_eq!(restored.extra.get("localUnknown"), Some(&serde_json::json!(42)));
 
-    // Bound cold read keeps legacy file intact and reads pre-JSON accounts losslessly.
+    // Bound cold reads use the vault, independent of any previous plaintext file.
     let legacy_file = temp.0.join("legacy.json");
     let raw_legacy = serde_json::to_vec(&root).unwrap();
     std::fs::write(&legacy_file, &raw_legacy).unwrap();
@@ -1294,14 +1294,14 @@ fn sync_gate_lease_capture_restore_and_readonly_legacy_recovery() {
         true,
         || {
             load_desktop_credentials_readonly_with(
-                |_| Ok(None),
-                || read_legacy_credentials_file_checked(&legacy_file),
+                |key| Ok((key == KEYRING_SINGLE_CREDENTIALS_ACCOUNT)
+                    .then(|| String::from_utf8(raw_legacy.clone()).unwrap())),
                 true,
             )
         },
         || panic!("bound read must stay read-only"),
     )
-    .unwrap();
+    .unwrap().expect("stored account");
     assert_eq!(
         loaded.providers.asr["stable-channel"].apiKey.as_deref(),
         Some("asr-secret")
@@ -1310,10 +1310,9 @@ fn sync_gate_lease_capture_restore_and_readonly_legacy_recovery() {
 
     let pre_json = load_desktop_credentials_readonly_with(
         |account| Ok((account == "omni.api_key").then(|| "legacy-omni-secret".into())),
-        || Ok(None),
         true,
     )
-    .unwrap();
+    .unwrap().expect("legacy account");
     assert_eq!(
         pre_json.omni.providers["custom"].apiKey.as_deref(),
         Some("legacy-omni-secret")

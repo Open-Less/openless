@@ -254,7 +254,7 @@ const uiTargets = new Map([
   ['accesskit_windows', ['windows']], ['windows', ['windows']], ['tray-icon', ['macos', 'windows']],
 ]);
 const uiFeatures = new Map([
-  ['x11rb', ['shape']],
+  ['x11rb', ['randr', 'shape']],
   ['tokio', ['sync', 'time', 'rt', 'rt-multi-thread', 'macros']],
   ['windows', [
     'Win32_Foundation', 'Win32_Graphics_Gdi', 'Win32_Graphics_Dwm', 'Win32_UI_WindowsAndMessaging',
@@ -268,6 +268,12 @@ function checkUi(dep, features, edge) {
   const os = uiTargets.get(dep.name);
   if (os && !targetsOnly(dep.target, ...os)) throw new Error('UI dependency missing target_os = ' + os + ': ' + edge);
   const allowed = uiFeatures.get(dep.name);
+  if (dep.name === 'x11rb') {
+    if (dep.req !== '^0.13' || dep.optional) throw new Error('Expected direct x11rb 0.13 dependency: ' + edge);
+    for (const feature of allowed) {
+      if (!dep.features?.includes(feature)) throw new Error('Missing direct UI feature: ' + edge + '/' + feature);
+    }
+  }
   for (const feature of features) {
     if (allowed && !allowed.includes(feature)) throw new Error('Unreviewed UI feature: ' + edge + '/' + feature);
   }

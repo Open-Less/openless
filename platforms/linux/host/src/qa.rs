@@ -5,7 +5,7 @@ impl NativeSelection for crate::LinuxSelectionRuntime {
     fn capture(&self, session_id: SessionId) -> Option<String> {
         if crate::fcitx5::available() {
             if let Some(text) =
-                crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
+                crate::fcitx5::capture_selection_target(&session_id.to_string(), true)
                     .ok()
                     .filter(|text| !text.trim().is_empty())
             {
@@ -57,7 +57,12 @@ mod tests {
         Arc::new(DesktopQaRuntime::new(
             move || slot.lock().unwrap().upgrade(),
             Arc::new(openless_core::UnsupportedCredentialStore),
-            Targets::Native(Arc::new(crate::LinuxSelectionRuntime::new())),
+            Targets::Native(Arc::new(crate::LinuxSelectionRuntime::new(
+                Default::default(),
+                #[cfg(target_os = "linux")]
+                None,
+                false,
+            ))),
         ))
     }
 

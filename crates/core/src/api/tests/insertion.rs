@@ -375,7 +375,11 @@ async fn a_failed_archive_only_offers_recovery_for_unacknowledged_pastes() {
 
 #[tokio::test]
 async fn clipboard_fallback_is_an_explicit_event() {
-    for outcome in [InsertOutcome::CopiedFallback] {
+    for outcome in [
+        InsertOutcome::CopiedFallback,
+        InsertOutcome::PasteSent,
+        InsertOutcome::Inserted,
+    ] {
         let host = Arc::new(FakeHost::default());
         let data_dir = TestDataDir::new("insert-outcome");
         let backend = OpenLessBackend::new(
@@ -407,12 +411,14 @@ async fn clipboard_fallback_is_an_explicit_event() {
         let result = backend.stop_dictation().await.unwrap();
         assert_eq!(result.inserted, outcome.into_status());
 
-        let mut fallback_payload = None;
+        let mut offers = Vec::new();
         loop {
             match events.try_recv() {
                 Ok(event) => {
                     if let BackendEventKind::InsertFallback(payload) = event.kind {
-                        fallback_payload = Some(payload);
+                        assert_eq!(event.session_id, Some(result.session_id));
+                        assert_eq!(payload.reason, "clipboard_fallback");
+                        offers.push(payload);
                     }
                 }
                 Err(crate::events::EventRecvError::Empty) => break,
@@ -420,12 +426,24 @@ async fn clipboard_fallback_is_an_explicit_event() {
             }
         }
         assert_eq!(
-            fallback_payload
-                .expect("fallback outcome must be visible to both hosts")
-                .copied_text
-                .as_deref(),
-            Some("polished")
+            offers.len(),
+            usize::from(outcome == InsertOutcome::CopiedFallback)
         );
+        if outcome == InsertOutcome::CopiedFallback {
+            let offer = offers
+                .pop()
+                .expect("fallback outcome must be visible to both hosts");
+            assert_eq!(offer.copied_text.as_deref(), Some("polished"));
+            assert!(matches!(
+                offer.recovery(Some(result.session_id), || None),
+                crate::events::feedback::Fallback::OfferCopy("polished")
+            ));
+            assert!(matches!(
+                offer.recovery(Some(result.session_id), || Some(SessionId::new())),
+                crate::events::feedback::Fallback::Ignore
+            ));
+        }
+        backend.shutdown().await.unwrap();
     }
 }
 
@@ -478,5 +496,57 @@ async fn immediate_and_deferred_history_keep_the_editor_receipt_without_replayin
                 1
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn protected_clipboard_saves_generated_text_without_an_extra_write_or_copy_card() {
+    use crate::testing::{FixtureDictationEngine, FixtureInsertionAction, FixtureTextInserter};
+    use crate::text_delivery::clipboard_delivery::PasteResult;
+
+    for deferred in [false, true] {
+        let (mut test, _) = backend();
+        let protected = PasteResult::Protected.outcome().unwrap_err();
+        let target = FixtureTextInserter::failing(protected.clone());
+        test.backend.deps.text_inserter = Arc::new(target.clone());
+        test.backend.deps.dictation_engine = Arc::new(FixtureDictationEngine::successful(
+            "synthetic raw text",
+            "synthetic final text",
+        ));
+        let core = Arc::new(test.backend);
+        core.start().await.unwrap();
+        let id = core.start_dictation().await.unwrap();
+        let result = if deferred {
+            core.stop_dictation_session_fast(id).await
+        } else {
+            core.stop_dictation_session(id).await
+        };
+        assert_eq!(result.unwrap_err(), protected);
+        core.flush_pending_persistence().await;
+        let row = core.read_history_entry(&id.to_string()).unwrap().unwrap();
+        assert_eq!(row.error_code.as_deref(), Some("insertClipboardProtected"));
+        assert_eq!(row.insert_status, crate::types::HistoryInsertStatus::Failed);
+        assert_eq!(row.raw_transcript, "synthetic raw text");
+        assert_eq!(row.final_text, "synthetic final text");
+        let actions = target.actions();
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, FixtureInsertionAction::Insert { .. }))
+                .count(),
+            1
+        );
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            FixtureInsertionAction::Copy { .. }
+                | FixtureInsertionAction::Write { .. }
+                | FixtureInsertionAction::SendReturn(_)
+        )));
+        assert!(!core
+            .replay_events_after(0)
+            .events
+            .iter()
+            .any(|event| { matches!(event.kind, BackendEventKind::InsertFallback(_)) }));
+        core.shutdown().await.unwrap();
     }
 }

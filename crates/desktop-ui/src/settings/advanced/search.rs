@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use gpui_component::input::{Input, InputState};
 use openless_core::web_search::{
     SearchProvider,
@@ -207,7 +208,7 @@ impl Workspace {
                     .map_err(|_| SearchError::SaveFailed)
                     .and_then(|outcome| draft.finish(outcome))
                 {
-                    Ok(()) => s.toast(s.t("common.saved"), false, cx),
+                    Ok(()) => s.toast_status(s.t("common.saved"), ToastTone::Done, cx),
                     Err(error) => state.form_error = Some(error),
                 }
             },
@@ -275,13 +276,17 @@ impl Workspace {
             .unwrap_or(&options[0])
             .0
             .clone();
-        let picker = self.picker("search-provider", selected, options, cx, |s, i, _, cx| {
-            s.settings
-                .advanced
-                .search
-                .switch(SearchProvider::OPTIONS[i], cx);
-            cx.notify()
-        });
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new("search-provider", selected, options),
+            cx.weak_entity(),
+            |s, i, _, cx| {
+                s.settings
+                    .advanced
+                    .search
+                    .switch(SearchProvider::OPTIONS[i], cx);
+                cx.notify()
+            },
+        );
         let save_label = self.t("channelEditor.save");
         let save_name = self.t(if state.saving {
             "common.saving"

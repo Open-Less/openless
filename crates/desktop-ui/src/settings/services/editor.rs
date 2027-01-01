@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use gpui_component::input::{InputEvent, InputState};
 use openless_core::llm_protocol;
 use std::{collections::BTreeMap, time::Duration};
@@ -258,7 +259,11 @@ impl Workspace {
                     self.watch_sign_in(cx)
                 }
             }
-            Err(_) => self.toast(self.t("settings.providers.readFailed"), true, cx),
+            Err(_) => self.toast_status(
+                self.t("settings.providers.readFailed"),
+                ToastTone::Error,
+                cx,
+            ),
         }
     }
     pub(super) fn context_window_inherit_label(&self) -> SharedString {
@@ -546,7 +551,7 @@ impl Workspace {
                 async move { Ok(core.delete_channel_if_blank(kind, id).await?) },
                 move |s, result, cx| {
                     if result.is_err() {
-                        s.toast(s.t("channelEditor.deleteFailed"), true, cx)
+                        s.toast_status(s.t("channelEditor.deleteFailed"), ToastTone::Error, cx)
                     }
                     s.continue_after_channel(action, cx);
                 },
@@ -599,7 +604,7 @@ impl Workspace {
                         s.settings.services.editor = None;
                         s.open_scope(target, cx);
                         if failed {
-                            s.toast(s.t("channelEditor.saveFailed"), true, cx)
+                            s.toast_status(s.t("channelEditor.saveFailed"), ToastTone::Error, cx)
                         }
                     }
                     Ok(ProviderSwitch::Failed { wrote_before }) => {
@@ -610,13 +615,13 @@ impl Workspace {
                                 editor.fields.clear();
                             }
                         }
-                        s.toast(s.t("common.operationFailed"), true, cx)
+                        s.toast_status(s.t("common.operationFailed"), ToastTone::Error, cx)
                     }
                     Err(_) => {
                         if let Some(editor) = s.settings.services.editor.as_mut() {
                             editor.pending = false;
                         }
-                        s.toast(s.t("common.operationFailed"), true, cx)
+                        s.toast_status(s.t("common.operationFailed"), ToastTone::Error, cx)
                     }
                 }
             },

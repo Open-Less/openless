@@ -49,7 +49,12 @@ fn textedit_whole_dictation() {
     let epoch = openless_core::dictation_references::observed_input_epoch();
     let receipt = dictation_paste_baseline(&target, &text).expect("bound receipt");
     let prepared = start.elapsed();
-    assert!(try_direct_dictation(&target, &text, epoch, &receipt).expect("guarded AX write"));
+    assert!(
+        try_direct_dictation(&target, &text, epoch, &receipt, &Default::default(), || {
+            false
+        })
+        .expect("guarded AX write")
+    );
     let written = start.elapsed();
     assert!(observe_paste_receipt(&target, &text, &receipt, epoch));
     let confirmed = start.elapsed();
@@ -120,7 +125,9 @@ async fn same_window_field_switch_blocks_the_original_write() {
     let second = capture();
     assert_eq!(second.initial_position(), first.initial_position());
     assert!(!selection::dictation_destination_is_current(&first));
-    assert!(try_direct_dictation(&first, text, epoch, &proof).is_err());
+    assert!(
+        try_direct_dictation(&first, text, epoch, &proof, &Default::default(), || false).is_err()
+    );
     assert!(paste_baseline(&second, "old", text).is_some());
     crate::core_adapters::finish_live_fixture_twice(second, text).await;
     command(b's', "ready");

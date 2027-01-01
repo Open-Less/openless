@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use anyhow::Result;
 use openless_core::style_packs::editing::{archive_name, import_style_icon};
 
@@ -71,9 +72,9 @@ impl Workspace {
                             s.packs.removing = None;
                         }
                         if let Some(message) = commit_error {
-                            s.toast(message.to_string(), true, cx);
+                            s.toast_status(message.to_string(), ToastTone::Error, cx);
                         } else {
-                            s.toast(s.t("common.deleted"), false, cx);
+                            s.toast_status(s.t("common.deleted"), ToastTone::Done, cx);
                         }
                     }
                     Err(error) => {
@@ -81,7 +82,7 @@ impl Workspace {
                         if editing && let Some(editor) = s.packs.editor.as_mut() {
                             editor.saving = false;
                         }
-                        s.toast(error.to_string(), true, cx);
+                        s.toast_status(error.to_string(), ToastTone::Error, cx);
                     }
                 }
             },
@@ -92,33 +93,40 @@ impl Workspace {
     pub(super) fn export_style(&self, id: &str, cx: &mut Context<Self>) {
         let core = self.desktop.core.clone();
         let key = id.to_string();
-        self.save_to(archive_name(id), cx, move |path| {
-            core.export_style_pack_path(&key, &path)?;
+        self.export_file(archive_name(id), None, cx, move |path| {
+            core.export_style_pack_path(&key, path)?;
             Ok(())
         });
     }
-    pub(super) fn pick_style_icon(&self, key: String, cx: &mut Context<Self>) {
-        self.choose_file(self.t("style.pack.fieldName"), cx, move |s, path, cx| {
-            s.work(
-                cx,
-                async move {
-                    tokio::task::spawn_blocking(move || import_style_icon(&path, rasterize)).await?
-                },
-                move |s, result, cx| match result {
-                    Ok(png) => s.save_icon(key, Some(png), cx),
-                    Err(err) => {
-                        let reason = err.to_string();
-                        let base = s.t("style.pack.iconInvalid");
-                        let detail = if reason.trim().is_empty() {
-                            base
-                        } else {
-                            format!("{base} ({reason})").into()
-                        };
-                        s.toast(detail, true, cx);
-                    }
-                },
-            );
-        });
+    pub(super) fn pick_style_icon(&self, key: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.pick_path(
+            crate::ui::OpenPath::File,
+            self.t("style.pack.fieldName"),
+            w,
+            cx,
+            move |s, path, _, cx| {
+                s.work(
+                    cx,
+                    async move {
+                        tokio::task::spawn_blocking(move || import_style_icon(&path, rasterize))
+                            .await?
+                    },
+                    move |s, result, cx| match result {
+                        Ok(png) => s.save_icon(key, Some(png), cx),
+                        Err(err) => {
+                            let reason = err.to_string();
+                            let base = s.t("style.pack.iconInvalid");
+                            let detail = if reason.trim().is_empty() {
+                                base
+                            } else {
+                                format!("{base} ({reason})").into()
+                            };
+                            s.toast_status(detail, ToastTone::Error, cx);
+                        }
+                    },
+                );
+            },
+        );
     }
     pub(super) fn save_icon(&self, key: String, png: Option<Vec<u8>>, cx: &mut Context<Self>) {
         let is_reset = png.is_none();
@@ -127,7 +135,7 @@ impl Workspace {
             cx,
             async move { Ok(core.change_style_pack_icon(&key, png.as_deref())?) },
             move |s, r, cx| match r {
-                Err(error) => s.toast(error.to_string(), true, cx),
+                Err(error) => s.toast_status(error.to_string(), ToastTone::Error, cx),
                 Ok(Some(undo)) => {
                     let undo = Arc::new(undo);
                     s.toast_undo(
@@ -138,8 +146,10 @@ impl Workspace {
                         cx,
                     );
                 }
-                Ok(None) if is_reset => s.toast(s.t("desktop.iconRestored"), false, cx),
-                Ok(None) => s.toast(s.t("style.pack.iconSaved"), false, cx),
+                Ok(None) if is_reset => {
+                    s.toast_status(s.t("desktop.iconRestored"), ToastTone::Done, cx)
+                }
+                Ok(None) => s.toast_status(s.t("style.pack.iconSaved"), ToastTone::Done, cx),
             },
         );
     }
@@ -154,15 +164,15 @@ impl Workspace {
             cx,
             async move { Ok(core.undo_style_pack_icon(&token)?) },
             |s, outcome, cx| match outcome {
-                Ok(()) => s.toast(s.t("style.pack.iconSaved"), false, cx),
+                Ok(()) => s.toast_status(s.t("style.pack.iconSaved"), ToastTone::Done, cx),
                 Err(error)
                     if error
                         .downcast_ref::<openless_core::BackendError>()
                         .is_some_and(openless_core::BackendError::is_style_pack_conflict) =>
                 {
-                    s.toast(s.t("desktop.styleChanged"), true, cx)
+                    s.toast_status(s.t("desktop.styleChanged"), ToastTone::Error, cx)
                 }
-                Err(error) => s.toast(error.to_string(), true, cx),
+                Err(error) => s.toast_status(error.to_string(), ToastTone::Error, cx),
             },
         );
     }

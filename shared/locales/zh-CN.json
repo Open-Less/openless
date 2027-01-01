@@ -239,7 +239,6 @@
     "assigned": "已分配",
     "noResults": "没有匹配的命令",
     "shortcutHint": "点击按键录制，Esc 取消。会自动校验应用内冲突；其他应用或浏览器扩展占用无法完全检测。",
-    "fontSize": "界面大小",
     "scrollbars": "显示滚动条",
     "scrollbarsSystem": "跟随系统",
     "scrollbarsScrolling": "滚动时显示",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "原文",
-        "desc": "只补标点和必要分句，不改写不扩写。",
-        "sample": "保留原始口语；嗯、那个等口癖会被去除，但不会重组语句。"
+        "desc": "沿用原句用词、语气和语序，保持原有分段。",
+        "sample": "今天下午那个会先别取消，我晚点再确认一下。"
       },
       "light": {
         "name": "轻度润色",
-        "desc": "去口癖、补标点，整理为可发送的自然文字。",
-        "sample": "让转写听起来不像念稿——保留语气和表达习惯，但行文流畅。"
+        "desc": "像平常发消息一样，保留日常说法，按说话节奏分句。",
+        "sample": "我觉得这个方案还行，咱们周四再聊聊吧。"
       },
       "structured": {
         "name": "清晰结构",
-        "desc": "融合「语修」完全结构化整理与 AI 编程辅助，精准纠错并按标题与编号分层输出。",
-        "sample": "1. 核心目标与模块调整\n   (a) 拆分执行逻辑...\n   (b) 保留完整参数..."
+        "desc": "一件事直接说清，多件事逐行编号，每项直接写正文。",
+        "sample": "1. 周四下午两点可以开会。\n2. 只做内部演示，先别发布。"
       },
       "formal": {
         "name": "正式表达",
-        "desc": "融汇「语修」整理能力与正式书面风范，运用「您」「贵方」等敬语得体表达。",
-        "sample": "运用「您」「贵方」「烦请」「敬请」等敬语规范表达，清晰汇报、礼貌得体。"
+        "desc": "工作消息简洁得体，请求用“请您”，多件事分段。",
+        "sample": "请您周四前确认演示时间。"
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "所有屏幕显示",
       "capsuleDisplayModeRestartTitle": "重启 OpenLess 以应用显示模式",
       "capsuleDisplayModeRestartDesc": "从所有屏幕显示切换需要重启软件，以清理之前的胶囊窗口。现在重启吗？",
-      "capsuleStyleLabel": "胶囊样式",
-      "capsuleStyleSiri": "流光 Siri 风格",
-      "capsuleStyleClassic": "默认风格",
       "stableTranscriptionLabel": "稳定模式（先录音后识别）",
       "stableTranscriptionDesc": "开启后，录音期间不连接 ASR，停止后才提交整段音频。结果出现更晚，但录音不受建连延迟和录音期间网络抖动影响。",
       "lowLatencyDictationLabel": "低延迟录音",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "开机自启",
       "startupAtBootDesc": "登录系统时自动启动 OpenLess。",
       "startupAtBootError": "开机自启切换失败：{{message}}",
-      "capsuleTranscriptStyleLabel": "实时字幕样式",
-      "capsuleTranscriptStyleDesc": "可在默认胶囊条带与「极光」样式之间切换：极光样式从胶囊上方展开宽幅蓝紫粉光带，支持逐字浮现与润色扫光过渡。",
-      "capsuleTranscriptStyleDefault": "默认",
-      "capsuleTranscriptStyleAurora": "极光",
       "enterToFinishLabel": "按 Enter 结束录音",
       "enterToFinishDesc": "可选。仅在点按切换模式活动录音时，按普通 Enter 结束并转写；组合键 Enter、Esc 取消、原听写热键及闲时 Enter 保持原义。",
       "enterToFinishDescMacos": "可选。仅在点按切换模式活动录音时，按普通 Return 结束并转写（需辅助功能/输入监控权限）；修饰键组合、Esc 取消、原热键及闲时 Return 保持原义。",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "发布日志"
     },
     "personalize": {
-      "font": "字体大小",
-      "fontDesc": "整体缩放界面字号，立即生效。",
-      "fontSmall": "小",
-      "fontMedium": "中",
-      "fontLarge": "大",
       "blur": "毛玻璃强度",
       "blurDesc": "影响窗口内层 backdrop-filter 强度（macOS 系统磨砂层无法运行时调）。"
     },
@@ -3459,7 +3446,7 @@
       "chef": "餐饮与厨师"
     },
     "intentPack": "专为构建而生",
-    "intentDescription": "为构建而生，为下一代而生——为更清楚、更明了地组织你的需求而生。",
+    "intentDescription": "先写请求和边界，再写现状与背景，同一主题集中表达。",
     "intentTag": "全局意图",
     "capsulePreview": "预览录音胶囊",
     "capsulePreviewTitle": "预览",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "{{count}} 条未读",
     "notificationsTotal": "共 {{count}} 条",
     "notificationsAllRead": "全部已读",
-    "polishFallbackTitle": "润色失败，已回退原文"
+    "polishFallbackTitle": "润色失败，已回退原文",
+    "styleTags": {
+      "raw": [
+        "原文",
+        "原有语序"
+      ],
+      "light": [
+        "自然口吻",
+        "短句"
+      ],
+      "structured": [
+        "分项编号",
+        "层次清晰"
+      ],
+      "formal": [
+        "职场沟通",
+        "礼貌简洁"
+      ],
+      "intent": [
+        "需求说明",
+        "请求在前"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "只补标点和必要分句，不改写不扩写。",
+      "light": "去口癖、补标点，整理为可发送的自然文字。",
+      "structured": "融合「语修」完全结构化整理与 AI 编程辅助，精准纠错并按标题与编号分层输出。",
+      "formal": "融汇「语修」整理能力与正式书面风范，运用「您」「贵方」等敬语得体表达。",
+      "intent": "为构建而生，为下一代而生——为更清楚、更明了地组织你的需求而生。"
+    },
+    "intentSample": "请先给出离线保存方案，暂不改代码。目前断网保存会丢内容。"
   }
 }

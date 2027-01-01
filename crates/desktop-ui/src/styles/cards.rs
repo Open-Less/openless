@@ -116,77 +116,51 @@ fn card_id(pack: &StylePack, action: &'static str) -> ElementId {
 }
 
 impl Workspace {
-    fn import_pack(&self, cx: &mut Context<Self>) {
-        self.choose_file(self.t("style.pack.importZip"), cx, |s, path, cx| {
-            if s.packs.importing {
-                return;
-            }
-            s.packs.importing = true;
-            let progress_id = s.start_progress_toast(s.t("desktop.importingPack"), cx);
-            cx.notify();
-            let core = s.desktop.core.clone();
-            s.work(
-                cx,
-                async move {
-                    tokio::task::spawn_blocking(move || Ok(core.import_style_pack_path(&path)?))
-                        .await?
-                },
-                move |s, r, cx| {
-                    s.packs.importing = false;
-                    match r {
-                        Ok(pack) => {
-                            let pack_id = pack.id.clone();
-                            let msg = s
-                                .lang
-                                .fmt("style.pack.importSuccess", &[("name", pack.name)]);
-                            let use_now = crate::toast::ToastAction {
-                                label: s.t("desktop.useNow"),
-                                callback: std::rc::Rc::new(move |s, _, cx| {
-                                    s.activate_style(pack_id.clone(), cx);
-                                }),
-                            };
-                            if !s.finish_progress_toast(
-                                progress_id,
-                                msg.clone(),
-                                crate::toast::ToastTone::Done,
-                                Some(use_now.clone()),
-                                cx,
-                            ) {
-                                let spec = crate::notifications::NotificationSpec::new(
-                                    msg,
-                                    SharedString::default(),
-                                    crate::notifications::NotifKind::Success,
+    fn import_pack(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pick_path(
+            crate::ui::OpenPath::File,
+            self.t("style.pack.importZip"),
+            w,
+            cx,
+            |s, path, _, cx| {
+                if s.packs.importing {
+                    return;
+                }
+                s.packs.importing = true;
+                let progress_id = s.start_progress_toast(s.t("desktop.importingPack"), cx);
+                cx.notify();
+                let core = s.desktop.core.clone();
+                s.work(
+                    cx,
+                    async move {
+                        tokio::task::spawn_blocking(move || Ok(core.import_style_pack_path(&path)?))
+                            .await?
+                    },
+                    move |s, r, cx| {
+                        s.packs.importing = false;
+                        let notice = match r {
+                            Ok(pack) => {
+                                let pack_id = pack.id;
+                                let message = s
+                                    .lang
+                                    .fmt("style.pack.importSuccess", &[("name", pack.name)]);
+                                crate::ui::CompletionNotice::done(message, "").action(
+                                    s.t("desktop.useNow"),
+                                    std::rc::Rc::new(move |s, _, cx| {
+                                        s.activate_style(pack_id.clone(), cx);
+                                    }),
                                 )
-                                .action(
-                                    crate::notifications::NotifAction::primary(
-                                        use_now.label,
-                                        use_now.callback,
-                                    ),
-                                );
-                                s.notify(spec, cx);
                             }
-                        }
-                        Err(e) => {
-                            let err_text = e.to_string();
-                            if !s.finish_progress_toast(
-                                progress_id,
-                                err_text.clone(),
-                                crate::toast::ToastTone::Error,
-                                None,
-                                cx,
-                            ) {
-                                let spec = crate::notifications::NotificationSpec::new(
-                                    s.t("style.pack.importZip"),
-                                    err_text,
-                                    crate::notifications::NotifKind::Error,
-                                );
-                                s.notify(spec, cx);
-                            }
-                        }
-                    }
-                },
-            )
-        });
+                            Err(error) => crate::ui::CompletionNotice::failed(
+                                s.t("style.pack.importZip"),
+                                error.to_string(),
+                            ),
+                        };
+                        s.finish_progress_toast(progress_id, notice, cx);
+                    },
+                )
+            },
+        );
     }
 
     pub fn styles_page(&self, w: &Window, cx: &Context<Self>) -> Div {
@@ -236,7 +210,7 @@ impl Workspace {
             p.primary("import", import_label)
                 .flex_row_reverse()
                 .child(icon("archive", 15., p.bg))
-                .on_press(self.click(cx, |s, _, cx| s.import_pack(cx)))
+                .on_press(self.click(cx, |s, w, cx| s.import_pack(w, cx)))
         };
         let toolbar = row()
             .items_start()
@@ -246,7 +220,7 @@ impl Workspace {
             .when(width < import_width + 190., |d| d.flex_col())
             .child(p.heading("", self.t("style.pack.title"), self.t("style.pack.desc")))
             .child(import.w(dp(import_width)));
-        let segments = p.segments();
+        let segments = p.segments("style-mode");
         let modes = segments.track().children(
             [
                 ("style.pack.dictationTab", false),
@@ -500,7 +474,7 @@ impl Workspace {
                 |d| d.child(icon(glyph, 21., p.ink)),
             )
             .hover_label(upload)
-            .on_press(self.click(cx, move |s, _, cx| s.pick_style_icon(key.clone(), cx)));
+            .on_press(self.click(cx, move |s, w, cx| s.pick_style_icon(key.clone(), w, cx)));
         row()
             .flex_shrink_0()
             .relative()
@@ -594,7 +568,7 @@ impl RenderOnce for ExpandClip {
 
 impl Workspace {
     fn card_description(&self, pack: &StylePack, cx: &Context<Self>) -> Div {
-        let mut text = self.style_description(pack);
+        let mut text = self.lang.style_description(pack);
         if text.is_empty() {
             text = self.style_label(pack);
         }
@@ -793,17 +767,8 @@ impl Workspace {
         } else {
             self.lang.mode(pack.base_mode)
         };
-        let extra = pack
-            .tags
-            .iter()
-            .map(|tag| {
-                if shipped_intent(pack) && INTENT.tags.first() == Some(tag) {
-                    return self.t("desktop.intentTag");
-                }
-                let key = DEFAULTS["tags"][mode_key(pack.base_mode)][tag.as_str()].as_str();
-                key.filter(|_| original(pack))
-                    .map_or_else(|| SharedString::from(tag.clone()), |key| self.t(key))
-            })
+        let extra = (0..pack.tags.len())
+            .map(|index| self.lang.style_tag(pack, index))
             .find(|tag| tag != &name && tag != &mode && !tag.is_empty());
         let tag = |text| pill(text).text_color(p.text).bg(p.ink.opacity(0.06));
         let tags = row()

@@ -21,6 +21,7 @@ fn publish_archive_recording_fault(
 }
 
 pub(super) struct NativeAudioRecorder {
+    pub(super) references: Arc<crate::dictation_references::References>,
     pub(super) app: AppHandleSlot,
     pub(super) backend: BackendSlot,
     pub(super) warm_hub: Arc<WarmCaptureHub>,
@@ -201,6 +202,7 @@ impl NativeStagedCapture {
 }
 
 struct NativePendingAudioCapture {
+    references: Arc<crate::dictation_references::References>,
     app: AppHandleSlot,
     backend: BackendSlot,
     warm_hub: Arc<WarmCaptureHub>,
@@ -213,10 +215,12 @@ struct NativePendingAudioCapture {
 pub(super) fn handoff(
     app: AppHandleSlot,
     backend: BackendSlot,
+    references: Arc<crate::dictation_references::References>,
     warm_hub: Arc<WarmCaptureHub>,
     staged: WarmStagedRecorder,
 ) -> Box<dyn PendingAudioCapture> {
     Box::new(NativePendingAudioCapture {
+        references,
         app,
         backend,
         warm_hub,
@@ -277,6 +281,7 @@ impl PendingAudioCapture for NativePendingAudioCapture {
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
         let NativePendingAudioCapture {
+            references,
             app,
             backend,
             warm_hub,
@@ -377,7 +382,7 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                                 | openless_core::DictationOutputTarget::Undecided
                         )
                     })
-                    .and_then(|backend| crate::dictation_references::start(session_id, &backend));
+                    .and_then(|backend| references.start(session_id, &backend));
                 let archive_path = archive_path
                     .map_err(|error| {
                         log::warn!("[recordings] archive unavailable; capture continues: {error}")
@@ -916,6 +921,7 @@ impl NativeAudioRecorder {
                     request.pressed_at.elapsed().as_micros()
                 );
                 return Ok(Box::new(NativePendingAudioCapture {
+                    references: Arc::clone(&self.references),
                     app: Arc::clone(&self.app),
                     backend: Arc::clone(&self.backend),
                     warm_hub: Arc::clone(&self.warm_hub),
@@ -953,6 +959,7 @@ impl NativeAudioRecorder {
             request.pressed_at.elapsed().as_micros()
         );
         Ok(Box::new(NativePendingAudioCapture {
+            references: Arc::clone(&self.references),
             app: Arc::clone(&self.app),
             backend: Arc::clone(&self.backend),
             warm_hub: Arc::clone(&self.warm_hub),
@@ -996,6 +1003,7 @@ impl AudioRecorder for NativeAudioRecorder {
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
         Box::new(NativePendingAudioCapture {
+            references: Arc::clone(&self.references),
             app: self.app.clone(),
             backend: self.backend.clone(),
             warm_hub: self.warm_hub.clone(),

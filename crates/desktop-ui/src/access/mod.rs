@@ -1,5 +1,7 @@
 mod menu;
-pub(crate) use menu::{Choice, Menu, MenuTrigger, menu_key};
+pub(crate) use menu::{
+    Choice, Menu, MenuTrigger, dismiss_menu, focus_after_dismissing_menu, menu_key,
+};
 mod platform;
 mod toggle;
 pub use toggle::Toggle;

@@ -395,7 +395,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
             );
             let clipboard_status: Vec<Value> = clipboard.iter().map(|backend| json!({
                 "backend": backend.as_str(),
-                "toolPresent": *backend == openless_linux_host::ClipboardBackend::Fcitx5 || openless_linux_host::clipboard_tool_present(*backend),
+                "toolPresent": *backend == openless_linux_host::ClipboardBackend::Fcitx5 || host.clipboard.tool_present(*backend),
             })).collect();
             let clipboard: Vec<&str> = clipboard
                 .into_iter()
@@ -536,7 +536,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 Ok(result) => {
                     let text = preferred_text(&result);
                     let copied_via = if copy && !text.is_empty() {
-                        match openless_linux_host::copy_to_system_clipboard(&text) {
+                        match host.clipboard.copy_text(&text) {
                             Ok(backend) => Some(backend.as_str()),
                             Err(error)
                                 if error.code

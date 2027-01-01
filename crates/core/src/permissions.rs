@@ -97,16 +97,12 @@ impl OpenLessBackend {
         target: PermissionTarget,
     ) -> Result<AfterPrompt, BackendError> {
         let api = &self.services().platform;
+        let snapshot = api.request_permission(target).await?;
         let decision = match target {
-            PermissionTarget::Microphone => {
-                api.request_microphone_permission().await?;
-                api.permission_snapshot().await?.microphone
-            }
-            PermissionTarget::Accessibility => {
-                api.request_accessibility_permission().await?;
-                api.permission_snapshot().await?.accessibility
-            }
+            PermissionTarget::Microphone => snapshot.microphone,
+            PermissionTarget::Accessibility => snapshot.accessibility,
         };
+        self.event_publisher().publish(None, crate::BackendEventKind::PermissionChanged(snapshot));
         Ok(
             if platform == DesktopPlatform::MacOs
                 && matches!(

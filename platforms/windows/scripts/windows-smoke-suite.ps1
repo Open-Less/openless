@@ -1,8 +1,21 @@
+<#
+.SYNOPSIS
+Build and exercise an isolated Windows verification desktop.
+.DESCRIPTION
+-Build uses the local Cargo workflow. Reuse that executable with the standalone
+scripts or supply -ExePath for a matching verification build. Real ASR uses a
+read-only -CredentialsPath fixture with providers.asr.volcengine.appKey and
+accessKey, and optionally providers.llm.ark.apiKey. It requires Python 3.
+Microphone privacy and clipboard probes require a disposable desktop account
+with clipboard sharing disabled. To run only the runtime probe on a personal
+desktop use -SkipPrivacy -SkipHotkey -SkipRealAsr.
+#>
 param(
   [string]$ExePath = "",
   [string]$Phrase = "OpenLess Windows regression suite phrase. OpenLess Windows regression suite phrase.",
   [ValidateSet("notepad", "browser", "win32edit")]
   [string[]]$Targets = @("notepad", "browser"),
+  [string]$CredentialsPath,
   [switch]$Build,
   [switch]$SkipRuntime,
   [switch]$SkipHotkey,
@@ -13,17 +26,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
-if ([string]::IsNullOrWhiteSpace($ExePath)) {
-  $ExePath = Join-Path $repoRoot ".artifacts\windows-gnu\dev\openless.exe"
-}
-
-if (-not $env:SystemDrive) {
-  $env:SystemDrive = "C:"
-}
-if (-not $env:ProgramData) {
-  $env:ProgramData = Join-Path $env:SystemDrive "ProgramData"
-}
+. (Join-Path $PSScriptRoot 'windows-smoke.ps1')
 
 function Invoke-Step($Name, [scriptblock]$Block) {
   Write-Host ""
@@ -59,6 +62,8 @@ function Test-PowerShellSyntax($Path) {
 }
 
 $scriptsToParse = @(
+  "windows-smoke.ps1",
+  "windows-smoke-credentials.ps1",
   "windows-runtime-smoke.ps1",
   "windows-hotkey-os-hook-smoke.ps1",
   "windows-real-asr-insertion-smoke.ps1",
@@ -66,68 +71,65 @@ $scriptsToParse = @(
 )
 
 Write-Host "OpenLess Windows smoke suite"
-Write-Host "repoRoot=$repoRoot"
-Write-Host "exe=$ExePath"
+if ($SkipRuntime -and $SkipHotkey -and $SkipRealAsr -and $SkipPrivacy) {
+  throw "Select at least one smoke test."
+}
+if (-not ($SkipPrivacy -and $SkipHotkey -and $SkipRealAsr)) { Assert-DisposableSmokeAccount }
+if ($Build -and $ExePath) { throw "Use -Build or supply a verification executable, not both." }
 
-try {
-  Invoke-Step "PowerShell syntax" {
-    foreach ($script in $scriptsToParse) {
-      Test-PowerShellSyntax (Join-Path $PSScriptRoot $script)
-    }
+Invoke-Step "PowerShell syntax" {
+  foreach ($script in $scriptsToParse) {
+    Test-PowerShellSyntax (Join-Path $PSScriptRoot $script)
   }
-
-  if ($Build) {
-    Invoke-Step "Windows GNU build" {
-      Invoke-Script (Join-Path $PSScriptRoot "windows-build-gnu.ps1")
-    }
-  }
-
-  if (-not (Test-Path $ExePath)) {
-    throw "OpenLess executable not found: $ExePath. Run with -Build or run platforms/windows/scripts/windows-build-gnu.ps1 first."
-  }
-
-  if (-not $SkipRuntime) {
-    Invoke-Step "Runtime smoke" {
-      Invoke-Script (Join-Path $PSScriptRoot "windows-runtime-smoke.ps1") @{
-        ExePath = $ExePath
-      }
-    }
-  }
-
-  if (-not $SkipHotkey) {
-    Invoke-Step "OS hotkey smoke" {
-      Invoke-Script (Join-Path $PSScriptRoot "windows-hotkey-os-hook-smoke.ps1") @{
-        ExePath = $ExePath
-      }
-    }
-  }
-
-  if (-not $SkipRealAsr) {
-    foreach ($target in $Targets) {
-      Invoke-Step "Real ASR direct insertion: $target" {
-        $parameters = @{
-          ExePath = $ExePath
-          Target = $target
-          Phrase = $Phrase
-        }
-        if ($DebugHotkeyEvents) {
-          $parameters.DebugHotkeyEvents = $true
-        }
-        Invoke-Script (Join-Path $PSScriptRoot "windows-real-asr-insertion-smoke.ps1") $parameters
-      }
-    }
-  }
-
-  if (-not $SkipPrivacy) {
-    Invoke-Step "Microphone privacy deny/restore" {
-      Invoke-Script (Join-Path $PSScriptRoot "windows-microphone-privacy-smoke.ps1") @{
-        ExePath = $ExePath
-      }
-    }
-  }
-} finally {
-  Get-Process openless -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
-Write-Host ""
+if ($Build) {
+  Invoke-Step "Windows verification build" {
+    & node (Join-Path $PSScriptRoot "windows-smoke-build.mjs")
+    if ($LASTEXITCODE -ne 0) { throw "Windows verification build failed." }
+  }
+}
+$ExePath = Resolve-SmokeExecutable $ExePath
+
+if (-not $SkipRuntime) {
+  Invoke-Step "Runtime smoke" {
+    Invoke-Script (Join-Path $PSScriptRoot "windows-runtime-smoke.ps1") @{
+      ExePath = $ExePath
+    }
+  }
+}
+
+if (-not $SkipHotkey) {
+  Invoke-Step "OS hotkey smoke" {
+    Invoke-Script (Join-Path $PSScriptRoot "windows-hotkey-os-hook-smoke.ps1") @{
+      ExePath = $ExePath
+    }
+  }
+}
+
+if (-not $SkipRealAsr) {
+  foreach ($target in $Targets) {
+    Invoke-Step "Real ASR direct insertion: $target" {
+      $parameters = @{
+        ExePath = $ExePath
+        Target = $target
+        Phrase = $Phrase
+        CredentialsPath = $CredentialsPath
+      }
+      if ($DebugHotkeyEvents) {
+        $parameters.DebugHotkeyEvents = $true
+      }
+      Invoke-Script (Join-Path $PSScriptRoot "windows-real-asr-insertion-smoke.ps1") $parameters
+    }
+  }
+}
+
+if (-not $SkipPrivacy) {
+  Invoke-Step "Microphone privacy deny/restore" {
+    Invoke-Script (Join-Path $PSScriptRoot "windows-microphone-privacy-smoke.ps1") @{
+      ExePath = $ExePath
+    }
+  }
+}
+
 Write-Host "Windows smoke suite passed."

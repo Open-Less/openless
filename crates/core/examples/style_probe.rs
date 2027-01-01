@@ -1,52 +1,60 @@
-//! Offline style-prompt probe. Reads one JSON object on stdin:
-//! {"speech": "...", "mode": "light|structured|formal|raw|intent", "stylePrompt": "...", "before": "..."}
-//! Writes `system\0user` for the composed prompts. No network or app state.
-use openless_core::{
-    prompt_compose, prompts,
-    shared_types::{ChineseScriptPreference, OutputLanguagePreference},
-    style_packs, PolishMode,
-};
-use serde_json::Value;
-use std::io::{self, Read};
+//! Read one synthetic request on stdin and emit the actual system and user
+//! messages, separated by NUL. This probe never loads app state or calls a model.
+use std::io;
+
+use openless_core::{compile_dictation_prompt, prompts, style_packs, PolishMode, PromptCompileRequest};
+use serde::Deserialize;
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Light,
+    Structured,
+    Formal,
+    Raw,
+    Intent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    speech: String,
+    #[serde(default)]
+    mode: Mode,
+    style_prompt: Option<String>,
+    before: Option<String>,
+    hotwords: Option<Vec<String>>,
+    front_app: Option<String>,
+}
 
 fn main() -> io::Result<()> {
-    let mut input = String::new();
-    io::stdin().read_to_string(&mut input)?;
-    let req: Value = serde_json::from_str(&input)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-    let speech = req.get("speech").and_then(Value::as_str).unwrap_or("");
-    let mode = match req.get("mode").and_then(Value::as_str).unwrap_or("light") {
-        "raw" => PolishMode::Raw,
-        "structured" => PolishMode::Structured,
-        "formal" => PolishMode::Formal,
-        _ => PolishMode::Light,
-    };
-    let default_style = if req.get("mode").and_then(Value::as_str) == Some("intent") {
-        style_packs::builtin_intent_pack().prompt
-    } else {
-        prompts::system_prompt(mode)
-    };
-    let style = req
-        .get("stylePrompt")
-        .and_then(Value::as_str)
-        .unwrap_or(&default_style);
-    let words = vec!["OpenLess".into(), "GPUI".into(), "WebDAV".into()];
+    let req: Request = serde_json::from_reader(io::stdin().lock())?;
+    let style = req.style_prompt.unwrap_or_else(|| {
+        let pack = match req.mode {
+            Mode::Light => style_packs::builtin_style_pack_for_mode(PolishMode::Light),
+            Mode::Structured => style_packs::builtin_style_pack_for_mode(PolishMode::Structured),
+            Mode::Formal => style_packs::builtin_style_pack_for_mode(PolishMode::Formal),
+            Mode::Raw => style_packs::builtin_style_pack_for_mode(PolishMode::Raw),
+            Mode::Intent => style_packs::builtin_intent_pack(),
+        };
+        style_packs::style_pack_prompt(&pack, style_packs::StylePromptKind::DictationAsr)
+    });
+    let words = req
+        .hotwords
+        .unwrap_or_else(|| vec!["OpenLess".into(), "GPUI".into(), "WebDAV".into()]);
     let context = req
-        .get("before")
-        .and_then(Value::as_str)
+        .before
+        .as_deref()
         .map(|before| prompts::cursor_context_input(before, ""));
-    let (system, user) = prompt_compose::compose_polish_prompts(
-        speech,
-        mode,
-        &words,
-        style,
-        &[],
-        ChineseScriptPreference::Auto,
-        OutputLanguagePreference::Auto,
-        Some("TextEdit"),
-        context.as_deref(),
-        false,
-    );
-    print!("{system}\0{user}");
+    let compiled = compile_dictation_prompt(&PromptCompileRequest {
+        input_text: &req.speech,
+        style_system_prompt: &style,
+        hotwords: &words,
+        front_app: Some(req.front_app.as_deref().unwrap_or("TextEdit")),
+        cursor_context: context.as_deref(),
+        ..Default::default()
+    });
+    print!("{}\0{}", compiled.system, compiled.user);
     Ok(())
 }

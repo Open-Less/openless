@@ -5,7 +5,7 @@ use crate::{
     locale::Language,
     playback::Clip,
     shell::{CopyStatus, Page, Workspace},
-    ui::{ListDeleteCollapse, OverlayScroll, Popconfirm, SemanticText},
+    ui::{ListDeleteCollapse, MenuEntry, OverlayScroll, Popconfirm, SemanticText, ToastTone},
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -156,6 +156,18 @@ impl Render for HistoryListView {
             self.notes,
             window,
         )
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+impl History {
+    pub(crate) fn inspect_document(&mut self, original: bool) -> ScrollHandle {
+        self.tab = if original { Tab::Original } else { Tab::Result };
+        self.content.clone()
+    }
+
+    pub(crate) fn selected_sources(&self) -> Option<usize> {
+        self.originals.as_ref().map(HashSet::len)
     }
 }
 
@@ -555,8 +567,7 @@ impl Workspace {
         self.history.visible.len().hash(&mut h);
         self.history.query.hash(&mut h);
         self.selected.hash(&mut h);
-        self.copied.hash(&mut h);
-        self.copy_feedback_fingerprint().hash(&mut h);
+        self.copy_feedback.hash(&mut h);
         self.history
             .pending_open
             .as_ref()
@@ -724,24 +735,22 @@ impl Workspace {
             ("history.title", "history.desc")
         };
         let title = self.t(title_key);
-        let can_clear = self.history.can_clear;
-        let action = p
-            .control("clear-history")
-            .px(dp(10.))
-            .h(dp(32.))
-            .child(icon("trash", 14., p.secondary))
-            .child(self.t("common.clear"))
-            .when(!can_clear, |d| d.opacity(0.42).cursor_default())
-            .when(can_clear, |d| {
-                d.on_press(self.click(cx, |s, w, cx| s.clear_history(w, cx)))
-            });
         let heading = row()
             .items_start()
             .flex_shrink_0()
             .gap(dp(12.))
             .mb(dp(24.))
             .child(p.heading("", title, self.t(desc_key)))
-            .when(!notes, |d| d.child(action));
+            .when(!notes && self.history.originals.is_some(), |d| {
+                d.child(
+                    p.button("cancel-originals", self.t("common.cancel"))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            s.history.originals = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!notes, |d| d.child(self.history_actions(cx)));
         let mut panels = div().flex().gap(dp(16.)).flex_1().min_h_0();
         if !detail {
             let weak = cx.weak_entity();
@@ -919,13 +928,6 @@ impl Workspace {
             false,
         );
         let rows = self.history.visible.len();
-        let show_originals = !notes
-            && (self.history.originals.is_some()
-                || self
-                    .history
-                    .visible
-                    .iter()
-                    .any(|&i| source_available(&self.records[i])));
         let mut list = p
             .card()
             .p(dp(12.))
@@ -933,8 +935,10 @@ impl Workspace {
             .overflow_hidden()
             .size_full()
             .child(search)
-            .when(show_originals, |d| {
-                d.child(div().pt(dp(12.)).child(self.original_buttons_for(ws)))
+            .when(!notes, |d| {
+                d.when_some(self.history.originals.as_ref(), |d, selected| {
+                    d.child(self.original_actions(ws, selected))
+                })
             });
         let stride = dp(HISTORY_ROW_DP).to_pixels(window.rem_size());
         if let Some(removed) = self
@@ -1092,141 +1096,105 @@ impl Workspace {
         list
     }
 
-    fn original_buttons_for(&self, ws: &Entity<Workspace>) -> Div {
-        let p = self.p;
-        let selecting = self.history.originals.is_some();
-        let copy_status = self.copy_status("history-originals");
-        let selected_count = self.history.originals.as_ref().map_or(0, |ids| {
-            record::selected_originals(&self.records, &self.history.visible, ids).count()
-        });
-        let status_dot = {
-            let (glyph, color, alpha, hint) = match copy_status {
-                CopyStatus::Idle => ("check", p.green, 0., SharedString::default()),
-                CopyStatus::Copied => ("check", p.green, 1., self.t("common.copied")),
-                CopyStatus::Failed => ("x", p.red, 1., self.t("insertFallbackCard.copyFailed")),
-            };
-            row()
-                .id("originals-copy-status")
-                .size(dp(20.))
-                .flex_shrink_0()
-                .justify_center()
-                .opacity(alpha)
-                .when(!hint.is_empty(), |d| {
-                    d.named(hint.clone()).hover_label(hint)
-                })
-                .child(icon(glyph, 14., color))
-        };
-        let ok_on_ink = Hsla::from(rgb(if p.dark { 0x15803d } else { 0x4ade80 }));
-        let err_on_ink = Hsla::from(rgb(if p.dark { 0xb91c1c } else { 0xf87171 }));
-        let copy_originals_icon = match copy_status {
-            CopyStatus::Idle => ("copy", p.bg, SharedString::default()),
-            CopyStatus::Copied => ("check", ok_on_ink, self.t("common.copied")),
-            CopyStatus::Failed => ("x", err_on_ink, self.t("insertFallbackCard.copyFailed")),
-        };
-        let toggle_label = self.t(if selecting {
-            "common.cancel"
-        } else {
-            "history.selectOriginals"
-        });
-        col()
-            .w_full()
+    fn history_actions(&self, cx: &Context<Self>) -> AnyElement {
+        #[derive(Clone, Copy)]
+        enum Batch {
+            Select,
+            Clear,
+        }
+        let selectable = self.history.originals.is_none()
+            && self
+                .history
+                .visible
+                .iter()
+                .any(|&i| source_available(&self.records[i]));
+        self.action_menu(
+            "history-actions",
+            format!("{} · {}", self.t("history.title"), self.t("nav.more")).into(),
+            vec![
+                MenuEntry::new(
+                    Batch::Select,
+                    "textSelect",
+                    self.t("history.selectOriginals"),
+                )
+                .disabled(!selectable),
+                MenuEntry::new(Batch::Clear, "trash", self.t("common.clear"))
+                    .disabled(!self.history.can_clear)
+                    .danger(true),
+            ],
+            cx,
+            |s, action, w, cx| {
+                if s.page != Page::History {
+                    return;
+                }
+                match action {
+                    Batch::Select => {
+                        s.history.originals.get_or_insert_with(HashSet::new);
+                        w.focus(&s.focus);
+                        cx.notify();
+                    }
+                    Batch::Clear if s.history.can_clear => s.clear_history(w, cx),
+                    Batch::Clear => {}
+                }
+            },
+        )
+    }
+
+    fn original_actions(&self, ws: &Entity<Workspace>, selected: &HashSet<String>) -> Div {
+        let can_copy = record::selected_originals(&self.records, &self.history.visible, selected)
+            .next()
+            .is_some();
+        row()
+            .pt(dp(12.))
+            .flex_none()
+            .flex_wrap()
+            .gap(dp(6.))
             .child(
-                row()
-                    .gap(dp(6.))
-                    .child(
-                        p.morph(
-                            "toggle-originals-morph",
-                            p.control("toggle-originals")
-                                .bg(p.surface)
-                                .named(toggle_label.clone())
-                                .on_press(Self::ws_click(ws, move |s, _, cx| {
-                                    s.history.originals = (!selecting).then(HashSet::new);
-                                    cx.notify();
-                                })),
-                            toggle_label,
-                            p.text,
-                        )
-                        .leading(
-                            if selecting { "x" } else { "textSelect" },
-                            13.,
-                            p.secondary,
-                        ),
-                    )
-                    .child(status_dot),
+                self.p
+                    .button("select-originals", self.t("history.selectAllOriginals"))
+                    .on_press(Self::ws_click(ws, |s, _, cx| {
+                        s.history.originals = Some(
+                            s.history
+                                .visible
+                                .iter()
+                                .map(|&i| &s.records[i])
+                                .filter(|r| source_available(r))
+                                .map(|r| r.id.clone())
+                                .collect(),
+                        );
+                        cx.notify();
+                    })),
             )
-            .child(crate::motion::Disclosure {
-                id: "history-originals-actions".into(),
-                body: selecting.then(|| {
-                    row()
-                        .pt(dp(6.))
-                        .gap(dp(6.))
-                        .flex_wrap()
-                        .child(
-                            p.button("select-originals", self.t("history.selectAllOriginals"))
-                                .on_press(Self::ws_click(ws, |s, _, cx| {
-                                    s.history.originals = Some(
-                                        s.history
-                                            .visible
-                                            .iter()
-                                            .map(|&i| &s.records[i])
-                                            .filter(|r| source_available(r))
-                                            .map(|r| r.id.clone())
-                                            .collect(),
-                                    );
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            p.primary("copy-originals", self.t("history.copyOriginals"))
-                                .when(!copy_originals_icon.2.is_empty(), |d| {
-                                    d.named(format!(
-                                        "{} · {}",
-                                        self.t("history.copyOriginals"),
-                                        copy_originals_icon.2
-                                    ))
-                                })
-                                .child(
-                                    row().size(dp(14.)).flex_shrink_0().justify_center().child(
-                                        icon(copy_originals_icon.0, 13., copy_originals_icon.1),
-                                    ),
-                                )
-                                .when(!copy_originals_icon.2.is_empty(), |d| {
-                                    d.hover_label(copy_originals_icon.2)
-                                })
-                                .when_else(
-                                    selected_count == 0,
-                                    |d| d.opacity(0.42).cursor_default(),
-                                    |d| {
-                                        d.on_press(Self::ws_click(ws, |s, _, cx| {
-                                            let Some(ids) = s.history.originals.as_ref() else {
-                                                return;
-                                            };
-                                            let text = record::selected_originals(
-                                                &s.records,
-                                                &s.history.visible,
-                                                ids,
-                                            )
-                                            .collect::<Vec<_>>()
-                                            .join("\n\n");
-                                            if !text.is_empty() {
-                                                let selected = s.history.originals.clone();
-                                                s.copy_for_key_quiet_then(
-                                                    "history-originals",
-                                                    text,
-                                                    cx,
-                                                    move |s, _, _| {
-                                                        if s.history.originals == selected {
-                                                            s.history.originals = None;
-                                                        }
-                                                    },
-                                                );
-                                            }
-                                        }))
-                                    },
-                                ),
-                        )
-                }),
-            })
+            .child(
+                self.p
+                    .primary("copy-originals", self.t("history.copyOriginals"))
+                    .when_else(
+                        can_copy,
+                        |button| {
+                            button.on_press(Self::ws_click(ws, |s, _, cx| s.copy_originals(cx)))
+                        },
+                        |button| button.opacity(0.42).cursor_default(),
+                    ),
+            )
+    }
+
+    fn copy_originals(&mut self, cx: &mut Context<Self>) {
+        let Some(ids) = self.history.originals.as_ref() else {
+            return;
+        };
+        let text = record::selected_originals(&self.records, &self.history.visible, ids)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() {
+            return;
+        }
+        let snapshot = ids.clone();
+        self.copy_for_key_quiet_then("history-originals", text, cx, move |s, _, cx| {
+            if s.history.originals.as_ref() == Some(&snapshot) {
+                s.history.originals = None;
+            }
+            s.toast_status(s.t("common.copied"), ToastTone::Done, cx);
+        });
     }
 
     fn history_row_for(&self, ws: &Entity<Workspace>, r: &DictationSession) -> Div {

@@ -59,15 +59,12 @@ impl Workspace {
             .unwrap_or(&entries[0])
             .0
             .clone();
-        self.picker_with_icon(
-            "guide-language",
-            "globe",
-            current,
-            entries,
-            cx,
+        self.dropdown(
+            crate::ui::Dropdown::new("guide-language", current, entries).icon("globe"),
+            cx.weak_entity(),
             |s, i, _, cx| {
                 let code = if i == 0 { "system" } else { LANGUAGES[i - 1].0 };
-                s.set_interface(code.into(), s.scale.clone(), cx)
+                s.set_interface(code.into(), cx)
             },
         )
     }
@@ -804,31 +801,20 @@ impl Workspace {
             .relative()
             .w(dp(max_w))
             .h(dp(max_w * 0.65))
-            .occlude()
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(view.clone())
             .child(div().absolute().top(dp(12.)).right(dp(12.)).child(close));
         Some(
-            row()
-                .id("guide-video-backdrop")
-                .map(crate::access::modal)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .occlude()
-                .justify_center()
-                .on_click(self.click(cx, |s, _, cx| {
-                    s.close_guide_video(cx);
-                    cx.notify();
-                }))
-                .child(layer.scrim(black().opacity(0.72), w))
-                .child(layer.panel.show(
-                    ("guide-video", view.read(cx).key),
-                    crate::motion::Effect::Preview(f32::from(origin.x), f32::from(origin.y)),
-                    stage,
-                    w,
-                ))
-                .into_any_element(),
+            p.modal(
+                "guide-video-backdrop",
+                stage,
+                self.click(cx, |s, _, cx| s.close_preview(cx)),
+            )
+            .show(
+                layer,
+                ("guide-video", view.read(cx).key),
+                crate::ui::ModalPresentation::Video(origin),
+                w,
+            ),
         )
     }
 }

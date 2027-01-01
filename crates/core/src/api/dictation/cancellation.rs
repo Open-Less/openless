@@ -171,7 +171,7 @@ impl OpenLessBackend {
         // A submitted recording may move out of capture just as its cancel
         // arrives. Resolve and claim the terminal state under the same locks
         // as submission. A newer recording never inherits this cancellation.
-        let (active, preserve_quick_note, submitted, inserting, _settling) = {
+        let (active, preserve_quick_note, submitted, inserting, _settling, references) = {
             let mut hotkey = self
                 .hotkey
                 .lock()
@@ -225,13 +225,17 @@ impl OpenLessBackend {
                 Some(active),
                 BackendEventKind::DictationStateChanged(snapshot.clone()),
             );
-            if !submitted {
+            let references = if !submitted {
                 hotkey.submitted();
+                let references = state.reference_lease.take();
                 state.clear_capture();
                 state.transcripts.remove(&active);
-            }
+                references
+            } else {
+                None
+            };
             self.phase_changed.notify_waiters();
-            (active, preserve_quick_note, submitted, inserting, settling)
+            (active, preserve_quick_note, submitted, inserting, settling, references)
         };
         // An in-flight paste can already have exposed file URLs to the editor.
         let discard = (!inserting).then(|| {
@@ -239,6 +243,7 @@ impl OpenLessBackend {
                 .text_inserter
                 .discard_unpublished_references(active)
         });
+        drop(references);
         let history_hold = self.voice_sessions.hold_resources(active).ok();
         let cleanup = self.cancel_session_adapters(active);
         if let Some(discard) = discard {

@@ -1,5 +1,5 @@
-use openless_desktop_host::insertion::lease::ClipboardSnapshot;
-use openless_desktop_host::selection::clipboard_capture::*;
+use openless_core::text_delivery::clipboard_capture::*;
+use openless_core::text_delivery::lease::ClipboardSnapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadError {
@@ -25,6 +25,7 @@ impl ClipboardContents {
 struct FakeClipboard {
     backup_error: Option<ReadError>,
     has_text: bool,
+    protected: bool,
     contents: ClipboardContents,
     copy_result: Option<(bool, ClipboardPollOutcome)>,
     copies: usize,
@@ -38,6 +39,7 @@ impl FakeClipboard {
         Self {
             backup_error: None,
             has_text: true,
+            protected: false,
             contents: ClipboardContents::plain(original),
             copy_result: Some((true, outcome)),
             copies: 0,
@@ -55,7 +57,9 @@ impl ClipboardCapture for FakeClipboard {
         if let Some(error) = self.backup_error {
             return Err(error);
         }
-        let saved = if self.has_text {
+        let saved = if self.protected {
+            ClipboardSnapshot::NonText
+        } else if self.has_text {
             ClipboardSnapshot::Text(self.contents.text.clone())
         } else {
             ClipboardSnapshot::Empty
@@ -76,6 +80,9 @@ impl ClipboardCapture for FakeClipboard {
             ClipboardPollOutcome::Unreadable => {
                 self.contents = ClipboardContents::plain("");
                 self.has_text = false;
+            }
+            ClipboardPollOutcome::Protected => {
+                self.contents = ClipboardContents::plain("protected external offer");
             }
             ClipboardPollOutcome::Unchanged => {}
         }
@@ -105,13 +112,43 @@ impl ClipboardCapture for FakeClipboard {
 }
 
 #[test]
+fn a_protected_offer_during_selection_is_not_used_or_overwritten() {
+    let mut initial = FakeClipboard::new(
+        "protected",
+        ClipboardPollOutcome::Captured("selection".into()),
+    );
+    initial.protected = true;
+    assert_eq!(
+        capture_with_restore(&mut initial),
+        Ok((false, ClipboardPollOutcome::Protected))
+    );
+    assert_eq!((initial.copies, initial.restores), (0, 0));
+    assert_eq!(initial.contents, ClipboardContents::plain("protected"));
+
+    let mut clipboard = FakeClipboard::new("original", ClipboardPollOutcome::Protected);
+    assert_eq!(
+        capture_with_restore(&mut clipboard),
+        Ok((true, ClipboardPollOutcome::Protected))
+    );
+    assert_eq!((clipboard.copies, clipboard.restores), (1, 0));
+    assert_eq!(
+        clipboard.contents,
+        ClipboardContents::plain("protected external offer")
+    );
+}
+
+#[test]
 fn newer_external_copy_is_not_replaced_by_capture_restore() {
     let mut clipboard = FakeClipboard::new(
         "original",
         ClipboardPollOutcome::Captured("selection".into()),
     );
     clipboard.newer_copy = true;
-    assert!(capture_with_restore(&mut clipboard).is_ok());
+    assert_eq!(
+        capture_with_restore(&mut clipboard),
+        Ok((true, ClipboardPollOutcome::Unreadable)),
+        "a racing clipboard value must never be passed to the selection engine",
+    );
     assert_eq!(
         clipboard.contents,
         ClipboardContents::plain("new external copy")

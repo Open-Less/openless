@@ -27,8 +27,6 @@ pub(crate) use omni::{
     complete_omni_instruction_from_wav, is_omni_provider_configured, polish_with_omni_text,
     retranscribe_omni_dictation_from_wav,
 };
-#[cfg(test)]
-pub(crate) use omni::omni_prompts_for_context;
 pub use polish::SharedCloudTextPolisher;
 pub(crate) use polish::{build_cloud_channel_provider, CloudPolisherProvider};
 pub use transcription::SharedCloudTranscriptionEngine;

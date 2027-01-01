@@ -74,6 +74,7 @@ pub mod output_cleaning;
 mod persistence;
 pub mod platform_policy;
 pub mod platform_profile;
+pub mod text_delivery;
 pub mod timestamps;
 mod ui_preferences;
 pub use platform_profile::{
@@ -351,12 +352,9 @@ pub use ports::{
 };
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{
-    assemble_polish_system_prompt, build_hotword_block, build_polish_translate_system_prompt,
-    compile_dictation_prompt, compose_hotword_block_preview, compose_polish_prompts,
-    compose_qa_system_prompt, compose_system_prompt, compose_translate_prompts, context_premise,
-    select_relevant_hotwords, split_polish_translate_output, CompiledPrompt,
-    PolishSystemPromptAssembly, PromptCompileRequest, PromptInputKind, POLISH_TRANSLATE_SRC_MARKER,
-    POLISH_TRANSLATE_TGT_MARKER,
+    compile_dictation_prompt, compose_qa_system_prompt, compose_translate_prompts,
+    split_polish_translate_output, CompiledPrompt, PromptCompileRequest, PromptInputKind,
+    ReplyProtocol, POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER,
 };
 pub use provider_registry::{DictationEngineRouter, TextPolisherRouter, TranscriptionRouter};
 pub use provider_rules::{AuthRequirement, ProviderDescriptor, ValidationProbe};
@@ -379,7 +377,7 @@ pub use remote_input_service::{
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;
 pub use shared_types::{
-    CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CapsuleTranscriptStyle,
+    CapsuleDisplayMode, CapsulePayload, CapsuleState,
     CredentialsStatus, HotkeyMode, HotkeyStatus, PendingCorrection, PlatformCapabilities,
     SelectionPolishOutputMode, ShortcutBinding, UserPreferences,
     AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
@@ -438,6 +436,7 @@ pub use voice_edit_session::{
     VoiceEditSession, VoiceEditSnapshot, VoiceEditTarget, VoiceEditTurn,
 };
 
+pub mod desktop_paths;
 pub mod dictation_references;
 pub mod ime_cloud;
 pub mod ime_dictionary;

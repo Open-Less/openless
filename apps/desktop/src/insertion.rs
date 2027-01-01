@@ -10,19 +10,25 @@ pub(crate) mod windows_ime_session;
 #[cfg_attr(windows, path = "insertion/windows/mod.rs")]
 pub(crate) mod native;
 
-use crate::types::{InsertStatus, PasteShortcut};
-use openless_desktop_host::insertion::lease::{
-    ClipboardError, ClipboardSnapshot, DeferredPasteLease, LeaseBackend, LeaseCoordinator, WriteIntent,
-    WriteOutcome, WriteReceipt, DEFAULT_CONSUMPTION_WINDOW,
+use crate::dictation_references::{ClipboardWrites, References};
+use crate::selection::SelectionInsertionTarget;
+use crate::types::PasteShortcut;
+use openless_core::text_delivery::lease::{
+    ClipboardError, ClipboardSnapshot, LeaseBackend, LeaseCoordinator, WriteIntent, WriteOutcome,
+    WriteReceipt, DEFAULT_CONSUMPTION_WINDOW,
 };
-use std::sync::{Arc, OnceLock};
+use openless_core::text_delivery::{
+    clipboard_delivery::{CopyMode, PasteMode, PasteResult},
+    Permission,
+};
+use std::sync::Arc;
 
-pub(crate) use openless_desktop_host::insertion::clipboard_delivery;
-pub(crate) use openless_desktop_host::insertion::material_delivery;
+pub(crate) use openless_core::text_delivery::clipboard_delivery;
+pub(crate) use openless_core::text_delivery::material_delivery;
 
 pub(crate) use native::owned_clipboard;
 
-struct NativeLeaseBackend;
+struct NativeLeaseBackend(ClipboardWrites);
 
 impl LeaseBackend for NativeLeaseBackend {
     fn current_revision(&self) -> Option<u64> {
@@ -34,149 +40,181 @@ impl LeaseBackend for NativeLeaseBackend {
         snapshot: &ClipboardSnapshot,
         expected: u64,
     ) -> Result<bool, String> {
-        restore_snapshot(snapshot, expected).map(|revision| revision.is_some())
+        restore_snapshot(&self.0, snapshot, expected).map(|revision| revision.is_some())
     }
-}
-
-static LEASE_COORDINATOR: OnceLock<Arc<LeaseCoordinator<NativeLeaseBackend>>> = OnceLock::new();
-
-fn lease_coordinator() -> &'static Arc<LeaseCoordinator<NativeLeaseBackend>> {
-    LEASE_COORDINATOR.get_or_init(|| LeaseCoordinator::new(Arc::new(NativeLeaseBackend)))
-}
-
-pub(crate) fn flush_pending_clipboard_restore() {
-    if let Some(coordinator) = LEASE_COORDINATOR.get() {
-        coordinator.flush_on_exit();
-    }
-}
-
-pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
-    copy_text_to_clipboard_guarded(text, || true)
-        .map(|_| ())
-        .map_err(|error| {
-            log::warn!("[insertion] clipboard write failed: {error}");
-            "clipboard write failed".to_string()
-        })
 }
 
 pub(crate) fn clipboard_sequence() -> Option<u64> {
     owned_clipboard::sequence()
 }
 
-pub struct TextInserter {
-    #[cfg(target_os = "macos")]
-    destination: Option<native::DictationDestination>,
+#[derive(Clone)]
+pub(crate) struct Clipboard {
+    leases: Arc<LeaseCoordinator>,
+    pub(crate) references: Arc<References>,
 }
 
-impl TextInserter {
-    #[cfg(windows)]
-    pub(crate) fn insert_materials(
+impl Clipboard {
+    pub(crate) fn new() -> Self {
+        let references = Arc::new(References::default());
+        let backend = NativeLeaseBackend(references.writes.clone());
+        Self {
+            leases: LeaseCoordinator::new(Arc::new(backend)),
+            references,
+        }
+    }
+
+    pub(crate) fn session(&self) -> clipboard_delivery::ClipboardSession {
+        clipboard_delivery::ClipboardSession::Deferred(self.leases.clone())
+    }
+
+    pub(crate) fn flush_on_exit(&self) {
+        self.leases.flush_on_exit();
+    }
+
+    pub(crate) fn copy(
         &self,
-        parts: &[openless_core::dictation_references::DeliveryPart],
+        text: &str,
+        mode: CopyMode,
+        still_current: impl FnOnce() -> bool,
+    ) -> Result<Option<u64>, String> {
+        clipboard_delivery::copy(
+            &mut NativeClipboardDelivery::new(self, PasteShortcut::CtrlV, None),
+            text,
+            mode,
+            still_current,
+        )
+    }
+
+    /// Core requests this copy after a settled stream or a verified rollback.
+    /// Manual clipboard actions use the explicit-copy path.
+    pub(crate) fn preserve_transcript(
+        &self,
+        text: String,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
+        use openless_core::{BackendError, BackendErrorCode};
+        let clipboard = self.clone();
+        Box::pin(async move {
+            crate::desktop_host::runtime::spawn_blocking(move || {
+                clipboard.copy_recovery(&text, || {
+                    cancelled.load(std::sync::atomic::Ordering::Acquire)
+                })
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(BackendErrorCode::OutcomeUnknown, error.to_string())
+            })?
+        })
+    }
+
+    pub(crate) fn recover_text(
+        &self,
+        text: &str,
+        target: &SelectionInsertionTarget,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+        self.copy_recovery(text, || {
+            cancelled.load(std::sync::atomic::Ordering::Acquire)
+                || crate::selection::selection_insertion_target_is_cancelled(target)
+        })?;
+        Ok(openless_core::InsertOutcome::CopiedFallback)
+    }
+
+    fn copy_recovery(
+        &self,
+        text: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), openless_core::BackendError> {
+        use openless_core::{BackendError, BackendErrorCode};
+        let copied = self
+            .copy(text, CopyMode::Recovery, || {
+                !cancelled() && !crate::selection::secure_input_focused()
+            })
+            .map_err(|error| BackendError::new(BackendErrorCode::Platform, error))?;
+        match copied {
+            Some(_) => Ok(()),
+            None if cancelled() => Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation cancelled",
+            )),
+            None => Err(BackendError::new(
+                BackendErrorCode::Platform,
+                "insert_clipboard_protected",
+            )),
+        }
+    }
+
+    pub(crate) fn paste(
+        &self,
+        target: Option<&SelectionInsertionTarget>,
+        text: &str,
+        restore: bool,
+        shortcut: PasteShortcut,
+        mode: PasteMode,
+        check: impl FnMut() -> Permission,
+    ) -> PasteResult {
+        let mut clipboard = NativeClipboardDelivery::new(self, shortcut, target);
+        clipboard_delivery::paste(&mut clipboard, text, restore, mode, check, None)
+    }
+
+    pub(crate) fn paste_materials(
+        &self,
+        destination: Option<&SelectionInsertionTarget>,
+        plan: &material_delivery::ClipboardPlan,
         restore: bool,
         shortcut: PasteShortcut,
         target: impl material_delivery::MaterialTarget,
     ) -> material_delivery::DeliveryResult {
-        let mut clipboard = NativeClipboardDelivery::new(shortcut);
-        material_delivery::deliver(&mut clipboard, parts, restore, target)
+        let mut clipboard = NativeClipboardDelivery::new(self, shortcut, destination);
+        material_delivery::deliver(&mut clipboard, plan, restore, target)
     }
 
-    pub fn new() -> Self {
-        Self {
-            #[cfg(target_os = "macos")]
-            destination: None,
-        }
-    }
-
-    #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn insert_selection_guarded(
+    pub(crate) fn capture_selection(
         &self,
-        text: &str,
-        expected_clipboard: Option<u64>,
-        still_current: impl FnMut() -> bool,
-    ) -> InsertStatus {
-        if expected_clipboard.is_none() {
-            return InsertStatus::NotRequested;
-        }
-        self.insert_guarded(
-            text,
-            false,
-            PasteShortcut::CtrlV,
-            expected_clipboard,
-            still_current,
-        )
-    }
+        target: &SelectionInsertionTarget,
+    ) -> Result<(Option<String>, Option<u64>), String> {
+        use openless_core::text_delivery::clipboard_capture::{
+            capture_with_restore, ClipboardPollOutcome,
+        };
 
-    pub(crate) fn insert_guarded(
-        &self,
-        text: &str,
-        restore: bool,
-        shortcut: PasteShortcut,
-        expected_clipboard: Option<u64>,
-        still_current: impl FnMut() -> bool,
-    ) -> InsertStatus {
-        self.insert_guarded_with_certainty(
-            text,
-            restore,
-            shortcut,
-            expected_clipboard,
-            still_current,
-        )
-        .status
-    }
+        let session = self.session();
+        let _delivery = session.capture();
 
-    pub(crate) fn insert_guarded_with_certainty(
-        &self,
-        text: &str,
-        restore: bool,
-        shortcut: PasteShortcut,
-        expected_clipboard: Option<u64>,
-        still_current: impl FnMut() -> bool,
-    ) -> clipboard_delivery::PasteDeliveryResult {
-        let mut clipboard = NativeClipboardDelivery::new(shortcut);
-        #[cfg(target_os = "macos")]
-        {
-            clipboard.destination = self.destination.clone();
+        let mut capture = SelectionCopy {
+            target,
+            writes: &self.references.writes,
+            restored_sequence: None,
+        };
+        let (post_ok, outcome) = capture_with_restore(&mut capture)?;
+        if outcome == ClipboardPollOutcome::Protected {
+            return Err("insert_clipboard_protected".into());
         }
-        clipboard_delivery::insert_with_certainty(
-            &mut clipboard,
-            text,
-            restore,
-            expected_clipboard,
-            still_current,
-        )
-    }
-
-    pub fn copy_fallback(&self, text: &str) -> InsertStatus {
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
+        if !post_ok {
+            return Err("failed to dispatch copy shortcut".into());
         }
-        if copy_text_to_clipboard(text).is_ok() {
-            InsertStatus::CopiedFallback
-        } else {
-            InsertStatus::Failed
-        }
+        let text = match outcome {
+            ClipboardPollOutcome::Captured(text) if !text.is_empty() => Some(text),
+            _ => None,
+        };
+        Ok((text, capture.restored_sequence))
     }
 }
 
-impl Default for TextInserter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-struct NativeClipboardDelivery {
+struct NativeClipboardDelivery<'a> {
+    owner: &'a Clipboard,
     shortcut: PasteShortcut,
     receipt: Option<WriteReceipt>,
     failed_clear: Option<WriteReceipt>,
     #[cfg(target_os = "macos")]
-    backup_unavailable: bool,
-    #[cfg(target_os = "macos")]
-    destination: Option<native::DictationDestination>,
+    pid: Option<i32>,
 }
 
-impl NativeClipboardDelivery {
-    fn observe_write(&mut self, result: Result<WriteOutcome, ClipboardError>) -> Result<WriteOutcome, String> {
+impl<'a> NativeClipboardDelivery<'a> {
+    fn observe_write(
+        &mut self,
+        result: Result<WriteOutcome, ClipboardError>,
+    ) -> Result<WriteOutcome, String> {
         self.failed_clear = match &result {
             Err(ClipboardError::ClearedBeforeFailure(receipt)) => Some(*receipt),
             _ => None,
@@ -184,51 +222,29 @@ impl NativeClipboardDelivery {
         result.map_err(|error| error.to_string())
     }
 
-    fn new(shortcut: PasteShortcut) -> Self {
+    fn new(
+        owner: &'a Clipboard,
+        shortcut: PasteShortcut,
+        _target: Option<&SelectionInsertionTarget>,
+    ) -> Self {
         Self {
+            owner,
             shortcut,
             receipt: None,
             failed_clear: None,
             #[cfg(target_os = "macos")]
-            backup_unavailable: false,
-            #[cfg(target_os = "macos")]
-            destination: None,
+            pid: _target.and_then(crate::selection::process_for_target),
         }
     }
 }
 
-impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
-    #[cfg(target_os = "macos")]
-    fn paste_part(
-        &mut self,
-        target: &mut dyn material_delivery::MaterialTarget,
-        first: bool,
-    ) -> Result<(), clipboard_delivery::DispatchError> {
-        let dest = self
-            .destination
-            .as_ref()
-            .ok_or(clipboard_delivery::DispatchError::NotSent)?;
-        dest.paste(
-            // The clipboard lease may have waited behind another paste.
-            // Recheck the exact original caret/selection until the first
-            // dispatch. Subsequent segments follow the resulting caret.
-            || target.before() && (!first || dest.current()),
-            || self.receipt.as_ref().is_some_and(owned_clipboard::owns),
-        )
-    }
-
-    fn set_image(&mut self, path: &std::path::Path) -> Result<(), String> {
-        self.set_image_if_revision(path, None)?
-            .then_some(())
-            .ok_or_else(|| "clipboard ownership changed".into())
-    }
-
-    fn set_image_if_revision(
+impl material_delivery::MaterialClipboard for NativeClipboardDelivery<'_> {
+    fn write_image(
         &mut self,
         path: &std::path::Path,
         expected: Option<u64>,
     ) -> Result<bool, String> {
-        let _own_write = crate::dictation_references::self_write();
+        let _own_write = self.owner.references.writes.begin();
         match self.observe_write(owned_clipboard::write_image(path, expected))? {
             WriteOutcome::Written(receipt) => {
                 self.receipt = Some(receipt);
@@ -239,29 +255,23 @@ impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
     }
 }
 
-impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
+impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery<'_> {
     fn text(&mut self) -> Result<Option<String>, String> {
         owned_clipboard::read_text().map_err(|error| error.to_string())
     }
 
     fn backup_snapshot(&mut self) -> Result<(ClipboardSnapshot, Option<u64>), String> {
-        let backup = owned_clipboard::snapshot();
-        #[cfg(target_os = "macos")]
-        {
-            self.backup_unavailable = matches!(&backup, Err(_) | Ok((ClipboardSnapshot::NonText, _)));
-        }
-        backup
+        owned_clipboard::snapshot()
             .map(|(snapshot, revision)| (snapshot, Some(revision)))
             .map_err(|error| error.to_string())
     }
 
-    #[cfg(target_os = "macos")]
     fn restore_items(
         &mut self,
-        items: &[openless_desktop_host::insertion::lease::ClipboardItem],
+        items: &[openless_core::text_delivery::lease::ClipboardItem],
         expected: u64,
     ) -> Result<bool, String> {
-        let _own_write = crate::dictation_references::self_write();
+        let _own_write = self.owner.references.writes.begin();
         match owned_clipboard::restore_items(items, expected).map_err(|error| error.to_string())? {
             WriteOutcome::Written(receipt) => {
                 self.receipt = Some(receipt);
@@ -271,26 +281,13 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         }
     }
 
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
-        self.write_text_with_intent(text, None, WriteIntent::Explicit)?
-            .then_some(())
-            .ok_or_else(|| "clipboard ownership changed".into())
-    }
-
-    fn set_text_if_revision(&mut self, text: &str, expected: Option<u64>) -> Result<bool, String> {
-        let Some(expected) = expected else {
-            return Ok(false);
-        };
-        self.write_text_with_intent(text, Some(expected), WriteIntent::Explicit)
-    }
-
-    fn write_text_with_intent(
+    fn write_text(
         &mut self,
         text: &str,
         expected: Option<u64>,
         intent: WriteIntent,
     ) -> Result<bool, String> {
-        let _own_write = crate::dictation_references::self_write();
+        let _own_write = self.owner.references.writes.begin();
         match self.observe_write(owned_clipboard::write_text(text, expected, intent))? {
             WriteOutcome::Written(receipt) => {
                 self.receipt = Some(receipt);
@@ -300,11 +297,8 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         }
     }
 
-    fn clear_if_revision(&mut self, expected: Option<u64>) -> Result<bool, String> {
-        let Some(expected) = expected else {
-            return Ok(false);
-        };
-        let _own_write = crate::dictation_references::self_write();
+    fn clear_if_revision(&mut self, expected: u64) -> Result<bool, String> {
+        let _own_write = self.owner.references.writes.begin();
         match owned_clipboard::clear_if_revision(expected).map_err(|error| error.to_string())? {
             WriteOutcome::Written(receipt) => {
                 self.receipt = Some(receipt);
@@ -315,11 +309,15 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn requires_rollback_snapshot(&self) -> bool {
-        cfg!(target_os = "macos")
+        // Both NSPasteboard and Win32 can clear before publication fails.
+        true
     }
 
     fn take_owned_failed_clear(&mut self) -> Option<u64> {
-        self.failed_clear.take().filter(owned_clipboard::owns).map(|r| r.revision)
+        self.failed_clear
+            .take()
+            .filter(owned_clipboard::owns)
+            .map(|r| r.revision)
     }
 
     fn verifies_write_natively(&self) -> bool {
@@ -345,80 +343,34 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         native::prepare_paste(self.shortcut);
     }
 
-    fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
-        #[cfg(target_os = "macos")]
-        if let Some(destination) = self.destination.as_ref() {
-            return destination.paste(
-                || destination.current(),
-                || self.receipt.as_ref().is_some_and(owned_clipboard::owns),
-            );
-        }
-        native::paste(self.shortcut)
+    fn paste(
+        &mut self,
+        current: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<(), clipboard_delivery::DispatchError> {
+        native::paste(
+            self.shortcut,
+            #[cfg(target_os = "macos")]
+            self.pid,
+            || current(self),
+        )
     }
 
     fn wait_for_consumption(&mut self) {
         std::thread::sleep(DEFAULT_CONSUMPTION_WINDOW);
     }
 
-    fn wait_for_active_lease(&mut self) {
-        lease_coordinator().wait_for_active_lease();
-    }
-
-    fn has_active_consuming_lease(&mut self) -> bool {
-        lease_coordinator().has_active_consuming_lease()
-    }
-
-    fn inspect_inherited_backup(&mut self) -> Option<(ClipboardSnapshot, u64)> {
-        lease_coordinator().inspect_inherited_backup()
-    }
-
-    fn clear_expired_lease(&mut self) {
-        lease_coordinator().clear_lease();
-    }
-
-    fn settle_expired_lease_unless(&mut self, skip_if_revision: Option<u64>) {
-        lease_coordinator().settle_expired_restore_unless(skip_if_revision);
-    }
-
-    fn supports_deferred_lease(&self) -> bool {
-        true
-    }
-
-    fn handoff_deferred_lease(&mut self, lease: DeferredPasteLease) -> bool {
-        lease_coordinator().register(lease)
+    fn session(&self) -> clipboard_delivery::ClipboardSession {
+        self.owner.session()
     }
 }
 
-pub(crate) fn copy_text_to_clipboard_guarded(
-    text: &str,
-    still_current: impl FnOnce() -> bool,
-) -> Result<Option<u64>, String> {
-    clipboard_delivery::copy_with(
-        &mut NativeClipboardDelivery::new(PasteShortcut::CtrlV),
-        text,
-        still_current,
-    )
-}
-
-pub(crate) fn copy_text_to_clipboard_if_current(
-    text: &str,
-    expected: Option<u64>,
-    still_current: impl FnOnce() -> bool,
-) -> Result<bool, String> {
-    clipboard_delivery::copy_if_current_with(
-        &mut NativeClipboardDelivery::new(PasteShortcut::CtrlV),
-        text,
-        expected,
-        still_current,
-    )
-}
-
-#[derive(Default)]
-struct SelectionCopy {
+struct SelectionCopy<'a> {
+    target: &'a SelectionInsertionTarget,
+    writes: &'a ClipboardWrites,
     restored_sequence: Option<u64>,
 }
 
-impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture for SelectionCopy {
+impl openless_core::text_delivery::clipboard_capture::ClipboardCapture for SelectionCopy<'_> {
     type Error = String;
 
     fn backup(&mut self) -> Result<(ClipboardSnapshot, u64), Self::Error> {
@@ -430,12 +382,16 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture for S
         before: u64,
     ) -> (
         bool,
-        openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome,
+        openless_core::text_delivery::clipboard_capture::ClipboardPollOutcome,
         u64,
     ) {
-        use openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome;
+        use openless_core::text_delivery::clipboard_capture::ClipboardPollOutcome;
 
-        if !native::copy_selection() {
+        if !native::copy_selection(|| {
+            !crate::selection::secure_input_focused()
+                && crate::selection::capture_is_current(self.target)
+                && clipboard_sequence() == Some(before)
+        }) {
             return (false, ClipboardPollOutcome::Unchanged, before);
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(220);
@@ -446,6 +402,11 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture for S
                         Ok(Some(text)) if !text.is_empty() => {
                             (true, ClipboardPollOutcome::Captured(text), current)
                         }
+                        Err(
+                            ClipboardError::Protected
+                            | ClipboardError::TooLarge
+                            | ClipboardError::OwnershipLost,
+                        ) => (true, ClipboardPollOutcome::Protected, current),
                         _ => (true, ClipboardPollOutcome::Unreadable, current),
                     };
                 }
@@ -460,69 +421,44 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture for S
     }
 
     fn restore_if_current(&mut self, snapshot: &ClipboardSnapshot, expected: u64) {
-        match restore_snapshot(snapshot, expected) {
+        match restore_snapshot(self.writes, snapshot, expected) {
             Ok(revision) => self.restored_sequence = revision,
             Err(error) => log::warn!("[selection] clipboard restore failed: {error}"),
         }
     }
 }
 
-fn restore_snapshot(snapshot: &ClipboardSnapshot, expected: u64) -> Result<Option<u64>, String> {
-    let _own_write = crate::dictation_references::self_write();
+fn restore_snapshot(
+    writes: &ClipboardWrites,
+    snapshot: &ClipboardSnapshot,
+    expected: u64,
+) -> Result<Option<u64>, String> {
+    let _own_write = writes.begin();
     let outcome = match snapshot {
         ClipboardSnapshot::Text(text) => {
             owned_clipboard::write_text(text, Some(expected), WriteIntent::Restore)
         }
         ClipboardSnapshot::Empty => owned_clipboard::clear_if_revision(expected),
-        #[cfg(target_os = "macos")]
         ClipboardSnapshot::Items(items) => owned_clipboard::restore_items(items, expected),
-        #[cfg(windows)]
-        ClipboardSnapshot::Items(_) => return Ok(None),
         ClipboardSnapshot::NonText => return Ok(None),
     }
     .map_err(|error| error.to_string())?;
     match outcome {
-        WriteOutcome::Written(receipt) => {
-            Ok(Some(receipt.revision))
-        }
+        WriteOutcome::Written(receipt) => Ok(Some(receipt.revision)),
         WriteOutcome::CasMismatch => Ok(None),
     }
-}
-
-pub(crate) fn capture_selection_via_clipboard_with_receipt(
-) -> Result<(Option<String>, Option<u64>), String> {
-    use openless_desktop_host::selection::clipboard_capture::{
-        capture_with_restore, ClipboardPollOutcome,
-    };
-
-    let mut clipboard = NativeClipboardDelivery::new(PasteShortcut::CtrlV);
-    let _delivery = clipboard_delivery::acquire_capture_lock(&mut clipboard);
-
-    let mut capture = SelectionCopy::default();
-    let (post_ok, outcome) = capture_with_restore(&mut capture)?;
-    if !post_ok {
-        return Err("failed to dispatch copy shortcut".into());
-    }
-    let text = match outcome {
-        ClipboardPollOutcome::Captured(text) if !text.is_empty() => Some(text),
-        _ => None,
-    };
-    Ok((text, capture.restored_sequence))
-}
-
-pub(crate) fn capture_selection_via_clipboard() -> Result<Option<String>, String> {
-    capture_selection_via_clipboard_with_receipt().map(|(text, _)| text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn selection_guarded_refuses_blind_write_without_expected_revision() {
-        let inserter = TextInserter::new();
+        assert_eq!(PasteMode::for_selection(None), Err(PasteResult::Skipped));
         assert_eq!(
-            inserter.insert_selection_guarded("hello", None, || true),
-            InsertStatus::NotRequested
+            PasteMode::for_selection(Some(5)),
+            Ok(PasteMode::Guarded(Some(5)))
         );
     }
 }

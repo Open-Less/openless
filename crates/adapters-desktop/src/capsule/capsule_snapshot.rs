@@ -142,7 +142,6 @@ impl CapsuleSnapshotState {
             warming: false,
             selection_polish: false,
             qa: false,
-            capsule_style: displayed.capsule_style,
         };
         Some(displayed.clone())
     }

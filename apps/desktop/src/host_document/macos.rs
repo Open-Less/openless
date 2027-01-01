@@ -15,10 +15,11 @@ use super::{
     EditPair, GateInputs, ReadOutcome, AX_MESSAGING_TIMEOUT_SECS,
 };
 
-mod receipt;
 #[cfg(test)]
-pub(crate) use receipt::tests::assert_appkit_receipt;
-pub(crate) use receipt::PasteReceipt;
+mod receipt_tests;
+pub(crate) use openless_core::text_delivery::editor::PasteReceipt;
+#[cfg(test)]
+pub(crate) use receipt_tests::assert_appkit_receipt;
 mod streaming;
 pub(crate) use streaming::{
     KeyboardDelivery, KeyboardDeliveryOutcome, RollbackOutcome, RollbackSkipReason,
@@ -28,7 +29,7 @@ pub(crate) use context::capture as capture_document_context;
 mod edit_observation;
 pub(crate) use edit_observation::{record_key as record_learning_key, spawn as spawn_edit_watcher};
 
-const FULL_TEXT_MAX_UTF16: usize = 20_000;
+const FULL_TEXT_MAX_UTF16: usize = openless_core::text_delivery::editor::MAX_REPLACEMENT_UNITS;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DocumentLength {
@@ -715,6 +716,8 @@ pub(crate) fn try_direct_dictation(
     text: &str,
     epoch: Option<u64>,
     proof: &PasteReceipt,
+    session: &openless_core::text_delivery::clipboard_delivery::ClipboardSession,
+    cancelled: impl Fn() -> bool,
 ) -> Result<bool, crate::selection::bound_native::Failure> {
     use crate::selection::bound_native::{Failure, Native};
     if !crate::selection::has_frozen_ax_binding(target)
@@ -726,11 +729,11 @@ pub(crate) fn try_direct_dictation(
     {
         return Ok(false);
     }
-    let _lock = crate::insertion::clipboard_delivery::lock();
+    let delivery = session.lock();
     let result = crate::selection::borrow_frozen_macos_target(target, |lease| {
         let (control, window) = unsafe { lease.ax_objects() };
         let native = FrozenSelectionNative { lease };
-        if !crate::selection::dictation_destination_is_current(target)
+        if !crate::selection::editor_binding_matches(target)
             || native.guard(&control, &window).is_err()
         {
             return Ok(Err(Failure::TargetChanged));
@@ -741,16 +744,19 @@ pub(crate) fn try_direct_dictation(
         if !proof.unchanged(&native, &control)
             || !lease.owns_keyboard_focus()
             || openless_core::dictation_references::observed_input_epoch() != epoch
+            || cancelled()
         {
             return Ok(Err(Failure::TargetChanged));
         }
         // AXSelectedText mutates just the bound selection. Never replace
         // the entire document with AXValue, even for a collapsed caret.
-        let _acknowledgement = native.submit(&control, text);
+        if let Err(error) = native.submit(&control, text) {
+            log::warn!("[insertion] native setter returned {error:?}; verifying the same control");
+        }
         Ok(Ok(true))
     })
     .unwrap_or(Err(Failure::TargetChanged))?;
-    drop(_lock);
+    drop(delivery);
     if result && !observe_paste_receipt(target, text, proof, epoch) {
         return Err(Failure::WriteUnconfirmed);
     }
@@ -878,13 +884,94 @@ pub(crate) fn dictation_paste_confirmed(
     .unwrap_or(false)
 }
 
-/// Wait only for evidence from the same editor. AX may expose the new
-/// caret, character count and text in separate updates.
+/// Terminal history stays outside the document reader. Only measure the
+/// cursor and buffer length before posting a shortcut.
+pub(crate) fn terminal_position(
+    target: &crate::selection::SelectionInsertionTarget,
+) -> Option<openless_core::text_delivery::terminal::TerminalPosition> {
+    use openless_core::text_delivery::{bound_native::TextRange, terminal::TerminalPosition};
+    let bundle = crate::selection::bundle_id_for_target(target)?;
+    if !super::is_terminal_bundle_id(&bundle)
+        || !crate::permissions::accessibility_allows(Some(&bundle))
+        || crate::selection::secure_input_focused()
+    {
+        return None;
+    }
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        if !lease.owns_keyboard_focus() {
+            return Ok(None);
+        }
+        let (control, _) = unsafe { lease.ax_objects() };
+        let position = (|| {
+            let (range, units) = unsafe {
+                (
+                    copy_selected_range(control.cast())?,
+                    copy_index_attr(control.cast(), b"AXNumberOfCharacters\0")?,
+                )
+            };
+            TerminalPosition::capture(
+                TextRange {
+                    start: range.location.try_into().ok()?,
+                    length: range.length.try_into().ok()?,
+                },
+                units.try_into().ok()?,
+            )
+        })();
+        Ok(position)
+    })
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn observe_terminal_paste(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+    before: openless_core::text_delivery::terminal::TerminalPosition,
+    epoch: Option<u64>,
+) -> bool {
+    observe_bound_edit(target, epoch, |next| {
+        before.confirms(
+            text,
+            || terminal_position(target),
+            |range| {
+                crate::selection::borrow_frozen_macos_target(target, |lease| {
+                    if !lease.owns_keyboard_focus() || crate::selection::secure_input_focused() {
+                        return Ok(None);
+                    }
+                    let (control, _) = unsafe { lease.ax_objects() };
+                    // The terminal receipt may never fall back to AXValue.
+                    Ok(unsafe {
+                        copy_string_for_range(
+                            control.cast(),
+                            range.start as usize,
+                            range.length as usize,
+                        )
+                    })
+                })
+                .ok()
+                .flatten()
+            },
+            next,
+        )
+    })
+}
+
 pub(crate) fn observe_paste_receipt(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
     baseline: &PasteReceipt,
     epoch: Option<u64>,
+) -> bool {
+    observe_bound_edit(target, epoch, |next| {
+        dictation_paste_confirmed(target, text, baseline, next)
+    })
+}
+
+/// AX can publish the caret, length and text in separate updates.
+fn observe_bound_edit(
+    target: &crate::selection::SelectionInsertionTarget,
+    epoch: Option<u64>,
+    confirm: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
 ) -> bool {
     let deadline = Instant::now() + Duration::from_secs(1);
     let current = || {
@@ -895,7 +982,7 @@ pub(crate) fn observe_paste_receipt(
     let mut pause = Duration::from_millis(12);
     current()
         && crate::selection::with_ax_deadline(deadline, || {
-            dictation_paste_confirmed(target, text, baseline, || {
+            confirm(&mut || {
                 if !current() {
                     return false;
                 }

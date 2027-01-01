@@ -28,6 +28,7 @@ mod passive_secret;
 mod session_bus;
 mod desktop;
 mod clipboard;
+pub use clipboard::LinuxClipboard;
 pub mod dictation_references;
 mod fcitx5;
 #[cfg(target_os = "linux")]
@@ -38,8 +39,6 @@ mod clipboard_fallback;
 mod portal_picker;
 #[cfg(target_os = "linux")]
 mod text_access;
-#[cfg(any(target_os = "linux", test))]
-mod insertion_receipt;
 #[cfg(target_os = "linux")]
 mod native_insertion;
 #[cfg(target_os = "linux")]
@@ -50,7 +49,7 @@ mod x11_hotkeys;
 pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, window_inventory, ActiveApp};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
-    clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
+    clipboard_candidates, read_primary_selection, ClipboardBackend,
 };
 #[cfg(target_os = "linux")]
 pub use portal_picker::{decode_file_uri, pick_via_portal, PortalPickerError, PortalPickerMode};
@@ -103,8 +102,7 @@ pub use desktop::{
 #[cfg(target_os = "linux")]
 pub use fcitx5::{prepare_fcitx5, plugin_diagnostics, shortcut_capture_lease};
 pub use fcitx5::{
-    available as fcitx5_available, owner as fcitx5_owner, commit_text as fcitx5_commit_text,
-    copy_to_clipboard as fcitx5_copy_to_clipboard,
+    available as fcitx5_available, owner as fcitx5_owner,
     ensure_plugin_installed as ensure_fcitx5_plugin_installed, reload_fcitx5_if_plugin_updated,
     reload_running_fcitx5, selection_text as fcitx5_selection_text,
     set_recording_enter_finish as fcitx5_set_recording_enter_finish,

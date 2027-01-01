@@ -179,6 +179,16 @@ graph(unit('openless-ui', [{ name: 'gpui' }, { name: 'tokio', features: ['sync',
 assert.throws(() => graph(unit('openless-ui', [{ name: 'tokio', features: ['full'] }])), /UI/);
 assert.throws(() => graph(unit('openless-ui', [{ name: 'tokio', rename: 'rt' }],
   { features: { default: ['rt?/net'] } })), /UI/);
+const x11 = { name: 'x11rb', req: '^0.13', target: 'cfg(target_os = "linux")', features: ['randr', 'shape'] };
+graph(unit('openless-ui', [x11]));
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, target: 'cfg(unix)' }])), /target_os/);
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, req: '^0.14' }])), /x11rb 0\.13/);
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, optional: true }])), /direct x11rb/);
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, features: ['shape'] }])), /Missing direct UI feature.*randr/);
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, features: ['randr'] }])), /Missing direct UI feature.*shape/);
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, features: [...x11.features, 'xinput'] }])), /Unreviewed UI feature.*xinput/);
+assert.throws(() => graph(unit('openless-ui', [{ ...x11, features: ['shape'] }],
+  { features: { default: ['x11rb/randr'] } })), /Missing direct UI feature.*randr/);
 assert.throws(() => graph(unit('openless-ui', [{ name: 'windows' }])), /target_os/);
 assert.throws(() => graph(unit('openless-ui', [{ name: 'windows', target: 'cfg(windows)',
   features: ['Win32_Networking_WinSock'] }])), /UI feature/);

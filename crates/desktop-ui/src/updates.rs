@@ -28,7 +28,7 @@ pub(crate) struct Updates {
     pending_release: Option<(Release, UpdateChannel)>,
     pub(crate) check_error: Option<(SharedString, UpdateChannel)>,
     transfer: Option<(u64, Option<u64>)>,
-    current: Option<UpdateChannel>,
+    current: Option<(UpdateChannel, u64)>,
 }
 
 impl Workspace {
@@ -97,23 +97,18 @@ impl Workspace {
                         }
                     }
                     Ok(None) if !background => {
-                        s.updates.current = Some(channel);
+                        s.show_briefly(
+                            |s| &mut s.updates.current,
+                            (channel, serial),
+                            Duration::from_millis(2500),
+                            cx,
+                        );
                         s.resolve_notification("app-update", cx);
                         s.toast_status(
                             s.t("settings.about.upToDate"),
-                            crate::toast::ToastTone::Done,
+                            crate::ui::ToastTone::Done,
                             cx,
                         );
-                        cx.spawn(async move |view, cx| {
-                            Timer::after(Duration::from_millis(2500)).await;
-                            let _ = view.update(cx, |s, cx| {
-                                if s.updates.serial == serial {
-                                    s.updates.current = None;
-                                    cx.notify()
-                                }
-                            });
-                        })
-                        .detach();
                     }
                     Err(_) if !background => {
                         s.updates.check_error = Some((s.t("settings.about.updateError"), channel));
@@ -173,11 +168,7 @@ impl Workspace {
                     if let Some((rel, ch)) = pending {
                         s.updates.offer = Some((rel, false, ch));
                     }
-                    s.toast_status(
-                        s.t("desktop.updateBusy"),
-                        crate::toast::ToastTone::Warning,
-                        cx,
-                    );
+                    s.toast_status(s.t("desktop.updateBusy"), crate::ui::ToastTone::Warning, cx);
                     return;
                 }
                 if let Some((rel, ch)) = pending {
@@ -198,7 +189,7 @@ impl Workspace {
         let p = self.p;
         let beta = channel == UpdateChannel::Beta;
         let checking = self.updates.checking == Some(channel);
-        let current = self.updates.current == Some(channel);
+        let current = self.updates.current == Some((channel, self.updates.serial));
         let settled = self.t(if beta {
             "settings.about.checkBetaUpdateBtn"
         } else {
@@ -282,63 +273,59 @@ impl Workspace {
             "settings.about.openReleases"
         });
         let notes = release.notes;
-        self.dialog(
-            crate::actions::DialogSpec::new(title, message, action),
-            w,
-            cx,
-            move |s, _, w, cx| {
-                if let Some(package) = &release.package {
-                    s.stage_update(package.clone(), release.version.clone(), w, cx)
-                } else {
-                    cx.open_url("https://github.com/Open-Less/openless/releases");
-                    s.updates.pending_release = None;
-                    s.resolve_notification("app-update", cx);
-                    s.confirmed(cx)
+        let spec = crate::ui::DialogSpec::new(title, message, action)
+            .width(510.)
+            .content(move |s, _| {
+                if let Some((bytes, total)) = s.updates.transfer {
+                    let downloaded = format!("{:.1}\u{00A0}MiB", bytes as f64 / 1048576.);
+                    let percent = total.map(|t| (bytes as f64 / t.max(1) as f64).min(1.) as f32);
+                    let message = if let (Some(t), Some(f)) = (total, percent) {
+                        s.lang.fmt(
+                            "settings.about.updateDialog.progress",
+                            &[
+                                ("progress", format!("{:.0}", f * 100.)),
+                                ("downloaded", downloaded),
+                                ("total", format!("{:.1}\u{00A0}MiB", t as f64 / 1048576.)),
+                            ],
+                        )
+                    } else {
+                        s.lang.fmt(
+                            "settings.about.updateDialog.progressUnknown",
+                            &[("downloaded", downloaded)],
+                        )
+                    };
+                    return col()
+                        .gap(dp(9.))
+                        .child(label(
+                            s.t("settings.about.updateDialog.downloading.title"),
+                            13.,
+                            s.p.ink,
+                        ))
+                        .child(
+                            div().w_full().h(dp(6.)).rounded_full().bg(s.p.line).child(
+                                div()
+                                    .rounded_full()
+                                    .h_full()
+                                    .w(relative(percent.unwrap_or(0.)))
+                                    .bg(s.p.ink),
+                            ),
+                        )
+                        .child(s.p.numeric(message, 12., s.p.secondary));
                 }
-            },
-        );
-        self.dialog_content(move |s, _| {
-            if let Some((bytes, total)) = s.updates.transfer {
-                let downloaded = format!("{:.1}\u{00A0}MiB", bytes as f64 / 1048576.);
-                let percent = total.map(|t| (bytes as f64 / t.max(1) as f64).min(1.) as f32);
-                let message = if let (Some(t), Some(f)) = (total, percent) {
-                    s.lang.fmt(
-                        "settings.about.updateDialog.progress",
-                        &[
-                            ("progress", format!("{:.0}", f * 100.)),
-                            ("downloaded", downloaded),
-                            ("total", format!("{:.1}\u{00A0}MiB", t as f64 / 1048576.)),
-                        ],
-                    )
-                } else {
-                    s.lang.fmt(
-                        "settings.about.updateDialog.progressUnknown",
-                        &[("downloaded", downloaded)],
-                    )
-                };
-                return col()
-                    .gap(dp(9.))
-                    .child(label(
-                        s.t("settings.about.updateDialog.downloading.title"),
-                        13.,
-                        s.p.ink,
-                    ))
-                    .child(
-                        div().w_full().h(dp(6.)).rounded_full().bg(s.p.line).child(
-                            div()
-                                .rounded_full()
-                                .h_full()
-                                .w(relative(percent.unwrap_or(0.)))
-                                .bg(s.p.ink),
-                        ),
-                    )
-                    .child(s.p.numeric(message, 12., s.p.secondary));
+                col().when(!notes.is_empty(), |d| {
+                    d.child(paragraph(notes.clone(), 13., s.p.secondary))
+                })
+            });
+        self.dialog(spec, w, cx, move |s, _, w, cx| {
+            if let Some(package) = &release.package {
+                s.stage_update(package.clone(), release.version.clone(), w, cx)
+            } else {
+                cx.open_url("https://github.com/Open-Less/openless/releases");
+                s.updates.pending_release = None;
+                s.resolve_notification("app-update", cx);
+                s.confirmed(cx)
             }
-            col().when(!notes.is_empty(), |d| {
-                d.child(paragraph(notes.clone(), 13., s.p.secondary))
-            })
         });
-        self.dialog_options(510., false, true)
     }
     fn stage_update(
         &mut self,
@@ -350,7 +337,7 @@ impl Workspace {
         if !self.can_restart() {
             return self.problem(self.t("desktop.updateBusy"), cx);
         }
-        self.dialog_busy(true);
+        self.begin_dialog_work();
         self.updates.transfer = Some((0, None));
         let (tx, mut rx) = watch::channel((0, None));
         let id = self.modal_id();
@@ -409,8 +396,11 @@ impl Workspace {
             restart_label.clone(),
             action.clone(),
         );
+        let available = action.clone();
         self.dialog(
-            crate::actions::DialogSpec::new(ready_title, ready_body, restart_label),
+            crate::ui::DialogSpec::new(ready_title, ready_body, restart_label)
+                .width(450.)
+                .submit_when(move |_, _| available.borrow().is_some()),
             w,
             cx,
             move |s, _, _, cx| {
@@ -431,12 +421,10 @@ impl Workspace {
                     }
                     Err(_) => {
                         s.problem(s.t("settings.about.updateError"), cx);
-                        s.dialog_options(450., false, false)
                     }
                 }
             },
         );
-        self.dialog_options(450., false, true);
         // Keep a persistent reminder in the notification inbox if user postpones restart.
         self.notify(notif_spec, cx);
     }
@@ -466,11 +454,7 @@ fn update_ready_notification_spec(
                 if s.style_editor_dirty() && !s.has_dialog() {
                     s.close_style_editor(false, w, cx);
                 } else {
-                    s.toast_status(
-                        s.t("desktop.updateBusy"),
-                        crate::toast::ToastTone::Warning,
-                        cx,
-                    );
+                    s.toast_status(s.t("desktop.updateBusy"), crate::ui::ToastTone::Warning, cx);
                 }
                 // invoke_action already dismissed this card before running the
                 // callback; re-push the full actionable spec (deduped by key)
@@ -502,7 +486,7 @@ fn update_ready_notification_spec(
                     s.resolve_notification("app-update-ready", cx);
                     s.toast_status(
                         s.t("settings.about.updateError"),
-                        crate::toast::ToastTone::Error,
+                        crate::ui::ToastTone::Error,
                         cx,
                     );
                 }

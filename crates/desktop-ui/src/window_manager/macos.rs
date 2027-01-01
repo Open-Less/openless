@@ -8,6 +8,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 unsafe extern "C" {
     fn ol_set_dock_visible(visible: bool);
     fn ol_register_dock_window(view: *mut std::ffi::c_void);
+    fn ol_update_main_minimum(view: *mut std::ffi::c_void, width: f64, height: f64) -> bool;
     fn ol_present_main_window(view: *mut std::ffi::c_void);
     fn ol_set_app_appearance(mode: i8);
     fn ol_panel_prepare(view: *mut std::ffi::c_void);
@@ -49,6 +50,12 @@ pub(super) fn register_main_window(w: &Window, _cx: &App) {
     }
 }
 
+pub(super) fn update_main_minimum(w: &Window, minimum: Size<Pixels>) -> bool {
+    ns_view(w).is_some_and(|view| unsafe {
+        ol_update_main_minimum(view, minimum.width.to_f64(), minimum.height.to_f64())
+    })
+}
+
 pub(crate) fn present_main_window(
     w: &Window,
     _initial_bounds: Option<gpui::WindowBounds>,
@@ -80,10 +87,6 @@ pub(super) fn set_app_appearance(mode: ThemeMode) {
     unsafe {
         ol_set_app_appearance(code);
     }
-}
-
-pub(super) fn fit_main_bounds(bounds: Bounds<Pixels>, _cx: &App) -> Bounds<Pixels> {
-    bounds
 }
 
 pub(super) fn display_index(foreground: bool, cx: &App) -> Option<usize> {

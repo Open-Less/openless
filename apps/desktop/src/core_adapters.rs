@@ -60,17 +60,19 @@ pub(crate) fn backend_dependencies(
     app: AppHandleSlot,
     backend: BackendSlot,
     preferences: Arc<openless_core::PreferencesStore>,
+    model_base: &str,
     usage_recorder: Option<Arc<openless_core::usage_ledger::UsageRecorder>>,
     hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>,
+    clipboard: crate::insertion::Clipboard,
 ) -> openless_core::BackendDependencies {
     let task_spawner: Arc<dyn openless_core::TaskSpawner> = Arc::new(NativeTaskSpawner);
-    let model_store = crate::persistence::models_root_for_base_dir(Some(
-        &preferences.get().local_asr_models_base_dir,
-    ))
-    .ok()
-    .and_then(|root| openless_core::ModelStoreConfig::new(root).ok())
-    .and_then(|config| openless_core::ModelStore::new(config).ok())
-    .map(Arc::new);
+    let model_store = crate::persistence::models_root_for_base_dir(Some(model_base))
+        .and_then(|root| {
+            let config = openless_core::ModelStoreConfig::new(root)?;
+            Ok(Arc::new(openless_core::ModelStore::new(config)?))
+        })
+        .inspect_err(|error| log::warn!("[models] Selected storage is unavailable: {error:#}"))
+        .ok();
 
     #[cfg(target_os = "macos")]
     native::retire_models(model_store.as_deref());
@@ -89,7 +91,8 @@ pub(crate) fn backend_dependencies(
         &backend,
         &transcription,
         model_store.clone(),
-        preferences,
+        Arc::clone(&preferences),
+        clipboard.clone(),
     );
     let production_asr: Arc<dyn TranscriptionEngine> = Arc::new(
         openless_core::SharedCloudTranscriptionEngine::with_task_spawner(
@@ -124,6 +127,7 @@ pub(crate) fn backend_dependencies(
             Arc::clone(&polisher),
         ));
     let host_recorder: Arc<dyn AudioRecorder> = Arc::new(capture::NativeAudioRecorder {
+        references: Arc::clone(&clipboard.references),
         app: Arc::clone(&app),
         backend: Arc::clone(&backend),
         warm_hub: warm_capture_hub(),
@@ -196,22 +200,14 @@ pub(crate) fn backend_dependencies(
         hotkey_status,
         Arc::clone(&backend),
     ));
-    dependencies.selection_runtime = Some(Arc::new(NativeSelectionRuntime::new(backend)));
+    dependencies.selection_runtime = Some(Arc::new(NativeSelectionRuntime::new(
+        preferences,
+        clipboard,
+    )));
     dependencies.selection_polisher = Some(polisher);
     dependencies.host_actions = Arc::new(WindowActions::new(app));
     dependencies.dictation_engine = dictation;
     dependencies
-}
-
-fn map_insert_status(status: crate::types::InsertStatus) -> Result<InsertOutcome, BackendError> {
-    match status {
-        crate::types::InsertStatus::Inserted => Ok(InsertOutcome::Inserted),
-        crate::types::InsertStatus::PasteSent => Ok(InsertOutcome::PasteSent),
-        crate::types::InsertStatus::CopiedFallback => Ok(InsertOutcome::CopiedFallback),
-        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested => Err(
-            BackendError::new(BackendErrorCode::Platform, "desktop text insertion failed"),
-        ),
-    }
 }
 
 fn platform_error(error: impl std::fmt::Display) -> BackendError {

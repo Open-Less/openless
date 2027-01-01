@@ -7,7 +7,7 @@ use super::{
     UiButton, UiCheckbox, UiKeycap, UiProgress, UiRadio, UiSectionHeader, control_height,
     for_glyph, hover_sensor, icon_size, radius, space, type_size,
 };
-use crate::{shell::Workspace, toast::ToastTone, widgets::*};
+use crate::{shell::Workspace, ui::ToastTone, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputState};
 
@@ -51,7 +51,7 @@ const GALLERY_GLYPHS: &[&str] = &[
 ];
 
 pub struct GalleryState {
-    pub open: bool,
+    return_focus: Option<FocusHandle>,
     pub tab: usize,
     replay_epoch: u64,
     disclosure_open: bool,
@@ -68,7 +68,7 @@ pub struct GalleryState {
 impl Default for GalleryState {
     fn default() -> Self {
         Self {
-            open: false,
+            return_focus: None,
             tab: 0,
             replay_epoch: 0,
             disclosure_open: true,
@@ -84,10 +84,30 @@ impl Default for GalleryState {
     }
 }
 
+impl GalleryState {
+    pub(crate) fn is_open(&self) -> bool {
+        self.return_focus.is_some()
+    }
+}
+
 impl Workspace {
-    pub(crate) fn toggle_gallery(&mut self, cx: &mut Context<Self>) {
-        self.gallery.open = !self.gallery.open;
+    pub(crate) fn open_gallery(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.gallery.is_open() {
+            return;
+        }
+        self.gallery.return_focus = Some(
+            crate::access::focus_after_dismissing_menu(w, cx).unwrap_or_else(|| self.focus.clone()),
+        );
+        w.focus(&self.focus);
         cx.notify();
+    }
+
+    pub(crate) fn close_gallery(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.gallery.return_focus.take() {
+            crate::access::dismiss_menu(w, cx);
+            w.focus(&focus);
+            cx.notify();
+        }
     }
 
     pub(crate) fn gallery_layer(
@@ -95,7 +115,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.gallery.open {
+        if !self.gallery.is_open() {
             return None;
         }
         let p = self.p;
@@ -110,7 +130,7 @@ impl Workspace {
             "Controls",
             "Feedback & Overlays",
         ];
-        let segs = p.segments();
+        let segs = p.segments("gallery-tabs");
         let stacked = self.size.width * 0.92 < 780.;
         let tab_bar = segs
             .track()
@@ -146,10 +166,7 @@ impl Workspace {
             .child(UiKeycap::new(p, shortcut));
         let close = p
             .tool("gallery-close", "close", self.t("common.close"))
-            .on_press(self.click(cx, |s, _, cx| {
-                s.gallery.open = false;
-                cx.notify();
-            }));
+            .on_press(self.click(cx, Self::close_gallery));
         let heading = row()
             .w_full()
             .justify_between()
@@ -165,7 +182,6 @@ impl Workspace {
         };
         let sheet = col()
             .id("component-gallery-sheet")
-            .occlude()
             .w(dp(920.))
             .max_w(relative(0.92))
             .h(dp(660.))
@@ -177,7 +193,6 @@ impl Workspace {
             .border_color(p.hairline())
             .shadow(p.popup_shadow())
             .overflow_hidden()
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 header
                     .w_full()
@@ -203,23 +218,14 @@ impl Workspace {
                 .flex_1(),
             );
 
-        let backdrop = div()
-            .id("component-gallery-backdrop")
-            .map(crate::access::modal)
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(black().opacity(if p.dark { 0.56 } else { 0.28 }))
-            .on_click(self.click(cx, |s, _, cx| {
-                s.gallery.open = false;
-                cx.notify();
-            }))
-            .child(sheet);
-
-        Some(backdrop.into_any_element())
+        Some(
+            p.modal(
+                "component-gallery-backdrop",
+                sheet,
+                self.click(cx, Self::close_gallery),
+            )
+            .sheet(),
+        )
     }
 
     fn gallery_tokens(&self, p: Palette) -> AnyElement {

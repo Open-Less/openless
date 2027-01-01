@@ -71,7 +71,6 @@ impl Workspace {
         let close = || self.click(cx, |s, _, cx| s.close_setup(cx));
         let panel = col()
             .id("guide-setup")
-            .occlude()
             .rounded(radius::dialog())
             .bg(p.bg)
             .shadow_lg()
@@ -81,7 +80,6 @@ impl Workspace {
             .h(dp(680.))
             .max_w(relative(0.95))
             .max_h(relative(0.94))
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
                     .px(dp(24.))
@@ -168,18 +166,11 @@ impl Workspace {
             Setup::Restore => 0u8,
             Setup::Model(_) => 1u8,
         };
-        let layer = &self.guide.setup_overlay;
-        page.child(
-            row()
-                .id("guide-shade")
-                .absolute()
-                .inset_0()
-                .justify_center()
-                .occlude()
-                .map(crate::access::modal)
-                .on_click(close())
-                .child(layer.scrim(black().opacity(if p.dark { 0.48 } else { 0.25 }), w))
-                .child(layer.panel.show(setup_key, crate::motion::Effect::Dialog, panel, w)),
-        )
+        page.child(p.modal("guide-shade", panel, close()).show(
+            &self.guide.setup_overlay,
+            setup_key,
+            crate::ui::ModalPresentation::Setup,
+            w,
+        ))
     }
 }

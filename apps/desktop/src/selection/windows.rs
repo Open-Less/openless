@@ -1,8 +1,6 @@
 pub(crate) use crate::host_document::read_selection_full as read_selection_for_validation;
-use openless_windows::target_position;
-use openless_desktop_host::selection::{
-    direct_delivery, target_position as shared_target_position,
-};
+use openless_core::text_delivery::captured_target as target_position;
+use openless_core::text_delivery::target_position as shared_target_position;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -48,7 +46,7 @@ impl SelectionInsertionTarget {
         }
     }
 
-    fn is_native_bound(&self) -> bool {
+    pub(crate) fn is_native_bound(&self) -> bool {
         !self.captured_via_clipboard
             && self.dictation_control.is_some()
             && self.dictation_position.is_some()
@@ -66,7 +64,9 @@ impl SelectionInsertionTarget {
         self.dictation_position
     }
 
-    pub(crate) fn ime_submit_target(&self) -> Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget> {
+    pub(crate) fn ime_submit_target(
+        &self,
+    ) -> Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget> {
         use crate::insertion::windows_ime_ipc::ImeSubmitTarget;
 
         let target = self.windows?;
@@ -117,11 +117,26 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
     );
     let (password_target, read_only_target) =
         crate::host_document::focused_is_password_or_readonly();
-    let dictation_control = crate::host_document::focused_input_identity();
-    let dictation_position = crate::host_document::focused_input_position();
-    let windows = windows.filter(|captured| capture_windows_selection_target() == Some(*captured));
+    let terminal = windows_terminal_app(windows_app.as_ref());
+    let (control, position) = if terminal || password_target {
+        (None, None)
+    } else {
+        (
+            crate::host_document::focused_input_identity(),
+            crate::host_document::focused_input_position(),
+        )
+    };
+    let windows = windows.filter(|captured| {
+        capture_windows_selection_target().is_some_and(|current| {
+            if terminal {
+                same_application_window(*captured, current)
+            } else {
+                windows_selection_targets_match(*captured, current)
+            }
+        })
+    });
     let (dictation_control, dictation_position) = if windows.is_some() {
-        (dictation_control, dictation_position)
+        (control, position)
     } else {
         (None, None)
     };
@@ -137,6 +152,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
 }
 
 pub(crate) fn capture_selection_text(
+    clipboard: &crate::insertion::Clipboard,
     target: &mut SelectionInsertionTarget,
 ) -> Result<Option<String>, openless_core::BackendError> {
     let (is_password, is_read_only) = crate::host_document::focused_is_password_or_readonly();
@@ -172,130 +188,20 @@ pub(crate) fn capture_selection_text(
         ));
     }
 
-    match crate::insertion::capture_selection_via_clipboard() {
-        Ok(Some(text)) if !text.is_empty() => {
+    match clipboard.capture_selection(target) {
+        Ok((Some(text), _)) if !text.is_empty() => {
             target.captured_via_clipboard = true;
             Ok(Some(text))
         }
         Ok(_) => Ok(None),
         Err(error) => {
             log::warn!("[selection] Windows clipboard selection capture failed: {error}");
-            Ok(None)
-        }
-    }
-}
-
-pub(crate) fn protect_selection_original(
-    target: &SelectionInsertionTarget,
-    text: &str,
-) -> Result<(), String> {
-    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("selection session cancelled".into());
-    }
-    let revision = crate::insertion::copy_text_to_clipboard_guarded(text, || {
-        !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
-    })?;
-    *target.original_clipboard.lock() = revision;
-    if target.original_clipboard.lock().is_none() {
-        return Err("selectionOriginalCopyFailed".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn selection_result_fallback(
-    target: &SelectionInsertionTarget,
-    text: &str,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-        return Err(openless_core::BackendError::new(
-            openless_core::BackendErrorCode::Cancelled,
-            "selection session cancelled",
-        ));
-    }
-    let expected = *target.original_clipboard.lock();
-    if crate::insertion::copy_text_to_clipboard_if_current(text, expected, || {
-        !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
-    })
-    .map_err(|error| {
-        openless_core::BackendError::new(openless_core::BackendErrorCode::Platform, error)
-    })? {
-        Ok(openless_core::InsertOutcome::CopiedFallback)
-    } else {
-        Err(openless_core::BackendError::new(
-            openless_core::BackendErrorCode::InvalidState,
-            "selectionResultInHistory",
-        )
-        .target_unavailable())
-    }
-}
-
-fn map_selection_paste_status(
-    status: crate::types::InsertStatus,
-    fallback: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    match status {
-        crate::types::InsertStatus::Inserted => Ok(openless_core::InsertOutcome::Inserted),
-        crate::types::InsertStatus::PasteSent => Ok(openless_core::InsertOutcome::PasteSent),
-        crate::types::InsertStatus::CopiedFallback => {
-            Ok(openless_core::InsertOutcome::CopiedFallback)
-        }
-        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested => fallback(),
-    }
-}
-
-pub(crate) fn insert_selection_result(
-    target: &SelectionInsertionTarget,
-    source_text: &str,
-    text: &str,
-) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if target.is_unwritable() {
-        return selection_result_fallback(target, text);
-    }
-
-    if !target.is_native_bound() {
-        let expected = *target.original_clipboard.lock();
-        if expected.is_none() {
-            return selection_result_fallback(target, text);
-        }
-        let status = crate::insertion::TextInserter::new().insert_guarded(
-            text,
-            false,
-            crate::types::PasteShortcut::CtrlV,
-            expected,
-            || non_native_paste_is_current(target),
-        );
-        return map_selection_paste_status(status, || selection_result_fallback(target, text));
-    }
-
-    direct_delivery::deliver(
-        || {
-            let _delivery = crate::insertion::clipboard_delivery::lock();
-            direct_delivery::native_result(crate::host_document::replace_selection_direct(
-                source_text,
-                text,
-                || selection_insertion_target_is_current(target),
-                target,
+            Err(openless_core::BackendError::new(
+                openless_core::BackendErrorCode::Platform,
+                error,
             ))
-        },
-        |error| {
-            if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
-                // The caller will read back before attempting a clipboard backup.
-                return Err(error);
-            }
-            let expected = *target.original_clipboard.lock();
-            if expected.is_none() {
-                return selection_result_fallback(target, text);
-            }
-            let status = crate::insertion::TextInserter::new().insert_guarded(
-                text,
-                false,
-                crate::types::PasteShortcut::CtrlV,
-                expected,
-                || selection_insertion_target_is_current(target),
-            );
-            map_selection_paste_status(status, || selection_result_fallback(target, text))
-        },
-    )
+        }
+    }
 }
 
 fn opaque_target_token(domain: &str, value: impl std::hash::Hash) -> String {
@@ -375,27 +281,33 @@ fn verify_dictation_target_internal(
 ) -> target_position::DictationTargetCheck {
     let cancelled = || explicitly_cancelled || selection_insertion_target_is_cancelled(target);
     let captured_window = target.windows;
+    let terminal = is_terminal(target);
     target_position::verify_captured_target(
         cancelled,
-        target.is_unwritable(),
+        target.password_target || (!terminal && target.read_only_target),
         captured_window.is_some(),
         || {
-            captured_window
-                .is_some_and(|captured| capture_windows_selection_target() == Some(captured))
+            if terminal {
+                window_target_is_current(target)
+            } else {
+                captured_window
+                    .is_some_and(|captured| capture_windows_selection_target() == Some(captured))
+            }
         },
         || {
-            target.dictation_control.as_deref().is_none_or(|captured| {
-                shared_target_position::same_control(
-                    Some(captured),
-                    crate::host_document::focused_input_identity().as_deref(),
-                )
-            })
+            terminal
+                || target.dictation_control.as_deref().is_none_or(|captured| {
+                    shared_target_position::same_control(
+                        Some(captured),
+                        crate::host_document::focused_input_identity().as_deref(),
+                    )
+                })
         },
-        position_matches,
+        || terminal || position_matches(),
         || {
             let (is_password, is_read_only) =
                 crate::host_document::focused_is_password_or_readonly();
-            is_password || is_read_only
+            is_password || (!terminal && is_read_only)
         },
     )
 }
@@ -438,10 +350,15 @@ pub(crate) fn dictation_window_focus_is_current(
 ) -> bool {
     !explicitly_cancelled
         && !selection_insertion_target_is_cancelled(target)
-        && !target.is_unwritable()
-        && target
-            .windows
-            .is_some_and(|captured| capture_windows_selection_target() == Some(captured))
+        && !target.password_target
+        && if is_terminal(target) {
+            window_target_is_current(target)
+        } else {
+            !target.read_only_target
+                && target
+                    .windows
+                    .is_some_and(|captured| capture_windows_selection_target() == Some(captured))
+        }
 }
 
 pub(crate) fn capture_live_cursor_dictation_target(
@@ -457,10 +374,7 @@ pub(crate) fn capture_live_cursor_dictation_target(
     }
     let mut live = capture_selection_insertion_target();
     live.cancelled = std::sync::Arc::clone(session_cancelled);
-    if live.windows.is_none() {
-        return Err(target_position::DictationTargetCheck::Unavailable);
-    }
-    if live.is_unwritable() {
+    if live.password_target {
         return Err(target_position::DictationTargetCheck::Unwritable);
     }
     if is_cancelled() {
@@ -473,11 +387,22 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     verify_dictation_target(target, false).is_valid()
 }
 
+pub(crate) fn is_read_only_target(target: &SelectionInsertionTarget) -> bool {
+    target.is_unwritable()
+}
+
+pub(crate) fn secure_input_focused() -> bool {
+    crate::host_document::focused_is_password_or_readonly().0
+}
+
 fn exact_return_position(expected: u64, observed: Option<(u64, u64)>) -> bool {
     observed == Some((expected, 0))
 }
 
-pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget, expected: u64) -> bool {
+pub(crate) fn post_insert_target_is_current(
+    target: &SelectionInsertionTarget,
+    expected: u64,
+) -> bool {
     target.is_native_bound()
         && verify_dictation_target_internal(target, false, || {
             exact_return_position(expected, crate::host_document::focused_input_position())
@@ -486,16 +411,24 @@ pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget, e
         && native_input_target_is_current(target)
 }
 
-fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
+pub(crate) fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
     target.windows.is_some_and(|captured| {
-        capture_windows_selection_target().is_some_and(|current| {
-            current.foreground_window == captured.foreground_window
-                && current.foreground_process_id == captured.foreground_process_id
-        })
+        capture_windows_selection_target()
+            .is_some_and(|current| same_application_window(captured, current))
     })
+}
+
+fn same_application_window(
+    captured: WindowsSelectionTarget,
+    current: WindowsSelectionTarget,
+) -> bool {
+    captured.foreground_window != 0
+        && captured.foreground_process_id != 0
+        && current.foreground_window == captured.foreground_window
+        && current.foreground_process_id == captured.foreground_process_id
 }
 
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
@@ -536,6 +469,13 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
     target.cancelled.load(std::sync::atomic::Ordering::Acquire)
 }
 
+pub(crate) fn material_input_protected(
+    target: &SelectionInsertionTarget,
+    follow_cursor: bool,
+) -> bool {
+    (!follow_cursor && target.password_target) || secure_input_focused()
+}
+
 pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
     verify_dictation_target_ignoring_position(target, false).is_valid()
 }
@@ -552,6 +492,10 @@ fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
             target.dictation_control.as_deref(),
             crate::host_document::focused_input_identity().as_deref(),
         )
+}
+
+pub(crate) fn is_terminal(target: &SelectionInsertionTarget) -> bool {
+    windows_terminal_app(target.windows_app.as_ref())
 }
 
 fn windows_terminal_app(app: Option<&openless_core::app_style_routing::InputApp>) -> bool {
@@ -602,7 +546,7 @@ fn non_native_destination_matches(
     true
 }
 
-fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
+pub(crate) fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire)
         || target.is_unwritable()
         || windows_terminal_app(target.windows_app.as_ref())
@@ -637,10 +581,11 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
 }
 
 pub(crate) fn validate_selection_insertion_target(
+    clipboard: &crate::insertion::Clipboard,
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
-    use openless_desktop_host::selection::non_native::{self, NonNativeOutcome};
+    use openless_core::text_delivery::non_native::{self, NonNativeOutcome};
 
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return SelectionInsertionTargetValidation::TargetChanged;
@@ -657,7 +602,7 @@ pub(crate) fn validate_selection_insertion_target(
             || non_native_paste_is_current(target),
             read_selection_for_validation,
             crate::insertion::clipboard_sequence,
-            crate::insertion::capture_selection_via_clipboard_with_receipt,
+            || clipboard.capture_selection(target),
         ) {
             NonNativeOutcome::Valid => SelectionInsertionTargetValidation::Valid,
             NonNativeOutcome::TargetChanged => SelectionInsertionTargetValidation::TargetChanged,
@@ -808,9 +753,7 @@ fn capture_windows_selection_target_for_window(
         };
         let mut focused_process_id = 0;
         let focused_thread_id = GetWindowThreadProcessId(focused, Some(&mut focused_process_id));
-        if focused_process_id == 0
-            || focused_thread_id == 0
-            || GetForegroundWindow() != foreground
+        if focused_process_id == 0 || focused_thread_id == 0 || GetForegroundWindow() != foreground
         {
             return None;
         }
@@ -964,7 +907,10 @@ mod tests {
         for sibling in [21, 22] {
             foreground.windows.as_mut().unwrap().focused_window = sibling;
             let attempt = request.clone();
-            assert_eq!(attempt.op, openless_windows::ime_protocol::ImeSubmitOp::Commit);
+            assert_eq!(
+                attempt.op,
+                openless_windows::ime_protocol::ImeSubmitOp::Commit
+            );
             assert_eq!(attempt.target, Some(child));
             assert_ne!(attempt.target, foreground.ime_submit_target());
             assert!(!attempt.allow_same_process_fallback);
@@ -994,6 +940,13 @@ mod tests {
         let mut another_control = captured;
         another_control.focused_window += 100;
         assert!(!windows_selection_targets_match(captured, another_control));
+        assert!(same_application_window(captured, another_control));
+        let mut changed_process = another_control;
+        changed_process.foreground_process_id += 1;
+        assert!(!same_application_window(captured, changed_process));
+        let mut changed_window = another_control;
+        changed_window.foreground_window += 1;
+        assert!(!same_application_window(captured, changed_window));
     }
 
     #[test]
@@ -1068,19 +1021,25 @@ mod tests {
     fn windows_paste_status_mapping_handles_inserted_paste_sent_copied_and_fallback() {
         let mut fallback_calls = 0usize;
         assert_eq!(
-            map_selection_paste_status(crate::types::InsertStatus::PasteSent, || {
-                fallback_calls += 1;
-                Ok(openless_core::InsertOutcome::CopiedFallback)
-            })
+            openless_core::text_delivery::direct_delivery::finish_selection_paste(
+                openless_core::text_delivery::clipboard_delivery::PasteResult::Sent,
+                || {
+                    fallback_calls += 1;
+                    Ok(openless_core::InsertOutcome::CopiedFallback)
+                }
+            )
             .unwrap(),
             openless_core::InsertOutcome::PasteSent
         );
         assert_eq!(fallback_calls, 0);
         assert_eq!(
-            map_selection_paste_status(crate::types::InsertStatus::Failed, || {
-                fallback_calls += 1;
-                Ok(openless_core::InsertOutcome::CopiedFallback)
-            })
+            openless_core::text_delivery::direct_delivery::finish_selection_paste(
+                openless_core::text_delivery::clipboard_delivery::PasteResult::Skipped,
+                || {
+                    fallback_calls += 1;
+                    Ok(openless_core::InsertOutcome::CopiedFallback)
+                }
+            )
             .unwrap(),
             openless_core::InsertOutcome::CopiedFallback
         );

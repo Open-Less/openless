@@ -7,145 +7,148 @@ mod windows;
 mod windows_formats;
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        Arc, Weak,
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
-static WRITE_DEPTH: Mutex<usize> = Mutex::new(0);
+#[derive(Clone, Default)]
+pub(crate) struct ClipboardWrites(Arc<Mutex<usize>>);
 
-pub(crate) struct SelfWrite;
+pub(crate) struct SelfWrite(Arc<Mutex<usize>>);
 
-pub(crate) fn self_write() -> SelfWrite {
-    *WRITE_DEPTH.lock() += 1;
-    SelfWrite
+impl ClipboardWrites {
+    pub(crate) fn begin(&self) -> SelfWrite {
+        *self.0.lock() += 1;
+        SelfWrite(Arc::clone(&self.0))
+    }
 }
 impl Drop for SelfWrite {
     fn drop(&mut self) {
-        *WRITE_DEPTH.lock() -= 1;
+        *self.0.lock() -= 1;
     }
 }
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 struct Session {
-    backend: std::sync::Weak<openless_core::OpenLessBackend>,
+    id: SessionId,
+    host: Weak<References>,
+    writes: ClipboardWrites,
+    backend: Weak<openless_core::OpenLessBackend>,
     notice_clock: Mutex<NoticeTimer>,
     collecting: AtomicBool,
     feedback: Mutex<(u32, Option<String>)>,
     data: Mutex<Collection>,
+}
+impl Session {
+    fn current(&self) -> bool {
+        self.host
+            .upgrade()
+            .and_then(|host| host.session(self.id))
+            .is_some_and(|current| std::ptr::eq(current.as_ref(), self))
+    }
 }
 fn authorized(session: &Session) -> bool {
     session
         .backend
         .upgrade()
         .is_some_and(|backend| backend.dictation_references_enabled())
-        && sessions()
-            .lock()
-            .values()
-            .any(|current| std::ptr::eq(current.as_ref(), session))
+        && session.current()
 }
 struct Collection {
-    dir: PathBuf,
+    store: ReferenceStore,
     started: Instant,
     collector: Collector,
     filter: ClipboardFilter,
     notice: Option<String>,
 }
-static SESSIONS: OnceLock<Mutex<HashMap<SessionId, Arc<Session>>>> = OnceLock::new();
-fn sessions() -> &'static Mutex<HashMap<SessionId, Arc<Session>>> {
-    SESSIONS.get_or_init(Default::default)
-}
-fn session(id: SessionId) -> Option<Arc<Session>> {
-    sessions().lock().get(&id).cloned()
-}
-static TARGETS: std::sync::LazyLock<Mutex<HashMap<SessionId, std::sync::Weak<TargetLease>>>> =
-    std::sync::LazyLock::new(Default::default);
 
-pub(crate) struct TargetLease(SessionId);
+#[derive(Default)]
+pub(crate) struct References {
+    slots: Mutex<HashMap<SessionId, Slot>>,
+    pub(crate) writes: ClipboardWrites,
+}
 
-fn retire(id: SessionId) -> Option<Arc<Session>> {
-    TARGETS.lock().remove(&id);
-    let session = sessions().lock().remove(&id)?;
-    session.collecting.store(false, Ordering::Release);
-    Some(session)
+struct Slot {
+    target: Weak<TargetLease>,
+    session: Option<Arc<Session>>,
+}
+
+impl Slot {
+    fn stop(self) -> Option<Arc<Session>> {
+        let session = self.session?;
+        session.collecting.store(false, Ordering::Release);
+        Some(session)
+    }
+}
+
+pub(crate) struct TargetLease {
+    id: SessionId,
+    host: Weak<References>,
 }
 
 impl Drop for TargetLease {
     fn drop(&mut self) {
-        retire(self.0);
-    }
-}
-
-pub(crate) fn discard_unpublished(id: SessionId) -> futures_util::future::BoxFuture<'static, ()> {
-    let Some(session) = retire(id) else {
-        return Box::pin(async {});
-    };
-    let cleanup = crate::desktop_host::runtime::spawn_blocking(move || {
-        let collector = std::mem::take(&mut session.data.lock().collector);
-        collector.discard_unpublished();
-    });
-    Box::pin(async move {
-        if let Err(error) = cleanup.await {
-            log::warn!("[references] cancelled copy cleanup failed: {error}");
+        if let Some(host) = self.host.upgrade() {
+            host.retire(self.id, Some(self));
         }
-    })
-}
-
-pub(crate) fn bind_target(id: SessionId) -> Arc<TargetLease> {
-    let lease = Arc::new(TargetLease(id));
-    TARGETS.lock().insert(id, Arc::downgrade(&lease));
-    lease
-}
-
-#[cfg(not(windows))]
-fn copy_root_dir() -> Option<PathBuf> {
-    copy_root_from_home(std::env::var_os("HOME").map(PathBuf::from))
-}
-
-#[cfg(not(windows))]
-fn copy_root_from_home(home: Option<PathBuf>) -> Option<PathBuf> {
-    home.filter(|home| home.is_absolute() && home.parent().is_some())
-        .filter(|home| !home.components().any(|c| c == std::path::Component::ParentDir))
-        .map(|home| home.join(".openless").join("copy"))
-}
-
-#[cfg(all(test, not(windows)))]
-#[test]
-fn references_require_a_non_root_absolute_home() {
-    for home in [None, Some(PathBuf::new()), Some("relative".into()), Some("/".into()), Some("/a/..".into())] {
-        assert!(copy_root_from_home(home).is_none());
     }
-    let home = std::env::temp_dir().join("example home");
-    assert_eq!(copy_root_from_home(Some(home.clone())), Some(home.join(".openless").join("copy")));
+}
+
+impl References {
+    pub(crate) fn bind_target(self: &Arc<Self>, id: SessionId) -> Arc<TargetLease> {
+        let target = Arc::new(TargetLease {
+            id,
+            host: Arc::downgrade(self),
+        });
+        let slot = Slot {
+            target: Arc::downgrade(&target),
+            session: None,
+        };
+        let old = self.slots.lock().insert(id, slot);
+        if let Some(old) = old {
+            old.stop();
+        }
+        target
+    }
+
+    fn session(&self, id: SessionId) -> Option<Arc<Session>> {
+        self.slots.lock().get(&id)?.session.clone()
+    }
+
+    fn retire(&self, id: SessionId, owner: Option<&TargetLease>) -> Option<Arc<Session>> {
+        let mut slots = self.slots.lock();
+        let slot = slots.get(&id)?;
+        // The final Arc is already dropping, so upgrading its Weak would fail.
+        if owner.is_some_and(|lease| !std::ptr::eq(slot.target.as_ptr(), lease)) {
+            return None;
+        }
+        slots.remove(&id)?.stop()
+    }
+
+    pub(crate) fn discard_unpublished(
+        &self,
+        id: SessionId,
+    ) -> futures_util::future::BoxFuture<'static, ()> {
+        let Some(session) = self.retire(id, None) else {
+            return Box::pin(async {});
+        };
+        let cleanup = crate::desktop_host::runtime::spawn_blocking(move || {
+            let collector = std::mem::take(&mut session.data.lock().collector);
+            collector.discard_unpublished();
+        });
+        Box::pin(async move {
+            if let Err(error) = cleanup.await {
+                log::warn!("[references] cancelled copy cleanup failed: {error}");
+            }
+        })
+    }
 }
 
 #[cfg(windows)]
-fn copy_root_dir() -> Option<PathBuf> {
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    windows::copy_root(&local).ok()
-}
+pub(crate) use windows::hide_cache;
 
-fn store() -> Option<ReferenceStore> {
-    static STORE: OnceLock<Option<ReferenceStore>> = OnceLock::new();
-    STORE
-        .get_or_init(|| {
-            let root = copy_root_dir()?;
-            ReferenceStore::for_process(root)
-                .map_err(|e| log::warn!("[references] startup: {e}"))
-                .ok()
-        })
-        .clone()
-}
-pub(crate) struct RecordingLease {
-    id: SessionId,
-}
+pub(crate) struct RecordingLease(Arc<Session>);
 pub(crate) struct StoppedCollection {
     session: Arc<Session>,
     snapshot: Option<FrozenClipboard>,
@@ -158,22 +161,17 @@ struct FrozenClipboard {
 }
 fn anchor(session: &Session) -> Option<usize> {
     let backend = session.backend.upgrade()?;
-    let id = sessions()
-        .lock()
-        .iter()
-        .find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id))?;
-    backend.dictation_reference_anchor(id)
+    session
+        .current()
+        .then(|| backend.dictation_reference_anchor(session.id))
+        .flatten()
 }
 fn refresh(session: &Session) {
     let Some(backend) = session.backend.upgrade() else {
         return;
     };
-    let id = sessions()
-        .lock()
-        .iter()
-        .find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id));
-    if let Some(id) = id {
-        backend.refresh_dictation_references(id);
+    if session.current() {
+        backend.refresh_dictation_references(session.id);
     }
 }
 fn freeze_clipboard(
@@ -186,13 +184,13 @@ fn freeze_clipboard(
     let transcript_chars = anchor(session);
     let elapsed_ms = session.data.lock().started.elapsed().as_millis() as u64;
     {
-        let own = WRITE_DEPTH.lock();
+        let own = session.writes.0.lock();
         if *own > 0 {
             return None;
         }
     }
     let content = read();
-    let own = WRITE_DEPTH.lock();
+    let own = session.writes.0.lock();
     if *own > 0 || sequence() != Some(revision) {
         return None;
     }
@@ -205,7 +203,10 @@ fn freeze_clipboard(
 }
 impl RecordingLease {
     pub(crate) fn stop(self) -> Option<StoppedCollection> {
-        let session = session(self.id)?;
+        let session = self.0.clone();
+        if !session.current() {
+            return None;
+        }
 
         let snapshot = if authorized(&session) {
             freeze_clipboard(
@@ -241,178 +242,148 @@ impl StoppedCollection {
             for reference in &mut data.collector.references[previous..] {
                 reference.transcript_chars = snapshot.transcript_chars;
             }
-            let _ = ReferenceStore::save_references(&data.dir, &data.collector.references);
         }
     }
 }
 impl Drop for RecordingLease {
     fn drop(&mut self) {
-        if let Some(s) = session(self.id) {
-            s.collecting.store(false, Ordering::Release);
-        }
+        self.0.collecting.store(false, Ordering::Release);
     }
 }
-pub(crate) fn start(
-    id: SessionId,
-    backend: &Arc<openless_core::OpenLessBackend>,
-) -> Option<RecordingLease> {
-    let _target = TARGETS.lock().remove(&id)?.upgrade()?;
-    if !backend.dictation_references_enabled() {
-        return None;
-    }
-    let baseline = crate::insertion::clipboard_sequence()?;
-    let dir = store()?.begin(&id.to_string(), now_ms()).ok()?;
-    let s = Arc::new(Session {
-        backend: Arc::downgrade(backend),
-        notice_clock: Mutex::new(NoticeTimer::default()),
-        collecting: AtomicBool::new(true),
-        feedback: Mutex::new((0, None)),
-        data: Mutex::new(Collection {
-            dir,
-            started: Instant::now(),
-            collector: Collector::default(),
-            filter: ClipboardFilter::new(baseline),
-            notice: None,
-        }),
-    });
-    sessions().lock().insert(id, Arc::clone(&s));
-    let weak = Arc::downgrade(backend);
-    std::thread::spawn(move || {
-        while s.collecting.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let Some(backend) = weak.upgrade() else {
-                break;
-            };
-            if !s.collecting.load(Ordering::Acquire) || !backend.collecting_dictation_references(id)
-            {
-                break;
+impl References {
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        id: SessionId,
+        backend: &Arc<openless_core::OpenLessBackend>,
+    ) -> Option<RecordingLease> {
+        let target = {
+            let slots = self.slots.lock();
+            let slot = slots.get(&id)?;
+            if slot.session.is_some() {
+                return None;
             }
-            poll(&s);
+            slot.target.upgrade()?
+        };
+        if !backend.dictation_references_enabled() {
+            return None;
         }
-        s.collecting.store(false, Ordering::Release);
-    });
-    Some(RecordingLease { id })
-}
-pub(crate) fn active(id: SessionId) -> bool {
-    session(id).is_some_and(|s| !s.data.lock().collector.references.is_empty())
-}
-pub(crate) fn enrich(id: SessionId, text: String, duration_ms: u64) -> String {
-    openless_core::dictation_references::enrich(&text, &references(id), duration_ms)
-}
-pub(crate) fn references(id: SessionId) -> Vec<Reference> {
-    let Some(session) = session(id) else {
-        return Vec::new();
-    };
-    let mut references = session.data.lock().collector.references.clone();
-    references.sort_by_key(|r| (r.elapsed_ms, r.sequence));
-    for (i, reference) in references.iter_mut().enumerate() {
-        reference.sequence = i as u32 + 1;
+        let baseline = crate::insertion::clipboard_sequence()?;
+        let store = backend.reference_store()?.clone();
+        let recording = self.attach(
+            &target,
+            Arc::downgrade(backend),
+            Collection {
+                store,
+                started: Instant::now(),
+                collector: Collector::default(),
+                filter: ClipboardFilter::new(baseline),
+                notice: None,
+            },
+        )?;
+        let s = recording.0.clone();
+        std::thread::spawn(move || {
+            while s.collecting.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let Some(backend) = s.backend.upgrade() else {
+                    break;
+                };
+                if !s.collecting.load(Ordering::Acquire)
+                    || !backend.collecting_dictation_references(id)
+                {
+                    break;
+                }
+                poll(&s);
+            }
+            s.collecting.store(false, Ordering::Release);
+        });
+        Some(recording)
     }
-    references
+
+    fn attach(
+        self: &Arc<Self>,
+        target: &TargetLease,
+        backend: Weak<openless_core::OpenLessBackend>,
+        collection: Collection,
+    ) -> Option<RecordingLease> {
+        // Native clipboard reads and storage setup run outside the registry lock.
+        let mut slots = self.slots.lock();
+        let slot = slots.get_mut(&target.id)?;
+        if !std::ptr::eq(slot.target.as_ptr(), target) || slot.session.is_some() {
+            return None;
+        }
+        let session = Arc::new(Session {
+            id: target.id,
+            host: Arc::downgrade(self),
+            writes: self.writes.clone(),
+            backend,
+            notice_clock: Mutex::new(NoticeTimer::default()),
+            collecting: AtomicBool::new(true),
+            feedback: Mutex::new((0, None)),
+            data: Mutex::new(collection),
+        });
+        slot.session = Some(session.clone());
+        Some(RecordingLease(session))
+    }
+    pub(crate) fn enrich(&self, id: SessionId, text: String, duration_ms: u64) -> String {
+        openless_core::dictation_references::enrich(&text, &self.list(id), duration_ms)
+    }
+    pub(crate) fn list(&self, id: SessionId) -> Vec<Reference> {
+        let Some(session) = self.session(id) else {
+            return Vec::new();
+        };
+        let mut references = session.data.lock().collector.references.clone();
+        references.sort_by_key(|r| (r.elapsed_ms, r.sequence));
+        for (i, reference) in references.iter_mut().enumerate() {
+            reference.sequence = i as u32 + 1;
+        }
+        references
+    }
+    pub(crate) fn feedback(&self, id: SessionId) -> (u32, Option<String>) {
+        let Some(session) = self.session(id) else {
+            return (0, None);
+        };
+        let state = session.feedback.lock();
+        let notice = session.notice_clock.lock().project(state.1.as_deref());
+        (state.0, notice)
+    }
 }
-pub(crate) fn delivery_plan(id: SessionId, text: &str) -> Vec<DeliveryPart> {
-    let Some(session) = session(id) else {
-        return vec![DeliveryPart::Text(text.into())];
-    };
-    let data = session.data.lock();
-    openless_core::dictation_references::delivery_plan(text, &data.collector.references)
-}
-pub(crate) fn feedback(id: SessionId) -> (u32, Option<String>) {
-    let Some(session) = session(id) else {
-        return (0, None);
-    };
-    let state = session.feedback.lock();
-    let notice = session.notice_clock.lock().project(state.1.as_deref());
-    (state.0, notice)
+
+impl TargetLease {
+    fn session(&self) -> Option<Arc<Session>> {
+        let host = self.host.upgrade()?;
+        let slots = host.slots.lock();
+        let slot = slots.get(&self.id)?;
+        if !std::ptr::eq(slot.target.as_ptr(), self) {
+            return None;
+        }
+        slot.session.clone()
+    }
+    pub(crate) fn active(&self) -> bool {
+        self.session()
+            .is_some_and(|s| !s.data.lock().collector.references.is_empty())
+    }
+    pub(crate) fn material_plan(
+        &self,
+        text: &str,
+    ) -> Option<openless_core::text_delivery::material_delivery::ClipboardPlan> {
+        use openless_core::text_delivery::material_delivery::{image_plan, ClipboardPlan};
+
+        let session = self.session()?;
+        let data = session.data.lock();
+        let parts =
+            openless_core::dictation_references::delivery_plan(text, &data.collector.references);
+        Some(ClipboardPlan {
+            parts: image_plan(parts)?,
+            reference_revision: data.filter.observed_revision(),
+        })
+    }
 }
 use openless_core::dictation_references::ClipboardContent as Content;
 
-#[cfg(windows)]
-fn clipboard_content() -> Result<Option<Content>, &'static str> {
-    if crate::insertion::owned_clipboard::is_own_offer() {
-        return Ok(None);
-    }
-    windows::read()
-}
-
 #[cfg(target_os = "macos")]
-fn clipboard_content() -> Result<Option<Content>, &'static str> {
-    if crate::insertion::owned_clipboard::is_own_offer() {
-        return Ok(None);
-    }
-    use objc2::{
-        msg_send,
-        rc::autoreleasepool,
-        runtime::{AnyClass, AnyObject},
-    };
-    use objc2_foundation::NSString;
-    autoreleasepool(|_| unsafe {
-        let class = AnyClass::get("NSPasteboard").ok_or("captureFailed")?;
-        let board: *mut AnyObject = msg_send![class, generalPasteboard];
-        if board.is_null() {
-            return Err("captureFailed");
-        }
-        let items: *mut AnyObject = msg_send![board, pasteboardItems];
-        let mut files = Vec::new();
-        if !items.is_null() {
-            let count: usize = msg_send![items, count];
-            for i in 0..count {
-                let item: *mut AnyObject = msg_send![items, objectAtIndex: i];
-                let value: *mut NSString =
-                    msg_send![item, stringForType: &*NSString::from_str("public.file-url")];
-                if !value.is_null() {
-                    if let Ok(url) = url::Url::parse(&(&*value).to_string()) {
-                        if let Ok(path) = url.to_file_path() {
-                            files.push(path);
-                        }
-                    }
-                    if files.len() > MAX_REFERENCES {
-                        return Ok(Some(Content::TooLarge));
-                    }
-                }
-            }
-        }
-        if !files.is_empty() {
-            return Ok(Some(Content::Files(files)));
-        }
-        for (ty, ext) in [
-            ("public.png", "png"),
-            ("public.tiff", "tiff"),
-            ("public.jpeg", "jpg"),
-        ] {
-            let data: *mut AnyObject = msg_send![board, dataForType: &*NSString::from_str(ty)];
-            if data.is_null() {
-                continue;
-            }
-            let length: usize = msg_send![data, length];
-            if length as u64 > MAX_BYTES {
-                return Ok(Some(Content::TooLarge));
-            }
-            let bytes: *const std::ffi::c_void = msg_send![data, bytes];
-            if !bytes.is_null() && length > 0 {
-                return Ok(Some(Content::Image(
-                    std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec(),
-                    ext,
-                )));
-            }
-            return Err("captureFailed");
-        }
-        let ty = NSString::from_str("public.utf8-plain-text");
-        let data: *mut AnyObject = msg_send![board, dataForType: &*ty];
-        if !data.is_null() {
-            let length: usize = msg_send![data, length];
-            if length as u64 > MAX_BYTES {
-                return Ok(Some(Content::TooLarge));
-            }
-        }
-        let text: *mut NSString = msg_send![board, stringForType: &*ty];
-        Ok(if text.is_null() {
-            None
-        } else {
-            Some(Content::Text((&*text).to_string()))
-        })
-    })
-}
+use crate::insertion::owned_clipboard::read_reference as clipboard_content;
+#[cfg(windows)]
+use windows::read as clipboard_content;
 
 fn poll(session: &Session) {
     let Some(revision) = crate::insertion::clipboard_sequence() else {
@@ -433,17 +404,13 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
     if crate::insertion::clipboard_sequence() != Some(revision) {
         return;
     }
-    let own = WRITE_DEPTH.lock();
+    let own = session.writes.0.lock();
     if *own > 0 {
         return;
     }
     drop(own);
-    if crate::insertion::owned_clipboard::is_own_offer() {
-        s.filter.observe(revision, 0, 0, true);
-        return;
-    }
     let content = clipboard_content();
-    let own = WRITE_DEPTH.lock();
+    let own = session.writes.0.lock();
     if *own > 0 || crate::insertion::clipboard_sequence() != Some(revision) {
         return;
     }
@@ -458,7 +425,6 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
         reference.transcript_chars = transcript_chars;
     }
     if s.collector.references.len() != previous {
-        let _ = ReferenceStore::save_references(&s.dir, &s.collector.references);
         drop(s);
         refresh(session);
     }
@@ -511,15 +477,16 @@ fn collect_at(s: &mut Collection, revision: u64, elapsed_ms: u64, content: Conte
         FilterResult::Accept => {}
         _ => return,
     }
-    s.notice = s.collector.capture(&s.dir, elapsed_ms, content);
+    s.notice = s.collector.capture(&s.store, elapsed_ms, content, None);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn collection(dir: PathBuf) -> Collection {
+    use std::path::PathBuf;
+    fn collection(store: ReferenceStore) -> Collection {
         Collection {
-            dir,
+            store,
             started: Instant::now(),
             collector: Collector::default(),
             filter: ClipboardFilter::new(10),
@@ -559,17 +526,18 @@ mod tests {
     fn references_stop_freezes_last_copy_before_recorder_teardown_and_next_session() {
         crate::filesystem::install();
         let root = std::env::temp_dir().join(format!("references-stop-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::new(root.clone()).unwrap();
+        let store = ReferenceStore::open(&root, &root.join("cache")).unwrap();
         let (backend, preferences) = authorized_backend(&root.join("backend"));
-        let old = Arc::new(Session {
-            backend: Arc::downgrade(&backend),
-            notice_clock: Mutex::new(NoticeTimer::default()),
-            collecting: AtomicBool::new(true),
-            feedback: Mutex::new((0, None)),
-            data: Mutex::new(collection(store.begin("old", 0).unwrap())),
-        });
-        let id = SessionId::new();
-        sessions().lock().insert(id, old.clone());
+        let host = Arc::new(References::default());
+        let target = host.bind_target(SessionId::new());
+        let recording = host
+            .attach(
+                &target,
+                Arc::downgrade(&backend),
+                collection(store.clone()),
+            )
+            .unwrap();
+        let old = recording.0.clone();
         let revision = std::sync::atomic::AtomicU64::new(12345671);
         let snapshot = freeze_clipboard(
             &old,
@@ -582,7 +550,7 @@ mod tests {
         );
         assert!(!old.collecting.load(Ordering::Acquire));
         revision.store(12345672, Ordering::Release);
-        let mut new = collection(store.begin("new", 0).unwrap());
+        let mut new = collection(store.clone());
         collect(
             &mut new,
             12345672,
@@ -604,7 +572,8 @@ mod tests {
             new.collector.references[0].inline.as_deref(),
             Some("new recording only")
         );
-        sessions().lock().remove(&id);
+        drop(recording);
+        drop(target);
         drop(old_data);
         drop(old);
         drop(backend);
@@ -616,17 +585,18 @@ mod tests {
         crate::filesystem::install();
         let root =
             std::env::temp_dir().join(format!("references-revoke-flush-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::new(root.clone()).unwrap();
+        let store = ReferenceStore::open(&root, &root.join("cache")).unwrap();
         let (backend, preferences) = authorized_backend(&root.join("backend"));
-        let session = Arc::new(Session {
-            backend: Arc::downgrade(&backend),
-            notice_clock: Mutex::new(NoticeTimer::default()),
-            collecting: AtomicBool::new(true),
-            feedback: Mutex::new((0, None)),
-            data: Mutex::new(collection(store.begin("recording", 0).unwrap())),
-        });
-        let id = SessionId::new();
-        sessions().lock().insert(id, session.clone());
+        let host = Arc::new(References::default());
+        let target = host.bind_target(SessionId::new());
+        let recording = host
+            .attach(
+                &target,
+                Arc::downgrade(&backend),
+                collection(store.clone()),
+            )
+            .unwrap();
+        let session = recording.0.clone();
         collect(
             &mut session.data.lock(),
             11,
@@ -660,8 +630,14 @@ mod tests {
         assert_eq!(session.data.lock().collector.references.len(), 1);
         assert!(existing.exists());
         assert!(!authorized(&session));
-        assert!(!session.data.lock().dir.join(".copy2.txt").exists());
-        sessions().lock().remove(&id);
+        let written: Vec<_> = std::fs::read_dir(root.join("cache/copy"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+            .collect();
+        assert_eq!(written, [existing]);
+        drop(recording);
+        drop(target);
         drop(backend);
         drop(preferences);
         std::fs::remove_dir_all(root).unwrap();
@@ -692,21 +668,23 @@ mod tests {
             .unwrap(),
         );
         assert!(!backend.dictation_references_enabled());
-        let id = SessionId::new();
-        let s = Arc::new(Session {
-            backend: Arc::downgrade(&backend),
-            notice_clock: Mutex::new(NoticeTimer::default()),
-            collecting: AtomicBool::new(true),
-            feedback: Mutex::new((0, None)),
-            data: Mutex::new(collection(PathBuf::new())),
-        });
-        sessions().lock().insert(id, s.clone());
-        let stopped = RecordingLease { id }.stop().unwrap();
+        let store = ReferenceStore::open(&root, &root.join("cache")).unwrap();
+        let host = Arc::new(References::default());
+        let target = host.bind_target(SessionId::new());
+        let recording = host
+            .attach(
+                &target,
+                Arc::downgrade(&backend),
+                collection(store.clone()),
+            )
+            .unwrap();
+        let s = recording.0.clone();
+        let stopped = recording.stop().unwrap();
         assert!(stopped.snapshot.is_none());
         assert!(!s.collecting.load(Ordering::Acquire));
         stopped.finish();
         assert!(s.data.lock().collector.references.is_empty());
-        sessions().lock().remove(&id);
+        drop(target);
         drop(backend);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -714,8 +692,8 @@ mod tests {
     fn references_host_clipboard_without_intent_images_files_limits_and_feedback() {
         crate::filesystem::install();
         let root = std::env::temp_dir().join(format!("references-host-{}", uuid::Uuid::new_v4()));
-        let store = ReferenceStore::new(root.clone()).unwrap();
-        let mut s = collection(store.begin("test", 0).unwrap());
+        let store = ReferenceStore::open(&root, &root.join("cache")).unwrap();
+        let mut s = collection(store.clone());
         collect(&mut s, 10, Content::Text("baseline".into()));
         assert!(s.collector.references.is_empty());
         collect(&mut s, 11, Content::Text("menu copy".into()));
@@ -745,7 +723,7 @@ mod tests {
         collect(&mut s, 15, Content::TooLarge);
         assert_eq!(s.notice.as_deref(), Some("tooLarge"));
         assert_eq!(s.collector.references.len(), 4);
-        let mut full = collection(s.dir.clone());
+        let mut full = collection(s.store.clone());
         for _ in 0..5 {
             let mut reference = s.collector.references[1].clone();
             reference.size = MAX_BYTES;
@@ -764,9 +742,12 @@ mod tests {
     }
     #[test]
     fn references_host_overlapping_sessions_keep_owned_results_and_empty_identity() {
+        crate::filesystem::install();
+        let root = tempfile::tempdir().unwrap();
+        let store = ReferenceStore::open(root.path(), &root.path().join("cache")).unwrap();
         let a = SessionId::new();
         let b = SessionId::new();
-        let mut old = collection(PathBuf::new());
+        let mut old = collection(store.clone());
         old.collector
             .push(Reference {
                 kind: ReferenceKind::File,
@@ -782,40 +763,130 @@ mod tests {
                 original_only: true,
             })
             .unwrap();
-        sessions().lock().insert(
-            a,
-            Arc::new(Session {
-                backend: Default::default(),
-                notice_clock: Mutex::new(NoticeTimer::default()),
-                collecting: AtomicBool::new(false),
-                feedback: Mutex::new((1, None)),
-                data: Mutex::new(old),
-            }),
-        );
-        sessions().lock().insert(
-            b,
-            Arc::new(Session {
-                backend: Default::default(),
-                notice_clock: Mutex::new(NoticeTimer::default()),
-                collecting: AtomicBool::new(true),
-                feedback: Mutex::new((0, None)),
-                data: Mutex::new(collection(PathBuf::new())),
-            }),
-        );
-        assert!(active(a));
-        assert!(!active(b));
+        let host = Arc::new(References::default());
+        let first = host.bind_target(a);
+        let second = host.bind_target(b);
+        let recording = host.attach(&first, Weak::new(), old).unwrap();
+        let next = host
+            .attach(&second, Weak::new(), collection(store.clone()))
+            .unwrap();
+        assert!(first.active());
+        assert!(!second.active());
         assert_eq!(
-            enrich(b, "  exact\r\n🙂".into(), 20).as_bytes(),
+            host.enrich(b, "  exact\r\n🙂".into(), 20).as_bytes(),
             b"  exact\r\n\xf0\x9f\x99\x82"
         );
         assert_eq!(
-            enrich(SessionId::new(), "disabled\r\n".into(), 20),
+            host.enrich(SessionId::new(), "disabled\r\n".into(), 20),
             "disabled\r\n"
         );
-        assert!(enrich(a, "First.".into(), 20).contains("original-A.log"));
-        drop(RecordingLease { id: a });
-        assert!(session(b).unwrap().collecting.load(Ordering::Acquire));
-        sessions().lock().remove(&a);
-        sessions().lock().remove(&b);
+        drop(recording);
+        assert!(host
+            .enrich(a, "First.".into(), 20)
+            .contains("original-A.log"));
+        assert!(next.0.collecting.load(Ordering::Acquire));
+        drop(first);
+        assert!(host.list(a).is_empty());
+        assert!(next.0.current());
+    }
+
+    #[test]
+    fn references_host_replacement_survives_late_recording_and_target_release() {
+        crate::filesystem::install();
+        let root = std::env::temp_dir().join(format!("references-host-{}", uuid::Uuid::new_v4()));
+        let store = ReferenceStore::open(&root, &root.join("cache")).unwrap();
+        let (backend, preferences) = authorized_backend(&root.join("backend"));
+        let host = Arc::new(References::default());
+        let id = SessionId::new();
+        let old = host.bind_target(id);
+        let pending = host
+            .attach(
+                &old,
+                Arc::downgrade(&backend),
+                collection(store.clone()),
+            )
+            .unwrap();
+        let late = StoppedCollection {
+            session: pending.0.clone(),
+            snapshot: freeze_clipboard(
+                &pending.0,
+                || Some(11),
+                || Ok(Some(Content::Text("old".into()))),
+            ),
+        };
+
+        let target = host.bind_target(id);
+        let active = host
+            .attach(
+                &target,
+                Arc::downgrade(&backend),
+                collection(store.clone()),
+            )
+            .unwrap();
+        drop(pending);
+        assert!(active.0.collecting.load(Ordering::Acquire));
+        late.finish();
+        assert!(host.list(id).is_empty());
+        drop(old);
+        let image = include_bytes!("../../../shared/assets/desktop/32x32.png").to_vec();
+        let snapshot = freeze_clipboard(
+            &active.0,
+            || Some(42),
+            || Ok(Some(Content::Image(image, "png"))),
+        );
+        StoppedCollection {
+            session: active.0.clone(),
+            snapshot,
+        }
+        .finish();
+        drop(active);
+        assert_eq!(host.feedback(id), (1, None));
+        let text = host.enrich(id, "Image.".into(), 100);
+        let plan = target.material_plan(&text).unwrap();
+        assert_eq!(plan.reference_revision, 42);
+        assert!(plan
+            .parts
+            .iter()
+            .any(|part| matches!(part, DeliveryPart::Image { .. })));
+        drop(target);
+        assert_eq!(host.feedback(id), (0, None));
+        assert!(host.list(id).is_empty());
+        drop(backend);
+        drop(preferences);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn references_clipboard_clones_share_nested_writes_but_other_hosts_do_not() {
+        crate::filesystem::install();
+        let root = tempfile::tempdir().unwrap();
+        let store = ReferenceStore::open(root.path(), &root.path().join("cache")).unwrap();
+        let first = crate::insertion::Clipboard::new();
+        let shared = first.clone();
+        let second = crate::insertion::Clipboard::new();
+        let id = SessionId::new();
+        let left = first.references.bind_target(id);
+        let right = second.references.bind_target(id);
+        let a = shared
+            .references
+            .attach(&left, Weak::new(), collection(store.clone()))
+            .unwrap();
+        let b = second
+            .references
+            .attach(&right, Weak::new(), collection(store.clone()))
+            .unwrap();
+        let outer = first.references.writes.begin();
+        let inner = shared.references.writes.begin();
+        assert!(freeze_clipboard(&b.0, || Some(11), || Ok(None)).is_some());
+        drop(inner);
+        assert!(freeze_clipboard(&a.0, || Some(12), || panic!("own write")).is_none());
+        drop(outer);
+        assert!(freeze_clipboard(&a.0, || Some(13), || Ok(None)).is_some());
+        drop(left);
+        assert!(b.0.current());
+        let host = Arc::downgrade(&second.references);
+        drop(second);
+        assert!(host.upgrade().is_none());
+        assert!(!b.0.current());
     }
 }

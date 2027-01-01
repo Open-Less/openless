@@ -14,7 +14,7 @@ use crate::llm_protocol::{LlmRequestFormat, StreamEvent, TextEventStream};
 use crate::polish::{
     apply_openai_compatible_thinking_control_with_effort, chat_completions_url,
     extract_assistant_content, openai_model_omits_custom_temperature,
-    openai_model_uses_max_completion_tokens, safe_str_slice, send_with_transient_retry, LLMError,
+    openai_model_uses_max_completion_tokens, safe_str_slice, LLMError, ModelRecovery,
 };
 
 pub const OMNI_GEMINI_PROVIDER_ID: &str = "gemini";
@@ -61,6 +61,7 @@ pub struct OmniCallLabel {
 
 pub struct OpenAICompatibleOmni {
     channel_id: String,
+    recovery: ModelRecovery,
     config: OmniConfig,
     client: reqwest::Client,
     call_observer: Option<crate::polish::LlmCallObserver>,
@@ -73,6 +74,7 @@ impl OpenAICompatibleOmni {
             config,
             client,
             channel_id: String::new(),
+            recovery: ModelRecovery::default(),
             call_observer: None,
         }
     }
@@ -200,7 +202,7 @@ impl OpenAICompatibleOmni {
             .json(body);
         let mut reported = crate::usage_ledger::ReportedTokens::default();
         let result: Result<String, LLMError> = async {
-            let response = send_with_transient_retry(request).await?;
+            let response = self.recovery.send(request, &self.call_observer).await?;
             let status = response.status();
             let body_text = response
                 .text()
@@ -235,27 +237,6 @@ impl OpenAICompatibleOmni {
         result
     }
 
-    async fn send_streaming<F, C>(
-        &self,
-        url: &str,
-        body: &Value,
-        on_delta: &F,
-        should_cancel: &C,
-    ) -> Result<String, LLMError>
-    where
-        F: Fn(&str) + Send + Sync,
-        C: Fn() -> bool + Send + Sync,
-    {
-        self.send_streaming_with_first_token_window(
-            url,
-            body,
-            on_delta,
-            should_cancel,
-            OMNI_FIRST_TOKEN_TIMEOUT,
-        )
-        .await
-    }
-
     /// `first_token_window` bounds how long the gateway may stay silent after returning
     /// 200 + SSE headers before any frame arrives.
     ///
@@ -263,7 +244,7 @@ impl OpenAICompatibleOmni {
     /// byte (observed as `200 | 1m30s` in CPA logs). The socket stays healthy, so the
     /// client's request timeout is the only thing that would end it — at 90 s, and with the
     /// generic "timeout" message. Failing at the window with a distinct "stalled" message
-    /// lets the UI explain what happened and keeps a retry cheap.
+    /// lets the UI distinguish a stalled stream from a connection failure.
     async fn send_streaming_with_first_token_window<F, C>(
         &self,
         url: &str,
@@ -289,7 +270,7 @@ impl OpenAICompatibleOmni {
         let mut reported = crate::usage_ledger::ReportedTokens::default();
         let mut cancelled = false;
         let result: Result<String, LLMError> = async {
-            let response = send_with_transient_retry(request).await?;
+            let response = self.recovery.send(request, &self.call_observer).await?;
             let status = response.status();
             if !status.is_success() {
                 let body_text = response
@@ -306,7 +287,7 @@ impl OpenAICompatibleOmni {
             }
 
             let mut response = response;
-            let mut events = TextEventStream::new(LlmRequestFormat::ChatCompletions);
+            let mut events = TextEventStream::new(LlmRequestFormat::ChatCompletions).require_complete(true);
             let mut full_text = String::new();
             // Only the wait for the *first* frame is bounded: once the model has started
             // emitting, a long recording legitimately takes longer, and the request timeout is
@@ -454,6 +435,30 @@ impl OpenAICompatibleOmni {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
+        self.complete_streaming_with_window(
+            system_prompt,
+            user_text,
+            wav_bytes,
+            on_delta,
+            should_cancel,
+            OMNI_FIRST_TOKEN_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn complete_streaming_with_window<F, C>(
+        &self,
+        system_prompt: &str,
+        user_text: &str,
+        wav_bytes: Option<&[u8]>,
+        on_delta: F,
+        should_cancel: C,
+        first_token_window: std::time::Duration,
+    ) -> Result<String, LLMError>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
         let messages = self.build_messages(system_prompt, user_text, wav_bytes);
         let body = self.omni_body(true, messages);
         let url = chat_completions_url(&self.config.base_url);
@@ -464,22 +469,16 @@ impl OpenAICompatibleOmni {
             self.config.model,
             wav_bytes.is_some()
         );
-        let result = self
-            .send_streaming(&url, &body, &on_delta, &should_cancel)
-            .await;
-        // A stalled upstream emitted nothing, so retrying cannot duplicate a completion or
-        // double-bill — the same reasoning that excludes timeouts from the transport retry.
-        // Observed through CPA: the identical request that wedges for 90 s succeeds in 5 s
-        // on the next attempt, so one silent retry turns most of these into a normal run.
-        if matches!(result, Err(LLMError::Network(ref message)) if message.contains("stalled"))
-            && !should_cancel()
-        {
-            log::warn!("[omni] retrying once after a stalled upstream");
-            return self
-                .send_streaming(&url, &body, &on_delta, &should_cancel)
-                .await;
-        }
-        result
+        // HTTP 200 already acknowledges the POST. Silence does not establish
+        // that the upstream discarded it or did not charge for it.
+        self.send_streaming_with_first_token_window(
+            &url,
+            &body,
+            &on_delta,
+            &should_cancel,
+            first_token_window,
+        )
+        .await
     }
 }
 
@@ -592,11 +591,24 @@ impl OmniProvider {
         }
     }
 
-    pub(crate) fn with_cache_channel(mut self, channel_id: &str) -> Self {
-        if let Self::OpenAI(provider) = &mut self {
-            provider.channel_id = channel_id.to_owned();
+    pub(crate) fn with_request_policy(mut self, channel_id: &str, recovery: ModelRecovery) -> Self {
+        match &mut self {
+            Self::OpenAI(provider) => {
+                provider.channel_id = channel_id.to_owned();
+                provider.recovery = recovery;
+            }
+            Self::Gemini { provider, .. } => provider.set_recovery(recovery),
+            _ => {}
         }
         self
+    }
+
+    pub(crate) fn model_recovery(&self) -> ModelRecovery {
+        match self {
+            Self::OpenAI(provider) => provider.recovery.clone(),
+            Self::Gemini { provider, .. } => provider.recovery.clone().unwrap_or_default(),
+            _ => ModelRecovery::default(),
+        }
     }
 
     pub fn with_transcription_hints(mut self, languages: &[String], hotwords: &[String]) -> Self {
@@ -814,6 +826,7 @@ mod tests {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             channel_id: String::new(),
+            recovery: ModelRecovery::default(),
             call_observer: None,
         };
         (provider, release, server)
@@ -866,6 +879,7 @@ mod tests {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             channel_id: String::new(),
+            recovery: ModelRecovery::default(),
             call_observer: None,
         };
         (provider, server)
@@ -874,7 +888,7 @@ mod tests {
     #[tokio::test]
     async fn stream_done_finishes_without_waiting_for_http_eof() {
         let (provider, release, server) = open_sse(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"完整结果\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"完整结果\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n"
         ).await;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(2),
@@ -891,7 +905,10 @@ mod tests {
 
     #[tokio::test]
     async fn empty_done_fails_promptly_instead_of_waiting_for_eof() {
-        let (provider, release, server) = open_sse("data: [DONE]\n\n").await;
+        let (provider, release, server) = open_sse(
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             provider.complete_streaming("system", "", None, |_| {}, || false),
@@ -999,7 +1016,7 @@ mod tests {
             ),
             (
                 concat!(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"无尾空行\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"无尾空行\"},\"finish_reason\":\"stop\"}]}\n\n",
                     "data: [DONE]"
                 ),
                 Ok("无尾空行"),
@@ -1104,6 +1121,7 @@ mod tests {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             channel_id: String::new(),
+            recovery: ModelRecovery::default(),
             call_observer: None,
         };
 
@@ -1131,11 +1149,8 @@ mod tests {
         server.abort();
     }
 
-    /// The first attempt stalls silently; the retry succeeds. This is the real CPA pattern:
-    /// the same request wedges for 90 s, then completes in a few seconds. Since a stalled
-    /// attempt produced no text, replaying cannot duplicate a completion.
     #[tokio::test]
-    async fn stalled_stream_is_retried_once_and_can_succeed() {
+    async fn a_stalled_stream_is_not_replayed_until_explicitly_requested() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1171,7 +1186,7 @@ mod tests {
                 let second = counter.load(Ordering::Acquire) == 2;
                 if second {
                     let payload =
-                        "data: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
                     stream
                         .write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
@@ -1202,20 +1217,18 @@ mod tests {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             channel_id: String::new(),
+            recovery: ModelRecovery::default(),
             call_observer: None,
         };
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            // Drive the real retry loop by shortening the first-token window.
-            let messages = provider.build_messages("system", "", Some(&[0u8; 8]));
-            let body = provider.omni_body(true, messages);
-            let url = chat_completions_url(&provider.config.base_url);
             let first = provider
-                .send_streaming_with_first_token_window(
-                    &url,
-                    &body,
-                    &|_| {},
-                    &|| false,
+                .complete_streaming_with_window(
+                    "system",
+                    "",
+                    Some(&[0u8; 8]),
+                    |_| panic!("unexpected text"),
+                    || false,
                     std::time::Duration::from_millis(200),
                 )
                 .await;
@@ -1223,20 +1236,19 @@ mod tests {
                 matches!(first, Err(LLMError::Network(ref message)) if message.contains("stalled")),
                 "first attempt must be reported as stalled"
             );
+            assert_eq!(attempts.load(Ordering::Acquire), 1);
             provider
-                .send_streaming_with_first_token_window(
-                    &url,
-                    &body,
-                    &|_| {},
-                    &|| false,
-                    std::time::Duration::from_millis(200),
-                )
+                .complete_streaming("system", "", Some(&[0u8; 8]), |_| {}, || false)
                 .await
         })
         .await
         .expect("retry must complete");
         assert_eq!(result.expect("second attempt succeeds"), "重试成功");
-        assert_eq!(attempts.load(Ordering::Acquire), 2, "exactly one retry");
+        assert_eq!(
+            attempts.load(Ordering::Acquire),
+            2,
+            "one request per explicit action"
+        );
         server.abort();
     }
 
@@ -1498,7 +1510,7 @@ mod tests {
         assert_eq!(with_observer["stream_options"]["include_usage"], true);
 
         let payload = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"},\"finish_reason\":\"stop\"}]}\r\n\r\n",
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":18,\"prompt_tokens_details\":{\"cached_tokens\":80}}}\r\n\r\n",
             "data: [DONE]\r\n\r\n"
         );

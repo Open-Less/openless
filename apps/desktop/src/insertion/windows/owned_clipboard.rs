@@ -1,20 +1,15 @@
-use openless_desktop_host::insertion::lease::{
-    ClipboardError, ClipboardSnapshot, OwnedRevisionLedger, WriteIntent, WriteOutcome,
-    WriteReceipt, MAX_BACKUP_BYTES,
+use openless_core::text_delivery::lease::{
+    ClipboardError, ClipboardItem, ClipboardSnapshot, OwnedRevisionLedger, WriteIntent,
+    WriteOutcome, WriteReceipt, MAX_BACKUP_BYTES,
 };
 use std::{ffi::c_void, path::Path, sync::OnceLock};
 
 type Handle = *mut c_void;
 
 const CF_TEXT: u32 = 1;
-const CF_BITMAP: u32 = 2;
-const CF_METAFILEPICT: u32 = 3;
 const CF_OEMTEXT: u32 = 7;
-const CF_DIB: u32 = 8;
-const CF_PALETTE: u32 = 9;
 const CF_UNICODETEXT: u32 = 13;
-const CF_ENHMETAFILE: u32 = 14;
-const CF_HDROP: u32 = 15;
+const CF_LOCALE: u32 = 16;
 const CF_DIBV5: u32 = 17;
 
 const GMEM_MOVEABLE_ZEROINIT: u32 = 0x0042;
@@ -179,60 +174,73 @@ unsafe fn register_format(name: &str) -> u32 {
     RegisterClipboardFormatW(wide.as_ptr())
 }
 
-struct HistoryExclusionFormats {
-    exclude_monitor: u32,
-    can_include_history: u32,
-    can_upload_cloud: u32,
+const HISTORY_EXCLUSIONS: [&str; 3] = [
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+];
+
+fn history_exclusion_formats() -> &'static [u32; 3] {
+    static FORMATS: OnceLock<[u32; 3]> = OnceLock::new();
+    FORMATS.get_or_init(|| HISTORY_EXCLUSIONS.map(|name| unsafe { register_format(name) }))
 }
 
-fn history_exclusion_formats() -> &'static HistoryExclusionFormats {
-    static FORMATS: OnceLock<HistoryExclusionFormats> = OnceLock::new();
-    FORMATS.get_or_init(|| unsafe {
-        HistoryExclusionFormats {
-            exclude_monitor: register_format("ExcludeClipboardContentFromMonitorProcessing"),
-            can_include_history: register_format("CanIncludeInClipboardHistory"),
-            can_upload_cloud: register_format("CanUploadToCloudClipboard"),
-        }
-    })
+// Win32 Clipboard Formats: the monitor marker excludes every representation.
+// Local history uses a DWORD. Cloud synchronization is independent.
+fn permits_local_capture(
+    [monitor, history, _]: [u32; 3],
+    available: impl Fn(u32) -> bool,
+    read_dword: impl FnOnce(u32) -> Option<u32>,
+) -> bool {
+    monitor != 0
+        && history != 0
+        && !available(monitor)
+        && (!available(history) || read_dword(history) == Some(1))
 }
 
-fn non_text_registered_formats() -> &'static [u32] {
-    static FORMATS: OnceLock<Vec<u32>> = OnceLock::new();
-    FORMATS.get_or_init(|| {
-        const NAMES: &[&str] = &[
-            "PNG",
-            "JFIF",
-            "GIF",
-            "image/png",
-            "image/jpeg",
-            "image/webp",
-            "FileGroupDescriptorW",
-            "FileGroupDescriptor",
-            "FileNameW",
-            "FileName",
-            "Shell IDList Array",
-            "Preferred DropEffect",
-        ];
-        NAMES
-            .iter()
-            .filter_map(|name| {
-                let id = unsafe { register_format(name) };
-                (id != 0).then_some(id)
-            })
-            .collect()
-    })
+pub(crate) enum OpenOffer {
+    Owned,
+    External,
+    Protected,
 }
 
-fn is_non_text_format(format_id: u32, registered_non_text: &[u32]) -> bool {
-    matches!(
-        format_id,
-        CF_BITMAP | CF_METAFILEPICT | CF_DIB | CF_PALETTE | CF_ENHMETAFILE | CF_HDROP | CF_DIBV5
-    ) || registered_non_text.contains(&format_id)
+// Keep the clipboard open from the revision check through the payload read.
+pub(crate) fn classify_open_offer() -> OpenOffer {
+    let Some(rev) = sequence() else {
+        return OpenOffer::Protected;
+    };
+    if LEDGER.contains(0, rev) {
+        return OpenOffer::Owned;
+    }
+    if permits_local_capture(
+        *history_exclusion_formats(),
+        |format| unsafe { IsClipboardFormatAvailable(format) != 0 },
+        |format| unsafe {
+            let handle = GetClipboardData(format);
+            if handle.is_null() || GlobalSize(handle) < size_of::<u32>() {
+                return None;
+            }
+            let locked = GlobalLockGuard::lock(handle).ok()?;
+            Some(locked.ptr.cast::<u32>().read_unaligned())
+        },
+    ) {
+        OpenOffer::External
+    } else {
+        OpenOffer::Protected
+    }
+}
+
+// Unknown formats can carry application state or protected content.
+// A Unicode string cannot restore an accompanying RTF or HTML offer.
+fn is_non_text_format(format_id: u32) -> bool {
+    !matches!(format_id, CF_TEXT | CF_OEMTEXT | CF_UNICODETEXT | CF_LOCALE)
 }
 
 fn decode_utf16le_clipboard(bytes: &[u8]) -> Result<String, ClipboardError> {
     let units: Vec<u16> = bytes
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes(*pair))
         .take_while(|&unit| unit != 0)
         .collect();
@@ -240,40 +248,90 @@ fn decode_utf16le_clipboard(bytes: &[u8]) -> Result<String, ClipboardError> {
         .map_err(|_| ClipboardError::Unavailable("clipboard UTF-16 text is invalid".into()))
 }
 
-unsafe fn put(format: u32, bytes: &[u8]) -> Result<(), ClipboardError> {
-    let memory = GlobalAlloc(GMEM_MOVEABLE_ZEROINIT, bytes.len().max(1));
-    if memory.is_null() {
-        return Err(ClipboardError::WriteFailed(
-            "clipboard allocation failed".into(),
-        ));
+struct ClipboardData(Handle);
+
+impl ClipboardData {
+    fn prepare(bytes: &[u8]) -> Result<Self, ClipboardError> {
+        unsafe {
+            let memory = GlobalAlloc(GMEM_MOVEABLE_ZEROINIT, bytes.len().max(1));
+            if memory.is_null() {
+                return Err(ClipboardError::WriteFailed(
+                    "clipboard allocation failed".into(),
+                ));
+            }
+            let data = Self(memory);
+            let target = GlobalLock(memory);
+            if target.is_null() {
+                return Err(ClipboardError::WriteFailed("clipboard lock failed".into()));
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+            GlobalUnlock(memory);
+            Ok(data)
+        }
     }
-    let data = GlobalLock(memory);
-    if data.is_null() {
-        GlobalFree(memory);
-        return Err(ClipboardError::WriteFailed("clipboard lock failed".into()));
+
+    fn publish(mut self, format: u32) -> Result<(), ClipboardError> {
+        if unsafe { SetClipboardData(format, self.0) }.is_null() {
+            return Err(ClipboardError::WriteFailed("clipboard write failed".into()));
+        }
+        // A successful SetClipboardData transfers the HGLOBAL to Windows.
+        self.0 = std::ptr::null_mut();
+        Ok(())
     }
-    if !bytes.is_empty() {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-    }
-    GlobalUnlock(memory);
-    if SetClipboardData(format, memory).is_null() {
-        GlobalFree(memory);
-        return Err(ClipboardError::WriteFailed("clipboard write failed".into()));
-    }
-    Ok(())
 }
 
-unsafe fn apply_history_exclusion_hints() {
-    let formats = history_exclusion_formats();
-    let zero_dword = 0u32.to_le_bytes();
-    for format_id in [
-        formats.exclude_monitor,
-        formats.can_include_history,
-        formats.can_upload_cloud,
-    ] {
-        if format_id != 0 {
-            let _ = put(format_id, &zero_dword);
+impl Drop for ClipboardData {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                GlobalFree(self.0);
+            }
         }
+    }
+}
+
+fn unicode_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+// The same registered names on an external offer can signal sensitive data.
+// Only our own writes are known to contain zero DWORD exclusions.
+#[derive(Default)]
+struct TextOffer {
+    has_text: bool,
+    hints: Vec<usize>,
+}
+
+impl TextOffer {
+    fn include(&mut self, format: u32, own_hints: Option<&[u32; 3]>) -> bool {
+        if is_non_text_format(format) {
+            let Some(index) = own_hints.and_then(|ids| ids.iter().position(|&id| id == format))
+            else {
+                return false;
+            };
+            self.hints.push(index);
+        } else if format != CF_LOCALE {
+            self.has_text = true;
+        }
+        true
+    }
+
+    fn snapshot(self, text: String) -> ClipboardSnapshot {
+        if self.hints.is_empty() {
+            return ClipboardSnapshot::Text(text);
+        }
+        let mut formats = Vec::with_capacity(self.hints.len() + 1);
+        for index in self.hints {
+            formats.push((
+                HISTORY_EXCLUSIONS[index].into(),
+                0u32.to_le_bytes().to_vec(),
+            ));
+        }
+        formats.push(("CF_UNICODETEXT".into(), unicode_bytes(&text)));
+        ClipboardSnapshot::Items(vec![ClipboardItem(formats)].into())
     }
 }
 
@@ -338,15 +396,13 @@ pub(crate) fn snapshot() -> Result<(ClipboardSnapshot, u64), ClipboardError> {
             };
         }
 
-        let registered_non_text = non_text_registered_formats();
-        let mut has_text = false;
-        let mut has_non_text = false;
+        let mut offer = TextOffer::default();
+        let own_hints = LEDGER
+            .contains(0, seq as u64)
+            .then(history_exclusion_formats);
         while fmt != 0 {
-            if matches!(fmt, CF_TEXT | CF_OEMTEXT | CF_UNICODETEXT) {
-                has_text = true;
-            }
-            if is_non_text_format(fmt, registered_non_text) {
-                has_non_text = true;
+            if !offer.include(fmt, own_hints) {
+                return Ok((ClipboardSnapshot::NonText, seq as u64));
             }
             SetLastError(0);
             fmt = EnumClipboardFormats(fmt);
@@ -357,12 +413,12 @@ pub(crate) fn snapshot() -> Result<(ClipboardSnapshot, u64), ClipboardError> {
             }
         }
 
-        if has_non_text || !has_text {
+        if !offer.has_text {
             return Ok((ClipboardSnapshot::NonText, seq as u64));
         }
 
         match read_unicode_text_open() {
-            Ok(text) => Ok((ClipboardSnapshot::Text(text), seq as u64)),
+            Ok(text) => Ok((offer.snapshot(text), seq as u64)),
             Err(ClipboardError::TooLarge) => Ok((ClipboardSnapshot::NonText, seq as u64)),
             Err(error) => Err(error),
         }
@@ -371,6 +427,9 @@ pub(crate) fn snapshot() -> Result<(ClipboardSnapshot, u64), ClipboardError> {
 
 pub(crate) fn read_text() -> Result<Option<String>, ClipboardError> {
     let _clipboard = Clipboard::open()?;
+    if matches!(classify_open_offer(), OpenOffer::Protected) {
+        return Err(ClipboardError::Protected);
+    }
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
             return Ok(None);
@@ -383,9 +442,19 @@ fn write_raw(
     format_id: u32,
     bytes: &[u8],
     expected: Option<u64>,
-    intent: WriteIntent,
+    hints: &[u32],
 ) -> Result<WriteOutcome, ClipboardError> {
-    let owner = {
+    let data = ClipboardData::prepare(bytes)?;
+    let mut prepared = Vec::with_capacity(hints.len());
+    for &id in hints {
+        if id == 0 {
+            return Err(ClipboardError::WriteFailed(
+                "clipboard history format unavailable".into(),
+            ));
+        }
+        prepared.push((id, ClipboardData::prepare(&0u32.to_le_bytes())?));
+    }
+    let (owner, accepted) = {
         let clipboard = Clipboard::open()?;
         unsafe {
             if let Some(exp) = expected {
@@ -397,12 +466,19 @@ fn write_raw(
             if EmptyClipboard() == 0 {
                 return Err(ClipboardError::WriteFailed("clipboard clear failed".into()));
             }
-            put(format_id, bytes)?;
-            if matches!(intent, WriteIntent::Transient | WriteIntent::Restore) {
-                apply_history_exclusion_hints();
+        }
+        // Install the exclusions before publishing any sensitive payload.
+        let accepted = prepared
+            .into_iter()
+            .try_for_each(|(id, hint)| hint.publish(id))
+            .and_then(|()| data.publish(format_id));
+        if accepted.is_err() && !hints.is_empty() {
+            // Rollback expects an empty board even when just the metadata was published.
+            unsafe {
+                EmptyClipboard();
             }
         }
-        clipboard.owner
+        (clipboard.owner, accepted)
     };
     // CloseClipboard() has completed synchronously; Windows has finished format synthesis.
     // Verify ownership and record the post-synthesis sequence number without reopening.
@@ -412,6 +488,7 @@ fn write_raw(
         board_id: 0,
     };
     LEDGER.record(receipt);
+    accepted.map_err(|_| ClipboardError::ClearedBeforeFailure(receipt))?;
     Ok(WriteOutcome::Written(receipt))
 }
 
@@ -420,12 +497,39 @@ pub(crate) fn write_text(
     expected: Option<u64>,
     intent: WriteIntent,
 ) -> Result<WriteOutcome, ClipboardError> {
-    let bytes: Vec<u8> = text
-        .encode_utf16()
-        .chain(Some(0))
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    write_raw(CF_UNICODETEXT, &bytes, expected, intent)
+    let hints: &[u32] = if intent == WriteIntent::Transient {
+        history_exclusion_formats()
+    } else {
+        &[]
+    };
+    write_raw(CF_UNICODETEXT, &unicode_bytes(text), expected, hints)
+}
+
+pub(crate) fn restore_items(
+    items: &[ClipboardItem],
+    expected: u64,
+) -> Result<WriteOutcome, ClipboardError> {
+    let invalid = || ClipboardError::WriteFailed("unsupported clipboard snapshot".into());
+    let [ClipboardItem(formats)] = items else {
+        return Err(invalid());
+    };
+    let ((name, bytes), metadata) = formats.split_last().ok_or_else(invalid)?;
+    if name != "CF_UNICODETEXT" || bytes.len() > MAX_BACKUP_BYTES || metadata.is_empty() {
+        return Err(invalid());
+    }
+    let mut hints = Vec::new();
+    for (name, value) in metadata {
+        let index = HISTORY_EXCLUSIONS
+            .iter()
+            .position(|&known| known == name)
+            .ok_or_else(invalid)?;
+        let id = history_exclusion_formats()[index];
+        if value != &0u32.to_le_bytes() || hints.contains(&id) {
+            return Err(invalid());
+        }
+        hints.push(id);
+    }
+    write_raw(CF_UNICODETEXT, bytes, Some(expected), &hints)
 }
 
 pub(crate) fn clear_if_revision(expected: u64) -> Result<WriteOutcome, ClipboardError> {
@@ -497,20 +601,43 @@ pub(crate) fn write_image(
     for pixel in image.pixels() {
         dib.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
     }
-    write_raw(CF_DIBV5, &dib, expected, WriteIntent::Transient)
+    write_raw(CF_DIBV5, &dib, expected, history_exclusion_formats())
 }
 
 pub(crate) fn owns(receipt: &WriteReceipt) -> bool {
     LEDGER.owns(receipt, 0, sequence())
 }
 
-pub(crate) fn is_own_offer() -> bool {
-    sequence().is_some_and(|rev| LEDGER.contains(0, rev))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_capture_respects_monitor_and_history_before_reading_payloads() {
+        let formats = [0xc001, 0xc002, 0xc003];
+        let [monitor, history, cloud] = formats;
+        let without_read = |offers: &[u32]| {
+            permits_local_capture(
+                formats,
+                |id| offers.contains(&id),
+                |_| panic!("unexpected read"),
+            )
+        };
+        assert!(without_read(&[CF_UNICODETEXT]));
+        assert!(without_read(&[15, cloud]));
+        assert!(!without_read(&[CF_DIBV5, monitor, history]));
+        for value in [None, Some(0), Some(1), Some(2)] {
+            let allowed = permits_local_capture(
+                formats,
+                |id| id == history,
+                |id| {
+                    assert_eq!(id, history);
+                    value
+                },
+            );
+            assert_eq!(allowed, value == Some(1));
+        }
+    }
 
     #[test]
     fn utf16le_decoder_handles_padded_global_size_crlf_and_nul_termination() {
@@ -524,15 +651,68 @@ mod tests {
     }
 
     #[test]
+    fn only_owned_text_can_restore_the_registered_exclusions() {
+        let exclusions = [0xc001, 0xc002, 0xc003];
+        let snapshot = |owned: bool, extra: &[u32]| {
+            let mut offer = TextOffer::default();
+            let hints = owned.then_some(&exclusions);
+            for &id in extra
+                .iter()
+                .chain(&[CF_UNICODETEXT, CF_OEMTEXT, CF_TEXT, CF_LOCALE])
+            {
+                if !offer.include(id, hints) {
+                    return ClipboardSnapshot::NonText;
+                }
+            }
+            offer.snapshot("a\r\n🙂".into())
+        };
+        for owned in [false, true] {
+            assert_eq!(
+                snapshot(owned, &[]),
+                ClipboardSnapshot::Text("a\r\n🙂".into())
+            );
+            for other in [0xc004, 0xc005, CF_DIBV5, 15] {
+                assert_eq!(
+                    snapshot(owned, &[exclusions[0], other]),
+                    ClipboardSnapshot::NonText
+                );
+            }
+        }
+        assert_eq!(snapshot(false, &exclusions), ClipboardSnapshot::NonText);
+        for count in 1..=3 {
+            let ClipboardSnapshot::Items(items) = snapshot(true, &exclusions[..count]) else {
+                panic!("the previous manual copy must be restorable");
+            };
+            assert_eq!(items.len(), 1);
+            let formats = &items[0].0;
+            assert_eq!(formats.len(), count + 1);
+            for (index, (name, bytes)) in formats[..count].iter().enumerate() {
+                assert_eq!(name, HISTORY_EXCLUSIONS[index]);
+                assert_eq!(bytes, &[0, 0, 0, 0]);
+            }
+            assert_eq!(formats[count].0, "CF_UNICODETEXT");
+            assert_eq!(
+                decode_utf16le_clipboard(&formats[count].1).unwrap(),
+                "a\r\n🙂"
+            );
+        }
+    }
+
+    #[test]
     fn non_text_classifier_protects_images_and_files_while_allowing_text_formats() {
-        let registered = [49152, 49153];
-        assert!(is_non_text_format(CF_HDROP, &registered));
-        assert!(is_non_text_format(CF_DIB, &registered));
-        assert!(is_non_text_format(CF_DIBV5, &registered));
-        assert!(is_non_text_format(CF_BITMAP, &registered));
-        assert!(is_non_text_format(49152, &registered));
-        assert!(!is_non_text_format(CF_UNICODETEXT, &registered));
-        assert!(!is_non_text_format(CF_TEXT, &registered));
-        assert!(!is_non_text_format(16, &registered)); // CF_LOCALE
+        const CF_BITMAP: u32 = 2;
+        const CF_DIB: u32 = 8;
+        const CF_HDROP: u32 = 15;
+        assert!(is_non_text_format(CF_HDROP));
+        assert!(is_non_text_format(CF_DIB));
+        assert!(is_non_text_format(CF_DIBV5));
+        assert!(is_non_text_format(CF_BITMAP));
+        assert!(is_non_text_format(49152));
+        assert!(is_non_text_format(49153));
+        assert!(is_non_text_format(65534));
+        assert!(!is_non_text_format(CF_OEMTEXT));
+        assert!(!is_non_text_format(CF_UNICODETEXT));
+        assert!(!is_non_text_format(CF_TEXT));
+        assert!(!is_non_text_format(16)); // CF_LOCALE
     }
 }

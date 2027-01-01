@@ -1,6 +1,10 @@
-use super::{map_insert_status, BackendSlot};
 use crate::desktop_host::runtime;
+use crate::selection::{self, SelectionInsertionTarget};
 use futures_util::future::BoxFuture;
+use openless_core::text_delivery::{
+    clipboard_delivery::{CopyMode, PasteMode},
+    direct_delivery, needs_receipt, Permission,
+};
 use openless_core::{BackendError, BackendErrorCode, InsertOutcome, SessionId};
 use parking_lot::Mutex;
 use std::{
@@ -32,12 +36,7 @@ pub(super) trait SelectionPlatformBridge: Send + Sync {
         &self,
         target: &crate::selection::SelectionInsertionTarget,
         text: &str,
-    ) -> Result<(), BackendError> {
-        crate::selection::protect_selection_original(target, text).map_err(|error| {
-            log::warn!("[selection] protect_selection_original failed: {error}");
-            BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
-        })
-    }
+    ) -> Result<(), BackendError>;
     fn apply(
         &self,
         target: &crate::selection::SelectionInsertionTarget,
@@ -56,9 +55,36 @@ pub(super) trait SelectionPlatformBridge: Send + Sync {
     }
 }
 
-struct NativeSelectionPlatformBridge(BackendSlot);
+struct NativeSelectionPlatformBridge {
+    preferences: Arc<openless_core::PreferencesStore>,
+    clipboard: crate::insertion::Clipboard,
+}
 
 impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
+    fn protect_original(
+        &self,
+        target: &crate::selection::SelectionInsertionTarget,
+        text: &str,
+    ) -> Result<(), BackendError> {
+        let revision = self
+            .clipboard
+            .copy(text, CopyMode::Recovery, || {
+                !selection::selection_insertion_target_is_cancelled(target)
+                    && !selection::secure_input_focused()
+            })
+            .map_err(|error| {
+                log::warn!("[selection] original copy failed: {error}");
+                BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
+            })?
+            .ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "selectionOriginalCopyFailed",
+                )
+            })?;
+        *target.original_clipboard.lock() = Some(revision);
+        Ok(())
+    }
     fn capture(
         &self,
         allow_caret: bool,
@@ -79,7 +105,7 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
             ));
         }
         let source_app = crate::selection::front_app_for_target(&target);
-        let text = crate::selection::capture_selection_text(&mut target)?;
+        let text = crate::selection::capture_selection_text(&self.clipboard, &mut target)?;
         if !crate::selection::capture_is_current(&target) {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -109,96 +135,161 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
         replacement_text: &str,
         reactivate: bool,
     ) -> Result<InsertOutcome, BackendError> {
-        if reactivate && !crate::selection::reactivate_selection_insertion_target(target) {
-            return crate::selection::selection_result_fallback(target, replacement_text);
+        let backup = || selection_result_fallback(&self.clipboard, target, replacement_text);
+        if (reactivate && !selection::reactivate_selection_insertion_target(target))
+            || selection::is_read_only_target(target)
+        {
+            return backup();
         }
-        if source_text.is_empty() {
-            let Some(core) = self.0.lock().as_ref().and_then(std::sync::Weak::upgrade) else {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "Core unavailable",
-                ));
-            };
-            let prefs = core.get_preferences();
-            let expected = *target.original_clipboard.lock();
-            if expected.is_none() || !crate::selection::verified_caret(target) {
-                return crate::selection::selection_result_fallback(target, replacement_text);
-            }
-            return apply_with_receipt(target, source_text, replacement_text, |inserter| {
-                map_insert_status(inserter.insert_guarded(
-                    replacement_text,
-                    prefs.restore_clipboard_after_paste,
-                    prefs.paste_shortcut,
-                    expected,
-                    || crate::selection::verified_caret(target),
-                ))
-            });
-        }
-        let validation = crate::selection::validate_selection_insertion_target(target, source_text);
-        if validation.error_code().is_some() {
-            return crate::selection::selection_result_fallback(target, replacement_text);
-        }
-        let result = apply_with_receipt(target, source_text, replacement_text, |_inserter| {
-            crate::selection::insert_selection_result(
-                target,
-                source_text,
-                replacement_text,
-                #[cfg(target_os = "macos")]
-                _inserter,
-            )
-        });
-        match result {
-            Err(error) if error.code == BackendErrorCode::OutcomeUnknown => {
-                // Only a guarded clipboard backup remains safe after submission.
-                openless_desktop_host::selection::direct_delivery::fallback_result(
-                    error,
-                    crate::selection::selection_result_fallback(target, replacement_text),
+        let caret = source_text.is_empty();
+        if (caret && !selection::verified_caret(target))
+            || (!caret
+                && selection::validate_selection_insertion_target(
+                    &self.clipboard,
+                    target,
+                    source_text,
                 )
-            }
-            other => other,
+                .error_code()
+                .is_some())
+        {
+            return backup();
         }
+        // A clipboard re-probe can have restored the original under a new revision.
+        let expected = *target.original_clipboard.lock();
+        let mode = PasteMode::for_selection(expected).map_err(|_| {
+            BackendError::new(BackendErrorCode::InvalidState, "selectionResultInHistory")
+                .target_unavailable()
+        })?;
+        let prefs = self.preferences.get();
+        apply_with_receipt(
+            &self.clipboard,
+            target,
+            source_text,
+            replacement_text,
+            |current| {
+                let native = target.is_native_bound();
+                let paste = || {
+                    self.clipboard.paste(
+                        Some(target),
+                        replacement_text,
+                        caret && prefs.restore_clipboard_after_paste,
+                        if caret {
+                            prefs.paste_shortcut
+                        } else {
+                            crate::types::PasteShortcut::CtrlV
+                        },
+                        mode,
+                        || {
+                            if selection::selection_insertion_target_is_cancelled(target) {
+                                Permission::Cancelled
+                            } else if selection::secure_input_focused() {
+                                Permission::Secure
+                            } else if current()
+                                && (if native {
+                                    selection::selection_insertion_target_is_current(target)
+                                } else {
+                                    selection::non_native_paste_is_current(target)
+                                })
+                            {
+                                Permission::Allowed
+                            } else {
+                                Permission::Moved
+                            }
+                        },
+                    )
+                };
+                if caret || !native {
+                    return direct_delivery::finish_selection_paste(paste(), backup);
+                }
+                direct_delivery::deliver(
+                    || {
+                        let session = self.clipboard.session();
+                        let _delivery = session.lock();
+                        direct_delivery::native_result(
+                            crate::host_document::replace_selection_direct(
+                                source_text,
+                                replacement_text,
+                                || {
+                                    current()
+                                        && selection::selection_insertion_target_is_current(target)
+                                },
+                                target,
+                            ),
+                        )
+                    },
+                    |error| {
+                        direct_delivery::after_selection_rejection(
+                            error,
+                            || paste().outcome(),
+                            backup,
+                        )
+                    },
+                )
+            },
+        )
     }
 }
 
-fn needs_receipt(result: &Result<InsertOutcome, BackendError>) -> bool {
-    matches!(result, Ok(InsertOutcome::PasteSent))
-        || result
-            .as_ref()
-            .is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown)
+fn selection_result_fallback(
+    clipboard: &crate::insertion::Clipboard,
+    target: &SelectionInsertionTarget,
+    text: &str,
+) -> Result<InsertOutcome, BackendError> {
+    let expected = *target.original_clipboard.lock();
+    let receipt = clipboard
+        .copy(text, CopyMode::IfCurrent(expected), || {
+            !selection::selection_insertion_target_is_cancelled(target)
+                && !selection::secure_input_focused()
+        })
+        .map_err(super::platform_error)?;
+    if receipt.is_some() {
+        Ok(InsertOutcome::CopiedFallback)
+    } else if selection::selection_insertion_target_is_cancelled(target) {
+        Err(BackendError::new(
+            BackendErrorCode::Cancelled,
+            "selection session cancelled",
+        ))
+    } else {
+        Err(
+            BackendError::new(BackendErrorCode::InvalidState, "selectionResultInHistory")
+                .target_unavailable(),
+        )
+    }
 }
 
 /// Selection edits and caret-only voice actions need the same before/after
 /// evidence as ordinary dictation. The writer is consumed exactly once.
 fn apply_with_receipt(
+    _clipboard: &crate::insertion::Clipboard,
     target: &crate::selection::SelectionInsertionTarget,
     _source: &str,
     text: &str,
-    write: impl FnOnce(&crate::insertion::TextInserter) -> Result<InsertOutcome, BackendError>,
+    write: impl FnOnce(&dyn Fn() -> bool) -> Result<InsertOutcome, BackendError>,
 ) -> Result<InsertOutcome, BackendError> {
     let epoch = openless_core::dictation_references::observed_input_epoch();
     let current = || {
         !crate::selection::selection_insertion_target_is_cancelled(target)
             && openless_core::dictation_references::observed_input_epoch() == epoch
     };
-    let guarded_write = |inserter: &crate::insertion::TextInserter| {
+    let guarded_write = |guard: &dyn Fn() -> bool| {
         if !current() {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "selectionPolishTargetChanged",
             ));
         }
-        write(inserter)
+        write(guard)
     };
     #[cfg(target_os = "macos")]
     let (result, confirmed) = {
-        let Some(proof) = crate::host_document::macos::paste_baseline(target, _source, text)
-            .filter(|proof| crate::host_document::macos::unchanged_before_write(target, proof))
-            .map(Arc::new)
+        let Some(proof) =
+            crate::host_document::macos::paste_baseline(target, _source, text).map(Arc::new)
         else {
-            return crate::selection::selection_result_fallback(target, text);
+            return selection_result_fallback(_clipboard, target, text);
         };
-        let inserter = crate::insertion::TextInserter::for_selection(target, epoch, proof.clone());
-        let result = guarded_write(&inserter);
+        let result = guarded_write(&|| {
+            current() && crate::host_document::macos::unchanged_before_write(target, &proof)
+        });
         let reported_success = matches!(result, Ok(InsertOutcome::Inserted));
         let confirmed = (reported_success || needs_receipt(&result))
             && crate::host_document::macos::observe_paste_receipt(target, text, &proof, epoch);
@@ -214,7 +305,7 @@ fn apply_with_receipt(
     let (result, confirmed) = {
         let (result, caret) =
             crate::host_document::insert_with_delivery_check(target, text, current, || {
-                let result = guarded_write(&crate::insertion::TextInserter::new());
+                let result = guarded_write(&current);
                 let verify = needs_receipt(&result);
                 (result, verify)
             });
@@ -272,8 +363,14 @@ pub(super) struct NativeSelectionRuntime {
 }
 
 impl NativeSelectionRuntime {
-    pub(super) fn new(backend: BackendSlot) -> Self {
-        Self::with_bridge(Arc::new(NativeSelectionPlatformBridge(backend)))
+    pub(super) fn new(
+        preferences: Arc<openless_core::PreferencesStore>,
+        clipboard: crate::insertion::Clipboard,
+    ) -> Self {
+        Self::with_bridge(Arc::new(NativeSelectionPlatformBridge {
+            preferences,
+            clipboard,
+        }))
     }
 
     pub(super) fn with_bridge(bridge: Arc<dyn SelectionPlatformBridge>) -> Self {

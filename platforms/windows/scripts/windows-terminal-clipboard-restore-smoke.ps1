@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "windows-smoke.ps1")
 
 Add-Type @"
 using System;
@@ -17,6 +18,9 @@ public static class ClipboardRestoreSmokeWin32 {
 
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
 
   [DllImport("user32.dll")]
   public static extern void keybd_event(byte bVk, byte bScan, int dwFlags, UIntPtr dwExtraInfo);
@@ -54,21 +58,6 @@ function Send-EnterKey {
   Send-KeyEdge 0x0D $true $false
 }
 
-function Wait-ProcessWindow($ProcessName, $After, $TimeoutSeconds) {
-  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  while ((Get-Date) -lt $deadline) {
-    $candidate = Get-Process $ProcessName -ErrorAction SilentlyContinue |
-      Where-Object { $_.StartTime -ge $After -and $_.MainWindowHandle -ne 0 } |
-      Sort-Object StartTime -Descending |
-      Select-Object -First 1
-    if ($null -ne $candidate) {
-      return $candidate
-    }
-    Start-Sleep -Milliseconds 300
-  }
-  return $null
-}
-
 function Focus-Window($Process) {
   if ($null -eq $Process -or $Process.MainWindowHandle -eq 0) {
     throw "Target window is unavailable."
@@ -76,30 +65,28 @@ function Focus-Window($Process) {
   [ClipboardRestoreSmokeWin32]::ShowWindow($Process.MainWindowHandle, 9) | Out-Null
   [ClipboardRestoreSmokeWin32]::SetForegroundWindow($Process.MainWindowHandle) | Out-Null
   Start-Sleep -Milliseconds 500
+  if ([ClipboardRestoreSmokeWin32]::GetForegroundWindow() -ne $Process.MainWindowHandle) {
+    throw "Another application has focus."
+  }
 }
 
 function Start-TargetWindow($TargetName) {
-  $startedAt = Get-Date
   switch ($TargetName) {
-    "notepad" {
-      Start-Process notepad.exe | Out-Null
-      return Wait-ProcessWindow "notepad" $startedAt 15
-    }
-    "powershell" {
-      Start-Process powershell.exe -ArgumentList "-NoLogo" | Out-Null
-      return Wait-ProcessWindow "powershell" $startedAt 15
-    }
-    "cmd" {
-      Start-Process cmd.exe | Out-Null
-      return Wait-ProcessWindow "cmd" $startedAt 15
-    }
+    "notepad" { return Start-Process notepad.exe -PassThru }
+    "powershell" { return Start-Process powershell.exe -ArgumentList "-NoLogo", "-NoProfile" -PassThru }
+    "cmd" { return Start-Process cmd.exe -ArgumentList "/d" -PassThru }
     "wt" {
-      $wt = Get-Command wt.exe -ErrorAction SilentlyContinue
-      if ($null -eq $wt) {
-        throw "wt.exe was not found."
+      $wt = Get-Command wt.exe -ErrorAction Stop
+      $title = "OpenLess-$([guid]::NewGuid())"
+      Start-Process $wt.Source -ArgumentList "-w", "new", "new-tab", "--title", $title, "--suppressApplicationTitle", "powershell.exe", "-NoLogo", "-NoProfile"
+      $deadline = (Get-Date).AddSeconds(20)
+      while ((Get-Date) -lt $deadline) {
+        $window = Get-Process -Name WindowsTerminal -ErrorAction SilentlyContinue |
+          Where-Object { $_.MainWindowTitle -eq $title }
+        if (@($window).Count -eq 1) { return $window }
+        Start-Sleep -Milliseconds 250
       }
-      Start-Process $wt.Source -ArgumentList "new-tab", "powershell.exe", "-NoLogo" | Out-Null
-      return Wait-ProcessWindow "WindowsTerminal" $startedAt 20
+      throw "The private Windows Terminal window did not open."
     }
   }
 }
@@ -118,18 +105,9 @@ function Wait-FileText($Path, $Expected, $TimeoutSeconds) {
   return $false
 }
 
-function Restore-ClipboardValue($Value) {
-  if ($null -eq $Value) {
-    cmd /c "echo off | clip" | Out-Null
-    return
-  }
-  Set-Clipboard -Value $Value
-}
-
+Assert-DisposableSmokeAccount
 $marker = "OPENLESS_CLIPBOARD_RESTORE_OK"
-$outputPath = Join-Path $env:TEMP "openless-clipboard-restore-$Target.txt"
-Remove-Item -LiteralPath $outputPath -Force -ErrorAction SilentlyContinue
-$previousClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+$outputPath = Join-Path $env:TEMP "openless-clipboard-restore-$([guid]::NewGuid()).txt"
 
 switch ($Target) {
   "notepad" {
@@ -149,13 +127,16 @@ try {
   if ($null -eq $targetProcess) {
     throw "Failed to start target window: $Target"
   }
+  Wait-SmokeWindow $targetProcess 15
+  $windowHandle = $targetProcess.MainWindowHandle
   Focus-Window $targetProcess
-  Set-Clipboard -Value $payload
+  $sequence = Set-SmokeClipboard $payload
   Start-Sleep -Milliseconds 150
 
   Send-CtrlChord 0x56
   Start-Sleep -Milliseconds $RestoreDelayMs
-  Restore-ClipboardValue $previousClipboard
+  # A delayed terminal must never execute the user's original clipboard.
+  Set-SmokeClipboard 'OPENLESS_OLDER_CLIPBOARD' $sequence | Out-Null
 
   if ($Target -eq "notepad") {
     Start-Sleep -Milliseconds $PasteSettleDelayMs
@@ -169,6 +150,9 @@ try {
     }
   } else {
     Start-Sleep -Milliseconds 120
+    if ([ClipboardRestoreSmokeWin32]::GetForegroundWindow() -ne $windowHandle) {
+      throw "Terminal lost focus before Enter."
+    }
     Send-EnterKey
     if (-not (Wait-FileText $outputPath $marker 6)) {
       throw "Terminal target did not execute the pasted command before clipboard restore."
@@ -177,8 +161,14 @@ try {
 
   Write-Host "[ok] target=$Target restoreDelayMs=$RestoreDelayMs"
 } finally {
-  Restore-ClipboardValue $previousClipboard
-  if ($null -ne $targetProcess) {
-    Stop-Process -Id $targetProcess.Id -Force -ErrorAction SilentlyContinue
+  if ($Target -eq 'wt') {
+    # The Terminal broker may own other sessions. Close only our unique window.
+    if ($targetProcess -and -not $targetProcess.HasExited) {
+      $targetProcess.Refresh()
+      if ($targetProcess.MainWindowHandle -eq $windowHandle) { $targetProcess.CloseMainWindow() | Out-Null }
+    }
+  } else {
+    Stop-SmokeProcess $targetProcess
   }
+  Remove-Item -LiteralPath $outputPath -Force -ErrorAction SilentlyContinue
 }

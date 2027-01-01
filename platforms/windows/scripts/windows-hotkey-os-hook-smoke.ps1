@@ -7,21 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if ([string]::IsNullOrWhiteSpace($ExePath)) {
-  $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
-  $ExePath = Join-Path $repoRoot "apps\desktop\target\x86_64-pc-windows-gnu\release\openless.exe"
-}
-
-if (-not $env:SystemDrive) {
-  $env:SystemDrive = "C:"
-}
-if (-not $env:ProgramData) {
-  $env:ProgramData = Join-Path $env:SystemDrive "ProgramData"
-}
-
-if (-not (Test-Path $ExePath)) {
-  throw "OpenLess executable not found: $ExePath"
-}
+. (Join-Path $PSScriptRoot 'windows-smoke.ps1')
 
 Add-Type @"
 using System;
@@ -33,6 +19,9 @@ public static class OpenLessInput {
 
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
 
   [DllImport("user32.dll")]
   public static extern void keybd_event(byte bVk, byte bScan, int dwFlags, UIntPtr dwExtraInfo);
@@ -93,20 +82,6 @@ public static class OpenLessInput {
 }
 "@
 
-function Wait-LogPattern($Path, $Pattern, $TimeoutSeconds) {
-  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  while ((Get-Date) -lt $deadline) {
-    if (Test-Path $Path) {
-      $text = Get-Content -Raw $Path
-      if ($text -match $Pattern) {
-        return $true
-      }
-    }
-    Start-Sleep -Milliseconds 250
-  }
-  return $false
-}
-
 function Get-KeyScanCode($Vk) {
   switch ([int]$Vk) {
     0xA0 { return 0x2A }
@@ -163,17 +138,6 @@ function Get-LogCount($Path, $Pattern) {
   return ([regex]::Matches((Get-Content -Raw $Path), $Pattern)).Count
 }
 
-function Wait-LogCount($Path, $Pattern, $Minimum, $TimeoutSeconds) {
-  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  while ((Get-Date) -lt $deadline) {
-    if ((Get-LogCount $Path $Pattern) -ge $Minimum) {
-      return $true
-    }
-    Start-Sleep -Milliseconds 250
-  }
-  return $false
-}
-
 function Focus-Window($Process) {
   if ($null -eq $Process -or $Process.MainWindowHandle -eq 0) {
     return $false
@@ -181,88 +145,50 @@ function Focus-Window($Process) {
   [OpenLessInput]::ShowWindow($Process.MainWindowHandle, 9) | Out-Null
   [OpenLessInput]::SetForegroundWindow($Process.MainWindowHandle) | Out-Null
   Start-Sleep -Milliseconds 500
-  return $true
+  return [OpenLessInput]::GetForegroundWindow() -eq $Process.MainWindowHandle
 }
 
-function Wait-ProcessWindow($ProcessName, $After, $TimeoutSeconds) {
-  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  while ((Get-Date) -lt $deadline) {
-    $candidates = Get-Process $ProcessName -ErrorAction SilentlyContinue |
-      Where-Object { $_.StartTime -ge $After -and $_.MainWindowHandle -ne 0 } |
-      Sort-Object StartTime -Descending
-    $windowProcess = @($candidates) | Select-Object -First 1
-    if ($null -ne $windowProcess) {
-      return $windowProcess
-    }
-    Start-Sleep -Milliseconds 300
-  }
-  return $null
-}
-
-$logPath = Join-Path $env:LOCALAPPDATA "OpenLess\Logs\openless.log"
-Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
-Get-Process openless -ErrorAction SilentlyContinue | Stop-Process -Force
-
-Write-Host "== Windows OS hotkey hook smoke =="
-$env:OPENLESS_SHOW_MAIN_ON_START = "1"
-try {
-  Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path $ExePath -Parent) | Out-Null
-} finally {
-  Remove-Item Env:OPENLESS_SHOW_MAIN_ON_START -ErrorAction SilentlyContinue
-}
-
-$notepad = $null
-try {
-  if (-not (Wait-LogPattern $logPath "hotkey listener installed|Windows low-level keyboard hook" $TimeoutSeconds)) {
-    throw "Windows low-level keyboard hook was not installed within $TimeoutSeconds seconds."
-  }
-
-  $notepadStart = Get-Date
-  Start-Process notepad.exe | Out-Null
-  $notepad = Wait-ProcessWindow "notepad" $notepadStart 15
+Assert-DisposableSmokeAccount
+Invoke-OpenLessSmoke $ExePath {
+  param($smoke)
+  $logPath = $smoke.Log
+  $desktop = Start-SmokeDesktop $smoke $TimeoutSeconds
+  $notepad = Start-SmokeProcess $smoke 'notepad.exe'
+  Wait-SmokeWindow $notepad 15
   if (-not (Focus-Window $notepad)) {
     throw "Notepad window could not be focused."
   }
 
-  $methods = @("keybd_event", "SendInput")
-  foreach ($method in $methods) {
-    $pressedBefore = Get-LogCount $logPath "\[hotkey\] Windows trigger pressed"
-    $releasedBefore = Get-LogCount $logPath "\[hotkey\] Windows trigger released"
-    $coordPressedBefore = Get-LogCount $logPath "\[coord\] hotkey pressed"
-    Write-Host "Testing injected $method does not trigger ($Iterations down/up cycles)..."
-
-    for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
-      Send-KeyEdge $VirtualKey $false $method
-      Start-Sleep -Milliseconds 35
-      Send-KeyEdge $VirtualKey $true $method
-      Start-Sleep -Milliseconds 35
-    }
-
-    Start-Sleep -Milliseconds 500
-    if ((Get-LogCount $logPath "\[hotkey\] Windows trigger pressed") -ne $pressedBefore) {
-      throw "$method unexpectedly triggered Windows hotkey pressed events for injected input."
-    }
-    if ((Get-LogCount $logPath "\[hotkey\] Windows trigger released") -ne $releasedBefore) {
-      throw "$method unexpectedly triggered Windows hotkey released events for injected input."
-    }
-    if ((Get-LogCount $logPath "\[coord\] hotkey pressed") -ne $coordPressedBefore) {
-      throw "$method unexpectedly triggered coordinator hotkey pressed events for injected input."
-    }
-    Write-Host "[ok] $method injected input did not trigger hotkey events."
-  }
-
-  $previousClipboard = $null
-  $clipboardSaved = $false
   try {
-    $previousClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
-    $clipboardSaved = $true
-  } catch {
-    $clipboardSaved = $false
-  }
+    $methods = @("keybd_event", "SendInput")
+    foreach ($method in $methods) {
+      $pressedBefore = Get-LogCount $logPath "\[hotkey\] Windows trigger pressed"
+      $releasedBefore = Get-LogCount $logPath "\[hotkey\] Windows trigger released"
+      $capturesBefore = Get-LogCount $logPath "phase=capture_open"
+      Write-Host "Testing injected $method does not trigger ($Iterations down/up cycles)..."
 
-  try {
+      for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
+        Send-KeyEdge $VirtualKey $false $method
+        Start-Sleep -Milliseconds 35
+        Send-KeyEdge $VirtualKey $true $method
+        Start-Sleep -Milliseconds 35
+      }
+
+      Start-Sleep -Milliseconds 500
+      if ((Get-LogCount $logPath "\[hotkey\] Windows trigger pressed") -ne $pressedBefore) {
+        throw "$method unexpectedly triggered Windows hotkey pressed events for injected input."
+      }
+      if ((Get-LogCount $logPath "\[hotkey\] Windows trigger released") -ne $releasedBefore) {
+        throw "$method unexpectedly triggered Windows hotkey released events for injected input."
+      }
+      if ((Get-LogCount $logPath "phase=capture_open") -ne $capturesBefore) {
+        throw "$method unexpectedly triggered a capture attempt for injected input."
+      }
+      Write-Host "[ok] $method injected input did not trigger hotkey events."
+    }
+
     $sentinel = "openless-hook-probe-$([guid]::NewGuid().ToString('N'))"
-    Set-Clipboard -Value $sentinel
+    $sequence = Set-SmokeClipboard $sentinel
     if (-not (Focus-Window $notepad)) {
       throw "Notepad window could not be focused for Ctrl+V passthrough probe."
     }
@@ -275,7 +201,7 @@ try {
     Send-KeyEdge 0xA3 $true "SendInput"
     Start-Sleep -Milliseconds 250
 
-    Set-Clipboard -Value "openless-hook-cleared"
+    Set-SmokeClipboard "openless-hook-cleared" $sequence | Out-Null
     Send-KeyEdge 0xA2 $false "SendInput"
     Start-Sleep -Milliseconds 25
     Send-KeyEdge 0x41 $false "SendInput"
@@ -307,26 +233,14 @@ try {
       Start-Sleep -Milliseconds 100
     }
     if ($pasted -ne $sentinel) {
-      throw "Injected RightControl+V was swallowed or altered (expected sentinel, got '$pasted')."
+      throw "Injected RightControl+V was swallowed or altered."
     }
     Write-Host "[ok] Injected RightControl+V passed through unswallowed."
+
+    Write-Host "[ok] Windows low-level hook ignored injected keybd_event/SendInput for vk=$VirtualKey and did not swallow Ctrl+V. Physical state machine is verified by unit tests."
+    if ($desktop.HasExited) { throw "OpenLess exited during the hook probe." }
   } finally {
-    if ($clipboardSaved) {
-      if ([string]::IsNullOrEmpty($previousClipboard)) {
-        cmd.exe /c "echo off | clip" | Out-Null
-      } else {
-        Set-Clipboard -Value $previousClipboard
-      }
-    }
+    Release-AllModifiers
   }
-
-  Write-Host "[ok] Windows low-level hook ignored injected keybd_event/SendInput for vk=$VirtualKey and did not swallow Ctrl+V. Physical state machine is verified by unit tests."
-} finally {
-  Release-AllModifiers
-  if ($null -ne $notepad) {
-    Stop-Process -Id $notepad.Id -Force -ErrorAction SilentlyContinue
-  }
-  Get-Process openless -ErrorAction SilentlyContinue | Stop-Process -Force
 }
-
 Write-Host "Windows OS hotkey hook smoke passed."

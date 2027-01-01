@@ -514,7 +514,7 @@ impl MockInput {
                     if hang_flag.load(Ordering::SeqCst) {
                         return true;
                     }
-                    let xml = "<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CommitText'/><method name='GetSelectionText'/></interface></node>";
+                    let xml = "<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CaptureFocusedDictationTarget'><arg type='s'/><arg direction='out' type='i'/></method><method name='CommitDictationTarget'><arg type='s'/><arg type='s'/><arg direction='out' type='i'/></method><method name='CancelDictationTarget'/><method name='GetSelectionText'/></interface></node>";
                     let _ = conn.send(message.method_return().append1(xml));
                     true
                 }),

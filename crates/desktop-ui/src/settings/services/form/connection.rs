@@ -48,11 +48,9 @@ impl Workspace {
                 )
             })
             .collect();
-        let picker = self.picker(
-            "provider",
-            self.provider_label(kind, id),
-            names,
-            cx,
+        let picker = self.dropdown(
+            crate::ui::Dropdown::new("provider", self.provider_label(kind, id), names),
+            cx.weak_entity(),
             move |s, i, _, cx| {
                 let ty = options[i].provider_type.as_str().to_owned();
                 s.before_channel_change(Next::Provider(ty), cx);
@@ -125,11 +123,9 @@ impl Workspace {
                 self.t("settings.providers.presetListLabel"),
                 models.len()
             );
-            let picker = self.picker(
-                "model-list",
-                count_label,
-                entries,
-                cx,
+            let picker = self.dropdown(
+                crate::ui::Dropdown::new("model-list", count_label, entries),
+                cx.weak_entity(),
                 move |s, i, w, cx| s.set_channel_field(model, models[i].clone(), w, cx),
             );
             controls = controls.child(div().min_w_0().max_w(relative(0.32)).child(picker));

@@ -313,12 +313,11 @@ impl SelectionServiceInner {
             .as_deref()
             .map(str::trim)
             .filter(|instruction| !instruction.is_empty());
-        let uses_llm = style_pack.base_mode != crate::types::PolishMode::Raw
-            || selection_prompt
-                != crate::style_packs::default_selection_polish_style_prompt_for_mode(
-                    crate::types::PolishMode::Raw,
-                )
-            || instruction.is_some();
+        let uses_llm = crate::style_packs::selection_requires_llm(
+            style_pack.base_mode,
+            &selection_prompt,
+            instruction.is_some(),
+        );
         if let Some(block) = instruction.and_then(crate::prompts::selection_instruction_block) {
             selection_prompt = format!("{selection_prompt}\n\n{block}");
         }
@@ -352,7 +351,7 @@ impl SelectionServiceInner {
         context.asr.prompt = None;
         context.polish.mode = style_pack.base_mode;
         context.polish.style_system_prompt = selection_prompt;
-        context.polish.selection_input = true;
+        context.polish.input_kind = crate::PromptInputKind::SelectedText;
         context.polish.translation_active = false;
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;
@@ -400,7 +399,7 @@ impl SelectionServiceInner {
         context.asr.prompt = None;
         context.polish.mode = style_pack.base_mode;
         context.polish.style_system_prompt = instruction_block;
-        context.polish.selection_input = true;
+        context.polish.input_kind = crate::PromptInputKind::SelectedText;
         context.polish.translation_active = false;
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;

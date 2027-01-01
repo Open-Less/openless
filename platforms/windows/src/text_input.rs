@@ -314,18 +314,31 @@ mod tests {
                 reason: GuardedSendInputStopReason::SendFailed
             }
         );
-        assert_eq!(
-            drive_guarded_sendinput("abc", || Ok(()), || Ok(()), |_| Dispatch::NotSent, |_| {}),
-            GuardedSendInputResult::StoppedBeforeAnyInput(GuardedSendInputStopReason::SendFailed)
-        );
-
-        let mut sent = 0usize;
+        let mut attempts = 0;
         assert_eq!(
             drive_guarded_sendinput(
                 "abc",
                 || Ok(()),
                 || Ok(()),
                 |_| {
+                    attempts += 1;
+                    Dispatch::NotSent
+                },
+                |_| panic!("a rejected event cannot require a wait"),
+            ),
+            GuardedSendInputResult::StoppedBeforeAnyInput(GuardedSendInputStopReason::SendFailed)
+        );
+        assert_eq!(attempts, 1);
+
+        let mut sent = 0usize;
+        attempts = 0;
+        assert_eq!(
+            drive_guarded_sendinput(
+                "abc",
+                || Ok(()),
+                || Ok(()),
+                |_| {
+                    attempts += 1;
                     if sent == 1 {
                         Dispatch::NotSent
                     } else {
@@ -340,6 +353,7 @@ mod tests {
                 reason: GuardedSendInputStopReason::SendFailed,
             }
         );
+        assert_eq!((attempts, sent), (2, 1));
     }
 
     #[test]

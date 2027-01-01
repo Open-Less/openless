@@ -143,9 +143,49 @@ async fn conflict_and_delete(a: &OpenLessBackend, b: &OpenLessBackend) {
         .await
         .unwrap_err();
     assert_eq!(stale.message, "busy");
-    b.sync_resolve_conflict(conflict.conflict_id, versions, selected)
+    // A chooses first. B still has exactly the candidates it reviewed.
+    let left = a.sync_list_conflicts().await.unwrap().pop().unwrap();
+    assert_eq!(left.reviewed_versions, versions);
+    let resolved = a
+        .sync_resolve_conflict(
+            left.conflict_id,
+            left.reviewed_versions,
+            Some(version("Edited on A")),
+        )
         .await
         .unwrap();
+    assert_eq!(resolved.state, SyncState::Ready);
+    assert_ne!(resolved.remote_pin, b.sync_status().unwrap().remote_pin);
+    let raced = b
+        .sync_resolve_conflict(
+            conflict.conflict_id.clone(),
+            versions.clone(),
+            selected.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raced.state, SyncState::Conflict);
+    assert_eq!(raced.conflict_count, 1);
+    assert_eq!(
+        b.sync_list_conflicts().await.unwrap()[0].reviewed_versions,
+        versions
+    );
+
+    // Once a third local edit is visible, the original review is out of date.
+    b.update_vocabulary_phrase(&item.id, "New local edit".into())
+        .unwrap();
+    let latest = b.sync_list_conflicts().await.unwrap().pop().unwrap();
+    assert_eq!(latest.reviewed_versions.len(), 3);
+    assert!(latest.reviewed_versions.is_superset(&versions));
+    let stale = b
+        .sync_resolve_conflict(conflict.conflict_id, versions, selected.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(stale.message, "busy");
+    b.sync_resolve_conflict(latest.conflict_id, latest.reviewed_versions, selected)
+        .await
+        .unwrap();
+    println!("REVIEW remote_unseen=conflict local_candidates=3 old_review=busy");
     a.sync_now().await.unwrap();
     for backend in [a, b] {
         assert!(backend.sync_list_conflicts().await.unwrap().is_empty());

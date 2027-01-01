@@ -32,11 +32,12 @@ fn desktop_preferences_preserve_other_clients_fields_and_refuse_damaged_sources(
 
     let boot = InterfaceBoot {
         locale: "zh-CN".into(),
-        scale: "small".into(),
     };
     boot.write(dir).unwrap();
-    assert_eq!(InterfaceBoot::load(dir), Some(boot));
+    assert_eq!(InterfaceBoot::load(dir), Some(boot.clone()));
     let file = dir.join("interface-boot.json");
+    std::fs::write(&file, br#"{"locale":"zh-CN","scale":"large"}"#).unwrap();
+    assert_eq!(InterfaceBoot::load(dir), Some(boot));
     for data in [
         br#"{"locale":"en","scale":"giant"}"#.to_vec(),
         vec![b' '; 513],

@@ -131,7 +131,7 @@ impl Workspace {
                         self.desktop.platform.preferences_changed();
                         self.reload(cx);
                         self.refresh_channels(cx);
-                        self.refresh_tray_devices(cx);
+                        self.refresh_tray_devices(None, cx);
                         if matches!(self.page, Page::Vocab | Page::Corrections) {
                             self.refresh_vocabulary(cx);
                         }

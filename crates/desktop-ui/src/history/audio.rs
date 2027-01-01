@@ -1,5 +1,6 @@
 use super::*;
 use crate::Transport;
+use crate::ui::{CompletionNotice, ToastTone};
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering, time::Duration};
 
 /// Isolated GPUI entity for the recording audio player bar.
@@ -210,8 +211,9 @@ impl Workspace {
             |s, _, cx| {
                 s.history.playing = None;
                 s.save_dialog(cx, s.delete_recordings(None), |s, _, cx| {
+                    s.history.originals = None;
                     s.history.detail = false;
-                    s.toast(s.t("history.cleared"), false, cx);
+                    s.toast_status(s.t("history.cleared"), ToastTone::Done, cx);
                 });
             },
         );
@@ -240,7 +242,7 @@ impl Workspace {
                 Ok(()) => {
                     s.history.saved_polishes.remove(&id);
                     s.history.saved_recognitions.remove(&id);
-                    s.toast(s.t("history.deleted"), false, cx);
+                    s.toast_status(s.t("history.deleted"), ToastTone::Done, cx);
                     if !s.loading && s.records.iter().any(|r| r.id == id) {
                         s.refresh(crate::shell::Refresh::History, cx);
                     }
@@ -253,7 +255,7 @@ impl Workspace {
                     {
                         s.history.removed = None;
                     }
-                    s.toast(error.to_string(), true, cx);
+                    s.toast_status(error.to_string(), ToastTone::Error, cx);
                 }
             },
         );
@@ -382,27 +384,20 @@ impl Workspace {
         }
         view
     }
-    pub(super) fn select_recording_directory(&mut self, cx: &mut Context<Self>) {
-        let pick = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(self.t("history.chooseSaveDirectory")),
-        });
-        cx.spawn(async move |view, cx| {
-            if let Ok(Ok(Some(paths))) = pick.await
-                && let Some(dir) = paths.first()
-            {
-                let _ = view.update(cx, |s, cx| {
-                    s.edit(
-                        "/quickNoteExportDirectory",
-                        dir.to_string_lossy().to_string(),
-                        cx,
-                    )
-                });
-            }
-        })
-        .detach()
+    pub(super) fn select_recording_directory(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pick_path(
+            crate::ui::OpenPath::Directory,
+            self.t("history.chooseSaveDirectory"),
+            w,
+            cx,
+            |s, dir, _, cx| {
+                s.edit(
+                    "/quickNoteExportDirectory",
+                    dir.to_string_lossy().to_string(),
+                    cx,
+                )
+            },
+        );
     }
 
     pub(super) fn export_audio(&mut self, id: &str, notes: bool, cx: &mut Context<Self>) {
@@ -413,93 +408,16 @@ impl Workspace {
         };
         let Some(plan) = openless_core::recording_retention::plan_export(id, scope, &self.prefs)
         else {
-            self.toast(self.t("history.exportError"), true, cx);
+            self.toast_status(self.t("history.exportError"), ToastTone::Error, cx);
             return;
         };
-        let file = plan.file_name;
-        let picker = plan.destination.is_none().then(|| {
-            cx.prompt_for_new_path(self.desktop.core.export_start_directory(), Some(&file))
-        });
         let core = self.desktop.core.clone();
-        let id = id.to_string();
-        cx.spawn(async move |view, cx| {
-            let path = if let Some(picker) = picker {
-                match picker.await {
-                    Ok(Ok(Some(p))) => p,
-                    Ok(Ok(None)) => return,
-                    _ => {
-                        let _ =
-                            view.update(cx, |s, cx| s.toast(s.t("history.exportError"), true, cx));
-                        return;
-                    }
-                }
-            } else {
-                plan.destination.expect("preset export path")
-            };
-            let display = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_owned)
-                .unwrap_or(file);
-            let progress_id = view
-                .update(cx, |s, cx| {
-                    let msg = s
-                        .lang
-                        .fmt("desktop.exporting", &[("name", display.clone())]);
-                    s.start_progress_toast(msg, cx)
-                })
-                .unwrap_or(0);
-            let reveal_path = path.clone();
-            let exported =
-                tokio::task::spawn_blocking(move || core.export_history_audio(&id, &path)).await;
-            let _ = view.update(cx, |s, cx| match exported {
-                Ok(Ok(())) => {
-                    let msg = s.lang.fmt("desktop.exported", &[("name", display.clone())]);
-                    let path_display = reveal_path.display().to_string();
-                    let reveal = crate::toast::ToastAction {
-                        label: s.t("desktop.revealInFiles"),
-                        callback: std::rc::Rc::new(move |s, _, cx| {
-                            if let Err(error) = s.desktop.platform.reveal_file(&reveal_path) {
-                                s.toast(error.to_string(), true, cx);
-                            }
-                        }),
-                    };
-                    if !s.finish_progress_toast(
-                        progress_id,
-                        msg.clone(),
-                        crate::toast::ToastTone::Done,
-                        Some(reveal.clone()),
-                        cx,
-                    ) {
-                        let spec = crate::notifications::NotificationSpec::new(
-                            msg,
-                            path_display,
-                            crate::notifications::NotifKind::Success,
-                        )
-                        .action(
-                            crate::notifications::NotifAction::primary(
-                                reveal.label,
-                                reveal.callback,
-                            ),
-                        );
-                        s.notify(spec, cx);
-                    }
-                }
-                _ => {
-                    let err_msg = s.t("history.exportError");
-                    if !s.finish_progress_toast(
-                        progress_id,
-                        err_msg.clone(),
-                        crate::toast::ToastTone::Error,
-                        None,
-                        cx,
-                    ) {
-                        s.toast(err_msg, true, cx);
-                    }
-                }
-            });
-        })
-        .detach();
+        let id = id.to_owned();
+        let error = self.t("history.exportError");
+        self.export_file(plan.file_name, plan.destination, cx, move |path| {
+            core.export_history_audio(&id, path)
+                .map_err(|cause| anyhow::anyhow!("{error} ({cause})"))
+        });
     }
     pub(crate) fn saved_recognition_for(&self, id: &str) -> Option<&SharedString> {
         self.history.saved_recognitions.get(id)
@@ -559,31 +477,15 @@ impl Workspace {
                             let transcript: SharedString = value.text.into();
                             s.save_background_recognition(&open_id, transcript.clone());
                             let done_msg = s.t("desktop.retranscribeDone");
-                            let open_action = crate::toast::ToastAction {
-                                label: s.t("desktop.viewRecord"),
-                                callback: std::rc::Rc::new(move |s, _, cx| {
-                                    s.open_recognized_record(&open_id, transcript.clone(), cx);
-                                }),
-                            };
-                            let _ = s.finish_progress_toast(
-                                progress_id,
-                                done_msg.clone(),
-                                crate::toast::ToastTone::Done,
-                                Some(open_action.clone()),
-                                cx,
-                            );
-                            let spec = crate::notifications::NotificationSpec::new(
-                                done_msg,
-                                SharedString::default(),
-                                crate::notifications::NotifKind::Success,
-                            )
-                            .action(
-                                crate::notifications::NotifAction::primary(
-                                    open_action.label,
-                                    open_action.callback,
-                                ),
-                            );
-                            s.notify(spec, cx);
+                            let notice = CompletionNotice::done(done_msg, "")
+                                .background(true)
+                                .action(
+                                    s.t("desktop.viewRecord"),
+                                    std::rc::Rc::new(move |s, _, cx| {
+                                        s.open_recognized_record(&open_id, transcript.clone(), cx);
+                                    }),
+                                );
+                            s.finish_progress_toast(progress_id, notice, cx);
                         }
                         Err(error) => {
                             let message = error.to_string();
@@ -594,11 +496,12 @@ impl Workspace {
                                 .lang
                                 .find(&format!("history.retranscribeErrors.{reason}"))
                                 .unwrap_or_else(|| s.t("history.retranscribeErrors.Provider"));
-                            let _ = s.finish_progress_toast(
+                            s.finish_progress_toast(
                                 progress_id,
-                                s.t("emptyStates.failed.retranscribeTitle"),
-                                crate::toast::ToastTone::Error,
-                                None,
+                                CompletionNotice::inline(
+                                    s.t("emptyStates.failed.retranscribeTitle"),
+                                    ToastTone::Error,
+                                ),
                                 cx,
                             );
                             let spec = crate::notifications::NotificationSpec::new(
@@ -623,11 +526,12 @@ impl Workspace {
                 match result {
                     Ok(value) => {
                         s.history.recognition = Some(Ok(value.text.into()));
-                        let _ = s.finish_progress_toast(
+                        s.finish_progress_toast(
                             progress_id,
-                            s.t("desktop.retranscribeDone"),
-                            crate::toast::ToastTone::Done,
-                            None,
+                            CompletionNotice::inline(
+                                s.t("desktop.retranscribeDone"),
+                                ToastTone::Done,
+                            ),
                             cx,
                         );
                     }
@@ -644,11 +548,12 @@ impl Workspace {
                             .find(&format!("history.retranscribeErrors.{reason}"))
                             .unwrap_or_else(|| s.t("history.retranscribeErrors.Provider"));
                         s.history.recognition = Some(Err(detail));
-                        let _ = s.finish_progress_toast(
+                        s.finish_progress_toast(
                             progress_id,
-                            s.t("emptyStates.failed.retranscribeTitle"),
-                            crate::toast::ToastTone::Error,
-                            None,
+                            CompletionNotice::inline(
+                                s.t("emptyStates.failed.retranscribeTitle"),
+                                ToastTone::Error,
+                            ),
                             cx,
                         );
                     }

@@ -160,9 +160,11 @@ impl Workspace {
             .unwrap_or(&options[0])
             .0
             .clone();
-        let noise = self.picker("denoise", current, options, cx, move |s, i, _, cx| {
-            s.edit("/audioDsp/noiseReduction", json!(algorithms[i].0), cx)
-        });
+        let noise = self.dropdown(
+            crate::ui::Dropdown::new("denoise", current, options),
+            cx.weak_entity(),
+            move |s, i, _, cx| s.edit("/audioDsp/noiseReduction", json!(algorithms[i].0), cx),
+        );
         macro_rules! slider {
             ($setting:ident,$label:literal,$value:expr,$unit:literal) => {
                 self.dsp_control(
@@ -238,11 +240,15 @@ impl Workspace {
                 .find(|v| v.1)
                 .map(|v| v.0.clone())
                 .unwrap_or_else(|| t("choosePreset"));
-            let presets = self.picker("equalizer", active, choices, cx, |s, i, _, cx| {
-                if let Some(bands) = AudioDspConfig::preset_bands(i) {
-                    s.edit("/audioDsp/equalizerBandsDb", json!(bands), cx);
-                }
-            });
+            let presets = self.dropdown(
+                crate::ui::Dropdown::new("equalizer", active, choices),
+                cx.weak_entity(),
+                |s, i, _, cx| {
+                    if let Some(bands) = AudioDspConfig::preset_bands(i) {
+                        s.edit("/audioDsp/equalizerBandsDb", json!(bands), cx);
+                    }
+                },
+            );
             let mut eq = col()
                 .child(self.setting("settings.recording.dsp.presets", "", presets))
                 .child(slider!(

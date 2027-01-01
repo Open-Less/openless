@@ -5,6 +5,7 @@ fn main() {
     let sources = ["src/microphone_mode.m", "src/accessibility.m"];
     println!("cargo:rerun-if-changed=src/accessibility_grants.h");
     println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=framework=Security");
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
     }

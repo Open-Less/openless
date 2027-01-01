@@ -152,7 +152,7 @@ impl Workspace {
         let area = window_manager::work_area(display.as_ref());
         let lang = self.lang;
         let p = self.p;
-        let scale = window_manager::effective_capsule_scale(&self.scale);
+        let scale = window_manager::system_text_scale();
         let text = text.to_owned();
         let dimensions = logical_size_ceil(396. * scale, 272. * scale);
         answers.window = window_manager::open_popup_overlay(

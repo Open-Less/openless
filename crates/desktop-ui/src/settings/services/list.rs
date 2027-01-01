@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use gpui_component::Disableable;
 use openless_core::shared_types::BackupChannel;
 
@@ -51,7 +52,7 @@ impl Workspace {
     fn channel_changed(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.settings.services.mutating = false;
         if let Err(e) = result {
-            self.toast(e.to_string(), true, cx)
+            self.toast_status(e.to_string(), ToastTone::Error, cx)
         }
         self.refresh_channels(cx);
     }
@@ -139,7 +140,7 @@ impl Workspace {
                     editor.advanced |= advanced;
                     editor.test_result = Some(notice);
                 } else if !editing {
-                    s.toast(notice.0, notice.1, cx);
+                    s.toast_status(notice.0, if notice.1 { ToastTone::Error } else { ToastTone::Done }, cx);
                 }
                 s.refresh_channels(cx);
             },

@@ -239,7 +239,6 @@
     "assigned": "Attribué",
     "noResults": "Aucune commande trouvée",
     "shortcutHint": "Cliquez sur un raccourci pour l’enregistrer ; appuyez sur Échap pour annuler. Les conflits internes sont vérifiés automatiquement ; ceux avec d’autres apps ou extensions de navigateur ne peuvent pas tous être détectés.",
-    "fontSize": "Taille de l’interface",
     "scrollbars": "Barres de défilement",
     "scrollbarsSystem": "Système",
     "scrollbarsScrolling": "Au défilement",
@@ -1084,23 +1083,23 @@
     "modes": {
       "raw": {
         "name": "Brut",
-        "desc": "Ajoute uniquement la ponctuation et les pauses naturelles, sans réécrire ni développer.",
-        "sample": "Conserve le rythme oral et les phrases d’origine ; supprime les hésitations comme « euh » ou « vous savez »."
+        "desc": "Conserve les mots, le ton, l’ordre et les paragraphes d’origine.",
+        "sample": "N’annule pas encore la réunion de cet après-midi. Je te confirme plus tard."
       },
       "light": {
         "name": "Retouche légère",
-        "desc": "Supprime les hésitations, ajoute la ponctuation et produit un texte naturel prêt à envoyer.",
-        "sample": "Fluidifie la transcription sans lui donner un ton artificiel ; vos habitudes et votre ton sont préservés."
+        "desc": "Garde tes expressions habituelles et découpe les phrases au rythme de ta voix.",
+        "sample": "Je trouve cette idée pas mal. On en reparle jeudi."
       },
       "structured": {
         "name": "Structuré",
-        "desc": "Associe structuration complète et aide au code IA : corrige les erreurs et hiérarchise avec titres et numéros.",
-        "sample": "1. Objectif et mise à jour des modules\n   (a) Séparer le flux...\n   (b) Préserver les paramètres exacts..."
+        "desc": "Un point est énoncé directement. Plusieurs points sont numérotés, un par ligne, sans titre.",
+        "sample": "1. On peut se réunir jeudi à 14 h.\n2. La démo reste interne, ne publie rien pour le moment."
       },
       "formal": {
         "name": "Formel",
-        "desc": "Allie clarté structurelle et registre soutenu avec vouvoiement et formules de politesse soignées.",
-        "sample": "Adopte un vouvoiement courtois et des tournures soignées pour des échanges professionnels mesurés."
+        "desc": "Rédige des messages professionnels concis, formule les demandes avec courtoisie et sépare les sujets en paragraphes.",
+        "sample": "Merci de confirmer l’heure de la démo avant jeudi."
       }
     },
     "pack": {
@@ -1570,9 +1569,6 @@
       "capsuleDisplayAllScreens": "Afficher sur tous les écrans",
       "capsuleDisplayModeRestartTitle": "Redémarrer OpenLess pour appliquer le mode d’affichage",
       "capsuleDisplayModeRestartDesc": "Quitter le mode tous les écrans nécessite un redémarrage pour fermer les anciennes capsules. Redémarrer maintenant ?",
-      "capsuleStyleLabel": "Style de capsule",
-      "capsuleStyleSiri": "Style lumineux Siri",
-      "capsuleStyleClassic": "Style par défaut",
       "stableTranscriptionLabel": "Mode stable (enregistrer puis transcrire)",
       "stableTranscriptionDesc": "Une fois activé, l’ASR se connecte après l’arrêt et reçoit l’enregistrement complet. Le résultat arrive plus tard, mais la capture n’est pas perturbée par le délai de connexion ni par les variations du réseau pendant l’enregistrement.",
       "lowLatencyDictationLabel": "Capture à faible latence",
@@ -1745,10 +1741,6 @@
       "startupAtBoot": "Ouvrir à la connexion",
       "startupAtBootDesc": "Démarre automatiquement OpenLess à l’ouverture de votre session.",
       "startupAtBootError": "Impossible de modifier le démarrage automatique : {{message}}",
-      "capsuleTranscriptStyleLabel": "Style de transcription",
-      "capsuleTranscriptStyleDesc": "Choisissez entre la pilule par défaut et le bandeau Aurore qui s’élève au-dessus de la capsule avec affichage progressif et balayage de polissage.",
-      "capsuleTranscriptStyleDefault": "Par défaut",
-      "capsuleTranscriptStyleAurora": "Aurore",
       "enterToFinishLabel": "Appuyer sur Entrée pour terminer l’enregistrement",
       "enterToFinishDesc": "Facultatif. Uniquement en mode bascule pendant l’enregistrement, appuyez sur Entrée sans modificateur pour terminer et transcrire. Modificateur+Entrée, Échap, votre raccourci et Entrée au repos restent inchangés.",
       "enterToFinishDescMacos": "Facultatif. Uniquement en mode bascule pendant l’enregistrement, appuyez sur Retour sans modificateur pour terminer (autorisations Accessibilité/Surveillance de l’entrée requises). Modificateurs, Échap, votre raccourci et Retour au repos restent inchangés.",
@@ -2636,11 +2628,6 @@
       "releaseNotes": "Notes de version"
     },
     "personalize": {
-      "font": "Taille de la police",
-      "fontDesc": "Redimensionne immédiatement le texte de toute l’interface.",
-      "fontSmall": "Petite",
-      "fontMedium": "Moyenne",
-      "fontLarge": "Grande",
       "blur": "Intensité de l’effet de verre",
       "blurDesc": "Modifie le filtre de flou interne. La couche dépolie du système macOS ne peut pas être réglée pendant l’exécution."
     },
@@ -3459,7 +3446,7 @@
       "chef": "Restauration et cuisine"
     },
     "intentPack": "Pour les créateurs",
-    "intentDescription": "Transforme vos idées dictées en exigences claires et structurées.",
+    "intentDescription": "Présente la demande et ses limites avant le contexte, en regroupant les détails par sujet.",
     "intentTag": "Intention globale",
     "capsulePreview": "Aperçu de la capsule d’enregistrement",
     "capsulePreviewTitle": "Aperçu",
@@ -3552,6 +3539,36 @@
     "notificationsUnread": "{{count}} non lu",
     "notificationsTotal": "{{count}} au total",
     "notificationsAllRead": "Tout lu",
-    "polishFallbackTitle": "Amélioration ignorée, texte brut conservé"
+    "polishFallbackTitle": "Amélioration ignorée, texte brut conservé",
+    "styleTags": {
+      "raw": [
+        "Brut",
+        "Ordre d’origine"
+      ],
+      "light": [
+        "Ton naturel",
+        "Phrases courtes"
+      ],
+      "structured": [
+        "Liste numérotée",
+        "Structure claire"
+      ],
+      "formal": [
+        "Travail",
+        "Concis et courtois"
+      ],
+      "intent": [
+        "Besoins",
+        "Demande en premier"
+      ]
+    },
+    "legacyStyleDescriptions": {
+      "raw": "Ajoute uniquement la ponctuation et les pauses naturelles, sans réécrire ni développer.",
+      "light": "Supprime les hésitations, ajoute la ponctuation et produit un texte naturel prêt à envoyer.",
+      "structured": "Associe structuration complète et aide au code IA : corrige les erreurs et hiérarchise avec titres et numéros.",
+      "formal": "Allie clarté structurelle et registre soutenu avec vouvoiement et formules de politesse soignées.",
+      "intent": "Transforme vos idées dictées en exigences claires et structurées."
+    },
+    "intentSample": "Proposez d’abord une solution d’enregistrement hors ligne. Ne modifiez pas encore le code. L’enregistrement hors ligne entraîne une perte de contenu."
   }
 }

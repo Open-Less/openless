@@ -1,6 +1,6 @@
 use crate::active_window::{x11_focus, x11_keyboard_owner, X11Window};
-use crate::insertion_receipt::{self, Position};
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
+use openless_core::text_delivery::scalar_receipt::{self, Position};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -13,6 +13,14 @@ mod window_listener;
 mod window_probe;
 pub(crate) use window_listener::WindowListener;
 use window_probe::{DeferredFocus, GrabSequence, KeyboardClient, WindowProbe};
+
+const ATSPI_ROLE_PASSWORD_TEXT: u32 = 40;
+fn protected_input() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::PermissionDenied,
+        "AT-SPI input is protected",
+    )
+}
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
@@ -767,12 +775,15 @@ impl NativeTarget {
     ) -> Result<(), BackendError> {
         self.ensure_live()?;
         if crate::host_context::is_sensitive_program(&self.program) {
-            return Err(unavailable());
+            return Err(protected_input());
         }
         let proxy = self.proxy();
         let (role,): (u32,) = proxy
             .method_call(ACCESSIBLE, "GetRole", ())
             .map_err(|_| unavailable())?;
+        if role == ATSPI_ROLE_PASSWORD_TEXT {
+            return Err(protected_input());
+        }
         let (states,): (Vec<u32>,) = proxy
             .method_call(ACCESSIBLE, "GetState", ())
             .map_err(|_| unavailable())?;
@@ -1415,7 +1426,7 @@ impl InsertionTarget {
             self.check_window().ok()?;
             (!cancelled.load(Ordering::Acquire) && Instant::now() < deadline).then_some(position)
         };
-        let receipt = insertion_receipt::observe(
+        let receipt = scalar_receipt::observe(
             self.position,
             text,
             current,

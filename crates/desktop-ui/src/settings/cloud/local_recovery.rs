@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastTone;
 use openless_core::local_store::{
     LocalRecoveryKind, LocalRecoveryReport, QuarantinedCandidateSummary,
 };
@@ -65,7 +66,7 @@ impl Workspace {
             RecoveryAction::AcceptLocal(_) => "localRecovery.acceptDone",
         };
         let modal = self.has_dialog().then(|| self.modal_id());
-        self.dialog_busy(true);
+        self.begin_dialog_work();
         self.settings.cloud.busy = true;
         self.settings.cloud.recovery_error = None;
         let core = self.desktop.core.clone();
@@ -87,7 +88,7 @@ impl Workspace {
                         s.reload(cx);
                         s.refresh_cloud(cx);
                         let msg = s.t(success_key);
-                        s.toast(msg, false, cx);
+                        s.toast_status(msg, ToastTone::Done, cx);
                     }
                     Err(error) => {
                         let key = error_reason(&error);
@@ -155,22 +156,14 @@ impl Workspace {
         let is_identity_fault = report.kind == LocalRecoveryKind::IdentityUnavailable;
         let runtime_blocked = !report.local_runtime_available || !report.local_editing_available;
         self.settings.cloud.checked = false;
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("localRecovery.quarantineTitle"),
-                self.t("localRecovery.quarantineDescription"),
-                self.t("localRecovery.quarantineConfirm"),
-            ),
-            w,
-            cx,
-            |s, _, _, cx| {
-                if !s.settings.cloud.checked {
-                    return;
-                }
-                s.run_local_recovery_action(RecoveryAction::Quarantine, cx);
-            },
-        );
-        self.dialog_content(move |s, cx| {
+        let spec = crate::ui::DialogSpec::new(
+            self.t("localRecovery.quarantineTitle"),
+            self.t("localRecovery.quarantineDescription"),
+            self.t("localRecovery.quarantineConfirm"),
+        )
+        .width(580.)
+        .submit_when(|s, _| s.settings.cloud.checked)
+        .content(move |s, cx| {
             let p = s.p;
             col()
                 .gap(dp(10.))
@@ -200,8 +193,12 @@ impl Workspace {
                 ))
                 .child(s.review_check("localRecovery.quarantineCheck", cx))
         });
-        self.dialog_dismiss_label(self.t("common.cancel"));
-        self.dialog_options(580., false, false);
+        self.dialog(spec, w, cx, |s, _, _, cx| {
+            if !s.settings.cloud.checked {
+                return;
+            }
+            s.run_local_recovery_action(RecoveryAction::Quarantine, cx);
+        });
     }
 
     fn open_accept_local_confirmation(
@@ -211,22 +208,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.cloud.checked = false;
-        self.dialog(
-            crate::actions::DialogSpec::new(
-                self.t("localRecovery.acceptTitle"),
-                self.t("localRecovery.acceptDescription"),
-                self.t("localRecovery.acceptConfirm"),
-            ),
-            w,
-            cx,
-            move |s, _, _, cx| {
-                if !s.settings.cloud.checked {
-                    return;
-                }
-                s.run_local_recovery_action(RecoveryAction::AcceptLocal(quarantine_id.clone()), cx);
-            },
-        );
-        self.dialog_content(|s, cx| {
+        let spec = crate::ui::DialogSpec::new(
+            self.t("localRecovery.acceptTitle"),
+            self.t("localRecovery.acceptDescription"),
+            self.t("localRecovery.acceptConfirm"),
+        )
+        .width(580.)
+        .submit_when(|s, _| s.settings.cloud.checked)
+        .content(|s, cx| {
             let p = s.p;
             col()
                 .gap(dp(10.))
@@ -242,8 +231,12 @@ impl Workspace {
                 ))
                 .child(s.review_check("localRecovery.acceptCheck", cx))
         });
-        self.dialog_dismiss_label(self.t("common.cancel"));
-        self.dialog_options(580., false, false);
+        self.dialog(spec, w, cx, move |s, _, _, cx| {
+            if !s.settings.cloud.checked {
+                return;
+            }
+            s.run_local_recovery_action(RecoveryAction::AcceptLocal(quarantine_id.clone()), cx);
+        });
     }
 
     fn quarantine_inspection_box(&self, summary: &QuarantinedCandidateSummary) -> Div {
@@ -509,7 +502,6 @@ impl Workspace {
                     return;
                 }
                 s.settings.cloud.checked = !s.settings.cloud.checked;
-                s.dialog_options(580., false, s.settings.cloud.checked);
                 cx.notify()
             }))
     }

@@ -41,7 +41,7 @@ fn realtime_dictation_uses_the_original_style_cursor_and_language_contract() {
     ] {
         context.omni.provider_type = provider.into();
         context.polish.translation_active = false;
-        let prompt = build_omni_prompts(&context).0;
+        let prompt = context.compile_omni(false).system;
         assert!(prompt.contains("Selected custom style: preserve every parallel item."));
         assert!(prompt.contains("NativeTermExample"));
         assert!(prompt.contains("简体"));
@@ -49,6 +49,8 @@ fn realtime_dictation_uses_the_original_style_cursor_and_language_contract() {
         assert!(prompt.contains("native reference"));
         assert!(prompt.contains(crate::prompts::cursor_context_injection_defense()));
         assert!(prompt.contains("# Realtime audio dictation"));
+        assert!(!prompt.contains("<speech>"));
+        assert!(!prompt.contains("<recent>"));
         assert!(prompt.contains("Application translation mode is OFF."));
         assert!(!prompt.contains("Application translation mode is ON"));
         assert!(prompt.contains("# Short dictation examples"));
@@ -67,13 +69,13 @@ fn realtime_dictation_uses_the_original_style_cursor_and_language_contract() {
         assert!(!prompt.contains("not replayed raw"));
         assert_eq!(
             prompt
-                .matches(crate::prompts::polish_context_instruction())
+                .matches(crate::prompts::REALTIME_HISTORY_GUARD)
                 .count(),
             1
         );
         context.polish.translation_active = true;
         context.polish.translation_target_language = "English".into();
-        let prompt = build_omni_prompts(&context).0;
+        let prompt = context.compile_omni(false).system;
         assert!(
             prompt.find("# 翻译").unwrap() > prompt.find("# Realtime audio dictation").unwrap()
         );
@@ -84,14 +86,17 @@ fn realtime_dictation_uses_the_original_style_cursor_and_language_contract() {
         assert!(prompt.find("# 翻译").unwrap() > prompt.find("# Long recording grouping").unwrap());
     }
     context.omni.provider_type = "openai".into();
-    assert!(!build_omni_prompts(&context)
-        .0
+    assert!(!context
+        .compile_omni(false)
+        .system
         .contains("# Realtime audio dictation"));
-    assert!(!build_omni_prompts(&context)
-        .0
+    assert!(!context
+        .compile_omni(false)
+        .system
         .contains("<previous_context>"));
-    assert!(!build_omni_prompts(&context)
-        .0
+    assert!(!context
+        .compile_omni(false)
+        .system
         .contains("# Application dictation state"));
 }
 
@@ -103,7 +108,7 @@ fn omni_scene_lives_in_user_envelope_and_preserves_static_system_and_translation
     context.polish.translation_target_language = "English".into();
     for translation in [false, true] {
         context.polish.translation_active = translation;
-        let (system, user) = build_omni_prompts(&context);
+        let crate::CompiledPrompt { system, user, .. } = context.compile_omni(false);
         assert!(
             !system.contains("Frozen target"),
             "volatile scene must stay out of static system prompt"
@@ -126,10 +131,10 @@ fn realtime_history_is_bounded_and_the_existing_context_switch_removes_it() {
         raw_text: String::new(),
         polished_text: "🙂".repeat(2_200),
     }];
-    let prompt = build_omni_prompts(&context).0;
+    let prompt = context.compile_omni(false).system;
     assert_eq!(prompt.matches('🙂').count(), 2_000);
     context.polish.context_window_minutes = 0;
-    let prompt = build_omni_prompts(&context).0;
+    let prompt = context.compile_omni(false).system;
     // The static instructions name the tags even when no data is attached.
     assert!(!prompt.contains("\n<previous_context>\n"));
     assert!(!prompt.contains('🙂'));
@@ -154,9 +159,9 @@ fn realtime_static_prefix_stays_identical_before_volatile_cursor_and_history() {
         polished_text: "second turn history".into(),
     }];
 
-    let plain_prompt = build_omni_prompts(&base).0;
-    let prompt_a = build_omni_prompts(&turn_a).0;
-    let prompt_b = build_omni_prompts(&turn_b).0;
+    let plain_prompt = base.compile_omni(false).system;
+    let prompt_a = turn_a.compile_omni(false).system;
+    let prompt_b = turn_b.compile_omni(false).system;
     assert!(plain_prompt.contains("# Long recording grouping"));
     for (prompt, before, history) in [
         (prompt_a, "before A", "first turn history"),
@@ -174,9 +179,9 @@ fn realtime_static_prefix_stays_identical_before_volatile_cursor_and_history() {
 #[test]
 fn omni_prompts_describe_audio_instead_of_a_transcript_envelope() {
     use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
-    let mut context = DictationContext::default();
+    let mut context = crate::DictationContext::default();
     context.polish.output_language_preference = crate::shared_types::OutputLanguagePreference::ZhCn;
-    let (system, user) = build_omni_prompts(&context);
+    let crate::CompiledPrompt { system, user, .. } = context.compile_omni(false);
     assert!(!system.contains("raw_transcript") && !system.contains("<speech>"));
     assert!(system.starts_with(crate::prompts::omni_audio_kernel()));
     assert!(system.contains("最终输出语言偏好：简体中文"));
@@ -189,7 +194,11 @@ fn omni_prompts_describe_audio_instead_of_a_transcript_envelope() {
         raw_text: "上一句".into(),
         polished_text: "上一句。".into(),
     }];
-    let (system_with_ctx, user_with_ctx) = build_omni_prompts(&context);
+    let crate::CompiledPrompt {
+        system: system_with_ctx,
+        user: user_with_ctx,
+        ..
+    } = context.compile_omni(false);
     assert_eq!(
         system_with_ctx, system,
         "cursor context must not mutate static omni system prompt"
@@ -199,7 +208,7 @@ fn omni_prompts_describe_audio_instead_of_a_transcript_envelope() {
     assert!(!user_with_ctx.contains("<recent>"));
     context.polish.translation_active = true;
     context.polish.translation_target_language = "English".into();
-    let (system, user) = build_omni_prompts(&context);
+    let crate::CompiledPrompt { system, user, .. } = context.compile_omni(false);
     assert!(!system.contains("raw_transcript"));
     assert!(!system.contains(crate::prompts::OMNI_TEXT_MARKER));
     assert!(system.ends_with(&crate::prompts::omni_translation_output_format("English")));
@@ -291,8 +300,19 @@ fn omni_stream_drops_markers_and_holds_back_wrappers_and_tags() {
 fn omni_final_text_drops_json_and_xml_wrappers_and_normalizes_streamed_source() {
     use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
     let no_prompt = PromptEcho::new(&[]);
-    let held =
-        |raw: &str, translation: bool| finalize_omni_output(raw, translation, None, &no_prompt);
+    let held = |raw: &str, translation: bool| {
+        finalize_omni_output(
+            raw,
+            if translation {
+                ReplyProtocol::TranslationSections
+            } else {
+                ReplyProtocol::Text
+            },
+            None,
+            &no_prompt,
+        )
+        .unwrap()
+    };
     let plain = |text: &str| (text.to_string(), None);
     let translated = |text: &str, source: &str| (text.to_string(), Some(source.to_string()));
     let marker = crate::prompts::OMNI_TEXT_MARKER;
@@ -336,10 +356,10 @@ fn omni_final_text_drops_json_and_xml_wrappers_and_normalizes_streamed_source() 
             &format!(
                 "{POLISH_TRANSLATE_SRC_MARKER}\n{{\"final_text\":\"你好\"}}\n{POLISH_TRANSLATE_TGT_MARKER}\nHello"
             ),
-            true,
+            ReplyProtocol::TranslationSections,
             Some("Hello".into()),
             &no_prompt
-        ),
+        ).unwrap(),
         translated("Hello", "你好")
     );
     assert_eq!(
@@ -350,7 +370,38 @@ fn omni_final_text_drops_json_and_xml_wrappers_and_normalizes_streamed_source() 
         translated("Hello.", "你好。")
     );
     assert_eq!(
-        held("<raw_transcript>你好。</raw_transcript>", true),
+        translation_output("<raw_transcript>你好。</raw_transcript>").unwrap(),
         translated("", "你好。")
     );
+}
+
+#[test]
+fn batch_translation_rejects_unmarked_source_and_truncated_markers_even_after_live_preview() {
+    let echo = PromptEcho::new(&[]);
+    for raw in [
+        "仅有原文",
+        "<raw_transcript>你好。</raw_transcript>",
+        r#"{"raw_transcript":"你好。"}"#,
+        "[[OPENLESS_TRANSLATION]]Hello [[OPENLESS_TRANSL",
+        "[[OPENLESS_TRANSLATION]]Hello [[OPENLESS_TRANSLATION]]again",
+    ] {
+        for live in [None, Some("Hello".into())] {
+            let error = finalize_omni_output(raw, ReplyProtocol::TranslationSections, live, &echo)
+                .unwrap_err();
+            assert_eq!(error.message, "llmResponseIncomplete");
+        }
+    }
+    let keyed = r#"{"[[OPENLESS_POLISHED_SOURCE]]":"你好。","[[OPENLESS_TRANSLATION]]":"Hello."}"#;
+    let result =
+        finalize_omni_output(keyed, ReplyProtocol::TranslationSections, None, &echo).unwrap();
+    assert_eq!(result, ("Hello.".into(), Some("你好。".into())));
+    assert!(finalize_omni_output(
+        "hello [[OPENLESS_TEXT",
+        ReplyProtocol::Text,
+        Some("hello [[OPENLESS_TEXT".into()),
+        &echo,
+    )
+    .is_err());
+    let ok = finalize_omni_output("Hello.", ReplyProtocol::Translation, None, &echo).unwrap();
+    assert_eq!(ok, ("Hello.".into(), None));
 }

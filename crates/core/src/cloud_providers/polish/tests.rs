@@ -197,7 +197,7 @@ async fn assert_translation_streams_for_protocol(
             "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
         } else {
             match format {
-                LlmRequestFormat::ChatCompletions => "data: [DONE]\n\n",
+                LlmRequestFormat::ChatCompletions => "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
                 LlmRequestFormat::Responses => "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
                 LlmRequestFormat::Messages => "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
             }
@@ -524,7 +524,7 @@ async fn ark_polisher_builder_requires_keys_only_for_official_endpoints() {
 #[tokio::test]
 async fn approved_lmstudio_backup_can_receive_polish_after_cloud_failure() {
     let events =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"}}]}\n\ndata: [DONE]\n\n";
+        "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let (endpoint, bodies, server) = serve_omni_responses(vec![("200 OK", events)]).await;
     let store = Arc::new(InMemoryCredentialStore::default());
     write_channel_secret(
@@ -622,7 +622,7 @@ async fn cloud_polisher_records_only_provider_reported_tokens() {
                 }
             }
         }
-        let events = b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
+        let events = b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", events.len()).unwrap();
         socket.write_all(events).unwrap();
     });
@@ -743,7 +743,7 @@ async fn cloud_polisher_gates_history_echo_and_retries_without_leaking_deltas() 
             requests
                 .push(serde_json::from_slice::<serde_json::Value>(&bytes[header_end..]).unwrap());
             let events = format!(
-                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: [DONE]\n\n"
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
             );
             write!(
                 socket,
@@ -834,9 +834,9 @@ fn usage_purpose_distinguishes_selection_translation_and_tools() {
     );
     context.polish.translation_active = true;
     assert_eq!(usage_purpose(&context), ServicePurpose::Translation);
-    context.polish.selection_input = true;
+    context.polish.input_kind = crate::PromptInputKind::SelectedText;
     assert_eq!(usage_purpose(&context), ServicePurpose::Selection);
-    context.polish.selection_input = false;
+    context.polish.input_kind = crate::PromptInputKind::SpeechTranscript;
     context.polish.translation_active = false;
     context.output_target = DictationOutputTarget::QuickNote;
     assert_eq!(usage_purpose(&context), ServicePurpose::QuickNote);
@@ -879,15 +879,15 @@ async fn cloud_polisher_records_hit_zero_unreported_and_gemini_with_real_outcome
     let responses: Vec<(&'static str, &'static str)> = vec![
         (
             "text/event-stream",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"hit\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":160}}}\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hit\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":160}}}\n\ndata: [DONE]\n\n",
         ),
         (
             "text/event-stream",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"zero\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"zero\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n",
         ),
         (
             "text/event-stream",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"unreported\"}}]}\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"unreported\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
         ),
         (
             "application/json",

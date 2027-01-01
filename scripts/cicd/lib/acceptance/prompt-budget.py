@@ -5,19 +5,16 @@ from pathlib import Path
 import re
 import sys
 
-import tiktoken
-
 
 def literal(source, function):
-    # Both releases define these two strings as ordinary Rust literals with line continuations.
+    # The historical kernel and both anchors are plain Rust string literals.
     match = re.search(r"fn " + function + r"\(\) -> &'static str \{\s*(.*?)\n\}", source, re.S)
     if not match:
         raise ValueError(f"cannot extract {function}")
     return json.loads(re.sub(r"\\\n[ \t]*", "", match[1]))
 
 
-def messages(source, sample):
-    kernel = literal(source, "speech_kernel")
+def messages(source, kernel, sample):
     anchor = literal(source, "user_output_anchor")
     speech = re.sub(r"<(?=/?(?:system|speech)>)", "&lt;", sample)
     return (
@@ -27,10 +24,18 @@ def messages(source, sample):
 
 
 def main():
+    import tiktoken
+
     base = Path(sys.argv[1]).read_bytes()
     if hashlib.sha256(base).hexdigest() != "3422a04c0607195757d5ae673cdf58e71f95f6cf4981a88c8ace3b40a1a3a39c":
         raise ValueError("unexpected Beta.3 source bytes")
-    source = Path("crates/core/src/prompts.rs").read_text()
+    src = Path("crates/core/src")
+    source = (src / "prompts.rs").read_text()
+    old_kernel = literal(base.decode(), "speech_kernel")
+    kernel = (
+        (src / "prompts/speech_role.md").read_text()
+        + (src / "prompts/spoken_fidelity.md").read_text()
+    ).rstrip()
     tests = Path("crates/core/tests/prompt_contract.rs").read_text()
     block = tests.split("const DICTATION_CASES:", 1)[1].split("];", 1)[0]
     cases = re.findall(r'^\s*\(("(?:[^"\\]|\\.)*"), (\d+), (\d+)\),', block, re.M)
@@ -39,8 +44,8 @@ def main():
     tokenizers = [tiktoken.get_encoding(name) for name in ("cl100k_base", "o200k_base")]
     for index, (value, chars, size) in enumerate(cases, 1):
         sample = json.loads(value)
-        old = messages(base.decode(), sample)
-        new = messages(source, sample)
+        old = messages(base.decode(), old_kernel, sample)
+        new = messages(source, kernel, sample)
         if (sum(map(len, old)), sum(len(s.encode()) for s in old)) != (int(chars), int(size)):
             raise ValueError("old synthetic prompt dimensions changed")
         for encoding in tokenizers:
