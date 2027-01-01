@@ -342,6 +342,13 @@ impl AudioConsumer for CloudTranscriptionSession {
 }
 
 impl TranscriptionSession for CloudTranscriptionSession {
+    fn confirmed_text_on_failure(&self) -> Option<String> {
+        match &self.kind {
+            CloudTranscriptionSessionKind::GeminiLive(provider) => Some(provider.confirmed_text()),
+            _ => None,
+        }
+    }
+
     fn asr_call_label(&self) -> Option<crate::AsrCallLabel> {
         Some(self.asr_call_label.clone())
     }
@@ -3175,7 +3182,28 @@ impl DictationEngine for SharedOmniDictationEngine {
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(EngineFailure::from(cancelled_omni_error()));
             }
-            let live = session.pcm.live.lock().clone();
+            let mut live = session.pcm.live.lock().clone();
+            // Keep the same failure snapshot for buffered and microphone Live sessions.
+            if live.is_none() && context.recording.transcribe_after_stop {
+                if let crate::omni::OmniProvider::GeminiTranscribe { provider, label } =
+                    session.provider.as_ref()
+                {
+                    if crate::asr::gemini_live::is_live_model(&label.model) {
+                        let pcm = session.pcm.snapshot();
+                        let provider = tokio::select! {
+                            biased;
+                            _ = session.cancellation.cancelled() => return Err(EngineFailure::from(cancelled_omni_error())),
+                            result = provider.start_buffered_live(&pcm) => result.map_err(|error| {
+                                let mut failure = EngineFailure::from(map_omni_error(error));
+                                failure.duration_ms = Some(duration_ms);
+                                failure.has_audio_recording = archive.as_ref().map(|item| item.is_available());
+                                failure
+                            })?,
+                        };
+                        live = Some(Arc::new(crate::omni::LiveOmniSession::Gemini(provider)));
+                    }
+                }
+            }
             let is_live = live.is_some();
             let live_transcription = is_live && !session.provider.is_realtime();
             let stage = if live_transcription {
@@ -3294,7 +3322,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 biased;
                 _ = cancellation.cancelled() => Err(cancelled_omni_error()),
                 result = async {
-                    if let Some(live) = live {
+                    if let Some(live) = &live {
                         crate::host_document::permission::dispatch(
                             document_permit,
                             live.finish(&system_prompt),
@@ -3339,25 +3367,31 @@ impl DictationEngine for SharedOmniDictationEngine {
                     )
                 }
             });
-            let (output, source_text) = match result {
-                Ok((output, source_text)) if !output.trim().is_empty() => (output, source_text),
-                Ok(_) => {
-                    let error = BackendError::new(
+            let result = result.and_then(|output| {
+                if output.0.trim().is_empty() {
+                    Err(BackendError::new(
                         BackendErrorCode::Provider,
                         "Omni provider returned empty output",
-                    );
-                    remove_omni_session(&sessions, session_id, &session);
-                    let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
-                    failure.duration_ms = Some(duration_ms);
-                    failure.polish_ms = polish_ms;
-                    failure.has_audio_recording = archive.as_ref().map(|item| item.is_available());
-                    return Err(failure);
+                    ))
+                } else {
+                    Ok(output)
                 }
+            });
+            let (output, source_text) = match result {
+                Ok(output) => output,
                 Err(error) => {
                     remove_omni_session(&sessions, session_id, &session);
                     let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
                     failure.duration_ms = Some(duration_ms);
-                    failure.polish_ms = polish_ms;
+                    if let Some(crate::omni::LiveOmniSession::Gemini(provider)) = live.as_deref() {
+                        failure.stage = EngineFailureStage::Transcribing;
+                        failure.asr_ms = polish_ms;
+                        if failure.error.code != BackendErrorCode::Cancelled {
+                            failure.raw_text = Some(provider.confirmed_text());
+                        }
+                    } else {
+                        failure.polish_ms = polish_ms;
+                    }
                     failure.has_audio_recording = archive.as_ref().map(|item| item.is_available());
                     return Err(failure);
                 }

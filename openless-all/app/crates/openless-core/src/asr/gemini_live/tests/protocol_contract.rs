@@ -94,27 +94,17 @@ fn errors_keep_server_code_without_echoing_credentials() {
 #[test]
 fn turn_complete_alone_never_promotes_interim_text() {
     let mut transcript = protocol::Transcript::default();
-    transcript.update(
-        &json!({"serverContent": {
-            "inputTranscription": {"text": "Confirmed."}, "generationComplete": true
-        }}),
-        false,
-    );
-    transcript.begin_finish();
-    transcript.update(
-        &json!({"serverContent": {
-            "interimInputTranscription": {"text": "Unconfirmed"}, "turnComplete": true
-        }}),
-        true,
-    );
+    transcript.update(&json!({"serverContent": {
+        "inputTranscription": {"text": "Confirmed."}, "generationComplete": true
+    }}));
+    transcript.update(&json!({"serverContent": {
+        "interimInputTranscription": {"text": "Unconfirmed"}, "turnComplete": true
+    }}));
     assert!(!transcript.can_finish(false));
     assert_eq!(transcript.final_text(), "Confirmed.");
-    transcript.update(&json!({"voiceActivity": {"type": "ACTIVITY_END"}}), true);
+    transcript.update(&json!({"voiceActivity": {"type": "ACTIVITY_END"}}));
     assert!(!transcript.can_finish(false));
-    transcript.update(
-        &json!({"serverContent": {"inputTranscription": {"text": "Confirmed."}}}),
-        true,
-    );
+    transcript.update(&json!({"serverContent": {"inputTranscription": {"text": "Confirmed."}}}));
     assert!(transcript.can_finish(false));
     assert_eq!(transcript.final_text(), "Confirmed. Confirmed.");
 }

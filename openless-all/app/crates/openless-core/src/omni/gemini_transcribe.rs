@@ -59,6 +59,24 @@ impl GeminiTranscribeOmni {
             .map_err(|error| LLMError::Network(error.to_string()))
     }
 
+    /// Stable mode keeps audio local until Stop and suppresses draft captions.
+    pub(crate) async fn start_buffered_live(
+        &self,
+        pcm: &[u8],
+    ) -> Result<Arc<GeminiLiveASR>, LLMError> {
+        if pcm.len() > crate::asr::gemini_live::MAX_AUDIO_BYTES {
+            return Err(LLMError::ParseError(
+                "Gemini Live recordings are limited to 10 minutes".into(),
+            ));
+        }
+        let provider = self
+            .start_live(Arc::new(DiscardLivePreview))
+            .await?
+            .expect("Live model creates a Live session");
+        provider.consume_pcm_chunk(pcm);
+        Ok(provider)
+    }
+
     /// Run dedicated audio transcription (rejects text-only tasks).
     pub async fn complete(
         &self,
@@ -80,16 +98,7 @@ impl GeminiTranscribeOmni {
         if crate::asr::gemini_live::is_live_model(&self.config.model) {
             let pcm = crate::audio::decode_dictation_wav(wav)
                 .map_err(|error| LLMError::ParseError(error.to_string()))?;
-            if pcm.len() > 32_000 * 600 {
-                return Err(LLMError::ParseError(
-                    "Gemini Live recordings are limited to 10 minutes".into(),
-                ));
-            }
-            let provider = self
-                .start_live(Arc::new(DiscardLivePreview))
-                .await?
-                .expect("Live model creates a Live session");
-            provider.consume_pcm_chunk(pcm);
+            let provider = self.start_buffered_live(pcm).await?;
             return provider
                 .finish()
                 .await

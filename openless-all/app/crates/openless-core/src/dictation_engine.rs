@@ -1118,6 +1118,7 @@ impl PipelineDictationEngine {
                     result: Err(first_error),
                     standby,
                 } => {
+                    let confirmed = transcription.confirmed_text_on_failure();
                     let cancelled = session.cancelled.load(Ordering::Acquire);
                     let prepared = prepared.clone().ok_or_else(|| {
                         BackendError::new(
@@ -1224,6 +1225,7 @@ impl PipelineDictationEngine {
                                             error,
                                             EngineFailureStage::Transcribing,
                                         );
+                                        failure.raw_text = confirmed;
                                         failure.duration_ms = Some(captured_duration_ms);
                                         failure.asr_ms =
                                             Some(asr_started.elapsed().as_millis() as u64);
@@ -1250,6 +1252,9 @@ impl PipelineDictationEngine {
                                 };
                                 let mut failure =
                                     EngineFailure::new(error, EngineFailureStage::Transcribing);
+                                if !cancelled {
+                                    failure.raw_text = confirmed;
+                                }
                                 failure.duration_ms = Some(captured_duration_ms);
                                 failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
                                 failure.has_audio_recording = has_audio_recording;
@@ -3102,6 +3107,11 @@ impl AudioConsumer for BufferedTranscriptionSession {
 }
 
 impl TranscriptionSession for BufferedTranscriptionSession {
+    fn confirmed_text_on_failure(&self) -> Option<String> {
+        self.downstream()
+            .and_then(|session| session.confirmed_text_on_failure())
+    }
+
     fn asr_call_label(&self) -> Option<crate::auxiliary::AsrCallLabel> {
         self.downstream()
             .and_then(|session| session.asr_call_label())
