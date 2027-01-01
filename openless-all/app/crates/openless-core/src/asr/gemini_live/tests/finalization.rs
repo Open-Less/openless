@@ -196,6 +196,13 @@ async fn normal_close_completes_drain_but_provider_errors_still_fail() {
         (Message::Close(None), true),
         (
             Message::Close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "unauthorized".into(),
+            })),
+            false,
+        ),
+        (
+            Message::Close(Some(CloseFrame {
                 code: CloseCode::Error,
                 reason: "failure".into(),
             })),

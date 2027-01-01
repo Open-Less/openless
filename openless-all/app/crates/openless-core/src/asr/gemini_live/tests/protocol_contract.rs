@@ -88,7 +88,10 @@ fn errors_keep_server_code_without_echoing_credentials() {
         .to_string();
     assert!(!malformed.contains(API_KEY));
     assert!(protocol::decode(Message::Close(None)).is_err());
-    assert!(protocol::decode(Message::text(json!({"goAway": {}}).to_string())).is_err());
+    assert_eq!(
+        protocol::time_left(&json!({"goAway": {}})),
+        Some(Duration::ZERO)
+    );
 }
 
 #[test]

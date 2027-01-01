@@ -76,9 +76,6 @@ pub(super) fn decode(message: Message) -> Result<Option<Value>> {
         let code = value["error"]["code"].as_u64().unwrap_or_default();
         bail!("Gemini Live rejected the transcription request (code {code})");
     }
-    if value.get("goAway").is_some() && time_left(&value).is_none() {
-        bail!("Gemini Live session expired");
-    }
     Ok(Some(value))
 }
 
@@ -89,15 +86,14 @@ fn seconds(value: &Value) -> Option<Duration> {
 }
 
 pub(super) fn time_left(value: &Value) -> Option<Duration> {
-    seconds(&value["goAway"]["timeLeft"])
+    // Without a usable deadline, assume no time remains to drain this socket.
+    value
+        .get("goAway")
+        .map(|warning| seconds(&warning["timeLeft"]).unwrap_or_default())
 }
 
-pub(super) fn audio_offset(value: &Value) -> Option<usize> {
-    let duration = seconds(&value["voiceActivity"]["audioOffset"])?;
-    if duration > Duration::from_secs(600) {
-        return None;
-    }
-    Some((duration.as_nanos() * 16_000 / 1_000_000_000 * 2) as usize)
+pub(super) fn audio_offset(value: &Value) -> Option<Duration> {
+    seconds(&value["voiceActivity"]["audioOffset"])
 }
 
 #[derive(Default)]
@@ -110,6 +106,12 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
+    /// A local end must be acknowledged after the last audio we sent.
+    /// Keep final fragments, and never reset a provider-initiated end.
+    pub(super) fn begin_finish(&mut self) {
+        self.generation_complete = false;
+    }
+
     /// Publish snapshots, replacing interim text and preserving repeated final phrases.
     pub(super) fn update(&mut self, value: &Value) -> Option<String> {
         let before = self.preview();

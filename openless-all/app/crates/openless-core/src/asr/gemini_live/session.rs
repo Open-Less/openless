@@ -1,30 +1,28 @@
 //! Manage manual speech activities and WebSocket lifetimes independently of Stop.
 
-use std::collections::VecDeque;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream, SinkExt, Stream, StreamExt};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
 
-use super::activity::{frame_duration, Audio, MAX_ACTIVITY};
+use super::activity::{duration, Audio, Limits};
 use super::{
-    protocol, transport, Command, GeminiLiveConfig, RawTranscript, CHUNK_BYTES, CONNECT_TIMEOUT,
-    FINISH_TIMEOUT, WRITE_TIMEOUT,
+    protocol, transport, GeminiLiveConfig, CHUNK_BYTES, CONNECT_TIMEOUT, FINISH_TIMEOUT,
+    WRITE_TIMEOUT,
 };
-use crate::asr::{
-    gemini::TranscriptionMode, pcm::pcm_duration_ms_from_bytes, qwen_realtime::join_segments,
-};
+use crate::asr::{gemini::TranscriptionMode, qwen_realtime::join_segments};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
 const TRANSCRIPT_QUIET_PERIOD: Duration = Duration::from_millis(500);
-// Leave room for the next activity and its drain before the usual goAway warning.
-const SESSION_BUDGET: Duration = Duration::from_secs(540);
+// Allow a small timestamp discrepancy on a requested end, never on a forced end.
+const END_TOLERANCE: Duration = Duration::from_millis(20);
 
 /// Wait for setupComplete before starting the manually delimited activity.
 pub(super) async fn connect(config: &GeminiLiveConfig) -> Result<transport::Socket> {
@@ -49,11 +47,12 @@ pub(super) async fn connect(config: &GeminiLiveConfig) -> Result<transport::Sock
 pub(super) async fn run(
     mut socket: transport::Socket,
     config: GeminiLiveConfig,
-    commands: mpsc::Receiver<Command>,
+    audio: mpsc::Receiver<Vec<u8>>,
     mut cancelled: watch::Receiver<Option<&'static str>>,
     partials: Arc<dyn TextStreamSink>,
     confirmed: Arc<Mutex<String>>,
-) -> Result<RawTranscript> {
+    limits: Limits,
+) -> Result<String> {
     let cancellation = async {
         loop {
             if let Some(reason) = *cancelled.borrow_and_update() {
@@ -63,12 +62,6 @@ pub(super) async fn run(
                 break "Gemini Live session dropped";
             }
         }
-    };
-    let mut input = Input {
-        commands,
-        pending: VecDeque::new(),
-        duration_ms: None,
-        retry_bytes: 0,
     };
     let mut text = RecordingText {
         mode: config.mode,
@@ -80,43 +73,10 @@ pub(super) async fn run(
     let result = tokio::select! {
         biased;
         reason = cancellation => Err(anyhow::anyhow!(reason)),
-        result = transcribe(&mut socket, &config, &mut input, &mut text) => result,
+        result = transcribe(&mut socket, &config, audio, &mut text, limits) => result,
     };
     close(&mut socket).await;
     result
-}
-
-/// Replay goes ahead of queued microphone frames, even when Stop was already read.
-struct Input {
-    commands: mpsc::Receiver<Command>,
-    pending: VecDeque<Vec<u8>>,
-    duration_ms: Option<u64>,
-    retry_bytes: usize,
-}
-
-impl Input {
-    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
-        if let Some(frame) = self.pending.pop_front() {
-            return Ok(Some(frame));
-        }
-        if self.duration_ms.is_some() {
-            return Ok(None);
-        }
-        match self.commands.recv().await {
-            Some(Command::Audio(frame)) => Ok(Some(frame)),
-            Some(Command::Finish { duration_ms }) => {
-                self.duration_ms = Some(duration_ms);
-                Ok(None)
-            }
-            None => bail!("Gemini Live audio source closed before finalization"),
-        }
-    }
-
-    fn prepend(&mut self, pcm: &[u8]) {
-        for frame in pcm.chunks(CHUNK_BYTES).rev() {
-            self.pending.push_front(frame.to_vec());
-        }
-    }
 }
 
 struct RecordingText {
@@ -139,7 +99,7 @@ impl RecordingText {
     }
 
     /// Show full recording snapshots. During replay the previous snapshot stays
-    /// visible until all replacement activities are confirmed.
+    /// visible until the replacement is confirmed.
     fn observe(
         &self,
         transcript: &mut protocol::Transcript,
@@ -154,7 +114,12 @@ impl RecordingText {
             let confirmed = transcript.final_text();
             let has_final = !confirmed.is_empty();
             if final_frame && has_final {
-                *self.confirmed.lock() = self.snapshot(confirmed, true);
+                let snapshot = self.snapshot(confirmed, true);
+                // A fragmented Smart revision can initially cover less than
+                // the last completed activity. Commit the full revision at end.
+                if snapshot.len() >= self.completed.len() {
+                    *self.confirmed.lock() = snapshot;
+                }
             }
             if let Some(preview) = preview {
                 self.publish(self.snapshot(preview, has_final))?;
@@ -173,52 +138,62 @@ impl RecordingText {
 async fn transcribe(
     socket: &mut transport::Socket,
     config: &GeminiLiveConfig,
-    input: &mut Input,
+    mut audio: mpsc::Receiver<Vec<u8>>,
     text: &mut RecordingText,
-) -> Result<RawTranscript> {
+    limits: Limits,
+) -> Result<String> {
+    let mut frames = stream::poll_fn(|cx| audio.poll_recv(cx)).peekable();
     let mut opened = Instant::now();
-    let mut stream_bytes = 0;
+    let mut position = Duration::ZERO;
+    let mut replay: Option<Vec<u8>> = None;
     loop {
-        let retrying = input.retry_bytes > 0;
-        let mut turn = Activity::new(stream_bytes);
-        turn.stream(socket, input, text).await?;
-        let sent = turn.audio.pcm.len();
-        stream_bytes = turn.start + sent;
-
-        if turn.accept_or_replay(input)? {
-            let final_text = turn.transcript.final_text();
-            if retrying && final_text.is_empty() && !turn.audio.is_quiet() {
+        let mut turn = Activity::default();
+        let retrying = replay.is_some();
+        if let Some(pcm) = replay.take() {
+            // Replay one entire activity on a fresh socket. The microphone queue
+            // stays untouched, including a Stop received during reconnection.
+            let mut retry = stream::iter(pcm.chunks(CHUNK_BYTES).map(<[u8]>::to_vec));
+            turn.stream(socket, &mut retry, text, limits, position, true)
+                .await?;
+            if turn.interrupted || turn.audio.pcm.len() != pcm.len() {
+                bail!("Gemini Live ended before all audio was transcribed");
+            }
+            if turn.transcript.final_text().is_empty() && !turn.audio.is_quiet() {
                 bail!("Gemini Live returned no text for the replayed speech");
             }
+        } else {
+            turn.stream(socket, &mut frames, text, limits, position, false)
+                .await?;
+        }
+
+        if turn.interrupted {
+            if turn.audio.pcm.is_empty() {
+                bail!("Gemini Live ended before receiving audio");
+            }
+            replay = Some(turn.audio.pcm);
+        } else {
+            let final_text = turn.transcript.final_text();
             if !final_text.is_empty() {
                 text.completed = text.snapshot(final_text, true);
             }
+            *text.confirmed.lock() = text.completed.clone();
             if retrying {
-                input.retry_bytes -= sent;
-                if input.retry_bytes == 0 {
-                    *text.confirmed.lock() = text.completed.clone();
-                    text.publish(text.completed.clone())?;
-                }
+                text.publish(text.completed.clone())?;
             }
+            // Stop at an exact boundary must not start another empty turn.
+            if Pin::new(&mut frames).peek().await.is_none() {
+                return Ok(std::mem::take(&mut text.completed));
+            }
+            position += duration(turn.audio.pcm.len());
         }
 
-        // An exact split at Stop must never open an empty activity.
-        let Some(next) = input.next().await? else {
-            return Ok(RawTranscript {
-                text: std::mem::take(&mut text.completed),
-                duration_ms: input
-                    .duration_ms
-                    .context("missing Gemini Live recording duration")?,
-            });
-        };
-        input.pending.push_front(next);
-        if turn.renew || opened.elapsed() + MAX_ACTIVITY + FINISH_TIMEOUT >= SESSION_BUDGET {
+        if replay.is_some() || turn.renew || limits.renew_after(opened.elapsed()) {
             close(socket).await;
             *socket = timeout(CONNECT_TIMEOUT, connect(config))
                 .await
                 .context("Gemini Live setup timed out")??;
             text.prefix = text.completed.clone();
-            stream_bytes = 0;
+            position = Duration::ZERO;
             opened = Instant::now();
         } else {
             send(socket, protocol::activity(true)).await?;
@@ -226,113 +201,58 @@ async fn transcribe(
     }
 }
 
-/// State is discarded at each boundary, including late-final and completion flags.
+/// A fresh activity owns its completion markers and late-final window.
+#[derive(Default)]
 struct Activity {
-    start: usize,
     audio: Audio,
     transcript: protocol::Transcript,
-    early_end: bool,
-    covered: Option<usize>,
+    interrupted: bool,
     renew: bool,
 }
 
 impl Activity {
-    fn new(start: usize) -> Self {
-        Self {
-            start,
-            audio: Audio::default(),
-            transcript: protocol::Transcript::default(),
-            early_end: false,
-            covered: None,
-            renew: false,
-        }
-    }
-
-    /// Keep a cleanly covered prefix or retry the entire affected activity once.
-    fn accept_or_replay(&mut self, input: &mut Input) -> Result<bool> {
-        if !self.early_end {
-            return Ok(true);
-        }
-        if input.retry_bytes > 0 || self.audio.pcm.is_empty() {
-            bail!("Gemini Live ended before all audio was transcribed");
-        }
-        if let Some(cut) = self.audio.safe_cut(self.covered) {
-            input.prepend(&self.audio.pcm[cut..]);
-            return Ok(true);
-        }
-        self.renew = true;
-        input.retry_bytes = self.audio.pcm.len();
-        input.prepend(&self.audio.pcm);
-        Ok(false)
-    }
-
-    /// Convert the server's stream position to a byte index in this activity.
-    /// A duplicate end from a preceding activity must not close the new one.
-    fn observe_boundary(&mut self, value: &Value, draining: bool) -> bool {
-        let kind = &value["voiceActivity"]["type"];
-        if kind == "ACTIVITY_START" {
-            if let Some(offset) = protocol::audio_offset(value) {
-                self.start = offset;
-            }
-        } else if kind == "ACTIVITY_END" && !self.early_end {
-            let offset = protocol::audio_offset(value);
-            if self.start > 0 && offset.is_some_and(|end| end <= self.start) {
-                return false;
-            }
-            self.covered = offset.and_then(|end| end.checked_sub(self.start));
-            // A cut can race the client's end request. Allow sub-millisecond
-            // rounding of the final PCM sample only for a requested end.
-            self.early_end = !draining
-                || self.covered.is_some_and(|end| {
-                    pcm_duration_ms_from_bytes(self.audio.pcm.len().saturating_sub(end) as u64) > 0
-                });
-        }
-        true
+    fn ready(&self) -> bool {
+        self.transcript.can_finish(self.audio.is_quiet())
     }
 
     async fn stream(
         &mut self,
         socket: &mut transport::Socket,
-        input: &mut Input,
+        frames: &mut (impl Stream<Item = Vec<u8>> + Unpin),
         text: &RecordingText,
+        limits: Limits,
+        start: Duration,
+        retrying: bool,
     ) -> Result<()> {
-        let retrying = input.retry_bytes > 0;
         let mut next_frame = Instant::now();
-        let mut deadline = next_frame + MAX_ACTIVITY;
+        let mut deadline = next_frame + limits.maximum;
         let mut draining = false;
         let mut quiet_deadline = None;
-        let mut silence = true;
         loop {
             tokio::select! {
                 biased;
                 _ = sleep_until(deadline) => {
                     if draining {
-                        if self.early_end || self.renew {
-                            // The provider left no time for a final. No offset is safe.
-                            self.early_end = true;
-                            self.covered = None;
+                        if self.interrupted || self.renew {
+                            self.interrupted |= !self.ready();
                             return Ok(());
                         }
                         bail!("Gemini Live transcription timed out before final text arrived");
                     }
-                    send(socket, protocol::activity(false)).await?;
-                    draining = true;
-                    deadline = Instant::now() + FINISH_TIMEOUT;
                 }
                 message = socket.next() => {
-                    if (self.renew || self.early_end) && matches!(message, None | Some(Err(_) | Ok(Message::Close(_))))
-                        && !self.transcript.can_finish(silence)
-                    {
-                        self.early_end = true;
-                        self.covered = None;
+                    if (self.renew || self.interrupted) && !self.ready()
+                        && matches!(message, None | Some(Err(_) | Ok(Message::Close(_)))) {
+                        self.interrupted = true;
                         return Ok(());
                     }
                     let message = message.context("Gemini Live disconnected before finalization")?
                         .map_err(|_| anyhow::anyhow!("Gemini Live receive failed"))?;
                     if let Message::Close(frame) = &message {
-                        if frame.as_ref().is_none_or(|frame| frame.code == CloseCode::Normal)
-                            && draining && self.transcript.can_finish(silence)
-                        {
+                        // Only a prior goAway makes a policy close an expected expiry.
+                        let expected = frame.as_ref().is_none_or(|frame| frame.code == CloseCode::Normal
+                            || (self.renew && frame.code == CloseCode::Policy));
+                        if expected && draining && self.ready() {
                             self.renew = true;
                             return Ok(());
                         }
@@ -343,68 +263,77 @@ impl Activity {
                             .map_err(|_| anyhow::anyhow!("Gemini Live write failed"))?;
                         continue;
                     };
-                    if !self.observe_boundary(&value, draining) {
-                        continue;
-                    }
-                    if self.early_end && !draining {
-                        draining = true;
-                        deadline = Instant::now() + FINISH_TIMEOUT;
+                    if value["voiceActivity"]["type"] == "ACTIVITY_END" {
+                        // An unsolicited end or a significant gap when Stop races
+                        // the server means the last speech may have been cut.
+                        let end = protocol::audio_offset(&value);
+                        if !draining && !start.is_zero() && end.is_some_and(|t| t <= start) {
+                            continue;
+                        }
+                        let sent = start + duration(self.audio.pcm.len());
+                        self.interrupted |= !draining || end.is_some_and(|t| sent.saturating_sub(t) > END_TOLERANCE);
+                        if !draining {
+                            draining = true;
+                            deadline = Instant::now() + FINISH_TIMEOUT;
+                        }
                     }
                     if let Some(left) = protocol::time_left(&value) {
                         self.renew = true;
                         let expires = Instant::now() + left.min(FINISH_TIMEOUT);
                         if !draining {
-                            send(socket, protocol::activity(false)).await?;
+                            self.transcript.begin_finish();
+                            if !left.is_zero() {
+                                send(socket, protocol::activity(false)).await?;
+                            }
                             draining = true;
                             deadline = expires;
                         } else {
                             deadline = deadline.min(expires);
                         }
                     }
-
                     let changed = text.observe(&mut self.transcript, &value, retrying)?;
                     if draining {
-                        if !self.transcript.can_finish(silence) {
+                        if !self.ready() {
                             quiet_deadline = None;
                         } else if quiet_deadline.is_none() || changed {
                             quiet_deadline = Some(Instant::now() + TRANSCRIPT_QUIET_PERIOD);
                         }
                     }
+                    continue;
                 }
                 _ = sleep_until(quiet_deadline.unwrap_or(deadline)), if quiet_deadline.is_some() => {
                     return Ok(());
                 }
                 frame = async {
                     sleep_until(next_frame).await;
-                    input.next().await
+                    frames.next().await
                 }, if !draining => {
-                    if let Some(pcm) = frame? {
-                        // Pace both live backlog and buffered History at the original sample rate.
-                        // Do not accumulate timer rounding or burst after a long stall.
+                    if let Some(pcm) = frame {
+                        // Keep buffered sends paced without accumulating timer drift.
                         let now = Instant::now();
-                        let span = frame_duration(pcm.len());
+                        let span = duration(pcm.len());
                         if now.saturating_duration_since(next_frame) > span {
                             next_frame = now;
                         }
                         next_frame += span;
                         send(socket, protocol::audio(&pcm)).await?;
-                        silence &= pcm.iter().all(|byte| *byte == 0);
-                        let rotate = self.audio.push(&pcm, retrying);
-                        if !rotate && self.audio.pcm.len() != input.retry_bytes {
+                        if !self.audio.push(&pcm, limits) {
                             continue;
                         }
                     }
-                    send(socket, protocol::activity(false)).await?;
-                    draining = true;
-                    deadline = Instant::now() + FINISH_TIMEOUT;
                 }
             }
+            self.transcript.begin_finish();
+            send(socket, protocol::activity(false)).await?;
+            draining = true;
+            deadline = Instant::now() + FINISH_TIMEOUT;
         }
     }
 }
 
 async fn close(socket: &mut transport::Socket) {
-    let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+    // Flush a queued peer-close acknowledgement before opening another socket.
+    let _ = timeout(Duration::from_secs(1), SinkExt::close(socket)).await;
 }
 
 async fn send(socket: &mut transport::Socket, message: Message) -> Result<()> {

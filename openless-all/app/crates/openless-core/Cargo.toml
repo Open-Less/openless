@@ -61,7 +61,6 @@ zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
 openless-core = { path = ".", features = ["test-filesystem"] }
 rsa = "0.9.10"
 rand = "0.8.8"

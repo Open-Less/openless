@@ -50,6 +50,14 @@ fn pcm() -> Vec<u8> {
 }
 
 async fn credentials(endpoint: &str, smart: bool) -> Arc<InMemoryCredentialStore> {
+    provider_credentials(endpoint, smart, ASR_CHANNEL).await
+}
+
+async fn provider_credentials(
+    endpoint: &str,
+    smart: bool,
+    asr_channel: &str,
+) -> Arc<InMemoryCredentialStore> {
     let store = Arc::new(InMemoryCredentialStore::default());
     let (namespace, provider, accounts) = if smart {
         (
@@ -64,7 +72,7 @@ async fn credentials(endpoint: &str, smart: bool) -> Arc<InMemoryCredentialStore
     } else {
         (
             CredentialNamespace::Asr,
-            ASR_CHANNEL,
+            asr_channel,
             [ASR_API_KEY_ACCOUNT, ASR_ENDPOINT_ACCOUNT, ASR_MODEL_ACCOUNT],
         )
     };
@@ -112,6 +120,14 @@ impl Callback for CheckCredentials {
 }
 
 async fn accept_setup(listener: &TcpListener, mode: &str) -> ServerSocket {
+    accept_setup_with_languages(listener, mode, &["en"]).await
+}
+
+async fn accept_setup_with_languages(
+    listener: &TcpListener,
+    mode: &str,
+    languages: &[&str],
+) -> ServerSocket {
     let (stream, _) = within(listener.accept()).await.unwrap();
     let mut socket = within(tokio_tungstenite::accept_hdr_async(
         stream,
@@ -123,7 +139,7 @@ async fn accept_setup(listener: &TcpListener, mode: &str) -> ServerSocket {
     assert_eq!(setup["setup"]["model"], format!("models/{MODEL}"));
     let transcription = &setup["setup"]["inputAudioTranscription"];
     assert_eq!(transcription["mode"], mode);
-    assert_eq!(transcription["languageCodes"], json!(["en"]));
+    assert_eq!(transcription["languageCodes"], json!(languages));
     assert_eq!(transcription["customVocabulary"], json!(["OpenLess"]));
     assert!(setup["setup"].get("systemInstruction").is_none());
     socket
@@ -407,8 +423,9 @@ async fn multimodal_live_previews_before_stop_and_uses_smart_final_without_a_sec
     within(server).await.unwrap();
 }
 
-async fn smart_backend(
+async fn live_backend(
     endpoint: &str,
+    smart: bool,
     stable: bool,
 ) -> (
     OpenLessBackend,
@@ -416,7 +433,19 @@ async fn smart_backend(
     std::path::PathBuf,
 ) {
     let inserter = Arc::new(FixtureTextInserter::with_outcome(InsertOutcome::Inserted));
-    let store = credentials(endpoint, true).await;
+    let store = provider_credentials(endpoint, smart, "gemini").await;
+    let recorder = Arc::new(FixtureAudioRecorder::new(vec![pcm()], Vec::new()));
+    let dictation_engine: Arc<dyn DictationEngine> = if smart {
+        Arc::new(SharedOmniDictationEngine::new(store.clone(), recorder))
+    } else {
+        Arc::new(openless_core::PipelineDictationEngine::new(
+            recorder,
+            Arc::new(SharedCloudTranscriptionEngine::new(store.clone())),
+            Arc::new(openless_core::testing::FixtureTextPolisher::successful(
+                "unused",
+            )),
+        ))
+    };
     let data_dir = std::env::temp_dir().join(format!("openless-live-stop-{}", SessionId::new()));
     let backend = OpenLessBackend::new(
         BackendConfig {
@@ -424,10 +453,7 @@ async fn smart_backend(
             ..BackendConfig::default()
         },
         BackendDependencies {
-            dictation_engine: Arc::new(SharedOmniDictationEngine::new(
-                store.clone(),
-                Arc::new(FixtureAudioRecorder::new(vec![pcm()], Vec::new())),
-            )),
+            dictation_engine,
             credential_store: store,
             text_inserter: inserter.clone(),
             ..BackendDependencies::unsupported()
@@ -435,9 +461,14 @@ async fn smart_backend(
     )
     .unwrap();
     let mut prefs = backend.get_preferences();
-    prefs.multimodal_pipeline_enabled = true;
-    prefs.pipeline_mode = PipelineMode::Multimodal;
-    prefs.active_omni_provider = "gemini".to_owned();
+    if smart {
+        prefs.multimodal_pipeline_enabled = true;
+        prefs.pipeline_mode = PipelineMode::Multimodal;
+        prefs.active_omni_provider = "gemini".to_owned();
+    } else {
+        prefs.pipeline_mode = PipelineMode::Traditional;
+        prefs.active_asr_provider = "gemini".to_owned();
+    }
     prefs.working_languages = vec!["en".to_owned()];
     prefs.stable_transcription_enabled = stable;
     backend
@@ -472,7 +503,7 @@ async fn stop_during_socket_rollover_inserts_and_archives_the_whole_recording_on
         finalize(&mut next, "Second.").await;
         assert_closed(&mut next, &listener).await;
     });
-    let (backend, inserter, data_dir) = smart_backend(&endpoint, false).await;
+    let (backend, inserter, data_dir) = live_backend(&endpoint, true, false).await;
     let session = within(backend.start_external_dictation()).await.unwrap();
     backend.feed_external_pcm(session, &pcm()).unwrap();
     within(received).await.unwrap();
@@ -504,10 +535,20 @@ async fn stop_during_socket_rollover_inserts_and_archives_the_whole_recording_on
 async fn failed_live_history_keeps_only_confirmed_text_and_never_inserts_a_draft() {
     use openless_core::testing::FixtureInsertionAction;
 
-    for (stable, confirmed) in [(false, "Confirmed."), (true, "Confirmed."), (false, "")] {
+    for (smart, stable, confirmed) in [
+        (true, false, "Confirmed."),
+        (true, true, "Confirmed."),
+        (true, false, ""),
+        (false, false, "Confirmed."),
+        (false, false, ""),
+    ] {
         let (listener, endpoint) = endpoint().await;
         let server = tokio::spawn(async move {
-            let mut socket = accept_setup(&listener, "SMART").await;
+            let mut socket = if smart {
+                accept_setup(&listener, "SMART").await
+            } else {
+                accept_setup_with_languages(&listener, "VERBATIM", &[]).await
+            };
             activate(&mut socket).await;
             preview(&mut socket).await;
             assert_eq!(
@@ -540,9 +581,8 @@ async fn failed_live_history_keeps_only_confirmed_text_and_never_inserts_a_draft
                 .unwrap();
             assert_closed(&mut socket, &listener).await;
         });
-        let (backend, inserter, data_dir) = smart_backend(&endpoint, stable).await;
-        let session = within(backend.start_external_dictation()).await.unwrap();
-        backend.feed_external_pcm(session, &pcm()).unwrap();
+        let (backend, inserter, data_dir) = live_backend(&endpoint, smart, stable).await;
+        let session = within(backend.start_dictation()).await.unwrap();
         assert!(within(backend.stop_dictation_session(session))
             .await
             .is_err());
@@ -613,7 +653,7 @@ async fn backend_finalizes_live_segments(
             }
             assert_closed(&mut socket, &listener).await;
         });
-        let (backend, _, data_dir) = smart_backend(&endpoint, false).await;
+        let (backend, _, data_dir) = live_backend(&endpoint, true, false).await;
         let mut events = backend.subscribe();
         let session = within(async {
             if microphone {
@@ -742,6 +782,50 @@ async fn multimodal_stable_mode_connects_after_stop_and_replays_pcm_for_smart_tr
         assert!(!matches!(event, EngineProgress::TranscriptDelta(_)));
     }
     within(server).await.unwrap();
+}
+
+#[tokio::test]
+async fn stable_cancel_interrupts_setup_and_replay_without_publishing_drafts() {
+    for during_setup in [true, false] {
+        let (listener, endpoint) = endpoint().await;
+        let (reached, ready) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut socket = accept_setup(&listener, "SMART").await;
+            if !during_setup {
+                activate(&mut socket).await;
+                preview(&mut socket).await;
+                assert_eq!(
+                    receive(&mut socket).await,
+                    json!({"realtimeInput":{"activityEnd":{}}})
+                );
+            }
+            reached.send(()).unwrap();
+            assert_closed(&mut socket, &listener).await;
+        });
+        let engine = SharedOmniDictationEngine::new(
+            credentials(&endpoint, true).await,
+            Arc::new(FixtureAudioRecorder::default()),
+        );
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let progress = Arc::new(ProgressEvents(sender));
+        let session = SessionId::new();
+        let mut stable = context(true);
+        Arc::make_mut(&mut stable).recording.transcribe_after_stop = true;
+        within(engine.start(session, stable, progress.clone()))
+            .await
+            .unwrap();
+        engine.feed_audio(session, &pcm()).unwrap();
+        let finishing = tokio::spawn(engine.finish(session, progress));
+        within(ready).await.unwrap();
+        within(engine.cancel(session)).await.unwrap();
+        let failure = within(finishing).await.unwrap().unwrap_err();
+        assert_eq!(failure.error.code, BackendErrorCode::Cancelled);
+        assert!(failure.raw_text.is_none());
+        while let Ok((_, event)) = events.try_recv() {
+            assert!(!matches!(event, EngineProgress::TranscriptDelta(_)));
+        }
+        within(server).await.unwrap();
+    }
 }
 
 #[tokio::test]

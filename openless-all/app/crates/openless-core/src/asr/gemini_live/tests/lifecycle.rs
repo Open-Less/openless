@@ -32,7 +32,7 @@ async fn sends_raw_pcm_and_trailing_samples_before_activity_end() {
         assert_eq!(receive_audio_until_end(&mut socket).await, expected);
         send(
             &mut socket,
-            json!({"voiceActivity": {"type": "ACTIVITY_END", "audioOffset": "0.203s"}}),
+            json!({"voiceActivity": {"type": "ACTIVITY_END", "audioOffset": "0.200s"}}),
             true,
         )
         .await;
