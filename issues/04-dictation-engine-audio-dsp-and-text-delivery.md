@@ -1,33 +1,32 @@
-# 04: 听写核心引擎、音频处理与文本投递策略
+# 04: Dictation Engine, Audio DSP, & Text Delivery Policies
 
-**Wave:** Wave 2（可与 `02`～`03`、`05`～`09`、`12` 同时并行，零代码冲突）
-**Layer:** 领域层（`crates/domain/dictation`）
+**Wave:** Wave 2 (Runs in parallel with `02`–`03`, `05`–`09`, and `12`; zero crate overlap)
+**Layer:** Domain Layer (`crates/domain/dictation`)
 
 **What to build:**
-在纯领域层打造高内聚、深模块化的 OpenLess 核心听写引擎：覆盖快捷键状态机、音频 DSP 归一化与分段策略、转写润色清洗流水线、简繁与实时翻译策略，以及防焦点漂移/防重复投递的文本投递状态机。全部外部能力（音频、转写、润色、文本插入、剪贴板、时钟）均通过 Ticket 01 抽象端口注入，无需等待任何外部适配器即可独立完成全量 TDD。
+Build the pure-domain core dictation engine as a cohesive Deep Module: hotkey state machine, audio DSP normalization and segmentation, transcription/polishing/cleaning pipeline, Simplified/Traditional conversion and real-time translation, and safe text-delivery state machine that prevents focus drift and duplicate insertion. Inject all external capabilities (audio, ASR, polish, text insertion, clipboard, clock) across Ticket 01's abstract ports for fast, deterministic TDD.
 
-核心行为：
-1. **听写生命周期状态机与快捷键解释**：
-   - 支持按住说话、按一下切换、双击触发、左右修饰键区分、ESC 取消与语音激活（Voice Activation）；
-   - 状态迁移严格收敛（空闲 → 录音 → 转写/润色 → 投递 → 完成/取消/报错），对并发抖动与重复事件免疫。
-2. **音频处理纯算法管线（DSP）**：
-   - 16kHz PCM 归一化、WAV 编码、回声消除（AEC）参考队列策略、降噪配置、音量电平采样、静音自动停止与长录音安全分段合并。
-3. **转写清洗、润色与翻译编排**：
-   - 保留风格包约束、润色失败安全回退、口述纠错与输出清洗；
-   - 支持简繁中文转换与目标语言翻译（含 Shift 实时翻译切换）。
-4. **文本投递与回执安全机制**：
-   - 流式写入与收尾排空、终端场景适配策略、光标与选区回执校验（阻止焦点漂移与重复投递）；不可直接投递时安全回退剪贴板并发出结构化通知。
+Core behaviors:
+1. **Dictation Lifecycle State Machine & Hotkey Interpreter**:
+   - Support hold-to-talk, toggle, double-tap, left/right modifier distinction, ESC cancel, and voice activation.
+   - Enforce deterministic state transitions (Idle -> Recording -> Processing -> Delivering -> Done/Cancelled/Failed) immune to duplicate or racing key events.
+2. **Pure Audio DSP Pipeline**:
+   - 16kHz PCM normalization, WAV encoding, AEC reference queue management, noise-reduction config, live level metering, silence auto-stop, and long-recording lossless chunk stitching.
+3. **Cleaning, Polishing, & Translation**:
+   - Preserve style-pack constraints, handle polish-failure fallback cleanly, apply spoken self-correction cleaning, Simplified/Traditional Chinese conversion, and target-language translation (including Shift quick-translate).
+4. **Safe Text Delivery & Receipt Verification**:
+   - Streaming insertion with final flush, terminal-mode delivery rules, cursor/selection receipt verification preventing focus drift and duplicate writes, and automatic clipboard fallback with structured user notification.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象契约与本票 crate 占位；仅只读查阅外部参考源码中与听写引擎、快捷键解释、音频 DSP、静音止录/长录音、输出清洗、简繁/Shift 翻译及文本投递策略相关的业务事实。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部参考源码中的 UI、云同步或 OS 窗口模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 contracts and this ticket's crate stub; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for dictation engine, hotkey interpreter, audio DSP, silence auto-stop/long recording, output cleaning, Shift translation, and text delivery behavior (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues/PRs; unrelated UI, sync, or OS window modules.
 
 **Status:** ready-for-agent
 
-- [ ] 通过 `domain/dictation` 极简公开接口 + 内存 Fake 端口编写黑盒 TDD 测试，留存先红后绿证据。
-- [ ] 覆盖全部触发模式（按住 / 切换 / 双击 / 语音激活 / 静音自动停止 / ESC 取消）以及长录音分段合并零丢字。
-- [ ] 覆盖 PCM 归一化、WAV 编码、流式写入收尾排空、口述纠错清洗、简繁转换与实时翻译（含 Shift 翻译）。
-- [ ] 覆盖焦点漂移拦截、终端投递、防重复写入与失败剪贴板兜底，任何异常路径绝不静默丢字。
-- [ ] `domain/dictation` 保持 100% 平台无关与零外部 IO/UI/OS 依赖，接口方法精炼、隐藏内部状态复杂度。
+- [ ] Write black-box TDD tests across `domain/dictation`'s narrow interface with in-memory fake ports, providing red-then-green evidence.
+- [ ] Verify all activation modes (hold, toggle, double-tap, voice activation, silence auto-stop, ESC cancel) and long-recording chunk stitching without dropped text.
+- [ ] Verify PCM normalization, WAV encoding, streaming flush, spoken self-correction cleaning, Simplified/Traditional conversion, and real-time / Shift translation.
+- [ ] Verify focus-drift rejection, terminal delivery mode, duplicate-delivery prevention, and safe clipboard fallback so no failure path silently drops text.
+- [ ] Keep `domain/dictation` 100% platform-agnostic with zero I/O, UI, or OS dependencies.

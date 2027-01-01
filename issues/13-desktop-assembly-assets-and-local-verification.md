@@ -1,35 +1,35 @@
-# 13: 桌面组合根总装、静态资产补齐、零环体检与本机验证
+# 13: Desktop Composition Root Assembly, Static Assets, Compatibility Audit, & Local QA
 
-**Wave:** Wave 4（源码与 TDD 全面收官 — 先确保全部代码 100% 没问题，再进入 Wave 5 写新 CI）
-**Layer:** 组合根（`apps/desktop`）+ 静态资产（`shared/`）+ 全仓质量门禁
+**Wave:** Wave 4 (Source & TDD Sign-Off — prove 100% of code, architecture, and local tests are solid BEFORE authoring cloud CI in Wave 5)
+**Layer:** Composition Root (`apps/desktop`) + Static Assets (`shared/`) + Whole-Repo Quality Audit
 
 **What to build:**
-在 `apps/desktop` 组合根中将应用层（`10`）、桌面 1:1 视图（`11`）和三平台原生适配层（`12`）正式装配为完整可运行的 OpenLess 桌面应用，按需平滑迁入图标、多语言文案、运行时 Prompt、同步告知文案、更新公钥等静态元素，并对全仓执行架构零环、依赖单点透明与全量 TDD 终检——**确保全部源代码、结构与行为 100% 没问题后，再解锁 Ticket 14 编写全新的云端 CI 与最终 DMG 交付**。
+Wire the composed Application Layer (`10`), 1:1 Desktop Views (`11`), and thin OS Adapters (`12`) inside the minimal `apps/desktop` Composition Root, migrate audited static runtime assets (icons, locales, runtime prompts, sync disclosure, `updater.pub`, version metadata), and execute full whole-repo architectural, dependency, official-release compatibility, and OS-standard verification locally. Stop upon sign-off so Ticket 14 can author the brand-new cloud CI/workflow on top of proven-solid code.
 
-核心交付内容：
-1. **极薄组合根装配（`apps/desktop`）**：
-   - 仅负责读取启动参数、装配各具体适配器并注入 `application` 唯一门面、拉起桌面 UI 宿主，零业务判断。
-2. **静态运行资产平滑迁入（`shared/`）**：
-   - 按需迁入经 Ticket 01 审计通过的静态元素（图标、语言包、运行时 Prompt、样式数据、同步告知 JSON、`updater.pub`、版本信息与合规许可），并校验所有内嵌引用 0 缺失。
-3. **全仓结构、依赖、官方标准与正式版本兼容性体检**：
-   - 统一收敛并去重根 `Cargo.toml` 的 `[workspace.dependencies]`（确保子包 0 私写版本号、`cargo tree --duplicates` 收敛到最小合理集合）；
-   - 验证全仓 crate 依赖图强连通分量 SCC = 0（零循环依赖），核实 `domain/*` 零外部 IO/UI/OS 依赖、`desktop-views` 零业务逻辑与第三方 UI 内部类型泄漏、各平台代码与打包资产严格归位；
-   - 执行**既有正式版本兼容性专项核验**（验证正式版配置、SQLite、钥匙串密钥自动迁移与市场协议无缝兼容）以及 **macOS 官方规范核验**（窗口红绿灯 HIG 几何、标准目录落盘、正规 `.app` Bundle 图标与 `SMAppService.mainApp`）；
-   - 限并发跑通全仓自动化 TDD 测试并做本机桌面端关键路径启动与交互核验（隔离用户目录与偏好）。
+Core deliverables:
+1. **Minimal Composition Root (`apps/desktop`)**:
+   - Parse startup args, construct concrete platform adapters, inject them into `application`'s single `CoreFacade`, and launch the desktop UI host—zero business rules in `apps/desktop`.
+2. **Audited Static Runtime Assets (`shared/`)**:
+   - Migrate Ticket-01-approved static assets (app icons, `.icns`, `shared/locales`, runtime prompt `.md` files, style definitions, `sync-disclosure.json`, `updater.pub`, version & attribution metadata) and verify zero missing compile-time or runtime asset references.
+3. **Whole-Repo Architecture, Dependency, Official-Release Compatibility, & OS-Standard Audit**:
+   - Consolidate and deduplicate root `Cargo.toml` `[workspace.dependencies]` (zero member-defined versions; minimal `cargo tree --duplicates`).
+   - Verify workspace crate dependency graph has zero cycles (`SCC = 0`), `crates/domain/*` has zero I/O/UI/OS dependencies, `desktop-views` has zero business logic or leaked third-party UI types, and every platform's code/assets live strictly in its platform directory.
+   - Run a dedicated **Official-Release Backward Compatibility Audit** (verifying lossless automatic migration of official-release preferences, SQLite history/dictionary/corrections/styles, keychain secrets, and marketplace protocol compatibility) plus **macOS Official Standards Audit** (HIG traffic-light geometry, standard `~/Library/*` directories, proper `.app` bundle icon, and `SMAppService.mainApp`).
+   - Pass the entire local automated TDD suite (`--jobs 4`) and verify core desktop launch & interaction in an isolated user profile on macOS.
 
 **Blocked by:**
-- 10: 应用层总装与跨模块端到端集成 TDD
-- 11: 桌面全部页面与悬浮胶囊 1:1 体验还原
-- 12: 桌面三平台原生系统适配层与干净本地打包脚本
+- 10: Application Layer Composition & Cross-Domain Integration TDD
+- 11: All Desktop Views & Floating Capsule 1:1 Parity
+- 12: Desktop OS Thin Adapters (macOS/Windows/Linux) & Clean Local Packaging
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md` 以及本新分支内已完成的全部代码；仅允许按 Ticket 01 审计清单从外部参考源/离线备份中迁入纯静态资产（图标、语言包、Prompt、公钥等）。
-- **严禁读取**：`issues/14-*.md`（本票不提前写云端 CI/Workflow）；GitHub 云端旧 README、旧历史 Issue 或旧工作流配置。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, and all completed code in this `main` branch; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` and `git show 8bc4fc47:<path>` solely to migrate Ticket-01-approved pure static assets (targeted keyword search inside these two local Git refs allowed for static assets; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: `issues/14-*.md` (do not author cloud CI/workflows in this ticket); external directories; GitHub cloud legacy README, historical issues, or legacy workflow files.
 
 **Status:** ready-for-agent
 
-- [ ] `apps/desktop` 组合根装配完成且极薄无业务逻辑，可在本机 macOS 正常编译启动并展示完整 1:1 桌面界面与悬浮胶囊。
-- [ ] 所有必要静态资产（图标、语言包、运行时 Prompt、同步告知、更新公钥）迁入完毕且编译期/运行期引用 0 缺失。
-- [ ] 全仓结构体检通过：crate 依赖图 SCC = 0，三层依赖倒置无违例，根目录 `[workspace.dependencies]` 单点透明、子包 0 私写版本。
-- [ ] 全仓自动化 TDD 测试（限并发 `--jobs 4`）全绿通过，完成**既有正式版本兼容性专项核验**与 **macOS 官方 HIG/标准目录/正规 `.app` 图标与自启核验**，附真实命令与原始输出日志。
-- [ ] 确认代码质量无遗留缺陷后停下汇报，等待进入 Ticket 14 建设全新云端 CI 与最终 DMG 交付。
+- [ ] `apps/desktop` Composition Root is minimal with zero business logic, builds cleanly on macOS, and launches with 1:1 desktop UI and floating capsule.
+- [ ] All audited static assets (icons, locales, runtime prompts, sync disclosure, `updater.pub`) are migrated with zero broken compile-time or runtime asset references.
+- [ ] Whole-repo audit passes: `SCC = 0`, strict three-layer DIP compliance, strict per-platform directory placement, and single-source root `[workspace.dependencies]` with zero member versions.
+- [ ] Full automated TDD suite (`--jobs 4`) passes green alongside dedicated **Official-Release Compatibility** and **macOS Official Standards (HIG / directories / `.app` bundle icon / `SMAppService`)** verification logs.
+- [ ] Stop and deliver sign-off report before unlocking Ticket 14 (cloud CI & final DMG delivery).

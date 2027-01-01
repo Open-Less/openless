@@ -1,30 +1,30 @@
-# 09: 桌面统一 UI Kit 与纯 API 化前端通信底座
+# 09: Unified Desktop UI Kit & Pure API-Driven Frontend Client Base
 
-**Wave:** Wave 2（可与 `02`～`08`、`12` 同时并行，零代码冲突）
-**Layer:** 适配层（`crates/adapters/desktop-ui-kit`）
+**Wave:** Wave 2 (Runs in parallel with `02`–`08` and `12`; zero crate overlap)
+**Layer:** Adapter Layer (`crates/adapters/desktop-ui-kit`)
 
 **What to build:**
-为桌面前端建立组件化、API 化、零业务逻辑的统一 UI 底座（`desktop-ui-kit`）：按 Ticket 01 复用审计结论受控引入 GPUI 渲染底座与必要补丁，将第三方输入组件（中文 IME 文本输入等）严格封装在 `desktop-ui-kit` 内部，对外仅暴露极简、一致的自有组件接口与核心事件通信壳。本票聚焦组件代码与通信架构，静态图标/语言包先用最小占位或按需接入，最终视觉静态资产在 Ticket 13 统一补齐。
+Build the unified, componentized, strictly API-driven desktop frontend foundation (`desktop-ui-kit`): pull in only the Ticket-01-audited GPUI rendering base and minimal necessary patches, isolate third-party UI/IME input components (such as Chinese IME text input) completely inside `desktop-ui-kit`, and expose a minimal, consistent component API plus the core-facade event bridge. Focus on clean component architecture and communication; final static visual assets (icons, full locale bundles) are migrated cleanly in Ticket 13.
 
-核心行为：
-1. **受控封装渲染引擎与第三方 UI 能力**：
-   - 按 Ticket 01 审计结论在 `[patch.crates-io]` 引入必要 GPUI 渲染补丁并写明理由；
-   - 第三方 UI / 中文 IME 输入库仅允许在本 crate 内部适配封装，禁止对外重新导出第三方内部类型，从编译期阻断上层页面越界耦合。
-2. **Design Tokens、主题与统一组件库（1:1 视觉基准 + 平台 HIG 规范）**：
-   - 定义与现有界面视觉一致的色彩、排版、间距、圆角、亮暗主题与动效规范，同时窗口壳体与标题栏严格遵守对应平台官方 HIG（如 macOS 左上角红绿灯按钮尺寸、边距、标题栏安全区高度与原生磨砂规范，Windows 标准标题栏与多屏 DPI 缩放）；
-   - 提供全套简洁、深封装的基础控件（按钮、文本输入、带搜索下拉选择器、对话框、折叠区、列表项、标签、Toast/通知、空态、骨架屏、音频播放条），杜绝浅层重复包装与死组件。
-3. **纯 API 化前端通信壳**：
-   - 仅依赖 Ticket 01 定义的 `CoreFacade` 抽象接口，实现命令派发、状态快照订阅、事件序号追赶重放与高频音量电平帧合并。
+Core behaviors:
+1. **Encapsulated Rendering Engine & Third-Party UI Isolation**:
+   - Apply only the minimal Ticket-01-approved GPUI rendering patches via `[patch.crates-io]` with documented rationale.
+   - Wrap third-party UI / Chinese IME input libraries strictly inside private adapters in `desktop-ui-kit`; never re-export third-party widget types publicly, guaranteeing at compile time that view crates cannot couple to third-party internals.
+2. **Design Tokens, Themes, & Unified Components (1:1 Visual Parity + Official OS HIG)**:
+   - Define color, typography, spacing, radius, light/dark theme, and motion tokens matching the existing desktop look-and-feel, while ensuring window chrome strictly obeys platform official HIG (e.g., macOS top-left traffic-light button size, margins, titlebar safe area, and native vibrancy; Windows titlebar and multi-monitor DPI scaling).
+   - Provide clean, deep foundational widgets (buttons, text inputs, searchable dropdowns, dialogs, collapsible sections, list rows, tags, toast/notifications, empty states, skeletons, audio playback controls) with zero shallow wrappers or dead widgets.
+3. **Pure API-Driven Core Client Shell**:
+   - Depend exclusively on Ticket 01's `CoreFacade` contract to dispatch commands, subscribe to snapshots/events, replay missed event sequences, and coalesce high-frequency audio-level frames.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的 `CoreFacade` 契约、复用审计报告与本票 crate 占位；仅只读查阅外部参考源码中桌面主题/Tokens/基础组件规范，以及离线备份中经 Ticket 01 批准的 GPUI 必要补丁。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部参考源码中无关的后端业务模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 `CoreFacade` contract, base-reuse audit report, and this ticket's crate stub; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` for desktop theme/tokens/base UI kit specs, plus read-only `git ls-tree` / `git show 8bc4fc47:<path>` (`refactor/l0-clean-slate~1`) solely for Ticket-01-approved GPUI `vendor/` patches (targeted keyword search inside these two local Git refs allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues/PRs; unrelated backend domain modules.
 
 **Status:** ready-for-agent
 
-- [ ] 在桌面 UI 接缝（Seam 2）注入 Fake `CoreFacade` 编写黑盒 TDD 测试，提供先红后绿证据：覆盖事件序号去重重放、高频电平合并、命令派发与视图模型单向同步。
-- [ ] `desktop-ui-kit` 对外接口极简一致，编译期证明上层无法直接访问被封装的第三方 UI/IME 内部类型。
-- [ ] Design Tokens、亮暗主题、基础控件行为与焦点/键盘语义与现有桌面界面保持 1:1 视觉基准，无重复死组件。
-- [ ] 新增依赖与 GPUI 补丁汇总汇报供根 `Cargo.toml` 单点归口，限并发 `--jobs 4` 定向验证通过。
+- [ ] Write black-box TDD tests at Seam 2 (injected fake `CoreFacade`) with red-then-green evidence covering event sequence deduplication/replay, high-frequency meter coalescing, command dispatch, and unidirectional view-model sync.
+- [ ] Prove at compile time that `desktop-ui-kit` exposes a clean self-owned interface with zero leaked third-party UI/IME library types.
+- [ ] Match 1:1 visual tokens, themes, keyboard focus/accessibility semantics, and official OS window chrome HIG (including macOS traffic-light geometry) with zero dead widgets.
+- [ ] Report new dependencies and GPUI patch entries for root `Cargo.toml` consolidation; pass targeted compile and tests with `--jobs 4`.

@@ -1,0 +1,13 @@
+[package]
+name = "openless-os-linux"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-assist-contract = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-remote-contract = { workspace = true }
+openless-values = { workspace = true }

@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/domain/values",
+    "crates/domain/credentials",
+    "crates/domain/sync",
+    "crates/domain/marketplace",
+    "crates/domain/providers/contract",
+    "crates/domain/providers",
+    "crates/domain/dictation/contract",
+    "crates/domain/dictation",
+    "crates/domain/knowledge/contract",
+    "crates/domain/knowledge",
+    "crates/domain/history/contract",
+    "crates/domain/history",
+    "crates/domain/assist/contract",
+    "crates/domain/assist",
+    "crates/domain/remote/contract",
+    "crates/domain/remote",
+    "crates/domain/lifecycle/contract",
+    "crates/domain/lifecycle",
+    "crates/application/facade",
+    "crates/application",
+    "crates/adapters/storage",
+    "crates/adapters/credentials",
+    "crates/adapters/providers",
+    "crates/adapters/sync",
+    "crates/adapters/marketplace",
+    "crates/adapters/sync/sync-protocol",
+    "crates/adapters/sync/sync-client",
+    "crates/adapters/desktop-ui-kit",
+    "crates/adapters/desktop-views",
+    "crates/adapters/os-macos",
+    "crates/adapters/os-windows",
+    "crates/adapters/os-linux",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+openless-values = { path = "crates/domain/values" }
+openless-credentials-contract = { path = "crates/domain/credentials" }
+openless-sync-contract = { path = "crates/domain/sync" }
+openless-marketplace-contract = { path = "crates/domain/marketplace" }
+openless-providers-contract = { path = "crates/domain/providers/contract" }
+openless-domain-providers = { path = "crates/domain/providers" }
+openless-dictation-contract = { path = "crates/domain/dictation/contract" }
+openless-domain-dictation = { path = "crates/domain/dictation" }
+openless-knowledge-contract = { path = "crates/domain/knowledge/contract" }
+openless-domain-knowledge = { path = "crates/domain/knowledge" }
+openless-history-contract = { path = "crates/domain/history/contract" }
+openless-domain-history = { path = "crates/domain/history" }
+openless-assist-contract = { path = "crates/domain/assist/contract" }
+openless-domain-assist = { path = "crates/domain/assist" }
+openless-remote-contract = { path = "crates/domain/remote/contract" }
+openless-domain-remote = { path = "crates/domain/remote" }
+openless-lifecycle-contract = { path = "crates/domain/lifecycle/contract" }
+openless-domain-lifecycle = { path = "crates/domain/lifecycle" }
+openless-facade = { path = "crates/application/facade" }
+openless-application = { path = "crates/application" }
+openless-adapter-storage = { path = "crates/adapters/storage" }
+openless-adapter-credentials = { path = "crates/adapters/credentials" }
+openless-adapter-providers = { path = "crates/adapters/providers" }
+openless-adapter-sync = { path = "crates/adapters/sync" }
+openless-adapter-marketplace = { path = "crates/adapters/marketplace" }
+openless-sync-protocol = { path = "crates/adapters/sync/sync-protocol" }
+openless-sync-client = { path = "crates/adapters/sync/sync-client" }
+openless-desktop-ui-kit = { path = "crates/adapters/desktop-ui-kit" }
+openless-desktop-views = { path = "crates/adapters/desktop-views" }
+openless-os-macos = { path = "crates/adapters/os-macos" }
+openless-os-windows = { path = "crates/adapters/os-windows" }
+openless-os-linux = { path = "crates/adapters/os-linux" }

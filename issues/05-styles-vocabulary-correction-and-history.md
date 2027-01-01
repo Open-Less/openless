@@ -1,33 +1,32 @@
-# 05: 风格包、自动应用路由、个人词典、纠错学习与历史统计
+# 05: Style Packs, Auto App Routing, Personal Dictionary, Correction Learning, & History
 
-**Wave:** Wave 2（可与 `02`～`04`、`06`～`09`、`12` 同时并行，零代码冲突）
-**Layer:** 领域层（`crates/domain/knowledge` + `crates/domain/history`）
+**Wave:** Wave 2 (Runs in parallel with `02`–`04`, `06`–`09`, and `12`; zero crate overlap)
+**Layer:** Domain Layer (`crates/domain/knowledge` + `crates/domain/history`)
 
 **What to build:**
-在纯领域层重建围绕听写质量的个性化知识管理与历史统计体系：风格包与前台应用自动路由、个人词典与词汇预设、基于用户事后手动修改的自动纠错学习、听写历史管理/录音保留策略/辅助重转写重润色，以及每日活动统计与用量账本。所有持久化与外部模型调用均依赖 Ticket 01 抽象端口，可完全独立并行开发与 TDD 验收。
+Rebuild the pure-domain personalization and history subsystems as cohesive Deep Modules: style packs with foreground-app/browser auto-routing, personal dictionary & vocabulary presets, automatic vocabulary/correction learning from post-insertion manual edits, dictation history with recording retention & auxiliary re-transcription/re-polishing, and daily activity stats & usage ledger. All storage and model calls inject across Ticket 01 abstract ports.
 
-核心行为：
-1. **风格包与自动应用路由**：
-   - 支持内置与自定义风格包管理、归档导入导出、快捷键切换以及按前台应用/浏览器场景自动匹配目标风格（支持单次跳过自动风格）。
-2. **个人词典、预设与自动纠错学习**：
-   - 管理个人词条、词汇预设与纠错规则（区分规则来源）；
-   - 通过光标窗口与最小差分编辑纯算法观察用户对已上屏文本的修改，自动识别值得沉淀的新词与纠错规则建议（支持采纳/忽略）。
-3. **历史记录、录音保留与辅助重处理**：
-   - 管理听写历史检索、批量操作、录音按保留策略过期清理；
-   - 定义换渠道重转写与重润色用例策略（通过抽象转写/润色端口执行）。
-4. **每日活动统计与用量账本**：
-   - 聚合每日听写字数、时长、使用分布统计以及各供应商渠道用量账本。
+Core behaviors:
+1. **Style Packs & Auto App Routing**:
+   - Built-in and custom style-pack CRUD, archive import/export, hotkey switching, and automatic style matching by foreground app or browser scene (supporting per-session auto-style skip).
+2. **Personal Dictionary, Presets, & Auto-Correction Learning**:
+   - Manage personal dictionary terms, vocabulary presets, and correction rules with rule provenance.
+   - Pure cursor-window and minimal-diff edit analysis observing user manual fixes after insertion to propose worthy new dictionary terms and correction rules (accept or dismiss).
+3. **History, Recording Retention, & Auxiliary Re-Processing**:
+   - History search, batch operations, retention-policy expiration cleanup for saved recordings, and re-transcription / re-polishing via alternative channels through abstract ports.
+4. **Daily Activity Stats & Usage Ledger**:
+   - Aggregate daily word counts, durations, app usage distribution, and per-provider usage ledger records.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象契约与本票 crate 占位；仅只读查阅外部参考源码中与风格包、应用风格路由、词典/预设、纠错与表达观察、最小编辑算法、历史/录音保留/重转写及活动用量统计相关的业务事实。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部参考源码中的 UI、云同步或 OS 适配模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 contracts and this ticket's crate stubs; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for style packs, app style routing, vocabulary/presets, correction/expression observation, host-document minimal-edit algorithms, history/retention/re-transcription, and activity/usage ledger behavior (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues/PRs; unrelated UI, sync, or OS adapter modules.
 
 **Status:** ready-for-agent
 
-- [ ] 通过本模块极简公开接口 + 内存 Fake 端口编写黑盒 TDD 测试，提供先红后绿证据。
-- [ ] 覆盖风格包 CRUD、归档导入导出、按前台应用/浏览器场景自动路由命中与单次跳过逻辑。
-- [ ] 覆盖个人词典、词汇预设、最小差分编辑提取及自动学习纠错建议的生成、采纳与忽略。
-- [ ] 覆盖历史检索删除、录音过期清理策略、换渠道重转写与重润色流程。
-- [ ] 覆盖每日活动统计与用量账本精确聚合，且领域 crate 零 DB/UI/OS 依赖。
+- [ ] Write black-box TDD tests across these domain modules' narrow interfaces with in-memory fake ports, providing red-then-green evidence.
+- [ ] Verify style-pack CRUD, archive import/export, foreground-app/browser auto-routing matches, and per-session skip.
+- [ ] Verify personal dictionary, presets, minimal-diff edit extraction, and auto-learned suggestion generation, acceptance, and dismissal.
+- [ ] Verify history query/deletion, recording retention expiry cleanup, and auxiliary re-transcription/re-polishing flows.
+- [ ] Verify accurate daily activity and provider usage ledger aggregation with zero DB, UI, or OS dependencies in domain crates.

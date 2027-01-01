@@ -1,30 +1,29 @@
-# 07: E2EE 云同步干净重接与风格包市场适配
+# 07: Audited E2EE Cloud Sync Re-Integration & Style-Pack Marketplace Adapter
 
-**Wave:** Wave 2（可与 `02`～`06`、`08`～`09`、`12` 同时并行，零代码冲突）
-**Layer:** 适配层（`crates/adapters/sync` + `crates/adapters/marketplace`）
+**Wave:** Wave 2 (Runs in parallel with `02`–`06`, `08`–`09`, and `12`; zero crate overlap)
+**Layer:** Adapter Layer (`crates/adapters/sync` + `crates/adapters/marketplace`)
 
 **What to build:**
-按“审慎复用已重写好的底层引擎、彻底重写混乱的客户端同步胶水”原则，将后量子混合端到端加密云同步（Epsilon+）与风格包市场以干净、依赖抽象的适配器形态接入新架构，同时暴露平台中立的同步命令边界供二期移动端（iOS/Harmony/Android）直接共用。
+Following "reuse audited clean foundations, completely rewrite tangled client glue", migrate the audited post-quantum hybrid E2EE sync crates (`sync-protocol` and `sync-client`) into the new architecture, rewrite the client-side sync orchestration cleanly against Ticket 01 abstract ports (exposing a platform-neutral sync command seam shared directly by desktop and Phase 2 mobile), and build the online-protocol-compatible style-pack marketplace adapter.
 
-核心行为：
-1. **迁入审计通过的 E2EE 底层并重写解耦同步适配**：
-   - 依据 Ticket 01 审计结论迁入干净的 `sync-protocol`（Epsilon+ 纯协议）与 `sync-client`（`SyncEngine` 端口引擎），绝不自研或重写密码学原语；
-   - **彻底抛弃旧 `core` 中纠缠在一起的同步胶水**，在 `adapters/sync` 中仅通过 Ticket 01 定义的抽象端口（文档快照、本地账本、凭据、WebDAV 目录）实现同步编排；
-   - 覆盖同步范围控制（核心数据 / 历史与活动 / 可选凭据，凭据默认不上传）、加密告知确认（未同意暂停）、官方服务与自建 HTTPS WebDAV、设备配对/恢复词/撤销及断开清理，并保持桌面与移动端统一同步命令契约。
-2. **风格包市场兼容适配**：
-   - 在 `adapters/marketplace` 实现 GitHub OAuth 设备流登录、市场列表查询、详情查看、点赞、下载安装与上传管理；
-   - 严格保持与现有线上风格包市场服务端协议兼容（不改动服务端仓库）。
+Core behaviors:
+1. **Migrate Audited E2EE Engine & Rewrite Decoupled Sync Adapter**:
+   - Port the audited `sync-protocol` (Epsilon+ pure wire protocol) and `sync-client` (`SyncEngine` port engine) per Ticket 01's audit report—never hand-roll or rewrite cryptographic primitives.
+   - **Completely discard legacy `core/src/sync` glue**; implement clean orchestration in `adapters/sync` solely via Ticket 01 abstract ports (document snapshots, local ledger, credentials, WebDAV directory).
+   - Support selectable scopes (core data, history/activity, opt-in credentials—credentials stay local by default), explicit sync disclosure consent (pausing until accepted), official storage and custom HTTPS WebDAV, device pairing/recovery/revocation, disconnect cleanup (preserving local data), and platform-neutral sync commands reusable by Phase 2 mobile clients.
+2. **Marketplace Online-Protocol Adapter**:
+   - Implement GitHub OAuth device-flow login, marketplace browse/search, detail view, like, download/install, and upload/manage flows in `adapters/marketplace`, maintaining wire compatibility with the existing online marketplace service.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象契约、复用审计报告与本票 crate 占位；仅只读查阅外部参考源码中的 `sync-protocol`、`sync-client`、`mobile-sync` 命令契约、`shared/sync-disclosure.json` 以及市场客户端/GitHub 身份模块。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部参考源码中无关的 UI 或其他业务模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 contracts, base-reuse audit report, and this ticket's crate stubs; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for `sync-protocol`, `sync-client`, `mobile-sync` command contract, `shared/sync-disclosure.json`, and marketplace/GitHub identity clients (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues/PRs; unrelated UI or business modules.
 
 **Status:** ready-for-agent
 
-- [ ] 迁入的 `sync-protocol` 与 `sync-client` 保持单向无环依赖、零密码学自研重写，并完全脱离旧 `core` 胶水类型。
-- [ ] 通过本模块极简公开接口 + 内存 Fake WebDAV/账本/凭据端口编写黑盒 TDD 测试，提供先红后绿证据：覆盖建库、双端合并、范围过滤、告知未同意暂停、设备撤销与断开清理。
-- [ ] 提供平台中立的统一同步命令边界，确保二期 iOS/Harmony/Android 可直接复用同一同步核心。
-- [ ] 风格包市场在 Fake HTTP 传输下通过 TDD 验证：GitHub 设备流登录、列表/详情/点赞/下载/上传，兼容现有线上协议格式。
-- [ ] 新增依赖汇总汇报供根 `[workspace.dependencies]` 统一归口，不引入重复的 HTTP/TLS 版本栈。
+- [ ] Migrated `sync-protocol` and `sync-client` maintain strict acyclic dependencies, zero rewritten crypto primitives, and complete detachment from legacy `core` glue types.
+- [ ] Write black-box TDD tests across `adapters/sync`'s narrow interface with in-memory fake WebDAV/ledger/credential ports (red-then-green evidence): vault creation, two-device merge, scope filtering, consent gating, revocation, and disconnect cleanup.
+- [ ] Expose a platform-neutral sync command interface directly consumable by Phase 2 iOS/HarmonyOS/Android clients.
+- [ ] Verify marketplace adapter flows (GitHub device OAuth, list, detail, like, download, upload) against fake HTTP transport preserving online protocol compatibility.
+- [ ] Report new third-party dependencies for root `[workspace.dependencies]` consolidation without introducing duplicate HTTP/TLS stacks.

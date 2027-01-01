@@ -1,34 +1,34 @@
-# 14: 全新云端 CI/Workflow、单产物 DMG 验收与冻结移动端 FFI 契约
+# 14: Brand-New Cloud CI/Workflow, Single-Artifact DMG Acceptance, & Phase 2 Mobile FFI Freeze
 
-**Wave:** Wave 5（收官交付 — 在 Ticket 13 确认全部源码与 TDD 没问题后执行）
-**Layer:** 云端 CI/Workflow（`.github/workflows/`）+ 最终构建交付 + 二期跨端契约
+**Wave:** Wave 5 (Final Release — starts only after Ticket 13 proves all source code and local TDD solid)
+**Layer:** Cloud CI/Workflow (`.github/workflows/`) + Single-Artifact Release + Cross-Platform FFI Contract
 
 **What to build:**
-在全部源码、架构与本地 TDD 经 Ticket 13 确认无误后，从零编写一套全新、极简、高信噪比的云端 GitHub Actions CI/Workflow（绝不继承旧契约枷锁），经用户授权后一次性提交并跑通完整 CI 全绿；随后构建**一次**完整 macOS App 与最终 DMG，在这**同一份构建产物**上集中验收全部功能并交付最终 DMG；同时正式冻结供第二大期 iOS（Swift 悬浮窗等原生适配层）、Harmony 和 Android 接入的唯一 Rust 核心 FFI/ABI 契约。
+Now that all source code, architecture, and local TDD are verified solid by Ticket 13, author a brand-new, minimal, high-signal GitHub Actions CI/workflow from scratch (zero legacy contract gates), push once after explicit human authorization to run full CI to green, build **one** complete macOS App & DMG artifact and execute centralized end-to-end acceptance on that exact artifact, and freeze the unified Rust FFI/ABI contract for Phase 2 mobile thin shells (iOS Swift floating overlays, HarmonyOS, Android).
 
-核心交付内容：
-1. **全新干净的云端 CI 与 Workflow**：
-   - 从零设计现代简洁的 `.github/workflows/`（覆盖 Rust 核心 TDD、依赖与无环检查、桌面多平台编译验证、按需发布打包流程），零旧契约脚本、零源码字符串门禁；
-   - 验证从干净全新目录检出不依赖任何本机未跟踪残留即可独立构建。
-2. **一次性提交运行完整 CI 到全绿**：
-   - **获得用户明确授权后**一次性提交并推送分支触发完整 CI；汇总全部失败项集中修复，直至云端 CI 全绿，附上真实 Commit Hash 与 CI Run 链接/结果。
-3. **同一份完整产物集中验收与最终 DMG 交付**：
-   - 使用全新干净打包链路构建**一次**完整 macOS App 与最终 DMG，记录 `shasum -a 256` 产物指纹；
-   - 在隔离用户目录与合成配置下，基于**这同一份产物**集中验收全部功能（既有正式版本升级兼容性、三大管线听写与流式/终端投递、风格路由、词典与纠错学习、历史回放、划词语音、问答/编程助手、E2EE 云同步、风格包市场、全部页面与胶囊 1:1 体验，以及 macOS 系统设置“登录项与扩展”显示带正式图标的 `OpenLess.app` 且无黑框 `exec`/放大镜异常、窗口红绿灯符合 HIG、缓存与数据落在官方标准目录）；
-   - 如有问题，汇总统一修复后重新构建一次并复验，交付最终可用 DMG。
-4. **冻结第二大期移动端 FFI/ABI 契约**：
-   - 固化供 iOS（Swift 悬浮窗等系统适配层）、Harmony、Android 复用的唯一 Rust 核心命令、事件流与跨端同步契约文档，使二期移动端直接基于这同一套核心逐项测试补齐。
+Core deliverables:
+1. **Brand-New Clean Cloud CI/Workflow**:
+   - Author concise, modern `.github/workflows/` covering Rust core TDD, acyclicity & dependency hygiene checks, multi-platform desktop compile verification, and release packaging—zero legacy contract scripts or source-string assertions.
+   - Verify a completely fresh clone/checkout builds cleanly with zero reliance on untracked host files.
+2. **One-Shot Push & Full CI Green**:
+   - **After explicit user authorization**, push to trigger the full cloud CI; aggregate any failures and fix systematically until CI is 100% green, citing the exact commit SHA and real CI run evidence.
+3. **Single-Artifact Centralized Acceptance & Final DMG Delivery**:
+   - Build **one** complete macOS App & DMG using the clean packaging chain and record its `shasum -a 256` digest.
+   - Using an isolated user directory and synthetic config, verify all core features on **that same SHA-256 artifact**: official-release upgrade compatibility, all 3 pipelines & streaming/terminal insertion, auto-style routing, dictionary & auto-correction learning, history playback, selection voice, QA/Coding Agent, E2EE cloud sync, marketplace, 1:1 views & floating capsule, plus macOS official compliance (System Settings -> Login Items shows proper `OpenLess.app` with icon and zero black `exec` / magnifying glass; HIG traffic lights; official `~/Library/*` directories).
+   - If any defects surface, batch all fixes, rebuild once, re-verify, and deliver the final DMG.
+4. **Freeze Phase 2 Mobile FFI/ABI Contract**:
+   - Document and freeze the unified Rust core command, snapshot, event stream, and platform-neutral sync contract for Phase 2 iOS (Swift), HarmonyOS, and Android thin shells—guaranteeing zero duplicated mobile business logic.
 
-**Blocked by:** 13: 桌面组合根总装、静态资产补齐、零环体检与本机验证
+**Blocked by:** 13: Desktop Composition Root Assembly, Static Assets, Compatibility Audit, & Local QA
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md` 以及本新分支内的全部已交付源码与本地打包脚本。
-- **严禁读取**：GitHub 云端旧 README、旧历史 Issue 或旧 `.github/workflows/` 历史配置（严禁把旧契约门禁带回新 CI）。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, and all completed source code and local packaging scripts in this `main` branch.
+- **Strictly forbidden**: External directories; GitHub cloud legacy README, historical issues, or legacy `.github/workflows/` history (never bring legacy contract gates into the new CI).
 
 **Status:** ready-for-agent
 
-- [ ] 全新 `.github/workflows/` 设计清晰精简、零旧契约门禁残留，且全新干净目录检出可独立编译测试。
-- [ ] 经用户授权推送后，完整云端 CI 一次性跑通全绿，附上真实 Commit Hash、CI 运行状态与日志摘要。
-- [ ] 仅通过集中构建产出一份完整 macOS App 与最终 DMG，全部功能实机验收均记录在**同一个 SHA-256 哈希产物**上并附实机证据。
-- [ ] 交付报告严格区分“编译通过 / 自动测试通过 / macOS 真机实机通过 / Windows 与 Linux 待对应真机验证”，绝不虚报。
-- [ ] 冻结并交付第二大期移动端（iOS / Harmony / Android）唯一 Rust 核心 FFI/ABI 接入契约。
+- [ ] Brand-new `.github/workflows/` is clean, minimal, free of legacy contract gates, and proven buildable from a fresh clean checkout.
+- [ ] After explicit user authorization to push, full cloud CI passes 100% green with exact commit SHA, CI run status, and log evidence.
+- [ ] One single macOS App & DMG artifact is built and every macOS acceptance scenario is recorded against the **same SHA-256 digest** with real evidence (including macOS Login Items showing `OpenLess.app` with proper icon and no raw `exec` / magnifying glass).
+- [ ] Final report strictly distinguishes compiled / automated-tested / macOS-real-device-verified / Windows-and-Linux-pending-native-host with zero fabricated pass claims.
+- [ ] Phase 2 cross-platform FFI/ABI contract for iOS, HarmonyOS, and Android thin shells is frozen and delivered.

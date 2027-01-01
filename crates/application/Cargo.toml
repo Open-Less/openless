@@ -1,0 +1,26 @@
+[package]
+name = "openless-application"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-assist-contract = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-domain-assist = { workspace = true }
+openless-domain-dictation = { workspace = true }
+openless-domain-history = { workspace = true }
+openless-domain-knowledge = { workspace = true }
+openless-domain-lifecycle = { workspace = true }
+openless-domain-providers = { workspace = true }
+openless-domain-remote = { workspace = true }
+openless-facade = { workspace = true }
+openless-history-contract = { workspace = true }
+openless-knowledge-contract = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-marketplace-contract = { workspace = true }
+openless-providers-contract = { workspace = true }
+openless-remote-contract = { workspace = true }
+openless-sync-contract = { workspace = true }
+openless-values = { workspace = true }

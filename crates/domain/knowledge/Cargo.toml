@@ -1,0 +1,9 @@
+[package]
+name = "openless-domain-knowledge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-knowledge-contract = { workspace = true }
+openless-values = { workspace = true }

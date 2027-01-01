@@ -1,0 +1,5 @@
+[package]
+name = "openless-values"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

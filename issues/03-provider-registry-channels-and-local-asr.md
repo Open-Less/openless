@@ -1,31 +1,30 @@
-# 03: 供应商目录、多渠道故障切换与本地 ASR 模型管理
+# 03: Provider Registry, Multi-Channel Failover, & Local ASR Management
 
-**Wave:** Wave 2（可与 `02`、`04`～`09`、`12` 同时并行，零代码冲突）
-**Layer:** 领域层（`crates/domain/providers`）+ 适配层（`crates/adapters/providers`）
+**Wave:** Wave 2 (Runs in parallel with `02`, `04`–`09`, and `12`; zero crate overlap)
+**Layer:** Domain Layer (`crates/domain/providers`) + Adapter Layer (`crates/adapters/providers`)
 
 **What to build:**
-按深模块原则重建 AI 供应商（Provider）能力目录、三大管线路由、多渠道（AI channel）优先级与故障切换领域规则，以及对应的云端传输与本地 ASR 模型下载/运行时适配。所有外部 IO 均通过 Ticket 01 抽象端口注入，无需等待真实存储实现即可独立跑通完整 TDD。
+Rebuild the AI Provider capability registry, three-pipeline routing, multi-channel priority and failover rules, cloud provider transport adapter, and local ASR model store & runtime supervision as clean Deep Modules. Inject all external I/O across Ticket 01's abstract ports so full TDD runs independently with in-memory fakes.
 
-核心行为：
-1. **供应商目录与错误分类领域核心**：
-   - 统一维护云端与本地供应商能力描述、鉴权要求、安全端点校验、连通性测试结果与模型列表解析；
-   - 将各类上游异常归类为稳定可读的结构化错误（鉴权失败 401/403、额度/欠费 402、服务未开通、限流 429、超时等）。
-2. **三大管线与多渠道故障切换**：
-   - 支持传统模式（ASR + LLM 两段）、多模态模式（Omni）、DeepSeek 大统一套件（独立凭据隔离 + TTS 能力）；
-   - 同角色支持多渠道启用/禁用、优先级排序，主渠道不可用时按规则切换备用渠道或回退本地备用 ASR。
-3. **本地 ASR 模型商店与运行时监管**：
-   - 支持模型目录、镜像选择、分块下载进度、安全解压防路径穿越、存储路径重绑定与本地语音引擎（Sherpa-ONNX 等）运行时租约生命周期管理。
+Core behaviors:
+1. **Provider Catalog & Structured Error Mapping (Domain)**:
+   - Maintain cloud and local provider descriptors, auth requirements, endpoint security validation, connectivity probe evaluation, model list parsing, and clear structured error categories (auth 401/403, insufficient balance/quota 402, unactivated service, rate limit 429, timeout, unsafe endpoint).
+2. **Three Pipelines & Multi-Channel Failover (Domain)**:
+   - Support Traditional (ASR + LLM), Multimodal (Omni), and DeepSeek Unified Suite (isolated credentials + TTS).
+   - Support multiple channels per role with enable/disable flags, priority ordering, failover to backup channels, and fallback to local backup ASR.
+3. **Local ASR Model Store & Runtime Supervision (Adapter)**:
+   - Support model catalog browsing, mirror selection, chunked download progress, path-traversal-safe archive extraction, storage rebinding, and local speech engine runtime leases (e.g., Sherpa-ONNX).
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象契约与本票 crate 占位；仅只读查阅外部参考源码中与供应商规则、渠道故障切换、DeepSeek 套件及本地 ASR 模型商店/监管相关的业务行为事实。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue（严禁读取 #1757–#1763，本期保持 1:1 能力还原）；外部参考源码中的 UI 或其他无关模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 contracts and this ticket's crate stubs; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for provider rules, channel failover, DeepSeek suite, and local ASR model store/runtime behavior (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues (explicitly forbidden to read `#1757`–`#1763`—this phase preserves 1:1 capabilities); unrelated UI or business modules.
 
 **Status:** ready-for-agent
 
-- [ ] 通过本模块极简公开接口 + 内存 Fake 传输/存储端口编写黑盒 TDD 测试，提供先红后绿原始证据。
-- [ ] 覆盖传统 / 多模态 / DeepSeek 大统一三大管线的渠道解析、优先级排序、禁用跳过与本地备用 ASR 回退。
-- [ ] 覆盖供应商连通测试、模型拉取、不安全端点拦截及全类别结构化错误分类。
-- [ ] 覆盖本地 ASR 模型下载进度、校验失败拒绝、防路径穿越解压、存储重绑定与运行时生命周期。
-- [ ] `domain/providers` 零网络/IO 依赖；具体 HTTP 与本地引擎细节严格隔离在 `adapters/providers`，接口极简无浅透传。
+- [ ] Write black-box TDD tests across this module's narrow public interface with in-memory fake transport/storage ports, providing red-then-green evidence.
+- [ ] Verify Traditional, Multimodal, and DeepSeek Unified routing, channel priority ordering, disabled skipping, and local backup ASR failover.
+- [ ] Verify connectivity tests, model fetching, unsafe endpoint rejection, and full structured error mapping.
+- [ ] Verify local ASR download progress, checksum/validation rejection, path-traversal-safe extraction, storage rebinding, and runtime lease lifecycle.
+- [ ] Keep `domain/providers` 100% free of HTTP/I/O dependencies; isolate concrete transport and engine adapters inside `adapters/providers` with zero shallow pass-through layers.

@@ -1,35 +1,35 @@
-# 10: 应用层总装与跨模块端到端集成 TDD
+# 10: Application Layer Composition & Cross-Domain Integration TDD
 
-**Wave:** Wave 3（可与 `11` 并行）
-**Layer:** 应用层（`crates/application`）
+**Wave:** Wave 3 (Runs in parallel with `11`)
+**Layer:** Application Layer (`crates/application`)
 
 **What to build:**
-按三层架构职责，在 `crates/application` 中将 Wave 2 交付的全部领域模块（`03`–`06`、`08`）与核心适配抽象（`02`、`07`）组装成唯一对外最高业务门面（`CoreFacade`），实现跨领域用例编排（例如：听写命中自动风格路由 → 润色清洗 → 投递回执 → 写入历史/统计 → 触发纠错观察 → 驱动 E2EE 云同步），并在这单一最高业务接缝（Seam 1）上跑通覆盖全产品的端到端集成 TDD。
+Compose all Wave 2 domain modules (`03`–`06`, `08`) and core adapters (`02`, `07`) inside `crates/application` to deliver the complete, single top-level `CoreFacade` for desktop and Phase 2 mobile clients. Wire all cross-domain workflows (e.g., startup legacy migration -> permission gate -> dictation with foreground-app auto-style routing & personal dictionary -> safe delivery/fallback -> history/stats & post-edit correction learning -> E2EE sync) and verify the full end-to-end business core across the single highest seam (Seam 1).
 
-核心行为：
-1. **严格依赖倒置的应用层组装**：
-   - `crates/application` 组装各领域深模块，仅通过抽象端口接收具体适配器（存储、凭据、传输、音频、文本投递、权限、云同步、市场、时钟），不在应用层硬编码具体数据库、HTTP 或 OS 细节。
-2. **唯一最高门面（`CoreFacade`）完整实现**：
-   - 提供极简、版本化的命令执行、状态快照读取、事件流订阅与断线序号重放，成为桌面端与未来移动端（iOS/Harmony/Android）的唯一业务大脑入口。
-3. **跨领域完整业务闭环编排**：
-   - 串联老数据迁移 → 启动权限门槛 → 供应商/管线/本地 ASR 解析 → 听写主链路与风格/词典联动 → 历史与重转写 → 划词/问答/编程助手/远程输入 → E2EE 云同步与风格包市场。
+Core behaviors:
+1. **Strict DIP Composition**:
+   - `crates/application` orchestrates domain Deep Modules and accepts all concrete I/O adapters strictly via Ticket 01 abstract ports—zero hardcoded SQLite, HTTP, UI, or OS dependencies.
+2. **Complete Single `CoreFacade`**:
+   - Implement versioned command execution, state snapshot queries, event broadcasting, and lagged sequence replay as the sole business brain entrypoint for all platforms.
+3. **End-to-End Cross-Domain Use Cases**:
+   - Connect official-release migration, startup permissions, providers/pipelines/local ASR, core dictation & style/vocabulary integration, history & re-transcription, selection voice / QA / Coding Agent / Less Computer / remote input, E2EE sync, and marketplace flows.
 
 **Blocked by:**
-- 02: 本地存储、系统凭据与老用户数据自动迁移
-- 03: 供应商目录、多渠道故障切换与本地 ASR 模型管理
-- 04: 听写核心引擎、音频处理与文本投递策略
-- 05: 风格包、自动应用路由、个人词典、纠错学习与历史统计
-- 06: 划词语音编辑、问答助手、编程助手与远程输入
-- 07: E2EE 云同步干净重接与风格包市场适配
-- 08: 现有首次引导状态机、权限门槛、设置生效计划与更新检查
+- 02: Local Storage, OS Credentials, & Lossless Legacy Migration
+- 03: Provider Registry, Multi-Channel Failover, & Local ASR Management
+- 04: Dictation Engine, Audio DSP, & Text Delivery Policies
+- 05: Style Packs, Auto App Routing, Personal Dictionary, Correction Learning, & History
+- 06: Selection Voice Editing, Ask/QA, Coding Agent Guard, Less Computer, & Remote Input
+- 07: Audited E2EE Cloud Sync Re-Integration & Style-Pack Marketplace Adapter
+- 08: Existing Onboarding State Machine, Permission Gating, Settings Effect Plan, & Updates
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、新分支中 Ticket 01–08 的公开接口与 `crates/application` 占位。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部旧参考源码（本票完全基于新分支内已实现的公开接口进行组装）。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, public interfaces delivered by Tickets 01–08 in this branch, and `crates/application` stub.
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues/PRs; legacy reference source (compose strictly from the new branch's clean public interfaces).
 
 **Status:** ready-for-agent
 
-- [ ] 在最高业务接缝（Seam 1：`CoreFacade` + 内存 Fake 外部 IO）编写跨领域端到端黑盒集成 TDD 测试，留存先红后绿原始证据。
-- [ ] 覆盖全链路真实场景：旧数据迁移启动 → 权限门槛 → 听写+自动风格路由+词典生效 → 投递/兜底 → 写入历史统计与纠错学习 → 划词/问答/远程输入 → E2EE 云同步与市场交互。
-- [ ] 核实 `crates/application` 依赖方向严格单向（只依赖 `domain/*` 与抽象端口，零 UI 框架/OS 适配依赖），模块间接口极简清晰。
-- [ ] 合并重复多步断言，限并发 `cargo test --jobs 4` 全绿通过。
+- [ ] Write cross-domain black-box integration TDD tests at Seam 1 (`CoreFacade` + in-memory fake I/O ports) with red-then-green evidence.
+- [ ] Verify end-to-end integrated workflows: legacy migration startup -> permission gate -> dictation with auto-style & dictionary -> delivery/clipboard fallback -> history/stats & correction learning -> selection voice/QA/remote input -> E2EE sync & marketplace.
+- [ ] Verify strict unidirectional dependencies: `crates/application` depends only on domain crates and abstract ports (zero UI framework or OS adapter dependencies) with minimal interfaces.
+- [ ] Consolidate multi-step assertions cleanly and pass `cargo test --jobs 4` across the composed core.

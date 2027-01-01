@@ -1,33 +1,33 @@
-# 06: 划词语音编辑、问答助手、编程助手与远程输入
+# 06: Selection Voice Editing, Ask/QA, Coding Agent Guard, Less Computer, & Remote Input
 
-**Wave:** Wave 2（可与 `02`～`05`、`07`～`09`、`12` 同时并行，零代码冲突）
-**Layer:** 领域层（`crates/domain/assist` + `crates/domain/remote`）
+**Wave:** Wave 2 (Runs in parallel with `02`–`05`, `07`–`09`, and `12`; zero crate overlap)
+**Layer:** Domain Layer (`crates/domain/assist` + `crates/domain/remote`)
 
 **What to build:**
-在纯领域层重建全部高阶交互模块：划词语音差分编辑、Ask/QA 语音问答、Coding Agent 编排与命令风险守卫、Less Computer 语音操控以及跨设备远程语音输入协议与状态机。所有外部能力全部经 Ticket 01 抽象端口注入，做到接口极简、内部深封装，独立并行跑通 TDD。
+Rebuild all advanced voice-interaction domains as pure, platform-agnostic Deep Modules: selection-based voice editing with minimal-diff preview, multi-turn Ask/QA assistant, Coding Agent orchestration with command risk guard and MCP health checks, Less Computer voice actions, and cross-device remote audio input protocol. All external capabilities inject via Ticket 01 abstract ports.
 
-核心行为：
-1. **划词语音编辑（Selection Voice）**：
-   - 捕获选区上下文、结合语音意图（自动识别或手动改写/润色/翻译/指令）、产出最小差分编辑计划与预览态，支持安全确认应用（防选区过期漂移）与失败恢复原文。
-2. **Ask / QA 语音问答**：
-   - 多轮问答会话快照、语音捕获状态流转、上下文/附件绑定及可选网页搜索降级策略。
-3. **Coding Agent 守卫与 Less Computer**：
-   - 封装编程代理探测、模型列表、连通测试、权限模式与运行结果；
-   - 实现高危命令风险分级守卫（CommandRisk）与 MCP 服务健康检查状态模型；
-   - 实现 Less Computer 快捷键动作与语音操控会话状态机。
-4. **跨设备远程输入（Remote Input）**：
-   - 实现配对 PIN 恒定时间校验（防侧信道）、远程音频帧编解码、流序号校验（防乱序/重放）与连接生命周期。
+Core behaviors:
+1. **Selection Voice Editing**:
+   - Capture selected text context, interpret voice intent (automatic or manual rewrite/polish/translate/custom instruction), generate a minimal-diff edit plan and preview state, and safely apply or restore original text while rejecting stale selection drift.
+2. **Ask / QA Voice Assistant**:
+   - Multi-turn QA session snapshot lifecycle, voice input capture, context/attachment binding, and optional web-search fallback.
+3. **Coding Agent Guard & Less Computer**:
+   - Encapsulate coding-agent detection, model listing, connectivity checks, permission modes, and run outcomes.
+   - Implement command risk assessment guard (`CommandRisk`) to block or gate dangerous commands, plus MCP server health reporting.
+   - Implement Less Computer hotkey actions and voice control session state machine.
+4. **Cross-Device Remote Input**:
+   - Implement constant-time pairing PIN verification (side-channel safe), remote audio frame codec, stream sequence validation (anti-reorder / anti-replay), and session lifecycle.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象契约与本票 crate 占位；仅只读查阅外部参考源码中与划词语音/编辑计划、QA/Ask 问答与搜索、Coding Agent 守卫、Less Computer 及远程输入协议相关的业务事实。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部参考源码中的 UI、云同步或 OS 适配模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 contracts and this ticket's crate stubs; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for selection voice / edit plans, QA/Ask & search, Coding Agent & guard, Less Computer, and remote input protocol behavior (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues/PRs; unrelated UI, sync, or OS adapter modules.
 
 **Status:** ready-for-agent
 
-- [ ] 通过本模块极简公开接口 + 内存 Fake 端口编写黑盒 TDD 测试，提供先红后绿证据。
-- [ ] 覆盖划词语音从选区捕获、意图解析、最小差分预览到安全确认应用/取消/选区失效拦截的完整闭环。
-- [ ] 覆盖 Ask/QA 多轮会话状态流转、附件与搜索降级处理。
-- [ ] 覆盖 Coding Agent 探测运行、高危命令风险分级拦截、MCP 健康状态汇报及 Less Computer 会话动作。
-- [ ] 覆盖远程输入配对 PIN 恒定时间校验、帧编解码与乱序/重放防护；所有领域 crate 零 UI/OS/网络框架直接依赖。
+- [ ] Write black-box TDD tests across these modules' narrow interfaces with in-memory fake ports, providing red-then-green evidence.
+- [ ] Verify the full selection-voice loop: capture -> intent -> minimal-diff preview -> safe apply / cancel / stale-selection rejection.
+- [ ] Verify Ask/QA multi-turn state transitions, attachment handling, and web-search degradation.
+- [ ] Verify Coding Agent runs, high-risk command gating, MCP health status reporting, and Less Computer session actions.
+- [ ] Verify constant-time pairing PIN checks, frame codec round-trips, and out-of-order / replay rejection with zero UI, OS, or network-framework dependencies in domain crates.

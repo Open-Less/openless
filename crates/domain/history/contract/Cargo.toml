@@ -1,0 +1,8 @@
+[package]
+name = "openless-history-contract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-values = { workspace = true }

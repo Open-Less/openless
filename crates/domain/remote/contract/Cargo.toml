@@ -1,0 +1,9 @@
+[package]
+name = "openless-remote-contract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-credentials-contract = { workspace = true }
+openless-values = { workspace = true }

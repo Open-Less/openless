@@ -1,0 +1,8 @@
+[package]
+name = "openless-sync-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-sync-protocol = { workspace = true }

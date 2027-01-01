@@ -1,0 +1,24 @@
+[package]
+name = "openless-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-adapter-credentials = { workspace = true }
+openless-adapter-marketplace = { workspace = true }
+openless-adapter-providers = { workspace = true }
+openless-adapter-storage = { workspace = true }
+openless-adapter-sync = { workspace = true }
+openless-application = { workspace = true }
+openless-desktop-ui-kit = { workspace = true }
+openless-desktop-views = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+openless-os-macos = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+openless-os-windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openless-os-linux = { workspace = true }

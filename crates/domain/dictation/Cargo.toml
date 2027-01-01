@@ -1,0 +1,9 @@
+[package]
+name = "openless-domain-dictation"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-dictation-contract = { workspace = true }
+openless-values = { workspace = true }

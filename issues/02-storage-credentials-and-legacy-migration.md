@@ -1,30 +1,30 @@
-# 02: 本地存储、系统凭据与老用户数据自动迁移
+# 02: Local Storage, OS Credentials, & Lossless Legacy Migration
 
-**Wave:** Wave 2（可与 `03`～`09`、`12` 同时并行，零代码冲突）
-**Layer:** 适配层（`crates/adapters/storage` + `crates/adapters/credentials`）
+**Wave:** Wave 2 (Runs in parallel with `03`–`09` and `12`; zero crate overlap)
+**Layer:** Adapter Layer (`crates/adapters/storage` + `crates/adapters/credentials`)
 
 **What to build:**
-实现 Ticket 01 定义的存储与凭据抽象端口（细节依赖抽象）：为新架构建立干净可扩展的本地存储模型、系统安全钥匙串抽象实现，以及面向现有 OpenLess 老用户的单向无损自动迁移能力。用户视角的结果是：老用户升级后，原有的偏好设置、供应商渠道、系统钥匙串 API Key、听写历史、个人词典、纠错规则与风格包自动无缝迁入，不丢数据、不重复导入、失败不损坏旧数据。
+Implement the storage and credential Port Traits defined in Ticket 01 (details depend on abstractions): build a clean, extensible local storage layer, secure OS keychain credential storage, and an idempotent, failure-safe automatic migrator from existing official OpenLess releases. From the user's perspective, upgrading preserves all existing preferences, provider channels, OS keychain API keys, dictation history, personal dictionary, correction rules, and style packs with zero data loss or duplicate entries.
 
-核心行为：
-1. **干净的新本地存储适配（深模块封装）**：
-   - 在 `adapters/storage` 内封装 SQLite schema、事务、读写与配置持久化细节，对外只暴露 Ticket 01 定义的极简 `StoragePort` 接口。
-2. **系统凭据安全适配**：
-   - 在 `adapters/credentials` 实现 `CredentialPort`，支持命名空间隔离与元数据管理，确保所有 API Key 与敏感令牌只入系统安全存储、绝不以明文写入普通配置。
-3. **老用户数据幂等自动迁移器**：
-   - 检测旧版 OpenLess 本地配置、SQLite 数据库与旧钥匙串键名，原子化迁移至新存储与新命名空间；
-   - 多次启动严格幂等（不重复写入、不覆盖迁移后的新修改），异常或部分缺字段时安全容错并产出清晰迁移报告。
+Core behaviors:
+1. **Clean Local Storage Adapter (Deep Module)**:
+   - Encapsulate SQLite schema, transactions, and preferences persistence behind Ticket 01's minimal `StoragePort` interface.
+2. **OS Secure Credential Adapter**:
+   - Implement `CredentialPort` with namespace isolation and metadata, ensuring API keys and sync secrets are stored exclusively in OS secure storage and never written in plaintext config files.
+3. **Idempotent Official-Release Auto-Migrator**:
+   - Detect legacy official-release local config files, SQLite databases, and legacy keychain keys; atomically migrate valid records into the new schema and credential namespace.
+   - Repeated startups are strictly idempotent (no duplicate imports; never overwrite post-migration edits), and malformed or partial legacy records degrade safely without damaging source data.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象端口契约与本票空 crate 占位；仅只读查阅外部参考源码中旧版配置格式、SQLite 迁移 SQL 与旧凭据键名定义以核对兼容字段。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue/历史 PR；外部参考源码中的 UI 或其他业务模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 abstract contracts and this ticket's crate stubs; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for legacy config formats, SQLite migration schemas, and legacy credential key formats (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories outside this repo; GitHub cloud legacy README/issues/PRs; unrelated UI or business modules in reference refs.
 
 **Status:** ready-for-agent
 
-- [ ] 通过 `StoragePort` / `CredentialPort` 与迁移器公开接缝编写黑盒 TDD 测试并留存先红后绿证据。
-- [ ] 使用覆盖旧偏好、旧渠道、旧钥匙串密钥、历史、词典、纠错规则与风格包的合成夹具，验证老用户数据自动迁移 100% 无损。
-- [ ] 验证重复启动迁移严格幂等，异常/损坏场景不破坏源数据且返回清晰错误状态。
-- [ ] 严格遵守依赖倒置：本票只依赖 Ticket 01 抽象契约，不反向污染领域层；新增依赖汇总汇报供根 `[workspace.dependencies]` 统一归口。
-- [ ] 全部测试在隔离临时目录运行，零污染本机真实数据，限并发 `--jobs 4` 通过。
+- [ ] Write black-box TDD tests across `StoragePort`, `CredentialPort`, and the migrator interface with red-then-green evidence.
+- [ ] Verify 100% lossless migration using synthetic official-release fixtures covering preferences, channels, keychain keys, history, dictionary, correction rules, and style packs.
+- [ ] Verify strict migration idempotency across repeated launches and non-destructive error handling on corrupted inputs.
+- [ ] Maintain strict DIP: depend only on Ticket 01 contracts, never leak SQLite or OS keychain types into domain crates, and report new dependencies for root `[workspace.dependencies]` consolidation.
+- [ ] Run all tests in isolated temporary directories (`--jobs 4`), never touching real host user data.

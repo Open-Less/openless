@@ -1,0 +1,12 @@
+[package]
+name = "openless-adapter-providers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-assist-contract = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-providers-contract = { workspace = true }
+openless-values = { workspace = true }

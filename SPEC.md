@@ -1,159 +1,158 @@
-# OpenLess 全仓库结构化重构与架构重建总纲（Spec）
+# OpenLess Ground-Up Architectural Rebuild Specification
 
-> **Tracker 策略**：本文档作为云端 GitHub 仓库的**唯一总纲 Issue**（避免云端堆积过多 Issue 干扰模型）；全部 14 张可执行子任务以本地独立文件形式维护在新空分支的 `issues/01-*.md` ～ `issues/14-*.md` 中。
+> **Tracker Policy**: This document serves as the **single master GitHub Issue** in the cloud repository (preventing issue clutter from distracting agents). All 14 executable sub-tasks live locally as standalone files under `issues/01-*.md` through `issues/14-*.md` on the clean `main` branch.
 
 ---
 
 ## Problem Statement
 
-当前 OpenLess 代码库在长期迭代和跨平台扩展过程中积累了严重的结构债务：
+The legacy OpenLess codebase accumulated severe structural debt across desktop and mobile platforms:
 
-1. **核心层过度耦合**：业务逻辑高度堆积在单一巨型核心包中，上百个模块互相引用成环，UI、原生宿主逻辑、第三方库细节与业务规则纠缠不清。
-2. **多端重复实现**：桌面三端、iOS、Android、Harmony 及客户端云同步适配层存在多处重复编写的业务规则与状态判断，缺乏单一业务真相源。
-3. **前端内部腐化**：桌面端现有的视觉与交互体验本身表现良好，但前端内部代码缺乏清晰的组件边界与 API 化分层，页面直接掺杂状态管理与第三方组件内部细节。
-4. **旧规则、旧测试与旧依赖污染模型**：仓库曾充斥锁死实现细节的契约测试、源码字符串断言、恒真测试以及分散在各子包里的重复依赖声明，导致后续开发者和 AI 代理容易被旧架构带偏、在混乱基础上继续打补丁。
+1. **Tangled monolithic core**: Hundreds of modules inside a single core crate formed dense circular dependencies, mixing business logic, UI state, host adapters, and third-party library internals.
+2. **Duplicated multi-platform business logic**: Desktop, iOS, Android, HarmonyOS, and client-side cloud-sync glue duplicated state machines and business rules instead of sharing a single source of truth.
+3. **Degraded desktop frontend internals**: While the existing desktop visual and interaction experience is strong, frontend internals lacked clean component encapsulation and API separation, leaking business logic and third-party widget types into view code.
+4. **Polluted rules, brittle tests, and scattered dependencies**: Legacy contract tests pinned file paths and source strings, dependencies were declared inconsistently across dozens of manifests, and non-standard OS shortcuts (such as writing raw-binary `~/Library/LaunchAgents` plists via `auto-launch`) caused real OS-level regressions (e.g., broken black `exec` icon and magnifying glass in macOS Login Items).
 
-我们需要**以“0 行旧代码”的全新空分支为起点**，在**不砍功能、桌面 UI 体验 1:1 保持现有水准、老用户数据无损自动迁移**的前提下，通过目标驱动 TDD 与大规模并行开发，重建一个逻辑清晰、好维护、找得到、读得少、不牵连、全平台共用唯一 Rust 业务大脑的世界级代码库。
+We need a **clean-slate ground-up TDD rebuild** starting from a 0-lines-of-legacy-code orphan `main` branch—preserving **100% of product features**, maintaining **1:1 desktop visual and interaction parity**, ensuring **lossless automatic migration from official releases**, adhering strictly to **official OS standards/HIG**, and unifying all platforms on a **single Rust business core**.
 
 ---
 
 ## Solution
 
-采用**物理完全隔离 + 三层依赖倒置（Domain / Application / Adapters）+ 深模块（Deep Modules）+ 高并行 TDD 重建**路线：
+Execute a **physically isolated, three-layer DIP, Deep-Module, massively parallel TDD rebuild**:
 
-1. **物理隔离旧代码**：新代码从一个只包含 `AGENTS.md`、`SPEC.md` 和本地 `issues/` 的全新空分支起步；已清场的纯源码目录仅作为外部**只读业务参考书**，严禁复制粘贴旧结构。静态视觉元素（如图标等）后续按需平滑迁入，首批优先把源代码架构与逻辑写对。
-2. **严格三层架构与依赖倒置（DIP）**：
-   - **领域层（Domain）**：定义我们自己的业务模型、状态机、纯规则与抽象端口（Port / Seam），零外部 IO / UI / OS 依赖。
-   - **应用层（Application）**：组装领域模块与抽象端口，向所有端暴露唯一且极简的最高业务门面（Facade）。高层不依赖低层，两者共同依赖抽象。
-   - **适配层（Adapters）**：实现抽象端口（存储、凭据、供应商传输、本地 ASR、E2EE 云同步、市场、UI Kit、1:1 桌面视图、OS 原生系统能力）。细节依赖抽象，抽象不依赖细节。
-3. **深模块设计（简单的接口、深度的功能）**：每个模块对外只提供极简接口（少量方法、简洁参数），将复杂度、不变式与状态封装在内部，跨模块传递接口力求简单清晰，消除浅层透传模块。
-4. **接口先行解锁大规模并行**：Ticket 01 一次性冻结三层目录骨架、领域抽象端口与唯一门面契约并预置空 crate 占位；审批通过后，**8～9 个业务与适配票据可大批量同时并行开发（Wave 2）**，各自在独立 crate 内通过抽象接缝跑通先红后绿 TDD，零文件冲突。
-5. **先源码 TDD 全部过关，再建全新云端 CI**：在全部源码组装与本机 TDD 验证彻底无问题后（Ticket 13），再在独立收官票（Ticket 14）编写全新的云端 GitHub Actions CI/Workflow、一次性跑通全绿、用同一份 macOS DMG 产物集中验收并冻结二期移动端（iOS/Harmony/Android）FFI 契约。
+1. **Complete physical isolation**: All new code is written from scratch on the orphan `main` branch (starting only with `AGENTS.md`, `SPEC.md`, `.gitignore`, and `issues/`). The cleaned legacy pure-source branch `refactor/l0-clean-slate` and its parent `8bc4fc47` exist strictly as **local read-only Git references**—never copied structurally. Static assets (icons, locales, prompts) are migrated cleanly on demand once source architecture is solid.
+2. **Strict three-layer architecture with Dependency Inversion (DIP)**:
+   - **Domain (`crates/domain/*`)**: Pure business models, state machines, rules, and abstract Ports/Seams. Zero UI, DB, HTTP, or OS dependencies.
+   - **Application (`crates/application`)**: Composes domain modules and abstract ports; exposes the single minimal `CoreFacade` for desktop and Phase 2 mobile clients.
+   - **Adapters (`crates/adapters/*`)**: Concrete implementations (storage & migration, credentials, cloud providers & local ASR, audited E2EE sync & marketplace, unified desktop UI kit, 1:1 desktop views, and per-OS thin system adapters). All platform-specific code and assets stay strictly in their platform directory.
+3. **Deep Modules**: Simple, narrow interfaces hiding deep internal implementations; eliminate shallow pass-through wrappers via the deletion test.
+4. **Interface-first massive parallelism**: Ticket 01 freezes all abstract port interfaces, `CoreFacade`, and pre-registered empty crate stubs across the workspace. Once approved, **9 independent tickets in Wave 2 (`02`–`09` + `12`)** run in parallel with zero code conflicts, testing against in-memory fakes.
+5. **Code & TDD green first, brand-new cloud CI second**: First assemble the desktop app, complete official-release compatibility and OS standard verification, and pass all local TDD suites (Ticket 13). Only after the code is verified solid, author a brand-new minimal GitHub Actions CI/workflow, run it once to full green, verify all features on one single macOS DMG artifact, and freeze the Phase 2 mobile FFI/ABI contract (Ticket 14).
 
 ---
 
 ## User Stories
 
-### 一、架构隔离、三层分层与深模块治理
-1. As a 项目负责人, I want 新仓库从只有 `AGENTS.md`、`SPEC.md` 与本地 `issues/` 的零旧代码空分支起步，并将旧纯源码严格留在外部作为只读参考, so that AI 代理不会受旧耦合代码影响或偷懒打补丁。
-2. As a 项目负责人, I want 严格按领域层（Domain）、应用层（Application）与适配层（Adapters）组织目录与独立 crate，并遵循依赖倒置原则（高层与低层共同依赖抽象，细节依赖抽象）, so that 整个代码库好维护、找得到、读得少、不牵连且编译期零循环依赖。
-3. As a 项目负责人, I want 每个模块遵循“简单的接口、深度的功能（Deep Modules）”设计，跨模块接口极简清晰, so that 调用方和测试方认知成本最低、内部改动不牵连外部。
-4. As a 项目负责人, I want 通过接口先行设计让多个业务模块与适配层在各自独立 crate 中大批量并行开发, so that 多 Agent 并行交付速度快且几乎零合并冲突。
-5. As a 项目负责人, I want 所有平台的第三方依赖与内部 crate 路径集中在根目录单一 `[workspace.dependencies]` 声明、由内向外延迟引入依赖, so that 打开一处即可看清全项目依赖并杜绝多版本泛滥。
-6. As a 项目负责人, I want 全平台（桌面、iOS、Harmony、Android）共享唯一一套 Rust 业务核心而绝不维护多套核心, so that 任意端的功能演进保持唯一真相。
+### 1. Isolation, Three-Layer Architecture, & Deep Modules
+1. As a project owner, I want the rewrite to start from a 0-legacy-code `main` branch containing only `AGENTS.md`, `SPEC.md`, `.gitignore`, and local `issues/`, with legacy source kept read-only in local Git refs, so that AI agents never copy legacy coupling.
+2. As a project owner, I want strict Domain / Application / Adapter layering enforcing Dependency Inversion and compiler-verified acyclicity (`SCC = 0`), so that the codebase is easy to maintain, easy to locate, cheap to read, and non-entangled.
+3. As a project owner, I want every module designed as a Deep Module (small interface, deep functionality) with minimal cross-module contracts, so that callers and tests carry minimal cognitive load.
+4. As a project owner, I want interface-first workspace stubs so Wave 2 domain and adapter tickets execute in massive parallel across isolated crates without merge conflicts.
+5. As a project owner, I want all third-party dependencies and internal crate paths declared once in root `[workspace.dependencies]` and introduced lazily from inside out, so that the entire dependency graph is minimal and transparent.
+6. As a project owner, I want all platforms (desktop, iOS, HarmonyOS, Android) to share one single Rust business core so that business behavior never diverges across platforms.
 
-### 二、本地存储、凭据安全与老用户无损迁移
-7. As an 现有 OpenLess 用户, I want 升级到重构后的新版本时自动迁移我原有的偏好设置、供应商渠道、系统钥匙串 API 密钥、听写历史、个人词典、纠错规则和风格包, so that 我无须重新配置且历史数据零丢失。
-8. As an 现有 OpenLess 用户, I want 新版本内部采用更干净可扩展的数据模型，同时老数据迁移幂等且失败可安全回退, so that 不会出现重复导入或损坏原有数据。
-9. As a 桌面端用户, I want 所有供应商 API 密钥和同步凭据保存在系统安全钥匙串而非明文配置中, so that 密钥安全且不随普通配置文件泄露。
+### 2. Local Storage, Credentials, & Official-Release Migration
+7. As an existing OpenLess user, I want upgrading from an official release to automatically migrate my preferences, provider channels, OS keychain API keys, dictation history, personal dictionary, correction rules, and style packs, so that I lose zero data or configuration.
+8. As an existing OpenLess user, I want the new storage layer to use a clean schema while ensuring migration is idempotent and failure-safe, so that repeated launches never duplicate entries or corrupt legacy data.
+9. As a desktop user, I want all provider API keys and sync credentials stored in the OS secure keychain rather than plaintext config files, so that secrets remain protected.
 
-### 三、供应商、多渠道与三大管线
-10. As a 用户, I want 配置传统模式（ASR + LLM 两段）、多模态模式（Omni 单模型）或 DeepSeek 大统一套件（含语音合成能力）, so that 我可以按延迟、质量与成本自由选择识别和润色管线。
-11. As a 用户, I want 为同一供应商或不同供应商建立多个渠道，自由启用/禁用、调整优先级排序并配置本地备用 ASR 回退, so that 主渠道故障或离线时听写依然可用。
-12. As a 用户, I want 测试供应商连接并获得清晰准确的错误分类（鉴权失败、余额不足、限流、超时、服务未开通）与拉取模型列表能力, so that 我能快速定位配置问题。
-13. As a 注重隐私或离线的用户, I want 下载、校验、管理并切换本地 ASR 模型（Sherpa-ONNX 等）及其本地运行时与存储路径, so that 无需上传音频到云端也能完成高质量语音转写。
+### 3. Providers, Multi-Channel Failover, & Local ASR
+10. As a user, I want to configure Traditional (ASR + LLM), Multimodal (Omni), or DeepSeek Unified Suite (including TTS) pipelines, so that I can balance latency, quality, and cost.
+11. As a user, I want multiple channels per role with enable/disable toggles, priority ordering, and local backup ASR failover, so that dictation remains available when a primary provider fails or is offline.
+12. As a user, I want to test provider connectivity with clear structured error categories (auth failure, insufficient balance/quota, unactivated service, rate limit, timeout) and fetch available models, so that troubleshooting is effortless.
+13. As a privacy-conscious or offline user, I want to browse, mirror-download, verify safely (no path traversal), relocate storage for, and run local ASR models (e.g., Sherpa-ONNX) with managed runtime leases, so that speech recognition works locally.
 
-### 四、核心听写、音频处理与文本投递
-14. As a 桌面端用户, I want 通过自定义全局快捷键（按住说话、按一下切换、双击、区分左右修饰键及 ESC 取消）触发和结束听写, so that 我能在任意应用中零打断语音输入。
-15. As a 用户, I want 录音阶段自动执行音频采集、归一化、降噪、回声消除、静音自动停止、长录音安全分段与实时音量电平反馈, so that 复杂环境与长时间口述都能稳定录音不丢字。
-16. As a 用户, I want 听写结果支持流式插入、口述纠错清洗、输出规范化、简繁中文转换以及实时翻译（含 Shift 快捷翻译）, so that 语音直接变成可立即使用的成品文字。
-17. As a 桌面端用户, I want 文本准确插入到当前光标所在输入框（含终端窗口），并在焦点漂移或受限输入场景下安全回退到剪贴板并给出明确提示, so that 绝不丢字、插错窗口或重复投递。
-18. As a 用户, I want 在听写过程中触发语音激活（Voice Activation）或切换目标风格/翻译选项, so that 我能连续高效地控制听写行为。
+### 4. Core Dictation, Audio DSP, & Text Delivery
+14. As a desktop user, I want customizable global hotkeys (hold-to-talk, toggle, double-tap, left/right modifier distinction, ESC cancel) to start, stop, or cancel dictation seamlessly in any app.
+15. As a user, I want reliable audio capture with 16kHz PCM normalization, WAV encoding, AEC reference queueing, noise reduction, live level metering, silence auto-stop, and long-recording segmentation without dropped words.
+16. As a user, I want streaming text output with spoken self-correction cleaning, style-preserving polishing, fallback on polish failure, Simplified/Traditional Chinese conversion, and real-time translation (including Shift quick-translate).
+17. As a desktop user, I want accurate text insertion at the active cursor (including terminals) with focus/selection receipt verification that prevents focus drift and duplicate delivery, safely falling back to clipboard with a clear notification when direct insertion is unavailable.
+18. As a user, I want voice activation and mid-session style/translation targeting so that continuous dictation stays fluid.
 
-### 五、风格包、词典、纠错学习与历史统计
-19. As a 用户, I want 创建、编辑、导入导出和通过快捷键切换风格包，并按当前前台应用或浏览器场景自动路由对应风格, so that 写邮件、聊天和写代码自动呈现不同语气格式。
-20. As a 用户, I want 管理个人词典、词汇预设与纠错规则，并在我手动修正刚上屏的文本后自动识别值得学习的新词或纠错建议, so that 系统越用越懂我的专业术语与习惯。
-21. As a 用户, I want 浏览、搜索、管理听写历史记录，按保留策略回放录音，并对历史记录执行换渠道重转写或重润色, so that 识别不满意时无须重说即可补救。
-22. As a 用户, I want 查看每日听写字数、时长、活动统计与各供应商用量账本, so that 我清楚掌握自己的语音输入效率与消耗情况。
+### 5. Style Packs, Vocabulary, Auto-Correction Learning, & History
+19. As a user, I want to create, edit, import/export, hotkey-switch, and auto-route style packs by foreground application or browser scene (with per-session auto-style skip), so that tone adapts automatically per app.
+20. As a user, I want to manage personal dictionary entries, vocabulary presets, and correction rules, and have the app observe my post-insertion manual edits (minimal diff extraction) to suggest new vocabulary and correction rules automatically.
+21. As a user, I want to search and manage dictation history, play back retained recordings with retention cleanup policies, and re-transcribe or re-polish past items using alternative channels.
+22. As a user, I want daily activity statistics (word counts, durations) and a per-provider usage ledger.
 
-### 六、划词语音、问答助手、编程助手与远程输入
-23. As a 桌面端用户, I want 选中任意应用中的一段文字后用语音下达改写、润色或翻译指令，先看最小差分预览再一键确认替换原文, so that 我可以动口不动手地精准修改文本。
-24. As a 用户, I want 通过语音或文本发起 Ask/QA 问答（支持上下文、附件与网页搜索）, so that 我能把 OpenLess 当作随叫随到的轻量语音助手。
-25. As a 开发者用户, I want 使用 Coding Agent 与 Less Computer 能力，并由命令风险守卫评估高危指令及检查 MCP 服务健康状态, so that 语音驱动开发辅助既顺手又安全可控。
-26. As a 跨设备用户, I want 通过安全配对 PIN 码将移动设备或其他终端作为远程语音输入源连接到桌面端, so that 手机麦克风也能把文字实时输入电脑。
+### 6. Selection Voice, QA, Coding Agent, Less Computer, & Remote Input
+23. As a desktop user, I want to select text in any app, issue a voice rewrite/polish/translate instruction, review a minimal-diff preview, and safely apply or restore the original text without stale-selection corruption.
+24. As a user, I want multi-turn Ask/QA voice-or-text assistance with context, attachments, and optional web search fallback.
+25. As a developer user, I want Coding Agent execution and Less Computer voice actions guarded by command risk assessment and MCP server health checks.
+26. As a cross-device user, I want constant-time pairing PIN authentication and sequenced remote audio frame streaming so a phone or remote device can dictate into my desktop.
 
-### 七、E2EE 云同步与风格包市场
-27. As a 多设备用户, I want 使用基于后量子混合端到端加密（Epsilon+）的云同步（官方服务或自建 HTTPS WebDAV），自主勾选同步范围（核心配置/词典/风格、历史、凭据）并管理设备配对、恢复词与撤销, so that 桌面端与移动端数据安全双向同步且服务方无法解密。
-28. As a 用户, I want 明确阅读并确认加密同步告知说明，未同意前暂停同步、断开后清除本机同步状态但保留本地内容, so that 我的隐私边界完全透明可控。
-29. As a 社区用户, I want 通过 GitHub 登录访问风格包市场，浏览、搜索、点赞、下载他人分享的风格包并上传管理我的风格包, so that 风格包生态与现有线上服务无缝兼容。
+### 7. E2EE Cloud Sync & Style-Pack Marketplace
+27. As a multi-device user, I want post-quantum hybrid end-to-end encrypted sync (Epsilon+) over official storage or custom HTTPS WebDAV with selectable scopes (core data, history/activity, opt-in credentials), device pairing, recovery phrase handling, and device revocation across desktop and mobile.
+28. As a user, I want explicit sync disclosure consent (pausing sync until accepted; disconnecting clears local sync state while preserving local data).
+29. As a community user, I want GitHub OAuth device-flow login to browse, search, like, download, upload, and manage style packs on the existing online marketplace service.
 
-### 八、首次引导、权限、设置、更新与 1:1 桌面体验
-30. As a 桌面端用户, I want 新版本的全部桌面页面与浮层（悬浮胶囊、风格菜单、概览、历史回放、风格分栏、词典纠错、翻译、用量、设置、现有首次引导、划词语音浮层、托盘与通知）在视觉与交互体验上与现有版本保持 1:1 一致, so that 老用户升级无学习成本、现有优良体验不退化。
-31. As a 桌面端用户, I want 首次启动和常规启动时清晰核验平台所需系统权限，并在设置修改时获得可预测的生效反馈与桌面应用更新签名检查, so that 软件开箱稳定且升级安全。
-32. As a 跨平台桌面用户, I want OpenLess 在 macOS、Windows 和 Linux 上严格遵守各平台官方 HIG、标准目录（如 macOS `~/Library/Caches` / `Application Support` / `Logs`、Windows `%LOCALAPPDATA%` / `%APPDATA%`、Linux XDG）、窗口控件几何（如 macOS 左上角红绿灯尺寸与边距）以及规范应用身份与开机自启（如 macOS 正规 `.app` Bundle 图标 + `SMAppService.mainApp`，绝不出现无图标黑框 `exec` 与放大镜异常）, so that 软件行为与体验完全符合正规原生应用基准。
-33. As a 开发者与维护者, I want 桌面前端完全基于统一组件库（`desktop-ui-kit`）与唯一核心门面构建、页面零业务逻辑且不直接引用第三方组件库内部 API，且各平台专属代码与资产严格归位到各自平台目录, so that 后续迭代（如新一轮引导改版 `#1757`–`#1763`）可以在干净架构上极低成本实施。
+### 8. Onboarding, Permissions, Settings, Updates, 1:1 UI, & Official OS Standards
+30. As a desktop user, I want 1:1 visual and interaction parity across all existing views and overlays (floating capsule & style menu, overview, history & playback, styles & auto-routing split view, vocabulary & corrections, translation, usage, settings, existing onboarding, selection-voice preview overlay, tray, and notifications).
+31. As a desktop user, I want clear startup permission gating per platform, predictable settings effect plans with conflict handling, single-instance CLI intent dispatch, and signed desktop update verification.
+32. As a cross-platform desktop user, I want OpenLess to strictly obey official OS HIG, standard directories (macOS `~/Library/{Caches,Application Support,Logs}/<BundleID>/`, Windows `%LOCALAPPDATA%`/`%APPDATA%`, Linux XDG), window chrome geometry (e.g., macOS top-left traffic lights), and proper app identity/startup registration (macOS `.app` bundle with `.icns` icon + `SMAppService.mainApp`, eliminating raw `exec` icons and magnifying glasses in Login Items).
+33. As a maintainer, I want all desktop views built strictly on `desktop-ui-kit` and `CoreFacade` with zero business logic in UI code and strict per-platform directory ownership, making future UX iterations (such as `#1757`–`#1763`) trivial to build later.
 
-### 九、先代码 TDD 过关、再建新 CI 与跨端延展
-34. As a 项目负责人, I want 先用 TDD 完成所有源码模块、组装集成、正式版本兼容性核验与各平台官方标准验证确保代码没问题，下一步再专门编写全新的云端 CI/Workflow 并一次性跑通全绿，最终用同一份带 SHA-256 指纹的 macOS DMG 产物集中验收并冻结二期移动端 FFI 契约, so that 节奏清晰、本机 Mac 不卡死且交付证据真实可核查。
+### 9. TDD-First Completion, Clean Cloud CI, & Phase 2 Extension
+34. As a project owner, I want all source code, local TDD suites, official-release compatibility checks, and OS standard verifications proven solid first, followed by a dedicated brand-new GitHub Actions CI/workflow run to full green, centralized acceptance on a single SHA-256 macOS DMG artifact, and a frozen FFI/ABI contract for Phase 2 iOS/HarmonyOS/Android thin shells.
 
 ---
 
 ## Implementation Decisions
 
-### 1. 三层依赖倒置架构与目录规范
-- **领域层（`crates/domain/*`）**：按业务域拆分为独立纯 Rust crate，定义业务模型、状态机、纯规则与抽象端口（Port / Seam）。零 UI / DB / HTTP / OS 依赖。
-- **应用层（`crates/application`）**：负责用例编排与多领域组装，对外提供唯一的最高门面接口（Facade：极简命令、查询快照与事件流）。仅依赖领域层与抽象端口，绝不反向依赖具体适配器。
-- **适配层（`crates/adapters/*`）**：各自独立 crate 实现领域抽象端口——存储与迁移（`storage`）、钥匙串（`credentials`）、云供应商与本地 ASR（`providers`）、E2EE 云同步（`sync`）、风格包市场（`marketplace`）、桌面组件库（`desktop-ui-kit`）、桌面 1:1 视图（`desktop-views`）、三平台原生系统能力（`os-macos` / `os-windows` / `os-linux`）。
-- **组合根（`apps/desktop`）**：最薄可执行装配入口，仅组装具体适配器并启动宿主。
-- **静态资产策略**：源码结构与核心业务逻辑优先写对；图标、多语言文案、Prompt 等静态视觉/文本元素在需要联调或装配阶段（Ticket 09 / 13）按需从只读参考源平滑迁入，不干扰首批核心 TDD。
+### 1. Three-Layer DIP Architecture & Per-Platform Directory Ownership
+- **Domain (`crates/domain/*`)**: Pure Rust business crates owning models, state machines, rules, and outgoing Port Traits. Zero UI/DB/HTTP/OS dependencies.
+- **Application (`crates/application`)**: Composes domain crates and abstract ports; exposes the single versioned `CoreFacade` (commands, snapshots, event stream). Never depends on concrete adapters.
+- **Adapters (`crates/adapters/*`)**: Dedicated crates per concern (`storage`, `credentials`, `providers`, `sync`, `marketplace`, `desktop-ui-kit`, `desktop-views`, `os-macos`, `os-windows`, `os-linux`). Every platform's code, packaging manifests, icons, and metadata stay strictly inside its platform directory.
+- **Composition Root (`apps/desktop`)**: Minimal executable entry wiring adapters into `application`.
+- **Static assets strategy**: Prioritize clean source architecture first; migrate icons, locales, prompts, and static metadata cleanly on demand during UI/assembly integration (Ticket 09 / 13).
 
-### 2. 深模块与接口极简化（Deep Modules）
-- 每个 crate 仅对外暴露窄而深、不变式清晰的公开接口（拒绝透传式浅模块），内部复杂度与子结构保持私有。
-- 通过接缝注入所有外部依赖，优先返回纯结果而非暗改状态。
-- Ticket 01 一次性定义全部核心抽象端口与 `CoreFacade` 契约，并在根 `Cargo.toml` 预置各成员空 crate 占位，从而让 Wave 2 的 8～9 张票完全并行、零文件冲突。
+### 2. Deep Modules & Parallel-First Contract Design
+- Every crate exposes a narrow, deep interface passing the deletion test; internal complexity stays private.
+- All external dependencies are injected across seams; pure functions return results rather than mutating external state.
+- Ticket 01 freezes all abstract ports and `CoreFacade`, and pre-registers empty workspace crate stubs so Wave 2's 9 tickets (`02`–`09` + `12`) develop in parallel with zero file overlap.
 
-### 3. 依赖管理与审慎复用
-- **单点透明**：根 `Cargo.toml` 的 `[workspace.dependencies]` 与 `[patch.crates-io]` 是唯一依赖真相源，成员 crate 只写 `{ workspace = true }`；由内向外按需引入依赖。
-- **审慎复用底座（经 Ticket 01 审计后迁入）**：
-  - 复用已重写完毕且结构干净的 E2EE 云同步底层 `sync-protocol` 与 `sync-client`，**彻底重写**原先混在旧 `core` 里的客户端同步适配胶水；
-  - 复用维持渲染/音频/ABI 必需的最小 `vendor/` 补丁（如 GPUI 悬浮窗补丁、CPAL 音频补丁），禁止自研加密/TLS、SQLite 或中文 IME 输入引擎。
+### 3. Minimal Dependencies & Audited Reuse
+- **Single-source dependency manifest**: Root `Cargo.toml` `[workspace.dependencies]` and `[patch.crates-io]` are the sole dependency truth; member crates use `{ workspace = true }`.
+- **Audited reuse (approved in Ticket 01)**:
+  - Reuse the already-clean E2EE sync crates `sync-protocol` (Epsilon+) and `sync-client` (`SyncEngine`), while **completely rewriting** the tangled client-side sync adapter formerly embedded in legacy `core`.
+  - Reuse only essential minimal `vendor/` patches from commit `8bc4fc47` (e.g., GPUI floating overlay rendering patches, CPAL audio patches) with documented rationale; never hand-roll crypto/TLS, SQLite, or Chinese IME input engines.
 
-### 4. 数据迁移、正式版本兼容性与平台官方标准
-- **正式版本兼容性**：内部采用最干净的新数据模型，同时在 `adapters/storage` 实现幂等、可容错的既有正式版本数据（配置、钥匙串 API Key、SQLite 历史/词典/纠错/风格）单向自动迁移；除在 Ticket 02 提前按规范实现外，还在 Ticket 13/14 全部检查完毕后执行一次**正式版本兼容性专项核验**。
-- **线上服务**：风格包市场与现有线上服务端协议保持兼容；E2EE 云同步对接现有端到端同步协议，服务端仓库不在本期改动。
-- **各平台官方开发规范与目录归位**：各平台专属适配、打包、图标与元数据严格放入各自对应平台位置（`crates/adapters/os-{macos,windows,linux}`、`apps/desktop` 平台打包分区及二期 `platforms/{ios,android,harmony}`），并严格按官方基准开发与测试（macOS HIG 窗口红绿灯几何、`~/Library/{Caches,Application Support,Logs}/<BundleID>/` 标准目录、正规 `.app` Bundle 图标 + `SMAppService.mainApp` 杜绝裸 `exec` 黑框与放大镜；Windows 标准目录/DPI/注册表；Linux XDG Base Directory 与 `.desktop` 规范）。旧源码只作为“功能需求参考书”，严禁照抄旧源码里的野路子实现。
+### 4. Official-Release Compatibility & Platform Official Standards
+- **Official-release compatibility**: Design clean internal schemas while implementing an idempotent, failure-safe automatic migrator in `adapters/storage` for legacy official-release preferences, SQLite records, and OS keychain keys; re-verify end-to-end in Ticket 13/14. Keep online style-pack marketplace protocol compatible.
+- **Official OS standards**: Enforce Apple HIG (traffic-light geometry, standard `~/Library/*` directories, proper `.app` bundle + `.icns` + `SMAppService.mainApp`), Microsoft Windows guidelines (`%LOCALAPPDATA%`/`%APPDATA%`, DPI, standard startup/icon metadata), and Linux XDG specifications. Legacy source is strictly a functional reference—never copy legacy shortcuts.
 
-### 5. 上下文围栏与分波次推进
-- 云端仅提交本 Spec 作为**唯一总纲 Issue**；其余 14 张子票全部作为本地 `issues/<NN>-*.md` 文件放在新空分支。
-- 执行任何一张本地票时，强制限制模型**只读本票白名单文件，严禁翻阅其他票据、云端旧 README、旧 Issue 或无关旧源码**。
-- 先在 Ticket 01–13 全部通过 TDD 与本地装配验证确保代码无误，再由 Ticket 14 专门建设全新云端 GitHub Actions CI/Workflow 并完成单产物 DMG 最终验收。
+### 5. Context Fencing & Wave Sequencing
+- Publish only this `SPEC.md` as the single cloud GitHub issue; keep all 14 sub-tickets local under `issues/`.
+- Every ticket enforces a strict read-only whitelist plus targeted local Git fallback (`refactor/l0-clean-slate` and `8bc4fc47`, never switching away from `main`, never reading unrelated tickets, external paths, or cloud legacy README/issues).
+- Complete all source code and local TDD verification (Tickets 01–13) before creating the brand-new cloud CI/workflow and final DMG acceptance (Ticket 14).
 
 ---
 
 ## Testing Decisions
 
-### 3 条最高测试接缝（Seams）
-1. **接缝 1（模块抽象接缝 & 应用层唯一门面）**：
-   - Wave 2 并行开发阶段，各领域/适配模块直接通过自身深模块接口 + 内存 Fake 端口跑黑盒 TDD；
-   - Wave 3 应用层总装（Ticket 10）在唯一 `CoreFacade` 最高接缝上跑跨模块端到端黑盒 TDD，覆盖全部业务联动。
-2. **接缝 2（桌面前端 API 化接缝）**：
-   - `desktop-ui-kit` 与 `desktop-views` 通过注入 Fake `CoreFacade` 验证 1:1 界面交互、路由、状态绑定与零业务逻辑约束。
-3. **接缝 3（OS 适配契约 → 装配校验 → 全新 CI & 单产物 DMG）**：
-   - 原生适配层仅测薄系统能力契约（隔离临时目录与偏好；前台焦点/粘贴测试由单一执行者串行运行，目标失效即停）；
-   - 先在 Ticket 13 确保全部源码、依赖无环与本机验证无误，再在 Ticket 14 建立全新云端 CI 一次性跑绿，并在同一份 SHA-256 macOS DMG 产物上集中实机验收。
+### Three High-Level Test Seams
+1. **Seam 1 (Module Port Seams & Top-Level `CoreFacade`)**:
+   - In Wave 2, each domain/adapter crate runs black-box TDD across its narrow public interface with in-memory fakes.
+   - In Wave 3 (Ticket 10), `crates/application` runs integrated cross-domain black-box TDD across the single `CoreFacade` seam.
+2. **Seam 2 (API-Driven Desktop UI Seam)**:
+   - `desktop-ui-kit` and `desktop-views` run against a fake `CoreFacade` to verify 1:1 interaction flows, routing, state binding, keyboard/accessibility semantics, and zero business logic in UI code.
+3. **Seam 3 (OS Adapter Contracts -> Local Assembly -> Brand-New CI & Single-Artifact DMG)**:
+   - Thin OS adapters run isolated platform-standard contract tests (isolated temp dirs/prefs; serialized foreground focus/paste tests stopping immediately on target loss).
+   - After Ticket 13 proves all code and TDD solid locally, Ticket 14 builds a clean cloud CI/workflow, runs it once to full green, and verifies all features on one single SHA-256 macOS DMG artifact (honestly marking Windows/Linux runtime-only checks as pending their respective native hosts).
 
-### 合格测试准绳
-- 每条验收标准必须有**先红后绿**的真实 TDD 运行证据；
-- 只测外部可观察行为，零源码字符串断言、零文件路径断言、零恒真废话测试；
-- 不继承旧仓库 4,800+ 旧测试资产；
-- 本机 Mac 上限制并发（默认 `--jobs 4`），合并同类多步断言，避免整机卡死。
+### Test Quality Rules
+- Every acceptance criterion requires real **red-then-green** TDD evidence.
+- Test observable external behavior only—zero source-string assertions, file-path assertions, or trivial tautologies.
+- Do not carry over any of the 4,800+ legacy tests; use isolated temp directories and limit Cargo concurrency (`--jobs 4`) on Mac.
 
 ---
 
 ## Out of Scope
 
-1. **桌面端新版首次引导与供应商配置改版（GitHub `#1757`–`#1763` 含贴左磨砂 Key 卡）**：延后至新架构稳定交付后的下一轮迭代。
-2. **iOS / Harmony / Android 原生端完整实现**：本期保证唯一 Rust 核心兼容全平台并在 Ticket 14 冻结跨端 FFI/ABI 契约；各移动端原生薄壳（如 iOS Swift 悬浮窗）归入二期逐项测试补齐。
-3. **线上后端服务仓库改造**：`openless-cloud-sync` 与 `openless-marketplace` 服务端代码不在本期修改。
-4. **自研成熟底层基础设施**：不自研加密/TLS、SQLite、中文 IME 输入引擎或语音推理引擎本体。
-5. **非 macOS 平台的本机实机图形验收**：Mac 上不对 Windows/Linux 虚报实机通过，仅做编译/纯逻辑测试并留待对应环境验收。
+1. **Desktop onboarding & provider-config UX redesign (`#1757`–`#1763`, including external frosted Key guide card)**: Deferred to the next iteration once this clean 1:1 architecture is stable.
+2. **Full Phase 2 mobile native implementations (iOS / HarmonyOS / Android)**: Phase 1 guarantees a single shared Rust core and freezes the cross-platform FFI/ABI contract in Ticket 14; mobile thin shells (such as iOS Swift floating overlays) follow feature-by-feature in Phase 2.
+3. **Online backend server repositories**: `openless-cloud-sync` and `openless-marketplace` server repos are out of scope (client keeps protocol compatibility).
+4. **Re-implementing proven low-level infrastructure**: No custom crypto/TLS, SQLite, Chinese IME text engine, or speech inference engine.
+5. **Native GUI verification of Windows/Linux on a macOS host**: Only cross-platform logic/compile checks run on Mac; native Windows/Linux runtime checks remain explicitly marked pending their native environments.
 
 ---
 
 ## Further Notes
 
-- **外部只读参考源**（严禁复制进新仓库，仅按单票白名单只读核对业务事实）：
-  - 本地清场纯源码参考分支：`refactor/l0-clean-slate`（仅通过 `git ls-tree -r --name-only refactor/l0-clean-slate` 与 `git show refactor/l0-clean-slate:<path>` 只读查阅，**严禁切离 `main` 分支**）；
-  - 离线完整备份归档：`/Users/lvbaiqing/Project/openless-part1-archive/00-full-backup-20270102-052445/pre-cleanup-full-source-snapshot.zip`（仅限 Ticket 01/09/12/13 只读审计底座补丁、静态资产与打包步骤）。
-- **术语表**：供应商（Provider）、渠道（AI channel）、管线（传统模式 / 多模态模式 / DeepSeek 大统一）、风格包（Style Pack）。
-- **并行推进总表**：见 `issues/README.md`。
+- **Local Read-Only Git References** (all inside local `.git`, zero external paths; never copy legacy structure; never `git checkout` away from `main`):
+  - Pure-source reference branch: `refactor/l0-clean-slate` (`git ls-tree -r --name-only refactor/l0-clean-slate` / `git show refactor/l0-clean-slate:<path>`);
+  - Pre-cleanup baseline commit: `8bc4fc47` (`refactor/l0-clean-slate~1`, for read-only inspection of `vendor/` patch notes, `[patch.crates-io]`, static assets, and packaging closure via `git show 8bc4fc47:<path>`);
+  - **Fallback rule**: If an expected path differs slightly, targeted keyword search via `git ls-tree` inside these local Git refs is permitted, while unrelated modules, other local tickets, external directories, and cloud legacy README/issues remain strictly off-limits.
+- **Canonical Glossary**: Provider (AI service/local engine), Channel (saved provider configuration with priority/failover), Pipeline (Traditional / Multimodal / DeepSeek Unified), Style Pack.
+- **Parallel Wave Map**: See `issues/README.md`.

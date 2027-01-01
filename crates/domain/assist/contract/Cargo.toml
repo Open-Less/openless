@@ -1,0 +1,9 @@
+[package]
+name = "openless-assist-contract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-dictation-contract = { workspace = true }
+openless-values = { workspace = true }

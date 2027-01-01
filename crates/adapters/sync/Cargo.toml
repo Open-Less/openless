@@ -1,0 +1,11 @@
+[package]
+name = "openless-adapter-sync"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-credentials-contract = { workspace = true }
+openless-sync-client = { workspace = true }
+openless-sync-contract = { workspace = true }
+openless-values = { workspace = true }

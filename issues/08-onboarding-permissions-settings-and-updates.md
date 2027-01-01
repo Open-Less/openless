@@ -1,33 +1,33 @@
-# 08: 现有首次引导状态机、权限门槛、设置生效计划与更新检查
+# 08: Existing Onboarding State Machine, Permission Gating, Settings Effect Plan, & Updates
 
-**Wave:** Wave 2（可与 `02`～`07`、`09`、`12` 同时并行，零代码冲突）
-**Layer:** 领域层（`crates/domain/lifecycle`）
+**Wave:** Wave 2 (Runs in parallel with `02`–`07`, `09`, and `12`; zero crate overlap)
+**Layer:** Domain Layer (`crates/domain/lifecycle`)
 
 **What to build:**
-在纯领域层重建应用生命周期控制引擎：冷启动快照、三平台权限门槛判定、现有首次引导流程状态机（1:1 保持现有流程）、设置修改生效计划与热键冲突策略、CLI 单实例意图分发，以及桌面端版本更新清单解析与签名校验。全部外部权限/网络/存储均经 Ticket 01 抽象端口注入，可独立并行跑通完整 TDD。
+Rebuild the pure-domain application lifecycle controller: cold-start snapshot generation, per-platform permission gating, the existing first-run onboarding state machine (preserving 1:1 existing behavior), deterministic settings effect planning with hotkey conflict resolution, single-instance CLI intent dispatch, and signed desktop update verification. All external permissions, storage, and HTTP checks inject via Ticket 01 abstract ports.
 
-核心行为：
-1. **平台策略与启动权限门槛**：
-   - 统一封装三平台能力配置（`PlatformProfile`：macOS / Windows / Linux 快捷键规则、所需权限项与平台策略）；
-   - 生成冷启动 `StartupSnapshot`，按平台所需权限判定是否阻断进入权限补齐页，授权齐全后放行。
-2. **现有首次引导状态机（1:1 保持现有行为）**：
-   - 保持现有首次引导的步骤流转、进度持久化与完成标记；不掺入后置的新版引导改版（`#1757`–`#1763`），但接口保持深而简洁以便下一轮迭代扩展。
-3. **设置修改生效计划与冲突处理**：
-   - 偏好、热键、开机自启与模式变更均产出确定性的 `SettingsEffectPlan` 并汇总 `SettingsEffectReceipt`，清晰处理冲突与部分失败回滚。
-4. **CLI 单实例分发与更新签名校验**：
-   - 解析单实例唤醒与 CLI 意图（`CliIntent`）；
-   - 解析稳定版/测试版更新清单并基于公钥执行签名校验。
+Core behaviors:
+1. **Platform Profiles & Startup Permission Gate**:
+   - Encapsulate macOS / Windows / Linux platform profiles (shortcut rules, required OS permissions, platform policies).
+   - Generate `StartupSnapshot` and gate startup when required permissions are missing, automatically unlocking once real permission state is verified.
+2. **Existing First-Run Onboarding State Machine (1:1 Parity)**:
+   - Preserve existing onboarding step progression, persistence, exit/resume, and completion markers—do not mix in deferred `#1757`–`#1763` UX redesign work, while keeping the interface clean and deep for future extension.
+3. **Settings Effect Planning & Conflict Handling**:
+   - Translate preference, hotkey, launch-at-login, and pipeline changes into deterministic `SettingsEffectPlan` and `SettingsEffectReceipt`, cleanly reporting hotkey collisions and partial failures.
+4. **CLI Single-Instance Dispatch & Signed Update Verification**:
+   - Parse and dispatch `CliIntent` actions for single-instance handoff.
+   - Parse stable/beta update release metadata and verify cryptographic signatures against the release public key.
 
-**Blocked by:** 01: 三层架构蓝图、深模块抽象契约与极简空仓骨架
+**Blocked by:** 01: Three-Layer Architecture Blueprint, Deep-Module Contracts, & Minimal Workspace Skeleton
 
-**Context Fence（上下文读取白名单与禁区）:**
-- **允许读取**：本票文件、`AGENTS.md`、`SPEC.md`、Ticket 01 产出的抽象契约与本票 crate 占位；仅只读查阅外部参考源码中启动快照、权限校验、现有首次引导、平台策略、设置生效计划、CLI 单实例及更新检查的业务行为事实。
-- **严禁读取**：`issues/` 下其他本地票；GitHub 云端旧 README/历史 Issue（严禁读取 #1757–#1763，本期保持现有引导 1:1 还原）；外部参考源码中的 UI 或其他无关模块。
+**Context Fence (Read-Only Whitelist & Restrictions):**
+- **Allowed reads**: This file, `AGENTS.md`, `SPEC.md`, Ticket 01 contracts and this ticket's crate stub; read-only `git ls-tree` / `git show refactor/l0-clean-slate:<path>` strictly for startup snapshot, permissions, existing onboarding, platform profiles, settings effect plans, CLI/single-instance, and updates behavior (targeted keyword search inside `refactor/l0-clean-slate` allowed if paths differ; **never `git checkout` away from `main`**).
+- **Strictly forbidden**: Other `issues/*.md` files; external directories; GitHub cloud legacy README/issues (explicitly forbidden to read `#1757`–`#1763`); unrelated UI or business modules.
 
 **Status:** ready-for-agent
 
-- [ ] 通过本模块极简公开接口 + 内存 Fake 端口编写黑盒 TDD 测试，留存先红后绿证据。
-- [ ] 覆盖 macOS/Windows/Linux 三平台权限门槛判定、缺失阻断与授权恢复推进。
-- [ ] 覆盖现有首次引导流程状态迁移与持久化，1:1 保持现有行为边界。
-- [ ] 覆盖设置变更生效计划、热键冲突策略与副作用失败回执。
-- [ ] 覆盖 CLI 单实例意图分发与桌面更新签名校验通过/拒绝；领域 crate 零 UI/OS/网络实现依赖。
+- [ ] Write black-box TDD tests across `domain/lifecycle`'s narrow interface with in-memory fake ports, providing red-then-green evidence.
+- [ ] Verify macOS, Windows, and Linux permission-gate evaluation, missing-permission blocking, and recovery progression.
+- [ ] Verify existing onboarding state transitions and persistence with 1:1 behavioral parity.
+- [ ] Verify settings effect planning, hotkey collision handling, and failure receipts.
+- [ ] Verify CLI single-instance dispatch and update signature acceptance/rejection with zero UI, OS, or HTTP dependencies in the domain crate.
