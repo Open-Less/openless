@@ -1,53 +1,127 @@
+use super::super::{
+    activity::{Audio, Limits},
+    CHUNK_BYTES, MAX_AUDIO_BYTES, TRANSCRIBE_LIVE_1_MODEL,
+};
 use super::*;
 
-const REPLAY_TIMEOUT: Duration = Duration::from_secs(15);
-
-#[tokio::test(flavor = "current_thread")]
-async fn buffered_30_second_recording_can_be_fed_in_one_synchronous_call() {
-    assert_buffered_recording(32_000 * 30 + 102, 30_003).await;
+#[test]
+fn production_limits_split_at_a_pause_or_bound_continuous_speech() {
+    for (frames, pause) in [(1500, true), (1800, false)] {
+        let mut audio = Audio::default();
+        for index in 1..=frames {
+            let frame = if pause && index > frames - 5 {
+                &[0; CHUNK_BYTES]
+            } else {
+                &[42; CHUNK_BYTES]
+            };
+            assert_eq!(audio.push(frame, Limits::DEFAULT), index == frames);
+        }
+    }
+    assert!(!Limits::DEFAULT.renew_after(Duration::from_secs(300)));
+    assert!(Limits::DEFAULT.renew_after(Duration::from_secs(360)));
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn recording_at_the_limit_reserves_room_for_its_tail_and_finish_marker() {
-    assert_buffered_recording(32_000 * 600 - 2, 599_999).await;
-}
-
-async fn assert_buffered_recording(byte_count: usize, expected_duration_ms: u64) {
-    let pcm = (0..byte_count)
-        .map(|index| (index % 251) as u8)
-        .collect::<Vec<_>>();
-    let expected = pcm.clone();
-    let (endpoint, server) = serve_with_timeout(REPLAY_TIMEOUT, move |mut socket| async move {
-        ready(&mut socket).await;
-        let received = receive_audio_until_end(&mut socket).await;
-        assert_eq!(received.len(), expected.len());
-        assert!(
-            received == expected,
-            "buffered PCM was changed or reordered"
-        );
-        send(
-            &mut socket,
-            json!({"serverContent": {
-                "inputTranscription": {"text": "Buffered recording completed."},
-                "generationComplete": true
-            }}),
-            true,
-        )
+/// A synchronous archive feed must fit before the single-threaded worker runs.
+#[tokio::test]
+async fn ten_minutes_fit_the_queue_including_a_partial_last_frame() {
+    for missing in [0, 2] {
+        let (endpoint, server) = serve(|mut socket| async move {
+            ready(&mut socket).await;
+            assert_closed(&mut socket).await;
+        })
         .await;
-        assert_closed(&mut socket).await;
-    })
-    .await;
-    let capture = Arc::new(TranscriptCapture::default());
-    let asr = connect(&endpoint, capture.clone()).await;
-    asr.consume_pcm_chunk(&pcm);
-    let transcript = timeout(REPLAY_TIMEOUT, asr.finish())
+        let asr = connect(&endpoint, Arc::new(TranscriptCapture::default())).await;
+        asr.consume_pcm_chunk(&vec![1; MAX_AUDIO_BYTES - missing]);
+        assert!(asr.shutdown.borrow().is_none());
+        {
+            let audio = asr.audio.lock();
+            assert_eq!(audio.bytes, MAX_AUDIO_BYTES - missing);
+            assert_eq!(
+                audio.sender.as_ref().unwrap().capacity(),
+                usize::from(missing != 0)
+            );
+        }
+        asr.cancel();
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn buffered_turns_preserve_repeats_room_tone_and_original_duration() {
+    for smart in [true, false] {
+        let model = if smart {
+            TRANSCRIBE_LIVE_1_MODEL
+        } else {
+            MODEL
+        };
+        let room = 20i16.to_le_bytes().repeat(1600);
+        let mut turn = vec![42; CHUNK_BYTES];
+        turn.extend(room.repeat(5));
+        let pcm = [turn.clone(), turn.clone(), room.clone()].concat();
+        let (endpoint, server) = serve(move |mut socket| async move {
+            let setup = receive(&mut socket).await;
+            assert_eq!(setup["setup"]["model"], format!("models/{model}"));
+            send(&mut socket, json!({"setupComplete":{}}), true).await;
+            for expected in ["First.", if smart { "Revised. Revised." } else { "First." }] {
+                assert_eq!(
+                    receive(&mut socket).await,
+                    json!({"realtimeInput":{"activityStart":{}}})
+                );
+                assert_eq!(receive_audio_until_end(&mut socket).await, turn);
+                send(
+                    &mut socket,
+                    json!({"serverContent":{
+                        "inputTranscription":{"text":expected},"generationComplete":true
+                    }}),
+                    true,
+                )
+                .await;
+            }
+            assert_eq!(
+                receive(&mut socket).await,
+                json!({"realtimeInput":{"activityStart":{}}})
+            );
+            assert_eq!(receive_audio_until_end(&mut socket).await, room);
+            send(
+                &mut socket,
+                json!({"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"1.300s"}}),
+                true,
+            )
+            .await;
+            assert_closed(&mut socket).await;
+        })
+        .await;
+        let mut cfg = config(&endpoint);
+        cfg.model = model.into();
+        if smart {
+            cfg.mode = TranscriptionMode::Smart;
+        }
+        let capture = Arc::new(TranscriptCapture::default());
+        let asr = GeminiLiveASR::connect_with_limits(
+            cfg,
+            capture.clone(),
+            Arc::new(TokioTaskSpawner),
+            Limits {
+                target: Duration::from_millis(600),
+                ..Limits::DEFAULT
+            },
+        )
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(transcript.text, "Buffered recording completed.");
-    assert_eq!(transcript.duration_ms, expected_duration_ms);
-    capture.assert_snapshots(&["Buffered recording completed."]);
-    server.await.unwrap();
+        let started = tokio::time::Instant::now();
+        asr.consume_pcm_chunk(&pcm);
+        let result = timeout(TEST_TIMEOUT, asr.finish()).await.unwrap().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(1300));
+        assert_eq!(result.duration_ms, 1300);
+        let expected = if smart {
+            "Revised. Revised."
+        } else {
+            "First. First."
+        };
+        assert_eq!(result.text, expected);
+        capture.assert_snapshots(&["First.", expected]);
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

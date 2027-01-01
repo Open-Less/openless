@@ -10690,9 +10690,13 @@ impl OpenLessBackend {
                 let error = failure.error;
                 if error.code != BackendErrorCode::Cancelled {
                     self.mark_dictation_failed(session_id, &error);
+                    // An explicit empty ASR snapshot means only drafts were received.
                     let raw_text = failure
                         .raw_text
-                        .filter(|text| !text.trim().is_empty())
+                        .filter(|text| {
+                            failure.stage == EngineFailureStage::Transcribing
+                                || !text.trim().is_empty()
+                        })
                         .unwrap_or_else(|| {
                             self.state
                                 .read()

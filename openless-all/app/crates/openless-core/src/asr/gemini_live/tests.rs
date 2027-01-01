@@ -18,6 +18,7 @@ use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 mod buffered_audio;
 mod finalization;
 mod lifecycle;
+mod long_recordings;
 mod protocol_contract;
 mod transport_contract;
 

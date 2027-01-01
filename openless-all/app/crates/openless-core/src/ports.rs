@@ -929,6 +929,12 @@ pub struct TranscriptMetadata {
 
 /// One provider transcription session that receives PCM while recording.
 pub trait TranscriptionSession: AudioConsumer {
+    /// Authoritative text to keep after a failed attempt. An empty snapshot
+    /// explicitly excludes any unconfirmed previews from History.
+    fn confirmed_text_on_failure(&self) -> Option<String> {
+        None
+    }
+
     fn asr_call_label(&self) -> Option<crate::auxiliary::AsrCallLabel> {
         None
     }

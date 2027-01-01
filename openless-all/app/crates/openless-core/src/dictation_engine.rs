@@ -1118,6 +1118,7 @@ impl PipelineDictationEngine {
                     result: Err(first_error),
                     standby,
                 } => {
+                    let confirmed = transcription.confirmed_text_on_failure();
                     let cancelled = session.cancelled.load(Ordering::Acquire);
                     let prepared = prepared.clone().ok_or_else(|| {
                         BackendError::new(
@@ -1130,6 +1131,15 @@ impl PipelineDictationEngine {
                     let use_backups = context.asr_error_allows_backup(&first_error)
                         && context.recording.archive_processed
                         && context.can_retry_asr();
+                    // Gemini Live already recovers interrupted activities. Do not
+                    // implicitly resend the entire recording to the same endpoint.
+                    let gemini_live = asr_call_label.as_ref().is_some_and(|label| {
+                        label.provider == crate::asr::gemini::PROVIDER_ID
+                            && label
+                                .model
+                                .as_deref()
+                                .is_some_and(crate::asr::gemini_live::is_live_model)
+                    });
                     let recover_long = long_recording
                         && !matches!(
                             first_error.code,
@@ -1138,7 +1148,8 @@ impl PipelineDictationEngine {
                                 | BackendErrorCode::Cancelled
                         );
                     let retry_archive = if !cancelled
-                        && (use_backups || first_error.retryable || recover_long)
+                        && (use_backups
+                            || (!gemini_live && (first_error.retryable || recover_long)))
                     {
                         validate_retry_archive_bytes(
                             archive.as_ref(),
@@ -1224,6 +1235,7 @@ impl PipelineDictationEngine {
                                             error,
                                             EngineFailureStage::Transcribing,
                                         );
+                                        failure.raw_text = confirmed;
                                         failure.duration_ms = Some(captured_duration_ms);
                                         failure.asr_ms =
                                             Some(asr_started.elapsed().as_millis() as u64);
@@ -1250,6 +1262,9 @@ impl PipelineDictationEngine {
                                 };
                                 let mut failure =
                                     EngineFailure::new(error, EngineFailureStage::Transcribing);
+                                if !cancelled {
+                                    failure.raw_text = confirmed;
+                                }
                                 failure.duration_ms = Some(captured_duration_ms);
                                 failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
                                 failure.has_audio_recording = has_audio_recording;
@@ -1292,6 +1307,7 @@ impl PipelineDictationEngine {
                                 remove_session(&sessions, session_id, &session);
                                 let mut failure =
                                     EngineFailure::new(error, EngineFailureStage::Transcribing);
+                                failure.raw_text = transcription.confirmed_text_on_failure();
                                 failure.duration_ms = Some(captured_duration_ms);
                                 failure.has_audio_recording = has_audio_recording;
                                 failure.asr_call_label = label.or(asr_call_label);
@@ -3102,6 +3118,11 @@ impl AudioConsumer for BufferedTranscriptionSession {
 }
 
 impl TranscriptionSession for BufferedTranscriptionSession {
+    fn confirmed_text_on_failure(&self) -> Option<String> {
+        self.downstream()
+            .and_then(|session| session.confirmed_text_on_failure())
+    }
+
     fn asr_call_label(&self) -> Option<crate::auxiliary::AsrCallLabel> {
         self.downstream()
             .and_then(|session| session.asr_call_label())

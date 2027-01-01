@@ -1,5 +1,7 @@
 //! Gemini Live wire messages and replaceable transcript snapshots.
 
+use std::time::Duration;
+
 use anyhow::{bail, Result};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -74,10 +76,24 @@ pub(super) fn decode(message: Message) -> Result<Option<Value>> {
         let code = value["error"]["code"].as_u64().unwrap_or_default();
         bail!("Gemini Live rejected the transcription request (code {code})");
     }
-    if value.get("goAway").is_some() {
-        bail!("Gemini Live session is expiring; retry the recording");
-    }
     Ok(Some(value))
+}
+
+/// Protobuf JSON durations use seconds with an optional fractional part.
+fn seconds(value: &Value) -> Option<Duration> {
+    let seconds = value.as_str()?.strip_suffix('s')?.parse::<f64>().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
+pub(super) fn time_left(value: &Value) -> Option<Duration> {
+    // Without a usable deadline, assume no time remains to drain this socket.
+    value
+        .get("goAway")
+        .map(|warning| seconds(&warning["timeLeft"]).unwrap_or_default())
+}
+
+pub(super) fn audio_offset(value: &Value) -> Option<Duration> {
+    seconds(&value["voiceActivity"]["audioOffset"])
 }
 
 #[derive(Default)]
@@ -90,14 +106,14 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    /// Ignore completion markers from before the recording's stop boundary.
+    /// A local end must be acknowledged after the last audio we sent.
+    /// Keep final fragments, and never reset a provider-initiated end.
     pub(super) fn begin_finish(&mut self) {
         self.generation_complete = false;
-        self.activity_ended = false;
     }
 
     /// Publish snapshots, replacing interim text and preserving repeated final phrases.
-    pub(super) fn update(&mut self, value: &Value, finishing: bool) -> Option<String> {
+    pub(super) fn update(&mut self, value: &Value) -> Option<String> {
         let before = self.preview();
         let content = &value["serverContent"];
         if let Some(text) = content["interimInputTranscription"]["text"].as_str() {
@@ -110,10 +126,8 @@ impl Transcript {
             self.interim.clear();
             self.final_received = true;
         }
-        if finishing {
-            self.generation_complete |= content["generationComplete"] == true;
-            self.activity_ended |= value["voiceActivity"]["type"] == "ACTIVITY_END";
-        }
+        self.generation_complete |= content["generationComplete"] == true;
+        self.activity_ended |= value["voiceActivity"]["type"] == "ACTIVITY_END";
         let after = self.preview();
         (before != after).then_some(after)
     }

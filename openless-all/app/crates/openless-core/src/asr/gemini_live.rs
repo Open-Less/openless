@@ -1,5 +1,6 @@
 //! Real-time Gemini transcription, shared by Traditional and Smart dictation.
 
+mod activity;
 mod protocol;
 mod session;
 #[cfg(test)]
@@ -29,8 +30,8 @@ pub fn is_live_model(model: &str) -> bool {
     MODELS.contains(&model.trim())
 }
 const CHUNK_BYTES: usize = 3_200;
-const MAX_AUDIO_BYTES: usize = 32_000 * 600;
-const QUEUE_FRAMES: usize = MAX_AUDIO_BYTES / CHUNK_BYTES + 2;
+pub(crate) const MAX_AUDIO_BYTES: usize = 32_000 * 600;
+const QUEUE_FRAMES: usize = MAX_AUDIO_BYTES.div_ceil(CHUNK_BYTES);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,23 +49,18 @@ pub struct GeminiLiveConfig {
     pub extra_headers: HashMap<String, String>,
 }
 
-enum Command {
-    Audio(Vec<u8>),
-    Finish { duration_ms: u64, silence: bool },
-}
-
 struct AudioState {
-    sender: Option<mpsc::Sender<Command>>,
+    sender: Option<mpsc::Sender<Vec<u8>>>,
     pending: Vec<u8>,
     bytes: usize,
-    silence: bool,
 }
 
 /// Owns one recording. A single worker owns the socket, so cancellation drops both halves.
 pub struct GeminiLiveASR {
     audio: Mutex<AudioState>,
-    result: Mutex<Option<oneshot::Receiver<Result<RawTranscript>>>>,
+    result: Mutex<Option<oneshot::Receiver<Result<String>>>>,
     shutdown: watch::Sender<Option<&'static str>>,
+    confirmed: Arc<Mutex<String>>,
 }
 
 impl GeminiLiveASR {
@@ -73,6 +69,15 @@ impl GeminiLiveASR {
         config: GeminiLiveConfig,
         partials: Arc<dyn TextStreamSink>,
         task_spawner: Arc<dyn TaskSpawner>,
+    ) -> Result<Arc<Self>> {
+        Self::connect_with_limits(config, partials, task_spawner, activity::Limits::DEFAULT).await
+    }
+
+    async fn connect_with_limits(
+        config: GeminiLiveConfig,
+        partials: Arc<dyn TextStreamSink>,
+        task_spawner: Arc<dyn TaskSpawner>,
+        limits: activity::Limits,
     ) -> Result<Arc<Self>> {
         if config.api_key.trim().is_empty() {
             bail!("Gemini Live API key is required");
@@ -83,24 +88,28 @@ impl GeminiLiveASR {
         let (sender, receiver) = mpsc::channel(QUEUE_FRAMES);
         let (result_tx, result_rx) = oneshot::channel();
         let (shutdown, cancelled) = watch::channel(None);
+        let confirmed = Arc::new(Mutex::new(String::new()));
         let provider = Arc::new(Self {
             audio: Mutex::new(AudioState {
                 sender: Some(sender),
                 pending: Vec::new(),
                 bytes: 0,
-                silence: true,
             }),
             result: Mutex::new(Some(result_rx)),
             shutdown,
+            confirmed: confirmed.clone(),
         });
         task_spawner.spawn(Box::pin(async move {
-            let result = session::run(socket, receiver, cancelled, partials).await;
+            let result = session::run(
+                socket, config, receiver, cancelled, partials, confirmed, limits,
+            )
+            .await;
             let _ = result_tx.send(result);
         }));
         Ok(provider)
     }
 
-    /// Queue the trailing PCM and stop marker in order, then await authoritative text.
+    /// Dropping the sender after the tail ends the stream. Only original audio counts.
     pub async fn finish(&self) -> Result<RawTranscript> {
         let result = self
             .result
@@ -108,29 +117,29 @@ impl GeminiLiveASR {
             .take()
             .context("Gemini Live session already finished")?;
         let _cleanup = CancelOnDrop(self.shutdown.clone());
-        {
+        let duration_ms = {
             let mut audio = self.audio.lock();
             if let Some(sender) = audio.sender.take() {
                 if !audio.pending.len().is_multiple_of(2) {
                     self.fail("Gemini Live audio ended with an incomplete PCM sample");
                 } else {
                     let tail = std::mem::take(&mut audio.pending);
-                    if !tail.is_empty() && sender.try_send(Command::Audio(tail)).is_err() {
+                    if !tail.is_empty() && sender.try_send(tail).is_err() {
                         self.fail("Gemini Live audio queue is unavailable");
                     }
-                    let duration_ms = super::pcm::pcm_duration_ms_from_bytes(audio.bytes as u64);
-                    let _ = sender
-                        .try_send(Command::Finish {
-                            duration_ms,
-                            silence: audio.silence,
-                        })
-                        .map_err(|_| self.fail("Gemini Live audio queue is unavailable"));
                 }
             }
-        }
-        result
+            super::pcm::pcm_duration_ms_from_bytes(audio.bytes as u64)
+        };
+        let text = result
             .await
-            .context("Gemini Live transcription worker stopped")?
+            .context("Gemini Live transcription worker stopped")??;
+        Ok(RawTranscript { text, duration_ms })
+    }
+
+    /// Never include interim captions in a failed History entry.
+    pub(crate) fn confirmed_text(&self) -> String {
+        self.confirmed.lock().clone()
     }
 
     /// Cancellation is synchronous and also interrupts a blocked socket write.
@@ -167,13 +176,12 @@ impl AudioConsumer for GeminiLiveASR {
             return;
         }
         audio.bytes += pcm.len();
-        audio.silence &= pcm.iter().all(|byte| *byte == 0);
         for chunk in pcm.chunks(CHUNK_BYTES) {
             audio.pending.extend_from_slice(chunk);
             if audio.pending.len() >= CHUNK_BYTES {
                 let tail = audio.pending.split_off(CHUNK_BYTES);
                 let frame = std::mem::replace(&mut audio.pending, tail);
-                if sender.try_send(Command::Audio(frame)).is_err() {
+                if sender.try_send(frame).is_err() {
                     self.fail(
                         "Gemini Live audio queue overflowed or disconnected; retry the recording",
                     );
