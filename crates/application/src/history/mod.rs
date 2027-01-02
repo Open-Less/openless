@@ -5,7 +5,8 @@ mod recovery;
 use crate::{Core, Job, Outcome, ResultOf, facade::*, knowledge::instruction, providers::channel};
 use OperationError::{History as Store, InvalidInput};
 pub(super) use capture::Entry;
-use openless_domain_history::{Error, History, Inference};
+use openless_domain_history::{Error, History, Inference, ReprocessContext};
+use openless_domain_knowledge::{active_terms, correct};
 use openless_history_contract::*;
 use openless_providers_contract::ChannelTarget;
 use std::{collections::VecDeque, sync::Arc};
@@ -89,38 +90,39 @@ impl Core {
         };
         let cfg = self.configuration().await?;
         let channel = channel(&cfg, id)?;
-        let (record, expected_revision, style) = match command {
-            Preview {
-                record,
-                expected_revision,
-                style,
-                ..
-            } => (record, expected_revision, style),
-            HistoryCommand::Reprocess {
-                record,
-                expected_revision,
-                ..
-            } => (record, expected_revision, None),
-            _ => return Err(InvalidInput),
-        };
-        let style = match mode {
-            ReprocessMode::Repolish { .. } => match style {
-                Some(id) => Some(id),
-                None => self.library_state().await?.active_style,
-            },
-            _ => None,
-        };
-        let pack = match style {
-            Some(id) => Some(self.pack(id).await?),
-            None => None,
-        };
-        let prompt = pack.as_ref().map(|p| instruction(&p.document));
+        let preview = matches!(command, Preview { .. });
         let recognition = matches!(mode, ReprocessMode::Retranscribe { .. });
-        let command = Preview {
-            record,
-            expected_revision,
-            mode,
-            style,
+        let (language, script) = self
+            .preferences
+            .borrow()
+            .as_ref()
+            .map(|prefs| (prefs.capture.language.clone(), prefs.capture.script))
+            .ok_or(OperationError::Unavailable)?;
+        let library = job.wait(self.library_state()).await??;
+        let style = match command {
+            _ if recognition => None,
+            Preview {
+                style: Some(id), ..
+            } => Some(id),
+            _ => library.active_style,
+        };
+        let pack = style
+            .map(|id| {
+                library
+                    .styles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .ok_or(InvalidInput)
+            })
+            .transpose()?;
+        let context = ReprocessContext {
+            language: language.clone(),
+            vocabulary: if recognition {
+                active_terms(&library, language.as_ref())
+            } else {
+                Vec::new()
+            },
+            instruction: pack.map(|p| instruction(&p.document)),
         };
         let lease;
         let inference = match &channel.target {
@@ -139,10 +141,11 @@ impl Core {
         let history = self.records();
         let now = self.ports.lifecycle.clock.wall_time();
         let started = self.ports.lifecycle.clock.monotonic();
-        let mut draft = job
-            .wait(history.preview(job.id, command, channel, inference, now, prompt.as_deref()))
+        let mut pending = job
+            .wait(history.prepare(command, channel, inference, now, context))
             .await?
             .map_err(error)?;
+        let draft = &mut pending.record;
         let stage = if recognition {
             &mut draft.pipeline.recognition
         } else {
@@ -167,15 +170,24 @@ impl Core {
             .and_then(|resolved| resolved.model)
             .or_else(|| stage.model.clone());
         }
+        if !recognition {
+            let corrected = correct(&library, &draft.final_text, language.as_ref());
+            draft.final_text = openless_domain_dictation::convert_script(&corrected, script);
+        }
         if let Some(pack) = pack {
-            draft.pipeline.style_name = Some(pack.document.name);
+            draft.style = Some(pack.id);
+            draft.pipeline.style_name = Some(pack.document.name.clone());
             draft.pipeline.style_mode = pack.metadata.base_mode.map(crate::knowledge::mode_name);
         }
-        let mut cache = self.history.previews.lock().await;
-        if cache.len() == 16 {
-            cache.pop_front();
+        job.commit()?;
+        let draft = history.reprocess(job.id, pending).await.map_err(error)?;
+        if preview {
+            let mut cache = self.history.previews.lock().await;
+            if cache.len() == 16 {
+                cache.pop_front();
+            }
+            cache.push_back((job.id, draft.clone()));
         }
-        cache.push_back((job.id, draft.clone()));
         self.changed(Feature::History);
         Ok(OperationOutput::Reprocessed(draft))
     }

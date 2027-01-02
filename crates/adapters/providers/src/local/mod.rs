@@ -1,11 +1,12 @@
 mod catalog;
+mod download;
 mod package;
 pub use catalog::{Package, Payload, WHISPER_TREE};
 mod inspection;
 mod runtime;
 mod sherpa;
 mod zipformer;
-pub use package::HttpsDownloads;
+pub use download::HttpsDownloads;
 pub use runtime::{SpeechModel, WhisperCli};
 pub use sherpa::SherpaEngine;
 
@@ -23,8 +24,27 @@ use std::{
 use tempfile::{NamedTempFile, TempDir};
 use tokio::sync::mpsc::Sender;
 
+pub struct Download {
+    pub offset: u64,
+    pub chunks: BoxStream<'static, Result<Vec<u8>, LocalModelError>>,
+}
+
 pub trait Downloads: Send + Sync {
     fn fetch(&self, url: String) -> BoxStream<'static, Result<Vec<u8>, LocalModelError>>;
+
+    /// Return the requested suffix, or the entire object at offset zero.
+    fn fetch_from(
+        &self,
+        url: String,
+        _offset: u64,
+    ) -> BoxFuture<'_, Result<Download, LocalModelError>> {
+        Box::pin(async move {
+            Ok(Download {
+                offset: 0,
+                chunks: self.fetch(url),
+            })
+        })
+    }
 }
 
 pub trait SpeechEngine: Send + Sync {
@@ -160,7 +180,7 @@ impl Store {
         self.packages
             .iter()
             .find(|p| p.model.id == *id)
-            .ok_or(NotFound)
+            .ok_or(RuntimeUnavailable)
     }
     fn root(&self, id: u64) -> Result<PathBuf, LocalModelError> {
         self.roots

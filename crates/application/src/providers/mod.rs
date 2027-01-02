@@ -52,7 +52,7 @@ impl Core {
                 return Ok(m);
             }
             request = PageRequest {
-                after: Some(page.next.ok_or(LocalModelError::NotFound)?),
+                after: Some(page.next.ok_or(LocalModelError::RuntimeUnavailable)?),
                 limit: 64.try_into().unwrap(),
             };
         }

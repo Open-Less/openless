@@ -8,7 +8,7 @@ mod voice;
 
 pub use actions::{Actions, command_risk};
 pub use agent::{Agent, PermissionMode};
-pub use conversation::Conversation;
+pub use conversation::{Answer, Conversation};
 pub use selection::Selection;
 pub use voice::{VoiceControl, VoiceEffect};
 

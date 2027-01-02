@@ -12,6 +12,8 @@ mod keys;
 mod materials;
 pub use materials::Materials;
 mod pipeline;
+pub mod prompt;
+pub use pipeline::convert_script;
 mod strategy;
 pub use audio::{Normalizer, wav};
 use keys::Action;
@@ -66,6 +68,33 @@ pub struct Request {
     pub session: SessionId,
     pub sequence: SequenceNo,
     pub work: ProviderWork,
+    /// A retargeted Omni segment reuses audio already in history.
+    pub(crate) replay: bool,
+}
+
+impl Request {
+    /// Only newly captured samples contribute to duration and retained audio.
+    pub fn captured_audio(&self) -> Option<&NormalizedPcm> {
+        if self.replay {
+            return None;
+        }
+        match &self.work {
+            ProviderWork::Recognize(RecognitionRequest {
+                audio: RecognitionAudio::Complete(pcm),
+                ..
+            }) => Some(pcm),
+            ProviderWork::Generate { messages, .. } => {
+                messages.iter().flat_map(|m| &m.content).find_map(|part| {
+                    if let ProviderContent::Audio(pcm) = part {
+                        Some(pcm)
+                    } else {
+                        None
+                    }
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,13 +351,24 @@ impl Engine {
     }
 
     pub fn key(&mut self, event: KeyEvent) -> Result<(), Error> {
+        self.bound_key(event, None, false)
+    }
+
+    /// Every physical edge updates the held set, including shortcuts handled
+    /// by the host. Only the chord owning a hold may accompany a Shift tap.
+    pub fn bound_key(
+        &mut self,
+        event: KeyEvent,
+        owner: Option<&Shortcut>,
+        consumed: bool,
+    ) -> Result<(), Error> {
         let recording = matches!(self.state, DictationState::Listening { .. });
         let quick = self
             .settings
             .quick_translate
             .as_ref()
-            .filter(|_| recording)
-            .map(|(_, count)| *count);
+            .filter(|_| recording && !consumed)
+            .map(|(_, count)| (*count, owner));
         let Some(action) = self
             .keys
             .event(event, self.settings.shortcut.as_ref(), quick)
@@ -492,6 +532,14 @@ impl Engine {
         &mut self,
         style: impl FnOnce(&StyleTarget) -> Option<String>,
     ) -> Result<Option<Request>, Error> {
+        self.next_request_for(Pipeline::Traditional, style)
+    }
+
+    pub fn next_request_for(
+        &mut self,
+        mode: Pipeline,
+        style: impl FnOnce(&StyleTarget) -> Option<String>,
+    ) -> Result<Option<Request>, Error> {
         let (target, finished) = match &self.state {
             DictationState::Listening { target, .. } => (target, false),
             DictationState::Processing { target, .. } => (target, true),
@@ -502,18 +550,24 @@ impl Engine {
             .settings
             .segment_seconds
             .unwrap_or(if translating { 5 } else { 60 });
-        self.pipeline
-            .next(self.session, target, &self.settings, style, || {
-                if self.settings.stable_transcription {
-                    if !finished || self.capture.empty() {
-                        None
-                    } else {
-                        Some(self.capture.drain())
-                    }
+        let audio = || {
+            if self.settings.stable_transcription {
+                if !finished || self.capture.empty() {
+                    None
                 } else {
-                    self.capture.take(seconds, finished, translating)
+                    Some(self.capture.drain())
                 }
-            })
+            } else {
+                self.capture.take(seconds, finished, translating)
+            }
+        };
+        if mode == Pipeline::Multimodal {
+            self.pipeline
+                .omni(self.session, target, &self.settings, style, audio, finished)
+        } else {
+            self.pipeline
+                .next(self.session, target, &self.settings, style, audio)
+        }
     }
 
     pub fn update(

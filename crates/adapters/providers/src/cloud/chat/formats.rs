@@ -74,17 +74,21 @@ impl Format {
     }
     pub(super) fn request(
         self,
+        service: &str,
         model: &str,
         messages: Vec<ProviderMessage>,
     ) -> Result<Value, ProviderError> {
         if matches!(self, Self::Chat) {
+            let dashscope = service == "dashscope-omni";
             let messages = messages
                 .into_iter()
-                .map(encode_message)
+                .map(|message| encode_message(message, dashscope))
                 .collect::<Result<Vec<_>, _>>()?;
-            return Ok(
-                json!({"model":model,"messages":messages,"stream":true,"stream_options":{"include_usage":true}}),
-            );
+            let mut payload = json!({"model":model,"messages":messages,"stream":true,"stream_options":{"include_usage":true}});
+            if dashscope {
+                payload["modalities"] = json!(["text"]);
+            }
+            return Ok(payload);
         }
         let mut history = vec![];
         let mut instructions = vec![];
@@ -229,12 +233,21 @@ impl Reply {
             self.send(events, TextStatus::Provisional).await?;
         }
         match (self.format, kind) {
-            (_, "error" | "response.failed" | "response.incomplete" | "response.cancelled") => {
+            (_, "error" | "response.failed" | "response.cancelled") => {
                 return Err(InvalidResponse);
             }
-            (Format::Responses, "response.completed" | "response" | "") => {
+            (Format::Responses, "response.completed" | "response.incomplete" | "response" | "") => {
                 let response = doc.get("response").unwrap_or(&doc);
-                if response["status"] != "completed" {
+                let status = response["status"].as_str();
+                let truncated = status == Some("incomplete")
+                    || (kind == "response.incomplete" && status.is_none());
+                if truncated {
+                    // Some compatible providers omit details. Never publish filtered content.
+                    let reason = &response["incomplete_details"]["reason"];
+                    if !reason.is_null() && reason != "max_output_tokens" {
+                        return Err(InvalidResponse);
+                    }
+                } else if status != Some("completed") {
                     return Err(InvalidResponse);
                 }
                 if self.text.is_empty() {
@@ -259,7 +272,7 @@ impl Reply {
                 if let Some(reason) = doc["delta"]["stop_reason"]
                     .as_str()
                     .or_else(|| doc["stop_reason"].as_str())
-                    && !matches!(reason, "end_turn" | "stop_sequence")
+                    && !matches!(reason, "end_turn" | "stop_sequence" | "max_tokens")
                 {
                     return Err(InvalidResponse);
                 }

@@ -45,6 +45,7 @@ impl LocalModels {
         model: InstalledModel,
     ) -> Result<SpeechModel, LocalModelError> {
         let writer = self.0.writer.try_lock().map_err(|_| InUse)?;
+        let package = self.0.package(&model.id)?;
         let receipt = self
             .0
             .state
@@ -52,7 +53,6 @@ impl LocalModels {
             .map_err(|_| StorageUnavailable)?
             .check(&model)?
             .clone();
-        let package = self.0.package(&model.id)?;
         if receipt.archive != package.sha256 {
             return Err(StaleGeneration);
         }

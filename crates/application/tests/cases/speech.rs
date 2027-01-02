@@ -158,6 +158,7 @@ async fn permission_gate_failover_route_learning_history_and_reprocessing() {
         .lock()
         .unwrap()
         .push_back(Ok("New transcript".into()));
+    let usage_before = lab.usage.lock().unwrap().len();
     let proposal = app
         .accept(History(HistoryCommand::Reprocess {
             record: r.id,
@@ -172,11 +173,24 @@ async fn permission_gate_failover_route_learning_history_and_reprocessing() {
         proposal.result.await,
         Ok(OperationOutput::Reprocessed(_))
     ));
-    assert_eq!(lab.records.lock().unwrap()[0].revision, r.revision);
-    app.done(History(HistoryCommand::ApplyPreview(proposal.id)))
-        .await;
-
     let fresh = lab.records.lock().unwrap()[0].clone();
+    assert_eq!(fresh.revision, Revision(r.revision.0 + 1));
+    assert_eq!(lab.usage.lock().unwrap().len(), usage_before + 1);
+    assert!(
+        lab.requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .any(|term| term == "Ferris")
+    );
+    assert!(matches!(
+        app.run(History(HistoryCommand::ApplyPreview(proposal.id)))
+            .await,
+        Err(OperationError::InvalidInput)
+    ));
     assert_eq!(fresh.original_text, "New transcript");
     assert_eq!(
         fresh.pipeline.recognition.provider.as_deref(),
@@ -201,11 +215,11 @@ async fn permission_gate_failover_route_learning_history_and_reprocessing() {
         proposal.result.await,
         Ok(OperationOutput::Reprocessed(_))
     ));
-    assert_eq!(lab.records.lock().unwrap()[0].revision, fresh.revision);
-    app.done(History(HistoryCommand::ApplyPreview(proposal.id)))
-        .await;
-
-    assert_eq!(lab.records.lock().unwrap()[0].final_text, "Fresh polish");
+    let polished = lab.records.lock().unwrap()[0].clone();
+    assert_eq!(polished.revision, Revision(fresh.revision.0 + 1));
+    assert_eq!(polished.final_text, "Fresh polish");
+    assert_eq!(polished.style, Some(StyleId(1)));
+    assert_eq!(lab.usage.lock().unwrap().len(), usage_before + 2);
     app.done(History(HistoryCommand::SetRetention {
         expected_revision: Revision(1),
         retention: RecordingRetention::Disabled,
@@ -345,10 +359,14 @@ async fn auto_activation_and_retargeted_translation_use_the_selected_pipeline_wi
         app.done(Providers(ProviderCommand::SaveConfiguration(cfg)))
             .await;
         lab.requests.lock().unwrap().clear();
-        lab.answers
-            .lock()
-            .unwrap()
-            .extend([Ok("hello".into()), Ok("bonjour".into())]);
+        let omni = pipeline == Pipeline::Multimodal;
+        {
+            let mut answers = lab.answers.lock().unwrap();
+            if !omni {
+                answers.push_back(Ok("hello".into()));
+            }
+            answers.push_back(Ok("bonjour".into()));
+        }
         app.done(Dictation(DictationCommand::SetVoiceActivation(true)))
             .await;
         lab.wake_answers
@@ -380,9 +398,10 @@ async fn auto_activation_and_retargeted_translation_use_the_selected_pipeline_wi
             .await;
         assert_eq!(lab.delivered.lock().unwrap().last().unwrap(), "bonjour");
         let requests = lab.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), if omni { 1 } else { 2 });
         assert!(requests.iter().all(|(r, _)| *r == role));
-        assert!(requests[1].1.join(" ").contains("Write casually"));
+        let prompt = requests.last().unwrap().1.join(" ");
+        assert!(prompt.contains("Write casually") && prompt.contains("Translate into fr"));
     }
     assert!(lab.audio.lock().unwrap().is_empty());
 }

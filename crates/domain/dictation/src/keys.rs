@@ -68,7 +68,7 @@ impl Keys {
         &mut self,
         event: KeyEvent,
         shortcut: Option<&Shortcut>,
-        quick: Option<u8>,
+        quick: Option<(u8, Option<&Shortcut>)>,
     ) -> Option<Action> {
         let KeyEvent { key, pressed, at } = event;
         if self.at.is_some_and(|last| at < last) {
@@ -94,10 +94,12 @@ impl Keys {
         let bound = shortcut.is_some_and(|s| s.accepts(&key));
         if !bound
             && matches!(key, Key::Shift(_))
-            && let Some(count) = quick
+            && let Some((count, owner)) = quick
         {
             let alone = self.held.iter().all(|held| {
-                held == &key || (self.active && shortcut.is_some_and(|s| s.accepts(held)))
+                held == &key
+                    || owner.is_some_and(|s| s.accepts(held))
+                    || (self.active && shortcut.is_some_and(|s| s.accepts(held)))
             });
             if alone {
                 if pressed {
@@ -163,6 +165,10 @@ impl GestureRecognizer {
             shortcut,
             keys: Keys::default(),
         })
+    }
+
+    pub fn held_chord(&self) -> Option<&Shortcut> {
+        (self.keys.active && self.shortcut.gesture == Gesture::Hold).then_some(&self.shortcut)
     }
 
     pub fn key(&mut self, event: KeyEvent) -> Option<bool> {

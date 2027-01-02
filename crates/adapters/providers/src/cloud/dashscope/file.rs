@@ -92,6 +92,7 @@ impl Session {
     pub(in crate::cloud) async fn file_transcription(
         &self,
         wav: Vec<u8>,
+        purpose: speech::Purpose,
     ) -> Result<String, ProviderError> {
         let base = Url::parse(&self.target.endpoint).map_err(|_| InvalidConfiguration)?;
         let url = self.upload_recording(&base, wav).await?;
@@ -132,7 +133,16 @@ impl Session {
                         }
                         let url = transfer_url(&base, field(result, "transcription_url")?)?;
                         let report = json_response(self.client.get(url)).await?;
-                        return Ok(field(&report["transcripts"][0], "text")?.to_owned());
+                        let transcripts =
+                            report["transcripts"].as_array().ok_or(InvalidResponse)?;
+                        if purpose == speech::Purpose::Probe
+                            && (transcripts.is_empty() || transcripts[0]["text"] == "")
+                        {
+                            return Ok(String::new());
+                        }
+                        return Ok(
+                            field(transcripts.first().ok_or(InvalidResponse)?, "text")?.to_owned()
+                        );
                     }
                     _ => return Err(ServiceUnavailable),
                 }

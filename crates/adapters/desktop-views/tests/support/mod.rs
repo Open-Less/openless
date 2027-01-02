@@ -1079,6 +1079,14 @@ impl Harness {
         Self::on_platform(gate, startup, Platform::MacOS)
     }
     pub fn on_platform(gate: Option<Permission>, startup: bool, platform: Platform) -> Self {
+        Self::with_version(gate, startup, platform, "1.0")
+    }
+    pub fn with_version(
+        gate: Option<Permission>,
+        startup: bool,
+        platform: Platform,
+        version: &str,
+    ) -> Self {
         let core = Arc::new(Core::new());
         core.startup.replace(StartupNotice {
             open_settings: startup,
@@ -1107,7 +1115,7 @@ impl Harness {
             reduce_motion: false,
             width: 1280.,
             height: 800.,
-            version: "1.0".into(),
+            version: version.into(),
         };
         let mut desktop = Desktop::new(Client::new(core.clone()), env, 300);
         let presentation = desktop.render();

@@ -5250,6 +5250,7 @@ version = "2.0.5-Beta.5"
 dependencies = [
  "openless-assist-contract",
  "openless-dictation-contract",
+ "openless-domain-dictation",
  "openless-providers-contract",
  "openless-values",
  "similar",
@@ -5273,6 +5274,7 @@ name = "openless-domain-history"
 version = "2.0.5-Beta.5"
 dependencies = [
  "futures",
+ "openless-domain-dictation",
  "openless-history-contract",
  "openless-providers-contract",
  "openless-values",

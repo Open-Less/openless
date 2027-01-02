@@ -50,9 +50,12 @@ pub fn correct(s: &KnowledgeState, text: &str, language: Option<&LanguageTag>) -
                 {
                     return false;
                 }
-                let Some(tail) = rest.strip_prefix(&rule.original) else {
+                let Some((candidate, tail)) = rest.split_at_checked(rule.original.len()) else {
                     return false;
                 };
+                if !candidate.eq_ignore_ascii_case(&rule.original) {
+                    return false;
+                }
                 !(word(first) && previous.is_some_and(word)
                     || rule.original.ends_with(word) && tail.starts_with(word))
             })

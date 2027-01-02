@@ -200,6 +200,20 @@ impl Profile {
                     ProviderContent::Text(text) if message.role == MessageRole::System => {
                         instructions.push(text)
                     }
+                    ProviderContent::Text(text)
+                        if matches!(self, Self::Dash | Self::DashLegacy) =>
+                    {
+                        // DashScope accepts context only in session instructions.
+                        let role = if message.role == MessageRole::Assistant {
+                            "assistant"
+                        } else {
+                            "user"
+                        };
+                        instructions.push(format!(
+                            "Conversation context: {}",
+                            json!({"role":role,"text":text})
+                        ));
+                    }
                     ProviderContent::Text(text) => {
                         let ty = if message.role == MessageRole::Assistant {
                             "output_text"
@@ -226,7 +240,11 @@ impl Profile {
             }
         }
         if audio.is_none() && items.is_empty() {
-            return Err(InvalidConfiguration);
+            return Err(if matches!(self, Self::Dash | Self::DashLegacy) {
+                Unsupported
+            } else {
+                InvalidConfiguration
+            });
         }
         self.run(session, instructions.join("\n"), None, audio, items, events)
             .await

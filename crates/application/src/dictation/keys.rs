@@ -74,12 +74,22 @@ impl Speech {
             }
             return Ok(());
         }
+        let owner = self.active.session.as_ref().and_then(|s| s.owner);
         let mut activation = None;
+        let mut hold = None;
         for (action, gesture, recognizer) in &mut self.bindings {
             if let Some(pressed) = recognizer.key(event.clone()) {
                 activation.get_or_insert((*action, *gesture, pressed));
             }
+            if Some(*action) == owner {
+                hold = recognizer.held_chord();
+            }
         }
+        self.active
+            .engine
+            .bound_key(event, hold, activation.is_some())
+            .map_err(error)?;
+        self.changed_target();
         if let Some((action, gesture, pressed)) = activation {
             use HotkeyAction::*;
             let command = match action {
@@ -130,7 +140,8 @@ impl Speech {
                                 Purpose::Assist(VoiceTask::Ask {
                                     conversation,
                                     attachments: vec![],
-                                    allow_web_fallback: false,
+                                    allow_web_fallback: prefs.desktop.search.service
+                                        != openless_assist_contract::SearchService::Off,
                                 }),
                                 manual(),
                             )
@@ -225,8 +236,6 @@ impl Speech {
             self.core.internal(command);
             return Ok(());
         }
-        self.active.engine.key(event).map_err(error)?;
-        self.changed_target();
         Ok(())
     }
 }

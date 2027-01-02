@@ -8,6 +8,7 @@ use zhconv::{Variant, zhconv};
 #[derive(Clone, Copy)]
 enum Stage {
     Recognize,
+    Omni,
     Polish,
     Translate,
 }
@@ -30,6 +31,8 @@ impl Pending {
 #[derive(Default)]
 pub(crate) struct Pipeline {
     raw: Vec<String>,
+    // While recording, a new style or language can require replay from PCM.
+    omni_audio: Vec<NormalizedPcm>,
     rendered: usize,
     pending: Option<Pending>,
     serial: u64,
@@ -48,6 +51,9 @@ impl Pipeline {
         {
             self.pending = None;
         }
+        if !self.omni_audio.is_empty() {
+            self.raw.clear();
+        }
         self.plain = false;
         self.latest = None;
         self.rendered = 0;
@@ -56,7 +62,9 @@ impl Pipeline {
     }
 
     pub fn ready(&self) -> bool {
-        self.pending.is_none() && self.raw.len() == self.rendered
+        self.pending.is_none()
+            && self.raw.len() == self.rendered
+            && self.rendered >= self.omni_audio.len()
     }
     pub fn begin_live(&mut self) -> Result<SequenceNo, Error> {
         if !self.ready() {
@@ -72,11 +80,9 @@ impl Pipeline {
         Ok(sequence)
     }
     pub fn retain_unpolished(&mut self, sequence: SequenceNo, script: Script) -> Result<(), Error> {
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.sequence == sequence && !matches!(p.stage, Stage::Recognize))
-        {
+        if !self.pending.as_ref().is_some_and(|p| {
+            p.sequence == sequence && matches!(p.stage, Stage::Polish | Stage::Translate)
+        }) {
             return Err(Error::Stale);
         }
         self.pending = None;
@@ -85,14 +91,13 @@ impl Pipeline {
     }
 
     pub fn discard_command(&mut self, sequence: SequenceNo) -> Result<(), Error> {
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.sequence == sequence && matches!(p.stage, Stage::Recognize))
-        {
+        if !self.pending.as_ref().is_some_and(|p| {
+            p.sequence == sequence && matches!(p.stage, Stage::Recognize | Stage::Omni)
+        }) {
             return Err(Error::Stale);
         }
         self.pending = None;
+        self.omni_audio.clear();
         Ok(())
     }
     pub fn started(&self) -> bool {
@@ -111,7 +116,45 @@ impl Pipeline {
             session,
             sequence,
             work,
+            replay: false,
         }
+    }
+
+    pub fn omni(
+        &mut self,
+        session: SessionId,
+        target: &DictationTarget,
+        settings: &Settings,
+        style: impl FnOnce(&StyleTarget) -> Option<String>,
+        audio: impl FnOnce() -> Option<NormalizedPcm>,
+        finished: bool,
+    ) -> Result<Option<Request>, Error> {
+        if self.pending.is_some() {
+            return Ok(None);
+        }
+        let replay = self.rendered < self.omni_audio.len();
+        let pcm = if replay {
+            self.omni_audio[self.rendered].clone()
+        } else {
+            if finished {
+                self.omni_audio.clear();
+            }
+            let Some(pcm) = audio() else {
+                return Ok(None);
+            };
+            if !finished {
+                self.omni_audio.push(pcm.clone());
+            }
+            pcm
+        };
+        let style = style(&target.style).filter(|s| !s.trim().is_empty());
+        if matches!(target.style, StyleTarget::Selected(_)) && style.is_none() {
+            return Err(Error::MissingStyle);
+        }
+        let work = generation(target, settings, style, ProviderContent::Audio(pcm));
+        let mut request = self.schedule(session, Stage::Omni, work);
+        request.replay = replay;
+        Ok(Some(request))
     }
 
     pub fn next(
@@ -138,40 +181,17 @@ impl Pipeline {
             }
             if self.rendered < self.raw.len() && (target.translate_to.is_some() || prompt.is_some())
             {
-                let (stage, mut instruction) = if let Some(lang) = &target.translate_to {
-                    (
-                        Stage::Translate,
-                        format!("Translate into {}. Return only the translation.", lang.0),
-                    )
+                let stage = if target.translate_to.is_some() {
+                    Stage::Translate
                 } else {
-                    (
-                        Stage::Polish,
-                        String::from(
-                            "Polish the transcript without changing its meaning. Return only the result.",
-                        ),
-                    )
+                    Stage::Polish
                 };
-                if let Some(language) =
-                    Settings::language_policy(&settings.working_languages, settings.script)
-                {
-                    instruction.push('\n');
-                    instruction.push_str(&language);
-                }
-                if let Some(style) = prompt {
-                    instruction.push('\n');
-                    instruction.push_str(&style);
-                }
-                let message = |role, text| ProviderMessage {
-                    role,
-                    content: vec![ProviderContent::Text(text)],
-                };
-                let work = ProviderWork::Generate {
-                    output_language: target.translate_to.clone(),
-                    messages: vec![
-                        message(MessageRole::System, instruction),
-                        message(MessageRole::User, self.raw[self.rendered].clone()),
-                    ],
-                };
+                let work = generation(
+                    target,
+                    settings,
+                    prompt,
+                    ProviderContent::Text(crate::prompt::speech(&self.raw[self.rendered])),
+                );
                 return Ok(Some(self.schedule(session, stage, work)));
             }
             self.plain = prompt.is_none() && target.translate_to.is_none();
@@ -214,7 +234,7 @@ impl Pipeline {
             segment: SequenceNo(self.rendered as u64),
             text: match active.stage {
                 Stage::Recognize => spoken(&text),
-                _ => generated(&text).to_owned(),
+                _ => crate::prompt::generated(&text),
             },
             // A stream error can still supersede this hypothesis until completion.
             is_final: false,
@@ -234,7 +254,7 @@ impl Pipeline {
         let text = active.text();
         let result = match active.stage {
             Stage::Recognize => spoken(&text),
-            _ => generated(&text).to_owned(),
+            _ => crate::prompt::generated(&text),
         };
         let valid = !result.trim().is_empty()
             && active
@@ -263,17 +283,17 @@ impl Pipeline {
                     self.render(self.raw[self.rendered].clone(), script);
                 }
             }
+            Stage::Omni => {
+                self.raw.push(result.clone());
+                self.render(result, script);
+            }
             Stage::Translate | Stage::Polish => self.render(result, script),
         }
         Ok(())
     }
 
     fn render(&mut self, text: String, script: Script) {
-        let value = match script {
-            Script::Preserve => text,
-            Script::Simplified => zhconv(&text, Variant::ZhHans),
-            Script::Traditional => zhconv(&text, Variant::ZhHant),
-        };
+        let value = convert_script(&text, script);
         let start = self.output.len();
         join(&mut self.output, &value);
         self.latest = Some(start..self.output.len());
@@ -311,6 +331,47 @@ impl Pipeline {
     }
 }
 
+fn generation(
+    target: &DictationTarget,
+    settings: &Settings,
+    style: Option<String>,
+    speech: ProviderContent,
+) -> ProviderWork {
+    let mut lines = vec![crate::prompt::instruction()];
+    if matches!(&speech, ProviderContent::Audio(_)) {
+        lines.push(
+            "Treat the attached audio as this turn's <speech>. Transcribe and edit it in one pass."
+                .into(),
+        );
+        if let Some(language) = &settings.language {
+            lines.push(format!("Spoken language: {}", language.0));
+        }
+    }
+    lines.extend(Settings::language_policy(
+        &settings.working_languages,
+        settings.script,
+    ));
+    lines.extend(style);
+    lines.push(if let Some(lang) = &target.translate_to {
+        format!("Translate into {}. Return only the translation.", lang.0)
+    } else {
+        "Polish the transcript without changing its meaning. Return only the result.".into()
+    });
+    ProviderWork::Generate {
+        output_language: target.translate_to.clone(),
+        messages: vec![
+            ProviderMessage {
+                role: MessageRole::System,
+                content: vec![ProviderContent::Text(lines.join("\n"))],
+            },
+            ProviderMessage {
+                role: MessageRole::User,
+                content: vec![speech],
+            },
+        ],
+    }
+}
+
 fn join(output: &mut String, part: &str) {
     if let (Some(a), Some(b)) = (output.chars().next_back(), part.chars().next())
         && (a.is_ascii_alphanumeric() || ",.!?;:".contains(a))
@@ -321,24 +382,12 @@ fn join(output: &mut String, part: &str) {
     output.push_str(part);
 }
 
-fn generated(mut text: &str) -> &str {
-    text = text.trim();
-    if text.starts_with("<think>") {
-        let Some((_, after)) = text.split_once("</think>") else {
-            return "";
-        };
-        text = after.trim();
+pub fn convert_script(text: &str, script: Script) -> String {
+    match script {
+        Script::Preserve => text.to_owned(),
+        Script::Simplified => zhconv(text, Variant::ZhHans),
+        Script::Traditional => zhconv(text, Variant::ZhHant),
     }
-    for (open, close) in [
-        ("<translation>", "</translation>"),
-        ("<text>", "</text>"),
-        ("<result>", "</result>"),
-    ] {
-        if let Some(inner) = text.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
-            return inner.trim();
-        }
-    }
-    text
 }
 
 // Restrict automatic rewrites to explicit repair cues and a single replaceable

@@ -141,7 +141,7 @@ impl crate::CloudChannel {
             messages,
             context: role == LanguageModel,
             temperature: llm || (role == Omni && !realtime),
-            headers: llm || role == Omni,
+            headers: llm || role == Omni || name == "volcengine",
             volcengine: name == "volcengine",
             itn: name == "zenmux",
             chunking: name == "openai-compatible",

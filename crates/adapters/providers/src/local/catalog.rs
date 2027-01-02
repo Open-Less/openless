@@ -106,6 +106,19 @@ pub(super) fn zipformer_checksums() -> Checksums {
         .map(|(name, _, sha)| ((*name).into(), digest(sha).expect("pinned model digest")))
         .collect()
 }
+fn hf_mirrors() -> Vec<ModelMirror> {
+    vec![
+        mirror("huggingface", "Hugging Face"),
+        mirror("hf-mirror", "HF Mirror"),
+    ]
+}
+
+fn hf_urls(path: &str) -> Vec<String> {
+    ["huggingface.co", "hf-mirror.com"]
+        .map(|host| format!("https://{host}/{path}"))
+        .into()
+}
+
 impl Package {
     /// Bilingual streaming recognizer, Apache-2.0. Install only on explicit request.
     pub fn sherpa_zipformer() -> Self {
@@ -118,12 +131,12 @@ impl Package {
                 languages: vec![LanguageTag("zh".into()), LanguageTag("en".into())],
                 version: VERSION.into(),
                 download_size: Some(ZIPFORMER_FILES.iter().map(|(_, bytes, _)| bytes).sum()),
-                mirrors: vec![mirror("huggingface", "Hugging Face")],
+                mirrors: hf_mirrors(),
                 installed: None,
             },
-            urls: vec![format!(
-                "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/{VERSION}"
-            )],
+            urls: hf_urls(&format!(
+                "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/{VERSION}"
+            )),
             sha256: digest("74da28e94783bc484fe2ea7731e404af7648910df60cf35681e90bbbbd95248a")
                 .expect("pinned package digest"),
             payload: Payload::SherpaZipformer,
@@ -163,15 +176,10 @@ impl Package {
                     version: oid.trim_start_matches("sha256:").to_owned(),
                     languages: vec![LanguageTag("multi".into())],
                     download_size: Some(bytes),
-                    mirrors: vec![
-                        mirror("huggingface", "Hugging Face"),
-                        mirror("hf-mirror", "HF Mirror"),
-                    ],
+                    mirrors: hf_mirrors(),
                     installed: None,
                 },
-                urls: ["huggingface.co", "hf-mirror.com"]
-                    .map(|host| format!("https://{host}/ggerganov/whisper.cpp/resolve/main/{file}"))
-                    .into(),
+                urls: hf_urls(&format!("ggerganov/whisper.cpp/resolve/main/{file}")),
                 sha256,
                 payload: Payload::Whisper,
             };

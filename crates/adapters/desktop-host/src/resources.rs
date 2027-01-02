@@ -10,12 +10,98 @@ use serde_json::Value;
 #[cfg(target_os = "macos")]
 use std::{collections::HashMap, sync::Mutex};
 
+pub struct SyncDisclosure {
+    pub revision: Revision,
+    english: String,
+    chinese: String,
+}
+
+impl SyncDisclosure {
+    pub fn localized(&self, locale: &str) -> &str {
+        if locale.split('-').next() == Some("zh") {
+            &self.chinese
+        } else {
+            &self.english
+        }
+    }
+}
+
+/// The consent gate and its displayed terms must use the same bundled edition.
+pub fn sync_disclosure() -> Result<&'static SyncDisclosure> {
+    use std::sync::LazyLock;
+    static NOTICE: LazyLock<Result<SyncDisclosure>> = LazyLock::new(|| {
+        let data: Value =
+            serde_json::from_str(include_str!("../../../../shared/sync-disclosure.json"))
+                .map_err(|_| "sync disclosure")?;
+        let revision = data["revision"]
+            .as_u64()
+            .filter(|r| *r != 0)
+            .ok_or("sync disclosure revision")?;
+        let localized = |locale: &str| -> Result<String> {
+            let entry = &data[locale];
+            let text = |field: &str| entry[field].as_str().ok_or("sync disclosure text");
+            let mut parts = vec![
+                text("intro")?,
+                text("apiKeyNotice")?,
+                text("apiProviderUse")?,
+            ];
+            for section in entry["sections"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+                .ok_or("sync disclosure sections")?
+            {
+                parts.push(section["title"].as_str().ok_or("sync section title")?);
+                parts.push(section["body"].as_str().ok_or("sync section body")?);
+            }
+            parts.push(text("draftBoundary")?);
+            parts.push(text("checkbox")?);
+            Ok(parts.join("\n"))
+        };
+        Ok(SyncDisclosure {
+            revision: Revision(revision),
+            english: localized("en")?,
+            chinese: localized("zh-CN")?,
+        })
+    });
+    NOTICE.as_ref().map_err(|err| *err)
+}
+
 pub fn defaults() -> Preferences {
     os::PLATFORM.default_preferences(LanguageTag(
         Messages::new(&os::language(), ADDITIONAL_MESSAGES)
             .locale()
             .into(),
     ))
+}
+
+fn presets() -> Result<Vec<CatalogPreset>> {
+    // Match official-release migration so synced terms keep the same identity.
+    fn id(kind: &str, key: &str) -> u64 {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(format!("{kind}/{key}"));
+        u64::from_be_bytes(hash[..8].try_into().expect("fixed digest length"))
+    }
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("../../../../shared/assets/vocab-presets.json"))
+            .map_err(|_| "vocabulary catalog")?;
+    rows.iter()
+        .map(|row| {
+            let key = row["id"].as_str().ok_or("vocabulary preset identity")?;
+            let mut terms = vec![];
+            for entry in row["phrases"].as_array().ok_or("vocabulary phrases")? {
+                let term = entry.as_str().ok_or("vocabulary term")?;
+                terms.push((VocabularyId(id("preset-term", term)), term.to_owned()));
+            }
+            Ok(CatalogPreset {
+                id: VocabularyPresetId(id("preset", key)),
+                name: row["name"]
+                    .as_str()
+                    .ok_or("vocabulary preset name")?
+                    .to_owned(),
+                terms,
+            })
+        })
+        .collect()
 }
 
 pub fn catalog(platform: Platform) -> Result<LibraryCatalog> {
@@ -96,6 +182,7 @@ pub fn catalog(platform: Platform) -> Result<LibraryCatalog> {
         formal: style("builtin.formal")?,
         intent: style("openless.intent-reconstruction")?,
         applications,
+        presets: presets()?,
     })
 }
 
@@ -265,6 +352,11 @@ impl Resources for Catalog {
         self.messages.category(id).map(str::to_owned)
     }
     fn message(&self, key: &str, args: &[(&str, String)]) -> String {
+        if key == "vaultSync.disclosure"
+            && let Ok(notice) = sync_disclosure()
+        {
+            return notice.localized(self.messages.locale()).to_owned();
+        }
         self.messages.message(key, args)
     }
     fn timestamp(&self, value: WallTimestamp, format: DateFormat) -> String {

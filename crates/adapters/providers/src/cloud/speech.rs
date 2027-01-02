@@ -5,20 +5,27 @@ use openless_values::LanguageTag;
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Probe,
+    Recording,
+}
+
 impl Session {
     pub(super) async fn transcribe(
         &self,
         pcm: &[i16],
         language: Option<&LanguageTag>,
         vocabulary: &[String],
+        purpose: Purpose,
     ) -> Result<String, ProviderError> {
         let wav = media::wav(pcm);
         let provider = self.service.as_str();
         if self.options.bailian_protocol == BailianProtocol::AsyncTranscription {
-            return self.file_transcription(wav).await;
+            return self.file_transcription(wav, purpose).await;
         }
         if matches!(provider, "bailian" | "bailian-fun-asr-flash") {
-            return self.dashscope(wav).await;
+            return self.dashscope(wav, purpose).await;
         }
         let path = match provider {
             "deepseek" => "/tools/asr",
@@ -83,8 +90,28 @@ impl Session {
             self.trace
                 .record(generation, provider, vocabulary.len(), vocabulary);
         }
+        if purpose == Purpose::Probe {
+            if response.status() == reqwest::StatusCode::NO_CONTENT {
+                return Ok(String::new());
+            }
+            if provider == "stepfun" && response.status() == reqwest::StatusCode::BAD_REQUEST {
+                let bytes = bounded_body(response).await?;
+                let error = evaluate(400, &bytes, None).err().unwrap_or(InvalidResponse);
+                if error == InvalidConfiguration
+                    && String::from_utf8_lossy(&bytes)
+                        .to_ascii_lowercase()
+                        .contains("no speech")
+                {
+                    return Ok(String::new());
+                }
+                return Err(error);
+            }
+        }
         let bytes = body(response).await?;
         let response: Value = serde_json::from_slice(&bytes).map_err(|_| InvalidResponse)?;
+        if purpose == Purpose::Probe && response["segments"].as_array().is_some_and(Vec::is_empty) {
+            return Ok(String::new());
+        }
         let text = if audio_chat {
             &response["choices"][0]["message"]["content"]
         } else {
@@ -92,7 +119,7 @@ impl Session {
         };
         text.as_str().map(String::from).ok_or(InvalidResponse)
     }
-    async fn dashscope(&self, wav: Vec<u8>) -> Result<String, ProviderError> {
+    async fn dashscope(&self, wav: Vec<u8>, purpose: Purpose) -> Result<String, ProviderError> {
         let model = self.model()?;
         let audio = format!("data:audio/wav;base64,{}", STANDARD.encode(wav));
         let qwen = self.options.bailian_protocol == BailianProtocol::QwenMultimodal;
@@ -114,6 +141,9 @@ impl Session {
         let doc: Value = serde_json::from_slice(&response).map_err(|_| InvalidResponse)?;
         let output = &doc["output"];
         let content = &output["choices"][0]["message"]["content"];
+        if purpose == Purpose::Probe && content.as_array().is_some_and(Vec::is_empty) {
+            return Ok(String::new());
+        }
         [
             content,
             &content[0]["text"],
@@ -173,7 +203,12 @@ impl Session {
             .min(chunk);
         for (segment, data) in pcm.0.chunks(chunk).enumerate() {
             let text = self
-                .transcribe(data, request.language.as_ref(), &request.vocabulary)
+                .transcribe(
+                    data,
+                    request.language.as_ref(),
+                    &request.vocabulary,
+                    Purpose::Recording,
+                )
                 .await?;
             events
                 .send(ProviderEvent::Text(TextUpdate {

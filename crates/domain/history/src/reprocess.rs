@@ -1,4 +1,5 @@
 use super::*;
+use openless_domain_dictation::prompt;
 use openless_providers_contract::*;
 use std::{
     collections::BTreeMap,
@@ -101,43 +102,41 @@ pub fn eligible(channel: &Channel, role: ProviderRole) -> bool {
                 ProviderRole::Omni | ProviderRole::DeepSeekUnified
             ))
 }
+#[derive(Default)]
+pub struct ReprocessContext {
+    pub language: Option<LanguageTag>,
+    pub vocabulary: Vec<String>,
+    pub instruction: Option<String>,
+}
+
+/// A single inference with its ledger entries. Only the originating command
+/// determines whether the revision may be replaced.
+pub struct Reprocessing {
+    pub record: DictationRecord,
+    usage: Vec<UsageEntry>,
+    preview: bool,
+}
+
 impl History<'_> {
-    /// Reprocessing applies final segments and their usage together under the original revision.
+    /// Commit only after the caller has finished enriching the draft and
+    /// crossed its cancellation boundary. Previews incur usage just once.
     pub async fn reprocess(
         &self,
         operation: OperationId,
-        command: HistoryCommand,
-        channel: &Channel,
-        inference: Inference<'_>,
-        occurred_at: WallTimestamp,
-    ) -> Result<(), Error> {
-        if !matches!(command, HistoryCommand::Reprocess { .. }) {
-            return Err(HistoryError::InvalidChange.into());
-        }
-        let (record, usage) = self
-            .generate(command, channel, inference, occurred_at, None)
-            .await?;
-        self.save(operation, record, usage).await
-    }
-
-    /// Previews incur provider usage. Only a separate, revision-checked confirmation
-    /// replaces the transcript, without running or billing another inference.
-    pub async fn preview(
-        &self,
-        operation: OperationId,
-        command: HistoryCommand,
-        channel: &Channel,
-        inference: Inference<'_>,
-        occurred_at: WallTimestamp,
-        instruction: Option<&str>,
+        pending: Reprocessing,
     ) -> Result<DictationRecord, Error> {
-        if !matches!(command, HistoryCommand::Preview { .. }) {
-            return Err(HistoryError::InvalidChange.into());
+        let Reprocessing {
+            mut record,
+            usage,
+            preview,
+        } = pending;
+        if record.final_text.trim().is_empty() {
+            return Err(ProviderError::InvalidResponse.into());
         }
-        let (record, usage) = self
-            .generate(command, channel, inference, occurred_at, instruction)
-            .await?;
-        if !usage.is_empty() {
+        record.word_count = word_count(&record.final_text);
+        if !preview {
+            self.save(operation, record.clone(), usage).await?;
+        } else if !usage.is_empty() {
             self.store
                 .commit(HistoryCommit {
                     operation,
@@ -182,14 +181,15 @@ impl History<'_> {
         Ok(())
     }
 
-    async fn generate(
+    pub async fn prepare(
         &self,
         command: HistoryCommand,
         channel: &Channel,
         inference: Inference<'_>,
         occurred_at: WallTimestamp,
-        instruction: Option<&str>,
-    ) -> Result<(DictationRecord, Vec<UsageEntry>), Error> {
+        context: ReprocessContext,
+    ) -> Result<Reprocessing, Error> {
+        let preview = matches!(command, HistoryCommand::Preview { .. });
         let (id, expected_revision, mode, style) = match command {
             HistoryCommand::Reprocess {
                 record,
@@ -226,29 +226,33 @@ impl History<'_> {
                 let audio = self.audio.read(id).await.map_err(Error::Audio)?;
                 ProviderWork::Recognize(RecognitionRequest {
                     audio: RecognitionAudio::Live(Box::pin(Frames(audio))),
-                    language: None,
-                    vocabulary: vec![],
+                    language: context.language,
+                    vocabulary: context.vocabulary,
                 })
             }
             ReprocessMode::Repolish { .. } => {
                 if style.is_some() {
                     record.style = style;
                 }
-                let instruction = instruction.unwrap_or("Polish this transcript without changing its meaning. Return only the edited text.");
+                let mut instruction = prompt::instruction();
+                if let Some(style) = context.instruction {
+                    instruction.push('\n');
+                    instruction.push_str(&style);
+                }
+                let source = self
+                    .store
+                    .for_inference(record.clone())
+                    .await?
+                    .original_text;
                 ProviderWork::Generate {
                     messages: vec![
                         ProviderMessage {
                             role: MessageRole::System,
-                            content: vec![ProviderContent::Text(instruction.into())],
+                            content: vec![ProviderContent::Text(instruction)],
                         },
                         ProviderMessage {
                             role: MessageRole::User,
-                            content: vec![ProviderContent::Text(
-                                self.store
-                                    .for_inference(record.clone())
-                                    .await?
-                                    .original_text,
-                            )],
+                            content: vec![ProviderContent::Text(prompt::speech(&source))],
                         },
                     ],
                     output_language: None,
@@ -358,6 +362,9 @@ impl History<'_> {
             }
             text.push_str(&part.text);
         }
+        if role == ProviderRole::LanguageModel {
+            text = prompt::generated(&text);
+        }
         if text.trim().is_empty() {
             return Err(ProviderError::InvalidResponse.into());
         }
@@ -411,7 +418,6 @@ impl History<'_> {
         ) {
             record.pipeline.error_code = None;
         }
-        record.word_count = word_count(&text);
         record.final_text = text;
         record.revision = Revision(
             expected_revision
@@ -419,7 +425,11 @@ impl History<'_> {
                 .checked_add(1)
                 .ok_or(HistoryError::InvalidChange)?,
         );
-        Ok((record, usage))
+        Ok(Reprocessing {
+            record,
+            usage,
+            preview,
+        })
     }
 }
 

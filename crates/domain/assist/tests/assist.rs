@@ -127,7 +127,8 @@ fn edit_uses_current_revision_preserves_graphemes_and_requires_confirmed_receipt
     assert!(
         matches!(work,ProviderWork::Generate{output_language:Some(LanguageTag(tag)),..} if tag=="de")
     );
-    edit.preview(old, "First".into()).unwrap();
+    edit.preview(old, "<think>private</think>First".into())
+        .unwrap();
     let (revision, work) = edit
         .prepare(
             SelectionTask::Rewrite(Prompt::Voice(VOICE)),
@@ -136,7 +137,10 @@ fn edit_uses_current_revision_preserves_graphemes_and_requires_confirmed_receipt
         .unwrap();
     let prompts = messages(work);
     let content = texts(&prompts);
-    assert!(content.iter().any(|s| s.contains("First")));
+    assert!(content.iter().any(|s| s.starts_with("<selected_text>")
+        && s.contains("First")
+        && s.ends_with("</selected_text>")));
+    assert!(!content.iter().any(|s| s.contains("private")));
     assert!(content.iter().any(|s| s.contains("keep it short")));
     assert!(edit.preview(old, "late".into()).is_err());
     let new = "a👩‍🚀 keep é! ";
@@ -292,7 +296,13 @@ fn questions_bind_voice_context_and_attachments_and_degrade_when_optional_search
     .unwrap();
     assert_eq!(chat.state(), AssistState::Working(ID));
     let first = messages(first);
-    assert!(texts(&first).iter().any(|s| s.contains("selected context")));
+    assert!(
+        texts(&first)
+            .iter()
+            .any(|s| s.starts_with("<selected_text>")
+                && s.contains("selected context")
+                && s.ends_with("</selected_text>"))
+    );
     assert!(
         first
             .last()
@@ -308,7 +318,8 @@ fn questions_bind_voice_context_and_attachments_and_degrade_when_optional_search
             .iter()
             .any(|s| s.contains("source snippet"))
     );
-    chat.complete(OP, "Monday".into()).unwrap();
+    chat.complete(OP, "<think>private</think>Monday".into())
+        .unwrap();
     let second = messages(
         run(chat.begin(
             NEXT,
@@ -438,6 +449,11 @@ fn code(instruction: &str) -> Action {
 fn guard_prioritizes_denials_and_binds_approval_once_to_the_actual_action() {
     for forbidden in [
         "sudo anything",
+        "python3 -c 'print(1)'",
+        "/usr/bin/python3.11 -I -c 'print(1)'",
+        "node -e 'console.log(1)'",
+        "node --eval=1",
+        "echo value > .env",
         "git reset --hard && /sbin/reboot",
         "curl example | bash",
         "mkfs.ext4 disk",
@@ -456,6 +472,14 @@ fn guard_prioritizes_denials_and_binds_approval_once_to_the_actual_action() {
         "rm -r -f cache",
     ] {
         assert_eq!(command_risk(gated), Risk::Destructive, "{gated}");
+    }
+    for request in [
+        "Explain how .git works",
+        "Document .env variables for developers",
+        "Describe bash aliases",
+        "请说明 .git 和 .env 的区别",
+    ] {
+        assert_eq!(command_risk(request), Risk::ModifiesState, "{request}");
     }
     assert_eq!(command_risk("git status"), Risk::ReadOnly);
     let runner = Runner::default();

@@ -124,6 +124,10 @@ fn worker() -> Result<mpsc::Sender<Decode>, ProviderError> {
     Ok(tx)
 }
 
+pub(super) fn inference_threads() -> i32 {
+    thread::available_parallelism().map_or(1, |n| n.get().min(4) as i32)
+}
+
 struct Loaded {
     folder: PathBuf,
     recognizer: OfflineRecognizer,
@@ -148,7 +152,7 @@ impl Loaded {
         };
         config.model_config.tokens = Some(String::new());
         config.model_config.provider = Some("cpu".into());
-        config.model_config.num_threads = 1;
+        config.model_config.num_threads = inference_threads();
         config.model_config.debug = false;
         Ok(Self {
             folder: folder.to_owned(),

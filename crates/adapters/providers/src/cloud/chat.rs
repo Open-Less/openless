@@ -6,11 +6,17 @@ use serde_json::{Value, json};
 mod formats;
 use formats::Format;
 
-fn encode(part: ProviderContent) -> Result<Value, ProviderError> {
+fn encode(part: ProviderContent, dashscope: bool) -> Result<Value, ProviderError> {
     Ok(match part {
         ProviderContent::Text(text) => json!({"type":"text","text":text}),
         ProviderContent::Audio(pcm) => {
-            json!({"type":"input_audio","input_audio":{"format":"wav","data":STANDARD.encode(media::wav(&pcm.0))}})
+            let mut data = if dashscope {
+                String::from("data:;base64,")
+            } else {
+                String::new()
+            };
+            STANDARD.encode_string(media::wav(&pcm.0), &mut data);
+            json!({"type":"input_audio","input_audio":{"format":"wav","data":data}})
         }
         ProviderContent::Attachment {
             name,
@@ -32,7 +38,7 @@ fn encode(part: ProviderContent) -> Result<Value, ProviderError> {
         }
     })
 }
-fn encode_message(message: ProviderMessage) -> Result<Value, ProviderError> {
+fn encode_message(message: ProviderMessage, dashscope: bool) -> Result<Value, ProviderError> {
     let role = match message.role {
         MessageRole::System => "system",
         MessageRole::User => "user",
@@ -44,7 +50,7 @@ fn encode_message(message: ProviderMessage) -> Result<Value, ProviderError> {
     let parts = message
         .content
         .into_iter()
-        .map(encode)
+        .map(|part| encode(part, dashscope))
         .collect::<Result<Vec<_>, _>>()?;
     if parts.is_empty() {
         return Err(InvalidConfiguration);
@@ -79,7 +85,7 @@ impl Session {
             });
         }
         history.extend(messages);
-        let mut payload = format.request(self.model()?, history)?;
+        let mut payload = format.request(&self.service, self.model()?, history)?;
         format.apply_options(&self.service, &self.options, &mut payload)?;
         let mut response = self
             .json(self.url(format.path()), payload)
@@ -159,7 +165,7 @@ impl Reply {
             }
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
-            if reason != "stop" {
+            if !matches!(reason, "stop" | "length") {
                 return Err(InvalidResponse);
             }
             self.finished = true;

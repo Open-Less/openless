@@ -315,3 +315,32 @@ fn host_can_share_owned_vault_with_authenticator_and_retire_the_pairing_code() {
         Err(RemoteError::AuthenticationUnavailable)
     );
 }
+
+#[test]
+fn configured_revocations_disconnect_only_the_affected_stream() {
+    let vault = Vault::default();
+    let verifier = PinVerifier(&vault);
+    let mut remote = Remote::new(&vault, &verifier);
+    let now = || MonotonicTick(1);
+    run(remote.command(enable("111111"), now())).unwrap();
+    run(remote.receive(pair(PHONE, "111111"), now)).unwrap();
+    let revoke = |id| {
+        RemoteCommand::Configure(RemoteConfig {
+            enabled: true,
+            revoked: vec![id],
+            ..Default::default()
+        })
+    };
+    assert!(
+        run(remote.command(revoke(DeviceId(99)), now()))
+            .unwrap()
+            .is_none()
+    );
+    run(remote.receive(RemoteInput::Start(SOURCE), now)).unwrap();
+    assert!(matches!(
+        run(remote.command(revoke(PHONE), now())),
+        Ok(Some(RemoteReply::Disconnect(PHONE)))
+    ));
+    assert_eq!(remote.state(), RemoteState::Offline);
+    assert!(run(remote.receive(RemoteInput::Start(SOURCE), now)).is_err());
+}

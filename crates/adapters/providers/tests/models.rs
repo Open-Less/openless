@@ -389,3 +389,149 @@ async fn release_catalog_pages_use_only_known_models_and_pin_mirror_downloads() 
     );
     drop(store);
 }
+
+#[tokio::test]
+async fn unavailable_legacy_engine_is_distinct_from_an_uninstalled_model() {
+    let fixture = Fixture::new(archive("model.bin", false));
+    let store = fixture.open();
+    let id = LocalModelId("sense-voice-small-zh".into());
+    assert_eq!(store.inspect(id.clone()).await, Err(RuntimeUnavailable));
+    assert_eq!(
+        apply(
+            &store,
+            LocalModelChange::Install {
+                model: id.clone(),
+                mirror: None
+            }
+        )
+        .await,
+        Err(RuntimeUnavailable)
+    );
+    let handle = InstalledModel {
+        id,
+        location: LocationId(1),
+        generation: Generation(1),
+    };
+    assert_eq!(
+        store.acquire(handle.clone()).await.err(),
+        Some(RuntimeUnavailable)
+    );
+    assert_eq!(
+        store
+            .acquire(InstalledModel {
+                id: fixture.package.model.id.clone(),
+                ..handle
+            })
+            .await
+            .err(),
+        Some(NotFound)
+    );
+    assert!(fixture.source.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pinned_zipformer_can_be_requested_from_the_china_mirror() {
+    let fixture = Fixture::new(b"corrupt".to_vec());
+    let model = Package::sherpa_zipformer();
+    let root = fixture.root.path();
+    let store = LocalModels::open(
+        root.join("index"),
+        vec![(LocationId(1), root.join("one"))],
+        vec![model.clone()],
+        fixture.source.clone(),
+        Arc::new(Engine),
+    )
+    .unwrap();
+    assert_eq!(
+        apply(
+            &store,
+            LocalModelChange::Install {
+                model: model.model.id,
+                mirror: Some(ModelMirrorId("hf-mirror".into()))
+            }
+        )
+        .await,
+        Err(IntegrityFailure)
+    );
+    let urls = fixture.source.seen.lock().unwrap();
+    assert_eq!(urls.len(), 1);
+    assert!(
+        urls[0].starts_with("https://hf-mirror.com/") && urls[0].contains(&model.model.version)
+    );
+}
+
+#[tokio::test]
+async fn interrupted_install_resumes_after_reopen_and_verifies_the_entire_file() {
+    struct Interrupted(std::array::IntoIter<Result<Vec<u8>, LocalModelError>, 2>);
+    impl Stream for Interrupted {
+        type Item = Result<Vec<u8>, LocalModelError>;
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.0.next())
+        }
+    }
+    struct BrokenLink {
+        data: Vec<u8>,
+        requested: Mutex<Vec<u64>>,
+        ignore_range: bool,
+    }
+    impl Downloads for BrokenLink {
+        fn fetch(&self, _: String) -> BoxStream<'static, Result<Vec<u8>, LocalModelError>> {
+            self.requested.lock().unwrap().push(0);
+            Box::pin(Interrupted(
+                [Ok(self.data[..17].to_vec()), Err(SourceUnavailable)].into_iter(),
+            ))
+        }
+        fn fetch_from(
+            &self,
+            url: String,
+            offset: u64,
+        ) -> BoxFuture<'_, Result<Download, LocalModelError>> {
+            Box::pin(async move {
+                if offset == 0 {
+                    return Ok(Download {
+                        offset,
+                        chunks: self.fetch(url),
+                    });
+                }
+                self.requested.lock().unwrap().push(offset);
+                let offset = if self.ignore_range { 0 } else { offset };
+                Ok(Download {
+                    offset,
+                    chunks: Box::pin(Chunks(
+                        vec![self.data[offset as usize..].to_vec()].into_iter(),
+                    )),
+                })
+            })
+        }
+    }
+    for ignore_range in [false, true] {
+        let fixture = Fixture::new(archive("model.bin", false));
+        let source = Arc::new(BrokenLink {
+            data: fixture.source.data.clone(),
+            requested: Mutex::new(vec![]),
+            ignore_range,
+        });
+        let root = fixture.root.path();
+        let open = || {
+            LocalModels::open(
+                root.join("index"),
+                vec![(LocationId(1), root.join("one"))],
+                vec![fixture.package.clone()],
+                source.clone(),
+                Arc::new(Engine),
+            )
+            .unwrap()
+        };
+        let store = open();
+        assert_eq!(apply(&store, install()).await, Err(SourceUnavailable));
+        assert!(installed(&store).await.is_none());
+        drop(store);
+        let store = open();
+        apply(&store, install()).await.unwrap();
+        assert_eq!(*source.requested.lock().unwrap(), [0, 17]);
+        store
+            .acquire(installed(&store).await.unwrap())
+            .await
+            .unwrap();
+    }
+}

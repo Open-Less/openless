@@ -1,63 +1,27 @@
+use super::download::Transfer;
 use super::{
     Downloads, Package, Payload,
     catalog::{QWEN_FILES, QWEN_ROOT},
 };
-use crate::stream::produce;
 use bzip2::read::BzDecoder;
 use openless_domain_providers::validate_endpoint;
 use openless_providers_contract::{
     LocalModelError::{self, *},
     LocalModelEvent,
 };
-use openless_values::BoxStream;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    future::poll_fn,
     io::{self, Read, Seek},
     path::Path,
-    time::Duration,
 };
-use tempfile::{TempDir, tempfile_in};
-use tokio::{io::AsyncWriteExt, sync::mpsc::Sender};
+use tempfile::TempDir;
+use tokio::sync::mpsc::Sender;
 
 pub type Checksums = BTreeMap<String, [u8; 32]>;
-const MAX_ARCHIVE: u64 = 8 << 30;
+pub(super) const MAX_ARCHIVE: u64 = 8 << 30;
 const MAX_EXPANDED: u64 = 16 << 30;
-
-pub struct HttpsDownloads(reqwest::Client);
-impl HttpsDownloads {
-    pub fn new() -> Result<Self, LocalModelError> {
-        reqwest::Client::builder()
-            .https_only(true)
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .build()
-            .map(Self)
-            .map_err(|_| SourceUnavailable)
-    }
-}
-impl Downloads for HttpsDownloads {
-    fn fetch(&self, url: String) -> BoxStream<'static, Result<Vec<u8>, LocalModelError>> {
-        let client = self.0.clone();
-        produce(move |output| async move {
-            let mut res = client
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| SourceUnavailable)?;
-            if !res.status().is_success() {
-                return Err(SourceUnavailable);
-            }
-            while let Some(chunk) = res.chunk().await.map_err(|_| SourceUnavailable)? {
-                output.send(chunk.to_vec()).await.map_err(|_| Cancelled)?;
-            }
-            Ok(())
-        })
-    }
-}
 
 pub fn storage(error: io::Error) -> LocalModelError {
     if error.kind() == io::ErrorKind::StorageFull {
@@ -140,114 +104,73 @@ pub async fn download(
     root: &Path,
     events: &Sender<LocalModelEvent>,
 ) -> Result<(TempDir, Checksums), LocalModelError> {
-    if matches!(package.payload, Payload::SherpaZipformer) {
-        return zipformer(package, url, source, root, events).await;
-    }
-    let mut data = source.fetch(url);
     let stage = TempDir::new_in(root).map_err(storage)?;
-    let dest = if matches!(package.payload, Payload::Whisper) {
-        File::create_new(stage.path().join("model.bin"))
-    } else {
-        tempfile_in(root)
+    let transfer = Transfer {
+        root,
+        source,
+        events,
+        total: package.model.download_size,
     };
-    let mut file = tokio::fs::File::from_std(dest.map_err(storage)?);
-    let mut hash = Sha256::new();
-    let total_bytes = package.model.download_size;
-    let mut received_bytes = 0;
-    while let Some(chunk) = poll_fn(|cx| data.as_mut().poll_next(cx)).await {
-        let chunk = chunk?;
-        if chunk.is_empty() {
-            continue;
+    if matches!(package.payload, Payload::SherpaZipformer) {
+        let pinned = Package::sherpa_zipformer();
+        if package.sha256 != pinned.sha256
+            || package.model.id != pinned.model.id
+            || transfer.total != pinned.model.download_size
+        {
+            return Err(InvalidPackage);
         }
-        received_bytes += chunk.len() as u64;
-        if received_bytes > total_bytes.unwrap_or(MAX_ARCHIVE) {
-            return Err(IntegrityFailure);
+        let checksums = super::catalog::zipformer_checksums();
+        let mut combined = Sha256::new();
+        let mut received = 0;
+        let mut files = Vec::new();
+        for &(name, size, _) in super::catalog::ZIPFORMER_FILES {
+            let path = transfer
+                .file(
+                    format!("{url}/{name}"),
+                    checksums[name],
+                    Some(size),
+                    received,
+                    Some(&mut combined),
+                )
+                .await?;
+            files.push((path, name));
+            received += size;
         }
-        file.write_all(&chunk).await.map_err(storage)?;
-        hash.update(chunk);
         events
-            .send(LocalModelEvent::Downloading {
-                received_bytes,
-                total_bytes,
-            })
+            .send(LocalModelEvent::Verifying)
             .await
             .map_err(|_| Cancelled)?;
+        if <[u8; 32]>::from(combined.finalize()) != pinned.sha256 {
+            return Err(IntegrityFailure);
+        }
+        for (path, name) in files {
+            fs::rename(path, stage.path().join(name)).map_err(storage)?;
+        }
+        return Ok((stage, checksums));
     }
-    file.flush().await.map_err(storage)?;
+
+    let path = transfer
+        .file(url, package.sha256, transfer.total, 0, None)
+        .await?;
     events
         .send(LocalModelEvent::Verifying)
         .await
         .map_err(|_| Cancelled)?;
-    if total_bytes.is_some_and(|n| received_bytes != n)
-        || <[u8; 32]>::from(hash.finalize()) != package.sha256
-    {
-        return Err(IntegrityFailure);
-    }
     if matches!(package.payload, Payload::Whisper) {
-        file.sync_all().await.map_err(storage)?;
+        fs::rename(path, stage.path().join("model.bin")).map_err(storage)?;
         return Ok((
             stage,
             Checksums::from([("model.bin".into(), package.sha256)]),
         ));
     }
-    let file = file.into_std().await;
-    tokio::task::spawn_blocking(move || extract(file, stage, &package.payload))
-        .await
-        .map_err(|_| StorageUnavailable)?
-}
-
-async fn zipformer(
-    package: Package,
-    url: String,
-    source: &dyn Downloads,
-    root: &Path,
-    events: &Sender<LocalModelEvent>,
-) -> Result<(TempDir, Checksums), LocalModelError> {
-    let pinned = Package::sherpa_zipformer();
-    if package.sha256 != pinned.sha256 || package.model.id != pinned.model.id {
-        return Err(InvalidPackage);
-    }
-    let stage = TempDir::new_in(root).map_err(storage)?;
-    let checksums = super::catalog::zipformer_checksums();
-    let mut hash = Sha256::new();
-    let mut received_bytes = 0;
-    for &(name, size, _) in super::catalog::ZIPFORMER_FILES {
-        let mut input = source.fetch(format!("{url}/{name}"));
-        let file = File::create_new(stage.path().join(name)).map_err(storage)?;
-        let mut file = tokio::fs::File::from_std(file);
-        let mut remaining = size;
-        let mut file_hash = Sha256::new();
-        while let Some(chunk) = poll_fn(|cx| input.as_mut().poll_next(cx)).await {
-            let data = chunk?;
-            remaining = remaining
-                .checked_sub(data.len() as u64)
-                .ok_or(IntegrityFailure)?;
-            hash.update(&data);
-            file_hash.update(&data);
-            file.write_all(&data).await.map_err(storage)?;
-            received_bytes += data.len() as u64;
-            events
-                .send(LocalModelEvent::Downloading {
-                    received_bytes,
-                    total_bytes: pinned.model.download_size,
-                })
-                .await
-                .map_err(|_| Cancelled)?;
-        }
-        if remaining != 0 || <[u8; 32]>::from(file_hash.finalize()) != checksums[name] {
-            return Err(IntegrityFailure);
-        }
-        file.flush().await.map_err(storage)?;
-        file.sync_all().await.map_err(storage)?;
-    }
-    events
-        .send(LocalModelEvent::Verifying)
-        .await
-        .map_err(|_| Cancelled)?;
-    if <[u8; 32]>::from(hash.finalize()) != pinned.sha256 {
-        return Err(IntegrityFailure);
-    }
-    Ok((stage, checksums))
+    tokio::task::spawn_blocking(move || {
+        let file = File::open(&path).map_err(storage)?;
+        let result = extract(file, stage, &package.payload);
+        let _ = fs::remove_file(path);
+        result
+    })
+    .await
+    .map_err(|_| StorageUnavailable)?
 }
 
 fn extract(

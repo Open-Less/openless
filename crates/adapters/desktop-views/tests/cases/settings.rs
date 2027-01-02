@@ -251,6 +251,16 @@ fn obscuring_settings_stops_monitor_and_private_trace_and_closes_secret_editor()
 
 #[test]
 fn beta_check_and_automatic_update_channel_are_independent() {
+    let mut beta = Harness::with_version(
+        None,
+        false,
+        openless_desktop_views::Platform::MacOS,
+        "2.0.5-Beta.5",
+    );
+    beta.click("shell.footer.settings");
+    beta.click("modal.sections.about");
+    beta.click("settings.about.checkUpdate");
+    beta.expect(|c| matches!(c, Command::Lifecycle(LifecycleCommand::CheckUpdates)));
     let mut h = Harness::open();
     h.click("shell.footer.settings");
     h.click("modal.sections.about");

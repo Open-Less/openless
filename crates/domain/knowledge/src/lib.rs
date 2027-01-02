@@ -95,6 +95,12 @@ impl<'a> Library<'a> {
                 }));
             }
             changes.push(SelectStyle(builtin_id("builtin.structured")));
+            if state.revision == Revision(0)
+                && state.vocabulary.is_empty()
+                && state.vocabulary_presets.is_empty()
+            {
+                import::seed_presets(&mut changes, &catalog.presets);
+            }
         }
         for (group, key) in [
             ("coding", "openless.intent-reconstruction"),
@@ -232,6 +238,14 @@ impl<'a> Library<'a> {
         if request.changes.is_empty() {
             return Ok(s);
         }
+        let style_exists = |id| {
+            !request.changes.contains(&DeleteStyle(id))
+                && (s.styles.iter().any(|p| p.id == id)
+                    || request
+                        .changes
+                        .iter()
+                        .any(|v| matches!(v,SaveStyle(p) if p.id==id)))
+        };
         let mut extra = Vec::new();
         for change in &request.changes {
             let invalid = match change {
@@ -251,13 +265,7 @@ impl<'a> Library<'a> {
                 SaveCategory(c) => {
                     c.id.trim().is_empty()
                         || c.name.trim().is_empty()
-                        || c.style.is_some_and(|id| {
-                            !s.styles.iter().any(|p| p.id == id)
-                                && !request
-                                    .changes
-                                    .iter()
-                                    .any(|v| matches!(v,SaveStyle(p) if p.id==id))
-                        })
+                        || c.style.is_some_and(|id| !style_exists(id))
                 }
                 SetMembership {
                     application,
@@ -288,7 +296,9 @@ impl<'a> Library<'a> {
                     }
                     false
                 }
-                SaveRoutingRule(rule) => !routing::valid(&rule.destination),
+                SaveRoutingRule(rule) => {
+                    !style_exists(rule.style) || !routing::valid(&rule.destination)
+                }
                 SaveVocabulary(v) => v.term.trim().is_empty(),
                 SaveVocabularyPreset(p) => p.name.trim().is_empty(),
                 SaveCorrection(c) => {

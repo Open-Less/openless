@@ -3,6 +3,7 @@ use super::*;
 #[tokio::test]
 async fn quick_note_playback_export_preview_and_filtered_deletion_preserve_other_records() {
     let lab = Lab::new();
+    lab.settings.lock().unwrap().settings.capture.script = Script::Traditional;
     let app = lab.client().await;
     app.done(Dictation(DictationCommand::StartNote)).await;
     let Projection::Dictation(DictationState::Listening { session, .. }) =
@@ -31,7 +32,10 @@ async fn quick_note_playback_export_preview_and_filtered_deletion_preserve_other
     };
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(wav.len(), 44 + 3200);
-    lab.answers.lock().unwrap().push_back(Ok("Edited".into()));
+    lab.answers
+        .lock()
+        .unwrap()
+        .push_back(Ok("<think>draft</think>ferris 开会".into()));
     let draft = app
         .accept(History(HistoryCommand::Preview {
             record: row.id,
@@ -44,7 +48,7 @@ async fn quick_note_playback_export_preview_and_filtered_deletion_preserve_other
         .await
         .unwrap();
     assert!(
-        matches!(draft.result.await,Ok(OperationOutput::Reprocessed(r)) if r.final_text=="Edited")
+        matches!(draft.result.await,Ok(OperationOutput::Reprocessed(r)) if r.final_text=="Ferris 開會" && r.word_count==3)
     );
     assert_eq!(lab.records.lock().unwrap()[0], row);
     app.done(History(HistoryCommand::ApplyPreview(draft.id)))
@@ -54,7 +58,7 @@ async fn quick_note_playback_export_preview_and_filtered_deletion_preserve_other
             .await
             .is_err()
     );
-    assert_eq!(lab.records.lock().unwrap()[0].final_text, "Edited");
+    assert_eq!(lab.records.lock().unwrap()[0].final_text, "Ferris 開會");
     let id = app.start().await;
     lab.capture.send(Ok(frame(0))).await;
     app.done(Dictation(DictationCommand::Stop(id))).await;

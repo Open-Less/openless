@@ -198,7 +198,9 @@ impl Core {
                 if config.port == 0 {
                     return Err(OperationError::InvalidInput);
                 }
-                config.revoked = previous.revoked.clone();
+                config.revoked.extend(&previous.revoked);
+                config.revoked.sort_unstable();
+                config.revoked.dedup();
                 transport.configure(config.clone()).await.map_err(Fault)?;
                 if let Err(error) = self
                     .capture_settings(job, |p| p.desktop.remote = config.clone())

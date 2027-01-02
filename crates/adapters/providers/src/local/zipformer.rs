@@ -31,7 +31,7 @@ impl Decoder {
             ..Default::default()
         };
         let m = &mut config.model_config;
-        m.num_threads = 1;
+        m.num_threads = sherpa::inference_threads();
         m.provider = Some("cpu".into());
         m.tokens = Some(path("tokens.txt")?);
         m.transducer.encoder = Some(path("encoder-epoch-99-avg-1.int8.onnx")?);

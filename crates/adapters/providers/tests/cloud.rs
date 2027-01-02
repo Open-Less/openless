@@ -237,7 +237,7 @@ async fn audio_chat_and_deepseek_use_their_native_request_shapes() {
     let cloud = Cloud::new(Arc::new(Vault::default())).unwrap();
     type Case = (&'static str, ProviderRole, &'static str, fn(&str));
     let answer = r#"{"choices":[{"message":{"content":"heard"},"finish_reason":"stop"}]}"#;
-    let cases: [Case; 3] = [
+    let cases: [Case; 4] = [
         ("xiaomi-mimo-asr", ProviderRole::Asr, answer, |s| {
             assert!(
                 s.starts_with("POST /v1/chat/completions ")
@@ -246,7 +246,21 @@ async fn audio_chat_and_deepseek_use_their_native_request_shapes() {
             )
         }),
         ("custom", ProviderRole::Omni, answer, |s| {
-            assert!(s.contains("input_audio") && s.contains("Transcribe"))
+            assert!(s.contains("input_audio") && s.contains("Transcribe"));
+            assert!(!s.contains("data:;base64,"));
+        }),
+        ("dashscope-omni", ProviderRole::Omni, answer, |s| {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let payload: serde_json::Value =
+                serde_json::from_str(s.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(payload["modalities"], serde_json::json!(["text"]));
+            let data = payload["messages"][0]["content"][1]["input_audio"]["data"]
+                .as_str()
+                .unwrap();
+            let bytes = STANDARD
+                .decode(data.strip_prefix("data:;base64,").unwrap())
+                .unwrap();
+            assert_eq!(&bytes[..4], b"RIFF");
         }),
         ("deepseek", ProviderRole::Asr, r#"{"text":"heard"}"#, |s| {
             assert!(
@@ -579,6 +593,15 @@ async fn protected_headers_and_malformed_options_are_rejected_before_credential_
         cloud.probe(c).await,
         Err(ProviderError::InvalidConfiguration)
     );
+    for thinking in [Thinking::Low, Thinking::Medium, Thinking::High] {
+        let mut c = connection("http://127.0.0.1:1/v1");
+        c.channel.service = ServiceId("custom_messages".into());
+        c.channel.advanced.thinking = thinking;
+        assert_eq!(
+            cloud.probe(c).await,
+            Err(ProviderError::InvalidConfiguration)
+        );
+    }
     assert!(vault.0.lock().unwrap().is_empty());
 }
 
@@ -808,4 +831,127 @@ async fn dashscope_file_mode_uses_temporary_private_upload_and_binds_the_returne
         matches!(poll_fn(|cx|stream.as_mut().poll_next(cx)).await,Some(Ok(ProviderEvent::Text(t)))if t.status==TextStatus::Final&&t.text=="private test recording")
     );
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn truncation_preserves_visible_output_but_does_not_commit_filtered_or_empty_text() {
+    let cloud = Cloud::new(Arc::new(Vault::default())).unwrap();
+    for (service, body, expected) in [
+        (
+            "custom",
+            r#"data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"length"}]}"#,
+            Some("Hi"),
+        ),
+        (
+            "custom_messages",
+            concat!(
+                "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n",
+                "data: {\"type\":\"message_stop\"}\n",
+            ),
+            Some("Hi"),
+        ),
+        (
+            "custom_responses",
+            concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n",
+                "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n",
+            ),
+            Some("Hi"),
+        ),
+        (
+            "custom_responses",
+            r#"{"status":"incomplete","output":[{"content":[{"type":"output_text","text":"Hi"}]}],"incomplete_details":{"reason":"max_output_tokens"}}"#,
+            Some("Hi"),
+        ),
+        (
+            "custom_responses",
+            r#"{"status":"incomplete","output":[{"content":[{"type":"output_text","text":"Hi"}]}],"incomplete_details":{"reason":"content_filter"}}"#,
+            None,
+        ),
+        (
+            "custom",
+            r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}]}"#,
+            None,
+        ),
+    ] {
+        let (url, server) = serve(200, body, |_| {});
+        let mut c = connection(&url);
+        c.channel.service = ServiceId(service.into());
+        let mut stream = cloud
+            .start(ProviderRequest {
+                connection: c,
+                work: ProviderWork::Generate {
+                    messages: vec![ProviderMessage {
+                        role: MessageRole::User,
+                        content: vec![ProviderContent::Text("hello".into())],
+                    }],
+                    output_language: None,
+                },
+            })
+            .await
+            .unwrap();
+        let mut finals = Vec::new();
+        let mut error = None;
+        while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            match event {
+                Ok(ProviderEvent::Text(t)) if t.status == TextStatus::Final => finals.push(t.text),
+                Err(e) => error = Some(e),
+                _ => (),
+            }
+        }
+        server.join().unwrap();
+        assert_eq!(
+            error,
+            expected.is_none().then_some(ProviderError::InvalidResponse),
+            "{service}"
+        );
+        assert_eq!(finals, expected.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test]
+async fn silence_is_accepted_only_for_recognized_probe_responses() {
+    let cloud = Cloud::new(Arc::new(Vault::default())).unwrap();
+    for (service, status, body, expected) in [
+        (
+            "stepfun",
+            400,
+            r#"{"error":{"message":"No speech detected"}}"#,
+            Ok(()),
+        ),
+        (
+            "stepfun",
+            400,
+            r#"{"error":{"message":"Invalid model"}}"#,
+            Err(ProviderError::InvalidConfiguration),
+        ),
+        (
+            "stepfun",
+            401,
+            r#"{"error":{"message":"No speech detected"}}"#,
+            Err(ProviderError::Authentication),
+        ),
+        (
+            "whisper",
+            400,
+            r#"{"error":{"message":"No speech detected"}}"#,
+            Err(ProviderError::InvalidConfiguration),
+        ),
+        ("whisper", 200, r#"{"text":""}"#, Ok(())),
+        ("whisper", 200, r#"{"segments":[]}"#, Ok(())),
+        (
+            "whisper",
+            200,
+            r#"{"unrelated":true}"#,
+            Err(ProviderError::InvalidResponse),
+        ),
+    ] {
+        let (url, server) = serve(status, body, |_| {});
+        let mut c = connection(&url);
+        c.role = ProviderRole::Asr;
+        c.channel.service = ServiceId(service.into());
+        assert_eq!(cloud.probe(c).await, expected, "{service} {status}");
+        server.join().unwrap();
+    }
 }

@@ -38,7 +38,10 @@ fn connection(endpoint: String, key: &str) -> ProviderConnection {
     ProviderConnection {
         role: ProviderRole::Asr,
         channel: CloudChannel {
-            advanced: Default::default(),
+            advanced: ProviderOptions {
+                headers: vec![("X-Tenant".into(), "workspace".into())],
+                ..Default::default()
+            },
             service: ServiceId("volcengine".into()),
             endpoint: Some(endpoint),
             credential: Some(CredentialRef(key.into())),
@@ -63,6 +66,7 @@ fn serve(pair: bool) -> (String, thread::JoinHandle<()>) {
             .unwrap();
         let mut socket = accept_hdr(stream, move |request: &Request, response: Response| {
             let h = request.headers();
+            assert_eq!(h["x-tenant"], "workspace");
             assert!(!h.contains_key("authorization"));
             if pair {
                 assert_eq!(h["x-api-app-key"], "app");

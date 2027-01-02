@@ -1,4 +1,5 @@
 use super::*;
+use openless_domain_assist::Answer;
 
 pub(super) struct Dialogue {
     pub conversation: Conversation,
@@ -159,14 +160,13 @@ impl Assistant<'_> {
             .infer_context(&cfg, work, None, grant, |_| {})
             .await
             .map_err(OperationError::Provider)?;
-        let first = entry.take(reply, false);
-        let mut answer = first.trim_start_matches("[search]").trim().to_owned();
+        let mut answer = Answer::from(entry.take(reply, false).as_str());
         let settings = self
             .core
             .events
             .read(|s| s.saved.as_ref().map(|p| p.settings.desktop.search.clone()))
             .unwrap_or_default();
-        if settings.service != SearchService::Off && first.starts_with("[search]") {
+        if settings.service != SearchService::Off && answer.search_requested {
             let search = super::search::Search(&*self.core.ports.assistance.search, settings);
             let lookup = conversation.fallback(job.id, &search);
             let fallback = match grant {
@@ -180,19 +180,17 @@ impl Assistant<'_> {
                     .infer_context(&cfg, work, None, grant, |_| {})
                     .await
             {
-                answer = entry.take(reply, false);
+                let enriched = Answer::from(entry.take(reply, false).as_str());
+                if !enriched.is_empty() {
+                    answer = enriched;
+                }
             }
         }
         if let Some(permit) = grant {
             permit.check(self.core).await?;
         }
         job.commit()?;
-        conversation
-            .complete(job.id, answer.clone())
-            .map_err(Fault)?;
-        let AssistState::Conversation { mut turns, .. } = conversation.state() else {
-            return Err(InvalidInput);
-        };
-        Ok((turns.pop().ok_or(InvalidInput)?.question, answer))
+        let turn = conversation.complete(job.id, answer).map_err(Fault)?;
+        Ok((turn.question.clone(), turn.answer.clone()))
     }
 }

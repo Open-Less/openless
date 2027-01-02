@@ -877,15 +877,9 @@ impl Desktop {
                     )
                 }
                 UpdateState::Checking | UpdateState::Installing => u.loading(),
-                UpdateState::Idle => {
-                    u.button("settings.about.checkUpdate", Button::Primary, move |d| {
-                        d.lifecycle(if beta {
-                            LifecycleCommand::CheckChannel(UpdateChannel::Stable)
-                        } else {
-                            LifecycleCommand::CheckUpdates
-                        })
-                    })
-                }
+                UpdateState::Idle => u.button("settings.about.checkUpdate", Button::Primary, |d| {
+                    d.lifecycle(LifecycleCommand::CheckUpdates)
+                }),
                 UpdateState::Failed(e) => u.tap(
                     "check-again",
                     u.t("emptyStates.tryAgain"),

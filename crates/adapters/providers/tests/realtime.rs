@@ -43,7 +43,11 @@ impl CredentialVault for Vault {
     }
 }
 
-fn endpoint(service: &'static str, fatal: bool) -> (String, thread::JoinHandle<()>) {
+fn endpoint(
+    service: &'static str,
+    fatal: bool,
+    generate: bool,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}/realtime", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -117,6 +121,14 @@ fn endpoint(service: &'static str, fatal: bool) -> (String, thread::JoinHandle<(
             let setup: Value = serde_json::from_slice(&ws.read().unwrap().into_data()).unwrap();
             assert_eq!(setup["type"], "session.update");
             let session = &setup["session"];
+            if generate && service.starts_with("dashscope-") {
+                assert!(
+                    session["instructions"]
+                        .as_str()
+                        .unwrap()
+                        .contains("sample context")
+                );
+            }
             match service {
                 "openai-realtime" => assert_eq!(session["audio"]["input"]["format"]["rate"], 24000),
                 "dashscope-realtime" => {
@@ -133,7 +145,7 @@ fn endpoint(service: &'static str, fatal: bool) -> (String, thread::JoinHandle<(
             loop {
                 let event: Value = serde_json::from_slice(&ws.read().unwrap().into_data()).unwrap();
                 match event["type"].as_str().unwrap() {
-                    "conversation.item.create" => (),
+                    "conversation.item.create" => assert_eq!(service, "openai-realtime"),
                     "input_audio_buffer.append" => {
                         bytes += STANDARD
                             .decode(event["audio"].as_str().unwrap())
@@ -158,6 +170,10 @@ fn endpoint(service: &'static str, fatal: bool) -> (String, thread::JoinHandle<(
                 send(
                     &mut ws,
                     json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"one","transcript":"Hello"}),
+                );
+                send(
+                    &mut ws,
+                    json!({"type":"conversation.item.input_audio_transcription.text","item_id":"two","text":" wor","stash":"ld"}),
                 );
                 send(&mut ws, json!({"type":"session.finished"}));
             } else {
@@ -187,7 +203,7 @@ async fn each_realtime_profile_uses_its_own_wire_audio_and_finality() {
         (ProviderRole::Asr, "tencent-cloud", false),
         (ProviderRole::Omni, "openai-realtime", true),
     ] {
-        let (url, server) = endpoint(service, fatal);
+        let (url, server) = endpoint(service, fatal, false);
         let mut stream = cloud
             .start(ProviderRequest {
                 connection: ProviderConnection {
@@ -225,7 +241,15 @@ async fn each_realtime_profile_uses_its_own_wire_audio_and_finality() {
         if fatal {
             assert!(final_text.is_empty())
         } else {
-            assert_eq!(final_text, ["Hello"], "{service}");
+            assert_eq!(
+                final_text,
+                [if service == "bailian-qwen3-realtime" {
+                    "Hello world"
+                } else {
+                    "Hello"
+                }],
+                "{service}"
+            );
             assert_eq!(audio, Some(Duration::from_millis(40)));
         }
         server.join().unwrap();
@@ -373,4 +397,51 @@ async fn manual_dashscope_protocol_honors_the_model_name_and_hotword_vocabulary(
         1
     );
     assert_eq!(texts.last().unwrap(), &(TextStatus::Final, "Hello".into()));
+}
+
+#[tokio::test]
+async fn realtime_omni_delivers_context_and_audio_without_unsupported_text_events() {
+    for service in [
+        "dashscope-realtime",
+        "dashscope-realtime-legacy",
+        "openai-realtime",
+    ] {
+        let (url, server) = endpoint(service, false, true);
+        let mut stream = Cloud::new(Arc::new(Vault))
+            .unwrap()
+            .start(ProviderRequest {
+                connection: ProviderConnection {
+                    role: ProviderRole::Omni,
+                    channel: CloudChannel {
+                        advanced: Default::default(),
+                        service: ServiceId(service.into()),
+                        model: None,
+                        endpoint: Some(url),
+                        credential: Some(CredentialRef(service.into())),
+                    },
+                },
+                work: ProviderWork::Generate {
+                    messages: vec![ProviderMessage {
+                        role: MessageRole::User,
+                        content: vec![
+                            ProviderContent::Text("sample context".into()),
+                            ProviderContent::Audio(NormalizedPcm(vec![42; 640])),
+                        ],
+                    }],
+                    output_language: None,
+                },
+            })
+            .await
+            .unwrap();
+        let mut finals = Vec::new();
+        while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            if let ProviderEvent::Text(t) = event.unwrap()
+                && t.status == TextStatus::Final
+            {
+                finals.push(t.text);
+            }
+        }
+        server.join().unwrap();
+        assert_eq!(finals, ["Hello"]);
+    }
 }

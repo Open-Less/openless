@@ -30,14 +30,13 @@ pub use platform::{
     DeviceClock, Editor, PLATFORM, UPDATE_TARGET, report_startup_failure, shell, startup,
 };
 pub use profile::Profile;
-pub use resources::{catalog, defaults};
+pub use resources::{SyncDisclosure, catalog, defaults, sync_disclosure};
 pub use runtime::{Instance, run};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-pub const DISCLOSURE: Revision = Revision(1);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 type Result<T> = std::result::Result<T, &'static str>;
 

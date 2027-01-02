@@ -254,6 +254,8 @@ impl Speech {
         } else {
             None
         };
+        let omni = purpose.delivery()
+            && configuration.pipeline == openless_providers_contract::Pipeline::Multimodal;
         self.active.session = Some(Session {
             id,
             purpose,
@@ -274,7 +276,8 @@ impl Speech {
             target,
             entry,
             library,
-            live_route: live::supported(&configuration, settings.capture.stable_transcription),
+            live_route: !omni
+                && live::supported(&configuration, settings.capture.stable_transcription),
             configuration,
             language: settings.capture.language.clone(),
             rendered: 0,
@@ -429,6 +432,9 @@ impl Speech {
             }
             s.target = target.clone();
             s.rendered = 0;
+            if s.omni() {
+                s.entry.row.original_text.clear();
+            }
             s.entry.row.polish_channel = None;
             self.publish();
         }

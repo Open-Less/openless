@@ -391,7 +391,13 @@ pub fn resolve(c: &ProviderConnection) -> Result<Resolved, ValidationError> {
         })
         || options.chunk_ms == Some(0)
         || options.max_tokens == Some(0)
-        || matches!(options.thinking,Thinking::Budget(n) if !controls.messages || n<1024 || n>=options.max_tokens.unwrap_or(4096))
+        || match options.thinking {
+            Thinking::Budget(n) => {
+                !controls.messages || n < 1024 || n >= options.max_tokens.unwrap_or(4096)
+            }
+            Thinking::Low | Thinking::Medium | Thinking::High => controls.messages,
+            _ => false,
+        }
         || !controls.format && options.format != RequestFormat::Automatic
         || !controls.realtime && options.realtime != RealtimeOptions::default()
         || !controls.bailian && options.bailian_protocol != BailianProtocol::Auto

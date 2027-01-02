@@ -353,8 +353,11 @@ impl ProviderTransport for FakeAi {
             let text = match req.work {
                 ProviderWork::Recognize(RecognitionRequest {
                     audio: RecognitionAudio::Live(mut stream),
-                    ..
+                    language,
+                    vocabulary,
                 }) => {
+                    assert_eq!(language, Some(LanguageTag("zh".into())));
+                    assert_eq!(vocabulary, ["Ferris"]);
                     assert_eq!(req.connection.channel.service.0, "asr");
                     let frame = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx))
                         .await
@@ -365,9 +368,9 @@ impl ProviderTransport for FakeAi {
                 ProviderWork::Generate { messages, .. } => {
                     assert_eq!(req.connection.channel.service.0, "llm");
                     assert!(
-                        matches!(messages.last().unwrap().content.first(),Some(ProviderContent::Text(t)) if t=="Reheard again")
+                        matches!(messages.last().unwrap().content.first(),Some(ProviderContent::Text(t)) if t.starts_with("<speech>") && t.contains("Reheard again") && t.ends_with("</speech>"))
                     );
-                    "Polished"
+                    "<think>hidden</think>Polished"
                 }
                 _ => panic!("wrong provider operation"),
             };
@@ -434,19 +437,25 @@ fn reprocess_replaces_provisional_text_and_bills_the_selected_channel_once() {
                     channel: channel.id,
                 }
             };
-            h.reprocess(
-                OperationId(i),
-                HistoryCommand::Reprocess {
-                    record: RecordId(1),
-                    expected_revision: Revision(i),
-                    mode,
-                },
-                &channel,
-                Inference::Cloud(&FakeAi),
-                WallTimestamp(5000),
-            )
-            .await
-            .unwrap();
+            let pending = h
+                .prepare(
+                    HistoryCommand::Reprocess {
+                        record: RecordId(1),
+                        expected_revision: Revision(i),
+                        mode,
+                    },
+                    &channel,
+                    Inference::Cloud(&FakeAi),
+                    WallTimestamp(5000),
+                    ReprocessContext {
+                        language: Some(LanguageTag("zh".into())),
+                        vocabulary: vec!["Ferris".into()],
+                        instruction: None,
+                    },
+                )
+                .await
+                .unwrap();
+            h.reprocess(OperationId(i), pending).await.unwrap();
         }
         let r = HistoryStore::read(&db, RecordId(1)).await.unwrap().unwrap();
         assert_eq!(
@@ -471,9 +480,8 @@ fn reprocess_replaces_provisional_text_and_bills_the_selected_channel_once() {
             enabled: true,
             priority: 0,
         };
-        let preview = h
-            .preview(
-                OperationId(51),
+        let pending = h
+            .prepare(
                 HistoryCommand::Preview {
                     record: r.id,
                     expected_revision: r.revision,
@@ -485,10 +493,14 @@ fn reprocess_replaces_provisional_text_and_bills_the_selected_channel_once() {
                 &channel,
                 Inference::Cloud(&FakeAi),
                 WallTimestamp(5001),
-                Some("Reformat as a note"),
+                ReprocessContext {
+                    instruction: Some("Reformat as a note".into()),
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();
+        let preview = h.reprocess(OperationId(51), pending).await.unwrap();
         assert_eq!(HistoryStore::read(&db, r.id).await.unwrap(), Some(r));
         assert_eq!(preview.style, Some(StyleId(7)));
         h.apply_preview(OperationId(52), preview.clone())
@@ -545,8 +557,7 @@ fn local_retranscription_obeys_model_and_revision_and_records_usage() {
             },
         };
         let run = |revision, model: LocalModelId| {
-            history.reprocess(
-                OperationId(1),
+            history.prepare(
                 HistoryCommand::Reprocess {
                     record: RecordId(1),
                     expected_revision: Revision(revision),
@@ -560,19 +571,21 @@ fn local_retranscription_obeys_model_and_revision_and_records_usage() {
                     lease: &Local,
                 },
                 WallTimestamp(6000),
+                ReprocessContext::default(),
             )
         };
         assert_eq!(
-            run(1, model.clone()).await,
+            run(1, model.clone()).await.map(drop),
             Err(Error::Store(HistoryError::Conflict {
                 current: Revision(3)
             }))
         );
         assert_eq!(
-            run(3, LocalModelId("other".into())).await,
+            run(3, LocalModelId("other".into())).await.map(drop),
             Err(Error::Provider(ProviderError::InvalidConfiguration))
         );
-        run(3, model).await.unwrap();
+        let pending = run(3, model).await.unwrap();
+        history.reprocess(OperationId(1), pending).await.unwrap();
         let r = HistoryStore::read(&db, RecordId(1)).await.unwrap().unwrap();
         assert_eq!(r.word_count, 3);
         assert_eq!(word_count("会议 notes"), 3);

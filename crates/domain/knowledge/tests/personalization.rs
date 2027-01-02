@@ -84,6 +84,10 @@ impl KnowledgeStore for Memory {
                     }
                     KnowledgeChange::SaveCorrection(rule) => s.corrections.push(rule),
                     KnowledgeChange::SaveVocabulary(entry) => s.vocabulary.push(entry),
+                    KnowledgeChange::SaveVocabularyPreset(preset) => {
+                        s.vocabulary_presets.push(preset)
+                    }
+                    KnowledgeChange::SaveRoutingRule(rule) => s.routing_rules.push(rule),
                     other => panic!("unexpected mutation {other:?}"),
                 }
             }
@@ -291,8 +295,8 @@ fn manual_edit_creates_reviewable_rules_and_respects_presets() {
         s.vocabulary_presets[0].enabled = true;
         assert_eq!(active_terms(&s, None), vec!["Ferris"]);
         assert_eq!(
-            correct(&s, "OpenLes vs OpenLesX", None),
-            "OpenLess vs OpenLesX"
+            correct(&s, "OpenLes vs OpenLesX 中文OPENLES vs openles", None),
+            "OpenLess vs OpenLesX 中文OpenLess vs OpenLess"
         );
     })
 }
@@ -432,6 +436,11 @@ fn bundled() -> LibraryCatalog {
         structured: built_in("Structured"),
         formal: built_in("Formal"),
         intent: built_in("Instructions"),
+        presets: vec![CatalogPreset {
+            id: VocabularyPresetId(1),
+            name: "Developer".into(),
+            terms: vec![(VocabularyId(811), "GitHub".into())],
+        }],
         applications: vec![CatalogApplication {
             application: ApplicationId("macos:mail.test".into()),
             catalog_id: "mail".into(),
@@ -578,4 +587,45 @@ fn formatting_only_learning_rejects_secret_or_ambiguous_content_and_requires_sta
             more: true
         }]
     );
+}
+
+#[test]
+fn clean_install_seeds_presets_once_and_rejects_missing_routing_style() {
+    block_on(async {
+        let store = Memory(Mutex::new(KnowledgeState {
+            revision: Revision(0),
+            ..state()
+        }));
+        let library = Library::new(&store);
+        let initial = library.seed(Revision(0), &bundled()).await.unwrap();
+        let invalid = library
+            .update(KnowledgeCommit {
+                expected_revision: initial.revision,
+                changes: vec![KnowledgeChange::SaveRoutingRule(StyleRoutingRule {
+                    id: StyleRuleId(8),
+                    destination: StyleDestination::Application(ApplicationId("editor".into())),
+                    style: StyleId(99),
+                    enabled: true,
+                    priority: 1,
+                })],
+            })
+            .await;
+        assert!(matches!(
+            invalid,
+            Err(LibraryError::Store(KnowledgeStoreError::InvalidChange))
+        ));
+        assert!(
+            initial
+                .vocabulary_presets
+                .iter()
+                .any(|preset| preset.name == "Developer" && !preset.entries.is_empty())
+        );
+        let again = library.seed(initial.revision, &bundled()).await.unwrap();
+        assert_eq!(again.vocabulary_presets, initial.vocabulary_presets);
+        assert!(
+            active_terms(&again, None)
+                .iter()
+                .any(|term| term == "GitHub")
+        );
+    });
 }

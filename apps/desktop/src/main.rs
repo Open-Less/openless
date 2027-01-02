@@ -168,7 +168,7 @@ fn assemble(
     );
     let dav = WebDav::new(vault.clone(), vault.reference(SecretPurpose::SyncAccount))
         .map_err(|_| "sync transport")?;
-    let disclosure = host::DISCLOSURE;
+    let disclosure = host::sync_disclosure()?.revision;
     let sync = Arc::new(SyncAdapter::new(
         store.clone(),
         vault.clone(),

@@ -5,7 +5,10 @@ use openless_history_contract::*;
 pub use openless_history_contract::{Report, Usage};
 use openless_providers_contract::ProviderError;
 use openless_values::*;
-pub use reprocess::{Inference, eligible, pipeline_stage, unreported_call, usage_role, word_count};
+pub use reprocess::{
+    Inference, ReprocessContext, Reprocessing, eligible, pipeline_stage, unreported_call,
+    usage_role, word_count,
+};
 use std::time::Duration;
 
 #[derive(Debug, PartialEq, Eq)]

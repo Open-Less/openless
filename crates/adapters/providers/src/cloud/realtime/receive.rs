@@ -190,7 +190,8 @@ impl Transcript {
     }
 
     pub(super) async fn finish(self, events: &Events, samples: usize) -> Result<(), ProviderError> {
-        if self.text.trim().is_empty() || !self.pending.is_empty() {
+        // A clean terminal event can arrive before the last segment is marked stable.
+        if self.text.trim().is_empty() {
             return Err(InvalidResponse);
         }
         events

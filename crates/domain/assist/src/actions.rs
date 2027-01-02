@@ -3,6 +3,22 @@ use openless_assist_contract::*;
 use openless_values::OperationId;
 use std::collections::HashSet;
 
+fn inline_program(name: &str, arguments: std::str::SplitWhitespace<'_>) -> bool {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    let python = name
+        .strip_prefix("python")
+        .is_some_and(|version| version.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    let node = matches!(name, "node" | "nodejs");
+    (python || node)
+        && arguments
+            .take_while(|arg| arg.starts_with('-') && *arg != "--")
+            .any(|arg| {
+                python && arg.starts_with("-c")
+                    || node
+                        && (arg.starts_with("-e") || arg == "--eval" || arg.starts_with("--eval="))
+            })
+}
+
 /// Conservative pre-dispatch policy. The executor must also enforce its sandbox
 /// on child processes and tools. A natural-language prompt cannot authorize them.
 pub fn command_risk(command: &str) -> Risk {
@@ -24,26 +40,67 @@ pub fn command_risk(command: &str) -> Risk {
     for part in normalized.split([';', '|', '&', '\n', '\r', '(', ')', '`', '>', '<']) {
         let clean = part.replace(['\'', '"', '\\'], "");
         let mut words = clean.split_whitespace();
+        let mut command_position = true;
+        let mut file_action = false;
         while let Some(token) = words.next() {
-            if token.split('/').any(|component| {
-                matches!(
-                    component,
-                    ".env"
-                        | ".git"
-                        | ".zshrc"
-                        | ".zprofile"
-                        | ".bash_profile"
-                        | ".bashrc"
-                        | "launchagents"
-                )
+            let executable = token.rsplit('/').next().unwrap_or(token);
+            if inline_program(executable, words.clone()) {
+                return Risk::Blocked;
+            }
+            file_action |= matches!(
+                executable,
+                "write"
+                    | "append"
+                    | "overwrite"
+                    | "edit"
+                    | "update"
+                    | "modify"
+                    | "read"
+                    | "open"
+                    | "show"
+                    | "cat"
+                    | "touch"
+                    | "tee"
+                    | "sed"
+                    | "cp"
+                    | "mv"
+                    | "rm"
+                    | "rmdir"
+                    | "delete"
+                    | "remove"
+                    | "truncate"
+                    | "vim"
+                    | "nano"
+                    | "source"
+                    | "less"
+                    | "more"
+                    | "head"
+                    | "tail"
+                    | "grep"
+                    | "find"
+                    | "tar"
+                    | "zip"
+                    | "curl"
+                    | "scp"
+            );
+            if token.split('/').any(|component| match component {
+                ".env" | ".git" => file_action || command_position,
+                ".zshrc" | ".zprofile" | ".bash_profile" | ".bashrc" | "launchagents" => true,
+                _ => false,
             }) {
                 return Risk::Blocked;
             }
-            let executable = token.rsplit('/').next().unwrap_or(token);
             match executable {
                 "sudo" | "doas" | "su" | "dd" | "shutdown" | "reboot" | "poweroff" | "halt"
                 | "chown" | "chmod" | "crontab" | "osascript" | "launchctl" | "kextload"
-                | "nvram" | "sh" | "bash" | "zsh" | "fish" | "eval" | "powershell" | "cmd.exe" => {
+                | "nvram" | "eval" | "sh" | "zsh" | "fish" | "powershell" | "cmd.exe" => {
+                    return Risk::Blocked;
+                }
+                "bash"
+                    if command_position
+                        || token.contains('/')
+                        || words.clone().next().is_some_and(|w| w.starts_with('-')) =>
+                {
                     return Risk::Blocked;
                 }
                 name if name.starts_with("mkfs") => return Risk::Blocked,
@@ -60,6 +117,8 @@ pub fn command_risk(command: &str) -> Risk {
                 }
                 _ => {}
             }
+            command_position = matches!(executable, "env" | "exec" | "command" | "run" | "xargs")
+                || command_position && (token.contains('=') || token.starts_with('-'));
         }
     }
     if destructive || normalized.contains([';', '|', '&', '\n', '\r', '`', '>', '<', '$']) {

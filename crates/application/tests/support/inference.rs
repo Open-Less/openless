@@ -140,7 +140,10 @@ impl ProviderTransport for Lab {
                         ProviderContent::Attachment { bytes, .. } => {
                             Some(String::from_utf8(bytes).unwrap())
                         }
-                        _ => None,
+                        ProviderContent::Audio(pcm) => {
+                            self.provider_audio.lock().unwrap().push(pcm.0);
+                            None
+                        }
                     })
                 })
                 .collect(),

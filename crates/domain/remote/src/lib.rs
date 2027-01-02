@@ -79,6 +79,15 @@ impl<'a> Remote<'a> {
                 if !config.enabled {
                     self.retire().await?;
                     self.sessions.clear();
+                } else if let RemoteState::Paired(peer)
+                | RemoteState::Streaming {
+                    source: RemoteSession { peer, .. },
+                    ..
+                } = self.state
+                    && self.revoked.contains(&peer)
+                {
+                    self.disconnect(peer)?;
+                    return Ok(Some(RemoteReply::Disconnect(peer)));
                 }
             }
             RemoteCommand::Restart => {

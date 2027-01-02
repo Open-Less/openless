@@ -4,10 +4,10 @@ use super::*;
 async fn selection_voice_preview_restoration_and_multi_turn_qa_never_type_the_question() {
     let lab = Lab::new();
     let app = lab.client().await;
-    lab.answers
-        .lock()
-        .unwrap()
-        .extend([Ok("Please rephrase".into()), Ok("Replacement".into())]);
+    lab.answers.lock().unwrap().extend([
+        Ok("Please rephrase".into()),
+        Ok("<think>private</think>Replacement".into()),
+    ]);
     app.done(Assist(AssistCommand::StartVoice(VoiceTask::Selection)))
         .await;
     let Projection::Assist(AssistState::Listening { session, .. }) =
@@ -30,6 +30,8 @@ async fn selection_voice_preview_restoration_and_multi_turn_qa_never_type_the_qu
     }))
     .await;
     assert_eq!(&*lab.delivered.lock().unwrap(), &["Replacement"]);
+    assert_eq!(lab.records.lock().unwrap()[0].original_text, "Original");
+    assert_eq!(lab.records.lock().unwrap()[0].final_text, "Replacement");
     let Projection::Assist(AssistState::Applied { edit, .. }) =
         app.view(SnapshotRequest::Assist).await
     else {
@@ -40,9 +42,9 @@ async fn selection_voice_preview_restoration_and_multi_turn_qa_never_type_the_qu
     assert_eq!(&*lab.restored.lock().unwrap(), &[edit]);
     lab.answers.lock().unwrap().extend([
         Ok("What changed?".into()),
-        Ok("A first answer".into()),
-        Ok("[search] I do not know".into()),
-        Ok("Verified answer".into()),
+        Ok("<think>private</think>A first answer".into()),
+        Ok("  <think>private</think>  [search] I do not know".into()),
+        Ok("<think>private</think>Verified answer".into()),
     ]);
     app.done(Lifecycle(LifecycleCommand::Dispatch(CliIntent::ToggleQa)))
         .await;
@@ -55,6 +57,7 @@ async fn selection_voice_preview_restoration_and_multi_turn_qa_never_type_the_qu
         panic!()
     };
     assert_eq!(turns[0].question, "What changed?");
+    assert_eq!(turns[0].answer, "A first answer");
     app.done(Assist(AssistCommand::Ask {
         conversation: Some(session),
         prompt: Prompt::Text("Find evidence".into()),

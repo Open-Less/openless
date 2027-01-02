@@ -291,7 +291,7 @@ pub(super) fn message(error: OperationError) -> &'static str {
             }
             LocalModelError::StorageUnavailable => "vaultSync.storageError",
             LocalModelError::InsufficientSpace => "localAsr.insufficientSpace",
-            LocalModelError::RuntimeUnavailable => "localAsr.failed",
+            LocalModelError::RuntimeUnavailable => "settings.channels.localEngineModelHint",
             LocalModelError::Cancelled => "localAsr.cancelled",
         },
         OperationError::Audio(AudioError::PermissionDenied)

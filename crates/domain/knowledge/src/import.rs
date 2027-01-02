@@ -89,3 +89,29 @@ impl Library<'_> {
         .await
     }
 }
+
+pub(super) fn seed_presets(changes: &mut Vec<KnowledgeChange>, presets: &[CatalogPreset]) {
+    let mut added = HashSet::new();
+    for preset in presets {
+        let mut entries = vec![];
+        for (key, term) in &preset.terms {
+            if added.insert(key.0) {
+                changes.push(KnowledgeChange::SaveVocabulary(VocabularyEntry {
+                    id: *key,
+                    term: term.clone(),
+                    language: None,
+                    pronunciation: None,
+                    enabled: true,
+                    learned: false,
+                }));
+            }
+            entries.push(*key);
+        }
+        changes.push(KnowledgeChange::SaveVocabularyPreset(VocabularyPreset {
+            id: preset.id,
+            name: preset.name.clone(),
+            enabled: true,
+            entries,
+        }));
+    }
+}

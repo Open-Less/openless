@@ -130,7 +130,10 @@ impl Core {
                         1,
                         ProviderMessage {
                             role: MessageRole::User,
-                            content: vec![ProviderContent::Text(format!("{guard}\n{context}"))],
+                            content: vec![ProviderContent::Text(format!(
+                                "{guard}\n{}",
+                                openless_domain_dictation::prompt::history(&context)
+                            ))],
                         },
                     );
                 }
@@ -176,6 +179,7 @@ impl Core {
             _ => UsagePurpose::Polish,
         };
         let synthesis = matches!(&work, ProviderWork::Synthesize { .. });
+        let generated = matches!(&work, ProviderWork::Generate { .. });
         let started = self.ports.lifecycle.clock.monotonic();
         let mut speech_chars = match &work {
             ProviderWork::Synthesize { text, .. } => Some(text.chars().count() as u64),
@@ -203,7 +207,12 @@ impl Core {
                 return Err(ProviderError::InvalidResponse);
             }
             segments.insert(update.segment, update);
-            progress(segments.values().map(|v| v.text.as_str()).collect());
+            let draft: String = segments.values().map(|v| v.text.as_str()).collect();
+            progress(if generated {
+                openless_domain_dictation::prompt::without_reasoning(&draft)
+            } else {
+                draft
+            });
             Ok(())
         };
         match &c.target {
@@ -211,10 +220,10 @@ impl Core {
                 let ProviderWork::Recognize(req) = work else {
                     return Err(ProviderError::InvalidConfiguration);
                 };
-                let lease = self
-                    .lease(model)
-                    .await
-                    .map_err(|_| ProviderError::ServiceUnavailable)?;
+                let lease = self.lease(model).await.map_err(|e| match e {
+                    LocalModelError::RuntimeUnavailable => ProviderError::Unsupported,
+                    _ => ProviderError::ServiceUnavailable,
+                })?;
                 let input_audio = match &req.audio {
                     RecognitionAudio::Complete(pcm) => {
                         Some(std::time::Duration::from_nanos(pcm.0.len() as u64 * 62_500))

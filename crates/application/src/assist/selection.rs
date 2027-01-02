@@ -37,11 +37,7 @@ impl Assistant<'_> {
         self.working(session, job);
         let library = bound.grant.stage(job, self.core.library_state()).await?;
         if let ProviderWork::Generate { messages, .. } = &mut work {
-            if let Some(ProviderContent::Text(source)) =
-                messages.last().and_then(|m| m.content.first())
-            {
-                entry.row.original_text = source.clone();
-            }
+            entry.row.original_text = selected.source().to_owned();
             if let Some(pack) = library
                 .styles
                 .iter()
@@ -83,7 +79,8 @@ impl Assistant<'_> {
             }
         };
         let text = entry.take(response, false);
-        selected.preview(revision, text.clone()).map_err(Fault)?;
+        selected.preview(revision, text).map_err(Fault)?;
+        let text = selected.source().to_owned();
         job.commit()?;
         self.publish(selected.state());
         self.selection = Some(bound);

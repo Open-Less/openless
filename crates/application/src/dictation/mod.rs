@@ -78,6 +78,12 @@ struct Session {
     voice: Option<openless_domain_dictation::VoiceCommands>,
     deadline: Option<MonotonicTick>,
 }
+impl Session {
+    fn omni(&self) -> bool {
+        self.purpose.delivery()
+            && self.configuration.pipeline == openless_providers_contract::Pipeline::Multimodal
+    }
+}
 struct Inference {
     recognition: bool,
     content_grant: Option<crate::document::Grant>,

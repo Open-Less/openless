@@ -284,7 +284,10 @@ impl Core {
                             _ => None,
                         },
                         attachments: vec![],
-                        allow_web_fallback: false,
+                        allow_web_fallback: s.saved.as_ref().is_some_and(|saved| {
+                            saved.settings.desktop.search.service
+                                != openless_assist_contract::SearchService::Off
+                        }),
                     }),
                 });
                 self.assistance(job, command).await

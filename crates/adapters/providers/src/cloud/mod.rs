@@ -90,13 +90,19 @@ fn client() -> Result<Client, ProviderError> {
         .build()
         .map_err(network)
 }
-async fn body(mut response: Response) -> Result<Vec<u8>, ProviderError> {
+async fn body(response: Response) -> Result<Vec<u8>, ProviderError> {
     let status = response.status().as_u16();
     let retry = response
         .headers()
         .get(RETRY_AFTER)
         .and_then(|h| h.to_str().ok()?.parse().ok())
         .map(Duration::from_secs);
+    let bytes = bounded_body(response).await?;
+    evaluate(status, &bytes, retry)?;
+    Ok(bytes)
+}
+
+async fn bounded_body(mut response: Response) -> Result<Vec<u8>, ProviderError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network)? {
         if bytes.len() + chunk.len() > LIMIT {
@@ -104,7 +110,6 @@ async fn body(mut response: Response) -> Result<Vec<u8>, ProviderError> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    evaluate(status, &bytes, retry)?;
     Ok(bytes)
 }
 impl Cloud {
@@ -156,7 +161,7 @@ impl Cloud {
             } else if messages {
                 headers.insert("x-api-key", sensitive(&secret)?);
             } else if service == "volcengine" {
-                headers = volcengine::credentials(&secret)?;
+                headers.extend(volcengine::credentials(&secret)?);
                 if options.volc_agent_plan && !headers.contains_key("x-api-key") {
                     return Err(Authentication);
                 }
@@ -316,7 +321,9 @@ impl ProviderTransport for Cloud {
                 };
                 session.volcengine(probe, None).await?;
             } else if session.role == Asr && session.service != "gemini" {
-                session.transcribe(&[0; 8000], None, &[]).await?;
+                session
+                    .transcribe(&[0; 8000], None, &[], speech::Purpose::Probe)
+                    .await?;
             } else {
                 session.list().await?;
             }

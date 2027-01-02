@@ -373,6 +373,8 @@ async fn provider_context_is_opt_in_bounded_and_independent_of_translation_targe
     {
         let mut p = lab.settings.lock().unwrap();
         p.settings.capture.polish_context_minutes = 3;
+        p.settings.capture.insertion.at_cursor = true;
+        p.settings.capture.insertion.cursor_context = false;
         p.settings.capture.working_languages =
             vec![LanguageTag("de".into()), LanguageTag("zh".into())];
     }

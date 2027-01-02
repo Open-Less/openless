@@ -280,6 +280,12 @@ pub struct LibraryCatalog {
     pub formal: StyleBundle,
     pub intent: StyleBundle,
     pub applications: Vec<CatalogApplication>,
+    pub presets: Vec<CatalogPreset>,
+}
+pub struct CatalogPreset {
+    pub id: VocabularyPresetId,
+    pub name: String,
+    pub terms: Vec<(VocabularyId, String)>,
 }
 pub struct CatalogApplication {
     pub application: ApplicationId,

@@ -262,6 +262,7 @@ pub fn catalog() -> LibraryCatalog {
             metadata: Default::default(),
         },
         applications: vec![],
+        presets: vec![],
     }
 }
 pub fn style(name: &str) -> StyleDocument {
