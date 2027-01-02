@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
   "total": 195,
-  "wired": 106,
-  "missing": 89,
+  "wired": 110,
+  "missing": 85,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -44,7 +44,7 @@
       "calledFrom": [
         "src/lib/ipc/updater.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "app_download_and_install_android_update",
@@ -457,7 +457,7 @@
       "calledFrom": [
         "src/lib/ipc/updater.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "finalize_voice_edit_dictation",
@@ -597,7 +597,7 @@
       "calledFrom": [
         "src/lib/ipc/updater.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "get_voice_activation_state",
@@ -737,7 +737,7 @@
       "calledFrom": [
         "src/lib/ipc/github-oauth.ts"
       ],
-      "implementation": "rust"
+      "implementation": "arkts"
     },
     {
       "name": "marketplace_delete",
@@ -751,7 +751,7 @@
       "calledFrom": [
         "src/lib/ipc/marketplace.ts"
       ],
-      "implementation": "rust"
+      "implementation": "arkts"
     },
     {
       "name": "marketplace_download",
@@ -779,7 +779,7 @@
       "calledFrom": [
         "src/lib/ipc/marketplace.ts"
       ],
-      "implementation": "rust"
+      "implementation": "arkts"
     },
     {
       "name": "marketplace_logout",
@@ -1213,7 +1213,7 @@
       "calledFrom": [
         "src/lib/ipc/updater.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "set_vocab_enabled",

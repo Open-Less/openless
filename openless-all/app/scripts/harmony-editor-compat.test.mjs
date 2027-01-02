@@ -2,16 +2,42 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { frontendPolicy } from './harmony-frontend-fixture.mjs';
 
 const source = readFileSync(
   new URL('../../harmony/entry/src/main/ets/inputmethod/InputSession.ets', import.meta.url),
   'utf8',
 );
-const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*;\n/gm, '');
+const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*; *(?:\/\/.*)?\n/gm, '');
 assert.equal(stripImports(source), stripImports(source.replace(/\r?\n/g, '\r\n')));
 const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
+
+const securityExports = {};
+vm.runInNewContext(
+  ts.transpileModule(
+    readFileSync(
+      new URL(
+        '../../harmony/entry/src/main/ets/inputmethod/ImeSecurityPolicy.ets',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+  ).outputText,
+  { exports: securityExports },
+);
+const ownerExports = {};
+const toolExports = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(
+  new URL('../../harmony/entry/src/main/ets/inputmethod/ImeTools.ets', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: toolExports });
+vm.runInNewContext(ts.transpileModule(readFileSync(
+  new URL('../../harmony/entry/src/main/ets/imeactor/ImeWriterOwner.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: ownerExports });
 
 const clipboardExports = {};
 vm.runInNewContext(
@@ -24,7 +50,7 @@ vm.runInNewContext(
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     },
   ).outputText,
-  { exports: clipboardExports },
+  { exports: clipboardExports, require: name => { assert.equal(name, './FrontendPolicy'); return frontendPolicy; } },
 );
 
 function host(
@@ -33,6 +59,7 @@ function host(
   queryCloud = async () => [],
   candidatePages = [],
   autoClipboard = false,
+  clipboardPermission = autoClipboard,
 ) {
   const schemas = [],
     inserted = [];
@@ -40,11 +67,13 @@ function host(
     operations = [];
   let pending = '',
     acknowledgements = 0;
+  let beforeRimeRequest = async () => {};
   let timer,
     recordings = 0;
   let voiceStartup = Promise.resolve(),
     voiceResult = Promise.resolve({ rawText: '语音测试', polishedText: '语音结果' }),
     voiceStops = 0;
+  const intents = [];
   let clipboardText = '本地剪贴板测试',
     clipboardListener,
     clipboardFailure;
@@ -79,25 +108,52 @@ function host(
       recordings++;
       await voiceStartup;
     }
-    async stop() {
+    async stop(intent) {
+      intents.push(intent);
       voiceStops++;
       return voiceResult;
     }
     async cancel() {}
+    revokeDraft() {}
   }
   const exports = {};
-  vm.runInNewContext(compiled, {
+  const backend = {
+    ...frontendPolicy,
+    ...toolExports,
     exports,
     console,
+    ...securityExports,
     LocalStorage: Storage,
     VoiceClient: Voice,
+    ImeVocabulary: class { matches() { return []; } remember() {} clearChain() {} },
+    imeVocabularyDir: async () => '',
+    idiomFocusChanged() {}, medicalFocusChanged() {},
+    englishPredictions: () => [],
+    initIdiomCache() {}, initMedicalCache() {},
+    medicalFirstWordSync: () => '', medicalWordsSync: () => [],
+    maybeSyncContactsVocabulary() {},
+    IME_CLIPBOARD_EPOCH_KEY: 'clipboard_epoch',
+    IME_CLIPBOARD_HISTORY_KEY: 'clipboard_history',
+    openImePreferences: async () => backend.preferences.getPreferences(),
+    prepareNativeLexicon: async dir => dir,
+    createNativePinyin: async (_, learning) => backend.rimeRequest('create', '', learning ? 'learning' : 'private'),
+    ImeWriterOwner: ownerExports.ImeWriterOwner,
+    // No transaction proof provider is installed on this ordinary API 23 editor.
+    HarmonyImeLivePort: class { readNow() { return undefined; } },
     ClipboardHistory: clipboardExports.ClipboardHistory,
+    abilityAccessCtrl: {
+      GrantStatus: { PERMISSION_GRANTED: 0 },
+      createAtManager: () => ({ checkAccessTokenSync: (id, permission) =>
+        id === 123 && permission === 'ohos.permission.READ_PASTEBOARD' && clipboardPermission ? 0 : -1 }),
+    },
     pasteboard: {
       getSystemPasteboard: () => board,
     },
     preferences: {
+      removePreferencesFromCache: async () => {},
       getPreferences: async () => ({
-        get: async (key) => (autoClipboard && key === 'clipboard_history' ? '[]' : false),
+        has: async () => false,
+        get: async (key, fallback) => (autoClipboard && key === 'clipboard_history' ? '[]' : fallback),
         put: async () => {},
         flush: async () => {},
       }),
@@ -120,6 +176,8 @@ function host(
     initializeRime: async () => {},
     testRime: async () => {},
     inputMethodEngine: {
+      SecurityMode: { FULL: 1 },
+      getInputMethodAbility: () => ({ getSecurityMode: () => 1 }),
       ENTER_KEY_TYPE_UNSPECIFIED: 0,
       ENTER_KEY_TYPE_SEND: 1,
       ENTER_KEY_TYPE_SEARCH: 2,
@@ -127,6 +185,7 @@ function host(
       ENTER_KEY_TYPE_NEXT: 4,
       ENTER_KEY_TYPE_GO: 5,
       ENTER_KEY_TYPE_NEWLINE: 6,
+      PATTERN_TEXT: 1,
       PATTERN_PASSWORD: 10,
       PATTERN_PASSWORD_NUMBER: 11,
       PATTERN_PASSWORD_SCREEN_LOCK: 12,
@@ -134,6 +193,7 @@ function host(
     },
     rimeRequest: async (operation, session, argument) => {
       operations.push([operation, argument]);
+      await beforeRimeRequest(operation);
       if (candidatePages.length) {
         if (operation === 'select_absolute')
           pending = candidatePages.flat()[Number(argument.split('@')[0])];
@@ -163,7 +223,7 @@ function host(
         schemas.push(argument);
         pending = '';
       }
-      if (operation === 'select') pending = '测试';
+      if (operation === 'select' || operation === 'select_absolute') pending = '测试';
       if (operation === 'external') pending = argument.slice(argument.indexOf('@') + 1);
       if (operation === 'ack') {
         acknowledgements++;
@@ -181,7 +241,8 @@ function host(
         hasNext: false,
       };
     },
-  });
+  };
+  vm.runInNewContext(compiled, backend);
   const client = {
     getEditorAttribute,
     insertText: async (text) => {
@@ -192,13 +253,18 @@ function host(
   };
   const session = exports.inputSession,
     state = exports.imeStorage;
+  // These legacy editor fixtures exercise FULL-mode features. BASIC/unknown
+  // restrictions are exercised separately with the same production policy.
+  session.setSecurityMode(securityExports.IME_SECURITY_FULL);
   session.attach(
-    { filesDir: '/test', resourceManager: { getBooleanByName: () => autoClipboard } },
+    { filesDir: '/test', applicationInfo: { accessTokenId: 123 }, resourceManager: { getBooleanByName: () => autoClipboard } },
     {},
     client,
   );
   const pump = async () => {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    // Preferences are loaded serially before clipboard setup. Allow the full
+    // settings chain to settle without firing unrelated candidate-page timers.
+    for (let i = 0; i < 128; i++) await Promise.resolve();
   };
   const drain = async () => {
     await pump();
@@ -220,13 +286,18 @@ function host(
       voiceResult = promise;
     },
     voiceStops: () => voiceStops,
+    intents,
     cloudTimers,
     operations,
+    beforeRime: (callback) => {
+      beforeRimeRequest = callback;
+    },
     copy: (text) => {
       clipboardText = text;
       clipboardListener?.();
     },
     watching: () => !!clipboardListener,
+    setClipboardPermission: granted => { clipboardPermission = granted; },
     clipboardError: (error) => {
       clipboardFailure = error;
     },
@@ -247,7 +318,7 @@ assert.deepEqual(normal.schemas, ['learning']);
 assert.equal(normal.state.get('rimeReady'), true);
 assert.equal(normal.state.get('editorVerified'), true);
 assert.equal(normal.state.get('enterLabel'), '搜索');
-assert.equal(normal.watching(), false, 'the default build must not subscribe to clipboard updates');
+assert.equal(normal.watching(), false, 'disabled auto-read must not subscribe to clipboard updates');
 normal.session.refreshClipboard();
 assert.equal(normal.state.get('clipboardAutoRead'), false);
 normal.session.selectCandidate(0);
@@ -268,6 +339,7 @@ for (const [attribute, expectedRecords] of [
   await pasted.drain();
   let recorded = 0;
   pasted.session.clipboard = {
+    load: () => {},
     add: () => {
       recorded++;
     },
@@ -283,10 +355,16 @@ for (const [attribute, expectedRecords] of [
   );
   assert.deepEqual(
     pasted.inserted,
-    ['本地剪贴板测试'],
-    'explicit system paste remains available in private fields',
+    pasted.state.get('password') ? [] : ['本地剪贴板测试'],
+    'password fields must not read system clipboard even through a late authorized callback',
   );
 }
+
+const deniedClipboard = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }),
+  {}, async () => [], [], true, false);
+await deniedClipboard.drain();
+assert.equal(deniedClipboard.state.get('clipboardGranted'), false);
+assert.equal(deniedClipboard.state.get('clipboardItems').length, 0);
 
 const autoClipboard = host(
   async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }),
@@ -316,7 +394,12 @@ assert.equal(
 autoClipboard.clipboardError({ code: 201 });
 autoClipboard.session.refreshClipboard();
 await autoClipboard.drain();
+assert.match(autoClipboard.state.get('clipboardStatus'), /稍后重试/);
+autoClipboard.setClipboardPermission(false);
+autoClipboard.session.grantClipboardFromPasteButton(true);
+await autoClipboard.drain();
 assert.match(autoClipboard.state.get('clipboardStatus'), /授权/);
+autoClipboard.setClipboardPermission(true);
 assert.equal(
   autoClipboard.state.get('clipboardItems').length,
   2,
@@ -353,7 +436,10 @@ autoClipboard.clipboardDelay(
   }),
 );
 autoClipboard.session.refreshClipboard();
+const beforeDetach = JSON.stringify(autoClipboard.state.get('clipboardItems'));
 autoClipboard.session.detach();
+assert.equal(autoClipboard.state.get('clipboardHistoryReady'), true);
+assert.equal(JSON.stringify(autoClipboard.state.get('clipboardItems')), beforeDetach, 'detach retains loaded history');
 finishClipboard({ getPrimaryText: () => '过期读取不得入库' });
 await autoClipboard.drain();
 assert.equal(
@@ -362,9 +448,9 @@ assert.equal(
   'detaching unregisters only this input session listener',
 );
 assert.equal(
-  autoClipboard.state.get('clipboardItems').length,
-  1,
-  'stale clipboard reads cannot update another editor',
+  JSON.stringify(autoClipboard.state.get('clipboardItems')),
+  beforeDetach,
+  'stale clipboard reads cannot change retained history',
 );
 for (const inputPattern of [10, undefined]) {
   const privateClipboard = host(
@@ -463,13 +549,13 @@ await scrollCloud.drain();
 scrollCloud.session.cloudChoices = ['云'];
 scrollCloud.session.loadMoreCandidates();
 await scrollCloud.drain();
-assert.deepEqual(Array.from(scrollCloud.state.get('candidates')), ['甲', '云', '乙', '丙', '丁']);
-scrollCloud.session.selectCandidate(4, '丁');
+assert.deepEqual(Array.from(scrollCloud.state.get('candidates')), ['甲', '乙', '丙', '丁', '云']);
+scrollCloud.session.selectCandidate(3, '丁');
 await scrollCloud.drain();
 assert.deepEqual(
   scrollCloud.inserted,
   ['丁'],
-  'cloud insertion must not shift appended absolute indices',
+  'late cloud suggestions append without shifting exposed slots or absolute indices',
 );
 
 const staleScroll = host(
@@ -733,7 +819,7 @@ dispatchedReplies[1](false);
 await continuous.pump();
 assert.equal(
   continuous.state.get('status'),
-  'Rime 拼音',
+  'OpenLess 原生拼音',
   'old editor failures must not affect the new field',
 );
 
@@ -793,7 +879,7 @@ releaseOldWrite(false);
 await hanging.pump();
 assert.equal(
   hanging.state.get('status'),
-  'Rime 拼音',
+  'OpenLess 原生拼音',
   'late failure must not replace recovered state',
 );
 assert.equal(hanging.acknowledgements(), 2);
@@ -843,8 +929,8 @@ const rejected = host(async () => {
   throw { code: 43 };
 });
 await rejected.drain();
-assert.deepEqual(rejected.schemas, ['private']);
-assert.equal(rejected.state.get('rimeReady'), true);
+assert.deepEqual(rejected.schemas, []);
+assert.equal(rejected.state.get('rimeReady'), false);
 assert.equal(rejected.state.get('editorVerified'), false);
 assert.equal(rejected.state.get('enterLabel'), '换行');
 await rejected.session.startVoice();
@@ -865,12 +951,13 @@ await stalled.drain();
 assert.equal(stalled.state.get('rimeReady'), false);
 stalled.timeout();
 await stalled.drain();
-assert.deepEqual(stalled.schemas, ['private']);
+assert.deepEqual(stalled.schemas, []);
+assert.equal(stalled.state.get('editorVerified'), false);
 lateResolve({ inputPattern: 0, enterKeyType: 1 });
 await stalled.drain();
 assert.deepEqual(
   stalled.schemas,
-  ['private'],
+  [],
   'late attributes must not upgrade unknown fields to learning',
 );
 
@@ -927,18 +1014,18 @@ cloud.cloudTimers.shift()();
 assert.equal(cloudQueries, 1);
 resolveCloud(['你好', '你好世界']);
 await cloud.pump();
-assert.deepEqual(Array.from(cloud.state.get('candidates')), ['你好', '你好世界', '你号']);
+assert.deepEqual(Array.from(cloud.state.get('candidates')), ['你好', '你号', '你好世界']);
 cloud.session.selectCandidate(1, '你号');
 await cloud.drain();
 assert(
-  cloud.operations.some(([op, arg]) => op === 'select' && arg === '1@1'),
+  cloud.operations.some(([op, arg]) => op === 'select_absolute' && arg === '1@1'),
   'cloud insertion must not shift the native selection index',
 );
 cloud.session.publish(composition);
 cloud.cloudTimers.shift()();
 resolveCloud(['你好', '你好世界']);
 await cloud.pump();
-cloud.session.selectCandidate(1);
+cloud.session.selectCandidate(2);
 await cloud.drain();
 assert.deepEqual(cloud.inserted, ['测试', '你好世界']);
 assert(cloud.operations.some(([op, arg]) => op === 'external' && arg === '1@你好世界'));
@@ -1021,9 +1108,93 @@ assert.equal(
   'editor feedback must not leak across bindings',
 );
 
-const voiceEditor = () =>
-  host(async () => ({ inputPattern: 0, enterKeyType: 2, bundleName: 'com.huawei.hmos.settings' }));
-const held = voiceEditor();
+const voiceEditor = (overrides = {}) => {
+  const attr = { inputPattern: 1, enterKeyType: 2, bundleName: 'com.huawei.hmos.settings' };
+  const editor = host(async () => attr, {
+    getEditorAttributeSync: () => attr, getTextIndexAtCursorSync: () => 0, ...overrides,
+  });
+  editor.session.observeSelection(0, 0);
+  return editor;
+};
+for (const reason of ['selection', 'unverified', 'moved', 'long', 'switched']) {
+  const editor = voiceEditor(reason === 'unverified' ? {getEditorAttributeSync: undefined, getTextIndexAtCursorSync: undefined} :
+    reason === 'switched' ? {getEditorAttributeSync: () => ({inputPattern:1, bundleName:'other'})} : {});
+  await editor.drain();
+  if (reason === 'selection') editor.session.observeSelection(0, 2);
+  const text = reason === 'long' ? '字'.repeat(4097) : '必须保留';
+  editor.voiceStopWith(Promise.resolve({rawText: text, polishedText: ''}));
+  await editor.session.startVoice();
+  if (reason === 'moved') editor.session.observeSelection(1, 1);
+  await editor.session.stopVoice();
+  editor.session.confirmVoice();
+  await editor.drain();
+  assert.equal(editor.state.get('voicePhase'), 'preview_only', reason);
+  assert.equal(editor.state.get('voiceText'), text);
+  assert.equal(editor.session.voiceWriteConsumed, false);
+  assert.deepEqual(editor.inserted, []);
+}
+for (const boundary of ['editor', 'cancel', 'security', 'recovery']) {
+  const delayed = voiceEditor();
+  await delayed.drain();
+  let releaseClear;
+  let clearStarted = false;
+  const clearReply = new Promise((resolve) => {
+    releaseClear = resolve;
+  });
+  delayed.beforeRime(async (operation) => {
+    if (operation === 'clear') {
+      clearStarted = true;
+      await clearReply;
+    }
+  });
+  const start = delayed.session.startVoice();
+  for (let i = 0; i < 100 && !clearStarted; i++) await Promise.resolve();
+  assert.equal(clearStarted, true);
+  if (boundary === 'editor') delayed.session.detach();
+  else if (boundary === 'cancel') delayed.session.cancelVoice();
+  else if (boundary === 'recovery') delayed.session.queueEpoch++;
+  else delayed.session.setSecurityMode(securityExports.IME_SECURITY_BASIC);
+  delayed.state.setOrCreate('preedit', 'new encoding');
+  delayed.state.setOrCreate('status', 'new state');
+  releaseClear();
+  await start;
+  assert.equal(delayed.recordings(), 0, `${boundary}: stale clear cannot start microphone`);
+  assert.equal(
+    delayed.state.get('preedit'),
+    'new encoding',
+    `${boundary}: stale clear cannot publish`,
+  );
+  assert.equal(
+    delayed.state.get('status'),
+    'new state',
+    `${boundary}: stale clear cannot replace status`,
+  );
+}
+
+for (const outcome of ['ack', 'reject', 'timeout', 'moved-before-dispatch']) {
+  let calls = 0;
+  const editor = voiceEditor({insertText: async text => {
+    calls++; assert.equal(text, '语音结果');
+    if (outcome === 'reject') throw new Error('transport');
+    if (outcome === 'timeout') return new Promise(() => {});
+    return true;
+  }});
+  await editor.drain();
+  editor.state.setOrCreate('actorEnabled', true); editor.state.setOrCreate('speechDraftEnabled', true);
+  await editor.session.startVoice(); await editor.session.stopVoice('polish');
+  assert.equal(editor.state.get('voicePhase'), 'review');
+  editor.session.confirmVoice(); editor.session.confirmVoice();
+  assert.equal(editor.state.get('voicePhase'), 'inserting');
+  if (outcome === 'moved-before-dispatch') editor.session.observeSelection(1,1);
+  await editor.drain();
+  assert.equal(editor.state.get('voicePhase'), outcome === 'moved-before-dispatch' ? 'preview_only' : outcome === 'ack' ? 'idle' : 'outcome_unknown');
+  assert.equal(editor.state.get('voiceText'), outcome === 'ack' ? '' : '语音结果');
+  editor.session.confirmVoice(); await editor.drain();
+  assert.equal(calls, outcome === 'moved-before-dispatch' ? 0 : 1);
+}
+// The synchronous cursor getter is optional; the host already reported a
+// collapsed selection and the synchronous editor attributes still match.
+const held = voiceEditor({ getTextIndexAtCursorSync: undefined });
 await held.drain();
 await held.session.startVoice(true);
 assert.equal(held.state.get('voiceHolding'), true);
@@ -1035,6 +1206,23 @@ await held.drain();
 assert.equal(held.voiceStops(), 1);
 assert.deepEqual(held.inserted, ['语音结果'], 'release inserts once without a confirmation step');
 assert.equal(held.state.get('voicePhase'), 'idle');
+
+for (const intent of ['polish', 'cancel', 'translate']) {
+  const slide = voiceEditor();
+  await slide.drain();
+  let ready;
+  slide.voiceStartWith(new Promise(resolve => { ready = resolve; }));
+  const start = slide.session.startVoice(true);
+  await slide.pump();
+  slide.session.releaseVoiceHold(intent);
+  slide.session.releaseVoiceHold('translate');
+  ready();
+  await start;
+  await slide.drain();
+  assert.deepEqual(slide.intents, intent === 'cancel' ? [] : [intent]);
+  assert.deepEqual(slide.inserted, [], 'cancel and unreviewed transformations never write');
+  assert.equal(slide.state.get('voicePhase'), intent === 'cancel' ? 'idle' : 'review');
+}
 
 const earlyRelease = voiceEditor();
 await earlyRelease.drain();
@@ -1079,6 +1267,56 @@ finishRecognition({ rawText: '过期结果', polishedText: '' });
 await lateVoice.drain();
 assert.deepEqual(lateVoice.inserted, [], 'late recognition cannot write after editor detaches');
 
+// Production InputSession regression: captured credentials, not matching text,
+// authorize a selection. Also validate again after earlier queued input wins.
+const reordered = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }), {}, async () => [], [['A', 'B']]);
+await reordered.drain();
+const beforeReorder = reordered.state.get('candidateHandles')[0];
+reordered.session.publish({ ...composition, input: 'ni', preedit: 'ni', candidates: ['B', 'A'] });
+await reordered.pump();
+assert.deepEqual(Array.from(reordered.state.get('candidates')), ['A', 'B'], 'same-revision reorder cannot move exposed labels');
+reordered.session.selectCandidateHandle(beforeReorder);
+await reordered.drain();
+assert.equal(reordered.inserted.length, 0, 'a provider reusing a revision cannot silently retarget the captured native index');
+
+const identity = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }), {}, async () => [], [['同词', '同词']]);
+await identity.drain();
+assert.deepEqual(Array.from(identity.state.get('candidateHandles'), row => row.token), ['0', '1'], 'duplicate text preserves distinct native tokens');
+const captured = identity.state.get('candidateHandles')[0];
+identity.session.publish({ ...composition, revision: 2, candidates: ['同词', '丙'] });
+await identity.pump();
+identity.session.selectCandidateHandle(captured);
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'same text with a new revision never revives an old handle');
+const current = identity.state.get('candidateHandles')[0];
+identity.session.selectCandidateHandle(current);
+identity.session.cancelFrontend();
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'hide/cancel rejects a candidate already waiting in the serial queue');
+identity.session.resumeActor();
+await identity.pump();
+identity.session.selectCandidateHandle(current);
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'show cannot revive pre-hide handles with the same revision');
+identity.session.detach();
+identity.session.selectCandidateHandle(captured);
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'late callbacks cannot write across editor sessions');
+
+const trimmedCandidate = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }), {}, async () => [], [['A', 'B']]);
+await trimmedCandidate.drain();
+trimmedCandidate.session.cloudChoices = ['late cloud'];
+trimmedCandidate.session.presentCandidates(['A', 'B', 'late cloud']);
+await trimmedCandidate.pump();
+const cloudHandle = trimmedCandidate.state.get('candidateHandles').find(row => row.external);
+assert.ok(cloudHandle);
+trimmedCandidate.session.selectCandidateHandle(cloudHandle);
+trimmedCandidate.session.trimFrontendMemory();
+await trimmedCandidate.drain();
+assert.equal(trimmedCandidate.operations.some(([op]) => op === 'external'), false, 'queue revalidates cloud authority revoked by memory trim');
+assert.deepEqual(Array.from(trimmedCandidate.state.get('candidates')), ['A', 'B', 'late cloud'], 'trim leaves exposed geometry stable, but cloud slot is inert');
+assert.equal(trimmedCandidate.inserted.length, 0);
+
 const emptyVoice = voiceEditor();
 await emptyVoice.drain();
 emptyVoice.voiceStopWith(Promise.resolve({ rawText: '', polishedText: '' }));
@@ -1086,6 +1324,9 @@ await emptyVoice.session.startVoice(true);
 emptyVoice.session.releaseVoiceHold();
 await emptyVoice.drain();
 assert.deepEqual(emptyVoice.inserted, []);
+assert.equal(emptyVoice.state.get('voicePhase'), 'error');
+assert.match(emptyVoice.state.get('status'), /未识别到文字/);
+emptyVoice.session.cancelVoice();
 assert.equal(emptyVoice.state.get('voicePhase'), 'idle');
 console.log(
   'Harmony hold-to-talk: release, early release, cancellation, late results and empty recognition passed',

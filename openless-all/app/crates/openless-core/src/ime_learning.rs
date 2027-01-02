@@ -1,0 +1,828 @@
+//! Revocable personal IME learning, Android/HarmonyOS shared Core only.
+//! No storage, network, runtime handles or document writes. Hosts persist snapshots atomically
+//! and use a unique replica ID (never fork an old counter under the same replica ID).
+use crate::ime_transaction::{DataUse, ImeTransaction, LearningSample, Phase};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Class {
+    FrequentWord,
+    PersonalCorrection,
+    Association,
+}
+impl Class {
+    fn index(self) -> usize {
+        match self {
+            Self::FrequentWord => 0,
+            Self::PersonalCorrection => 1,
+            Self::Association => 2,
+        }
+    }
+}
+
+/// Context is exact, not normalized. Correction.original and Association.previous are semantic
+/// user data, not captured surrounding text. Caller must have permission to use this metadata.
+pub enum Semantics {
+    FrequentWord,
+    PersonalCorrection { original: String },
+    Association { previous: String },
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryKey {
+    class: Class,
+    context: Option<String>,
+    word: String,
+}
+impl EntryKey {
+    pub fn new(class: Class, context: Option<String>, word: String) -> Result<Self, Error> {
+        let key = Self {
+            class,
+            context,
+            word,
+        };
+        key.validate()?;
+        Ok(key)
+    }
+    pub fn class(&self) -> Class {
+        self.class
+    }
+    pub fn context(&self) -> Option<&str> {
+        self.context.as_deref()
+    }
+    pub fn word(&self) -> &str {
+        &self.word
+    }
+    pub fn fingerprint(&self) -> KeyHash {
+        let mut hash = Sha256::new();
+        hash.update(b"openless-ime-learning-v1\0");
+        hash.update([self.class.index() as u8]);
+        for value in [self.context.as_deref().unwrap_or(""), &self.word] {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+        KeyHash(hash.finalize().into())
+    }
+    fn validate(&self) -> Result<(), Error> {
+        if !valid_text(&self.word) {
+            return Err(Error::InvalidEntry);
+        }
+        match (&self.class, &self.context) {
+            (Class::FrequentWord, None) => Ok(()),
+            (Class::PersonalCorrection, Some(context))
+                if valid_text(context) && context != &self.word =>
+            {
+                Ok(())
+            }
+            (Class::Association, Some(context)) if valid_text(context) => Ok(()),
+            _ => Err(Error::InvalidEntry),
+        }
+    }
+}
+fn valid_text(s: &str) -> bool {
+    s.chars().take(129).count() <= 128 && !s.trim().is_empty()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct EventId {
+    pub replica: u128,
+    pub sequence: u64,
+}
+impl EventId {
+    fn valid(self) -> bool {
+        self.replica != 0 && self.sequence != 0
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct KeyHash([u8; 32]);
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearningEvent {
+    id: EventId,
+    key: EntryKey,
+}
+impl LearningEvent {
+    pub fn id(&self) -> EventId {
+        self.id
+    }
+    pub fn key(&self) -> &EntryKey {
+        &self.key
+    }
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deletion {
+    id: EventId,
+    key_hash: KeyHash,
+}
+impl Deletion {
+    pub fn id(&self) -> EventId {
+        self.id
+    }
+    pub fn key_hash(&self) -> KeyHash {
+        self.key_hash
+    }
+}
+
+/// Versioned PERSONAL DATA only: no scopes, sessions, editor IDs, candidate IDs, PressLocks,
+/// PCM, active permissions or pause flags. No Debug to avoid accidental content logging.
+/// Deletions are permanent delete-wins blockers; late offline adds cannot resurrect a key.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    version: u32,
+    dataset: u128,
+    clock: u64,
+    events: Vec<LearningEvent>,
+    undone: Vec<EventId>,
+    deletions: Vec<Deletion>,
+    erased: bool,
+}
+impl Snapshot {
+    pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+    pub fn events(&self) -> &[LearningEvent] {
+        &self.events
+    }
+    pub fn undone(&self) -> &[EventId] {
+        &self.undone
+    }
+    pub fn deletions(&self) -> &[Deletion] {
+        &self.deletions
+    }
+    pub fn erased(&self) -> bool {
+        self.erased
+    }
+    pub fn encode(&self) -> Result<String, Error> {
+        let json = serde_json::to_string(self).map_err(|_| Error::InvalidSnapshot)?;
+        if json.len() > Self::MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        Ok(json)
+    }
+    /// Bounded parse only; merge MUST still validate schema, IDs, text and record budgets.
+    pub fn decode(json: &str) -> Result<Self, Error> {
+        if json.len() > Self::MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        serde_json::from_str(json).map_err(|_| Error::InvalidSnapshot)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidIdentity,
+    InvalidEntry,
+    InvalidSnapshot,
+    WrongDataset,
+    Conflict,
+    Limit,
+    CounterExhausted,
+    PrivacyDenied,
+    StaleSample,
+    Paused,
+    Deleted,
+    Erased,
+    NotFound,
+}
+
+/// In-memory bounded event set: frequency = number of live +1 events, undo removes exactly
+/// one event and retains an idempotent inverse tombstone. Never compact away tombstones while
+/// offline replicas can return. At budget exhaustion, reject rather than silently forget them.
+pub struct LearningStore {
+    dataset: u128,
+    replica: u128,
+    clock: u64,
+    events: BTreeMap<EventId, LearningEvent>,
+    undone: BTreeSet<EventId>,
+    deletions: BTreeMap<KeyHash, EventId>,
+    erased: bool,
+    paused: [bool; 3],
+}
+impl LearningStore {
+    pub const MAX_RECORDS: usize = 4096;
+    pub fn new(dataset: u128, replica: u128) -> Result<Self, Error> {
+        if dataset == 0 || replica == 0 {
+            return Err(Error::InvalidIdentity);
+        }
+        Ok(Self {
+            dataset,
+            replica,
+            clock: 0,
+            events: BTreeMap::new(),
+            undone: BTreeSet::new(),
+            deletions: BTreeMap::new(),
+            erased: false,
+            paused: [false; 3],
+        })
+    }
+    pub fn is_erased(&self) -> bool {
+        self.erased
+    }
+    pub fn pause(&mut self, class: Class, paused: bool) {
+        self.paused[class.index()] = paused;
+    }
+    pub fn is_paused(&self, class: Class) -> bool {
+        self.paused[class.index()]
+    }
+    pub fn frequency(&self, key: &EntryKey) -> usize {
+        self.events.values().filter(|e| &e.key == key).count()
+    }
+    pub fn record_count(&self) -> usize {
+        self.events.len() + self.undone.len() + self.deletions.len()
+    }
+
+    /// Consume the NON-CLONE sample synchronously after Applied/take_learning, before the next
+    /// editor event. Successful ack advances context revision once; any further event is stale.
+    pub fn record(
+        &mut self,
+        sample: LearningSample,
+        ime: &ImeTransaction,
+        semantics: Semantics,
+    ) -> Result<EventId, Error> {
+        self.record_word(sample, ime, semantics, None)
+    }
+    /// Core-only display conversion must not alter the decoder's original learning key.
+    pub(crate) fn record_word(
+        &mut self,
+        sample: LearningSample,
+        ime: &ImeTransaction,
+        semantics: Semantics,
+        original: Option<&str>,
+    ) -> Result<EventId, Error> {
+        if !ime.policy().permits(DataUse::Learning) {
+            return Err(Error::PrivacyDenied);
+        }
+        let before = sample.scope();
+        let now = ime.scope();
+        if before.session_id != now.session_id
+            || before.editor_generation != now.editor_generation
+            || before.context_revision.checked_add(1) != Some(now.context_revision)
+            || ime.phase() != Phase::Acked
+        {
+            return Err(Error::StaleSample);
+        }
+        let (class, context) = match semantics {
+            Semantics::FrequentWord => (Class::FrequentWord, None),
+            Semantics::PersonalCorrection { original } => {
+                (Class::PersonalCorrection, Some(original))
+            }
+            Semantics::Association { previous } => (Class::Association, Some(previous)),
+        };
+        if self.erased {
+            return Err(Error::Erased);
+        }
+        if self.is_paused(class) {
+            return Err(Error::Paused);
+        }
+        let key = EntryKey::new(class, context, original.unwrap_or(sample.text()).to_owned())?;
+        if self.deletions.contains_key(&key.fingerprint()) {
+            return Err(Error::Deleted);
+        }
+        if self.record_count() == Self::MAX_RECORDS {
+            return Err(Error::Limit);
+        }
+        let id = self.next_id()?;
+        self.events.insert(id, LearningEvent { id, key });
+        Ok(id)
+    }
+    pub fn undo(&mut self, id: EventId) -> Result<bool, Error> {
+        if self.undone.contains(&id) {
+            return Ok(false);
+        }
+        if self.events.remove(&id).is_none() {
+            return Err(Error::NotFound);
+        }
+        self.undone.insert(id);
+        Ok(true)
+    }
+    /// Delete all contributions to this semantic key and permanently block relearning it in
+    /// this dataset. Tombstone has only a SHA-256 fingerprint, never the word/context payload.
+    pub fn delete_key(&mut self, key: &EntryKey) -> Result<EventId, Error> {
+        if self.erased {
+            return Err(Error::Erased);
+        }
+        key.validate()?;
+        let hash = key.fingerprint();
+        if let Some(id) = self.deletions.get(&hash) {
+            return Ok(*id);
+        }
+        if self.record_count() == Self::MAX_RECORDS && self.frequency(key) == 0 {
+            return Err(Error::Limit);
+        }
+        let id = self.next_id()?;
+        self.events.retain(|_, e| e.key.fingerprint() != hash);
+        self.deletions.insert(hash, id);
+        Ok(id)
+    }
+    /// Irreversible dataset-wide delete-wins tombstone. To relearn after an explicit account
+    /// reset, create a NEW dataset ID and coordinate it with every sync peer; do not clear this.
+    pub fn delete_all(&mut self) {
+        self.events.clear();
+        self.undone.clear();
+        self.deletions.clear();
+        self.erased = true;
+    }
+    pub fn export(&self) -> Snapshot {
+        Snapshot {
+            version: 1,
+            dataset: self.dataset,
+            clock: self.clock,
+            events: self.events.values().cloned().collect(),
+            undone: self.undone.iter().copied().collect(),
+            deletions: self
+                .deletions
+                .iter()
+                .map(|(key_hash, id)| Deletion {
+                    id: *id,
+                    key_hash: *key_hash,
+                })
+                .collect(),
+            erased: self.erased,
+        }
+    }
+    /// Atomic, bounded, commutative/idempotent merge of TRUSTED authenticated personal data.
+    /// Imported events are historical data, not new runtime LearningSamples or write authority.
+    pub fn merge(&mut self, snapshot: Snapshot) -> Result<(), Error> {
+        if snapshot.version != 1 {
+            return Err(Error::InvalidSnapshot);
+        }
+        if snapshot.dataset != self.dataset {
+            return Err(Error::WrongDataset);
+        }
+        if snapshot
+            .events
+            .len()
+            .saturating_add(snapshot.undone.len())
+            .saturating_add(snapshot.deletions.len())
+            > Self::MAX_RECORDS
+        {
+            return Err(Error::Limit);
+        }
+        if snapshot.erased
+            && (!snapshot.events.is_empty()
+                || !snapshot.undone.is_empty()
+                || !snapshot.deletions.is_empty())
+        {
+            return Err(Error::InvalidSnapshot);
+        }
+        let mut incoming = BTreeMap::new();
+        for event in snapshot.events {
+            if !event.id.valid() || event.id.sequence > snapshot.clock {
+                return Err(Error::InvalidSnapshot);
+            }
+            event.key.validate()?;
+            if let Some(old) = incoming.insert(event.id, event.clone()) {
+                if old != event {
+                    return Err(Error::Conflict);
+                }
+            }
+        }
+        for id in snapshot
+            .undone
+            .iter()
+            .chain(snapshot.deletions.iter().map(|d| &d.id))
+        {
+            if !id.valid() || id.sequence > snapshot.clock {
+                return Err(Error::InvalidSnapshot);
+            }
+        }
+        // A durable ID cannot describe both an add and a delete, or delete two keys.
+        let mut delete_ids: BTreeMap<EventId, KeyHash> = self
+            .deletions
+            .iter()
+            .map(|(hash, id)| (*id, *hash))
+            .collect();
+        for deletion in &snapshot.deletions {
+            if self.events.contains_key(&deletion.id)
+                || incoming.contains_key(&deletion.id)
+                || self.undone.contains(&deletion.id)
+                || snapshot.undone.contains(&deletion.id)
+            {
+                return Err(Error::Conflict);
+            }
+            if let Some(hash) = delete_ids.insert(deletion.id, deletion.key_hash) {
+                if hash != deletion.key_hash {
+                    return Err(Error::Conflict);
+                }
+            }
+        }
+        if incoming.keys().any(|id| delete_ids.contains_key(id)) {
+            return Err(Error::Conflict);
+        }
+        let mut next = self.staged_copy();
+        next.clock = next.clock.max(snapshot.clock);
+        if next.erased || snapshot.erased {
+            next.delete_all();
+            *self = next;
+            return Ok(());
+        }
+        next.undone.extend(snapshot.undone);
+        for deletion in snapshot.deletions {
+            next.deletions
+                .entry(deletion.key_hash)
+                .and_modify(|id| *id = (*id).min(deletion.id))
+                .or_insert(deletion.id);
+        }
+        for (id, event) in incoming {
+            if let Some(old) = next.events.get(&id) {
+                if old != &event {
+                    return Err(Error::Conflict);
+                }
+            }
+            if !next.undone.contains(&id) && !next.deletions.contains_key(&event.key.fingerprint())
+            {
+                next.events.insert(id, event);
+            }
+        }
+        next.events.retain(|id, e| {
+            !next.undone.contains(id) && !next.deletions.contains_key(&e.key.fingerprint())
+        });
+        if next.record_count() > Self::MAX_RECORDS {
+            return Err(Error::Limit);
+        }
+        *self = next;
+        Ok(())
+    }
+    // Not a public Clone: cloning a writable replica would fork its durable ID allocator.
+    fn staged_copy(&self) -> Self {
+        Self {
+            dataset: self.dataset,
+            replica: self.replica,
+            clock: self.clock,
+            events: self.events.clone(),
+            undone: self.undone.clone(),
+            deletions: self.deletions.clone(),
+            erased: self.erased,
+            paused: self.paused,
+        }
+    }
+    fn next_id(&mut self) -> Result<EventId, Error> {
+        let next = self.clock.checked_add(1).ok_or(Error::CounterExhausted)?;
+        self.clock = next;
+        Ok(EventId {
+            replica: self.replica,
+            sequence: next,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ime_transaction::{
+        Candidate, CandidateId, CandidateSource, Dispatch, FieldKind, PrivacyPolicy, SessionId,
+        Target, WriteResult,
+    };
+    fn editor() -> ImeTransaction {
+        let mut ime = ImeTransaction::new(SessionId(42));
+        ime.enter_editor(
+            PrivacyPolicy {
+                field: FieldKind::Normal,
+                allow_personalization: true,
+            },
+            Target::Verified,
+        )
+        .unwrap();
+        ime
+    }
+    fn ack(ime: &mut ImeTransaction, result: WriteResult) -> Option<LearningSample> {
+        ime.refresh(0..0, "nihao", "", "").unwrap();
+        let ticket = ime.reserve_candidates(CandidateSource::Local).unwrap();
+        ime.publish(
+            ticket,
+            vec![Candidate::new(CandidateId(1), "你好".into(), 0..5)],
+        )
+        .unwrap();
+        let lock = ime
+            .preferred_press(ime.snapshot().unwrap().candidate_revision())
+            .unwrap();
+        ime.pending_commit(lock).unwrap();
+        let Dispatch::Write(w) = ime
+            .host_write(ime.scope(), ime.replace_anchor(), Target::Verified)
+            .unwrap()
+        else {
+            panic!()
+        };
+        ime.ack(w.token, result).unwrap();
+        ime.take_learning()
+    }
+    fn learn(store: &mut LearningStore, ime: &mut ImeTransaction, semantics: Semantics) -> EventId {
+        let sample = ack(ime, WriteResult::Applied).unwrap();
+        store.record(sample, ime, semantics).unwrap()
+    }
+    fn word() -> EntryKey {
+        EntryKey::new(Class::FrequentWord, None, "你好".into()).unwrap()
+    }
+
+    #[test]
+    fn confirmed_samples_count_once_per_event_and_undo_is_an_idempotent_inverse() {
+        let mut ime = editor();
+        let mut store = LearningStore::new(1, 10).unwrap();
+        let first = learn(&mut store, &mut ime, Semantics::FrequentWord);
+        let second = learn(&mut store, &mut ime, Semantics::FrequentWord);
+        assert_ne!(first, second);
+        assert_eq!(store.frequency(&word()), 2);
+        assert_eq!(store.undo(first), Ok(true));
+        assert_eq!(store.undo(first), Ok(false));
+        assert_eq!(store.frequency(&word()), 1);
+        let snapshot = store.export();
+        store.merge(snapshot.clone()).unwrap();
+        store.merge(snapshot).unwrap();
+        assert_eq!(store.frequency(&word()), 1);
+        assert_eq!(store.export().undone(), &[first]);
+        assert!(ime.take_learning().is_none());
+    }
+    #[test]
+    fn classes_are_independent_and_pause_does_not_destroy_existing_frequencies() {
+        let mut ime = editor();
+        let mut store = LearningStore::new(1, 10).unwrap();
+        learn(&mut store, &mut ime, Semantics::FrequentWord);
+        learn(
+            &mut store,
+            &mut ime,
+            Semantics::PersonalCorrection {
+                original: "拟好".into(),
+            },
+        );
+        learn(
+            &mut store,
+            &mut ime,
+            Semantics::Association {
+                previous: "世界".into(),
+            },
+        );
+        for (class, context) in [
+            (Class::FrequentWord, None),
+            (Class::PersonalCorrection, Some("拟好")),
+            (Class::Association, Some("世界")),
+        ] {
+            assert_eq!(
+                store.frequency(
+                    &EntryKey::new(class, context.map(str::to_owned), "你好".into()).unwrap()
+                ),
+                1
+            );
+            store.pause(class, true);
+            let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+            let semantics = match class {
+                Class::FrequentWord => Semantics::FrequentWord,
+                Class::PersonalCorrection => Semantics::PersonalCorrection {
+                    original: "拟好".into(),
+                },
+                Class::Association => Semantics::Association {
+                    previous: "世界".into(),
+                },
+            };
+            assert_eq!(store.record(sample, &ime, semantics), Err(Error::Paused));
+            store.pause(class, false);
+        }
+        assert_eq!(store.record_count(), 3);
+    }
+    #[test]
+    fn unknown_cancelled_restricted_disabled_and_stale_authorizations_do_not_learn() {
+        for result in [WriteResult::OutcomeUnknown, WriteResult::NotApplied] {
+            assert!(ack(&mut editor(), result).is_none());
+        }
+        let mut store = LearningStore::new(1, 10).unwrap();
+        for field in [FieldKind::Password, FieldKind::Unknown, FieldKind::Normal] {
+            let mut ime = editor();
+            let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+            ime.enter_editor(
+                PrivacyPolicy {
+                    field,
+                    allow_personalization: false,
+                },
+                Target::Verified,
+            )
+            .unwrap();
+            assert_eq!(
+                store.record(sample, &ime, Semantics::FrequentWord),
+                Err(Error::PrivacyDenied)
+            );
+            ime.refresh(0..0, "raw", "", "").unwrap();
+            ime.cancel().unwrap();
+            assert!(ime.take_learning().is_none());
+        }
+        let mut ime = editor();
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        ime.refresh(0..0, "manual", "", "").unwrap();
+        assert_eq!(
+            store.record(sample, &ime, Semantics::FrequentWord),
+            Err(Error::StaleSample)
+        );
+        assert_eq!(store.record_count(), 0);
+    }
+    #[test]
+    fn imported_undo_can_arrive_before_its_event_without_resurrection() {
+        let mut ime = editor();
+        let mut a = LearningStore::new(1, 10).unwrap();
+        let id = learn(&mut a, &mut ime, Semantics::FrequentWord);
+        let before = a.export();
+        a.undo(id).unwrap();
+        let undone = a.export();
+        let mut b = LearningStore::new(1, 20).unwrap();
+        b.merge(undone).unwrap();
+        b.merge(before.clone()).unwrap();
+        b.merge(before).unwrap();
+        assert_eq!(b.frequency(&word()), 0);
+        assert_eq!(b.export().undone(), &[id]);
+    }
+    #[test]
+    fn permanent_key_delete_purges_text_and_wins_over_late_offline_events() {
+        let mut ime = editor();
+        let mut a = LearningStore::new(1, 10).unwrap();
+        learn(&mut a, &mut ime, Semantics::FrequentWord);
+        let before = a.export();
+        let deletion = a.delete_key(&word()).unwrap();
+        assert_eq!(a.delete_key(&word()), Ok(deletion));
+        let encoded = a.export().encode().unwrap();
+        assert!(!encoded.contains("你好"));
+        let mut offline = LearningStore::new(1, 20).unwrap();
+        offline.merge(before.clone()).unwrap();
+        learn(&mut offline, &mut ime, Semantics::FrequentWord);
+        a.merge(offline.export()).unwrap();
+        assert_eq!(a.frequency(&word()), 0);
+        offline.merge(a.export()).unwrap();
+        offline.merge(before).unwrap();
+        assert_eq!(offline.frequency(&word()), 0);
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        assert_eq!(
+            offline.record(sample, &ime, Semantics::FrequentWord),
+            Err(Error::Deleted)
+        );
+        assert_eq!(
+            a.export().encode().unwrap(),
+            offline.export().encode().unwrap()
+        );
+    }
+    #[test]
+    fn delete_all_is_a_syncable_irreversible_dataset_tombstone() {
+        let mut ime = editor();
+        let mut a = LearningStore::new(1, 10).unwrap();
+        learn(&mut a, &mut ime, Semantics::FrequentWord);
+        let old = a.export();
+        a.delete_all();
+        a.merge(old.clone()).unwrap();
+        assert!(a.export().erased());
+        assert_eq!(a.record_count(), 0);
+        assert!(!a.export().encode().unwrap().contains("你好"));
+        let mut b = LearningStore::new(1, 20).unwrap();
+        b.merge(old).unwrap();
+        b.merge(a.export()).unwrap();
+        assert!(b.export().erased());
+        assert_eq!(b.record_count(), 0);
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        assert_eq!(
+            b.record(sample, &ime, Semantics::FrequentWord),
+            Err(Error::Erased)
+        );
+    }
+    #[test]
+    fn snapshots_exclude_runtime_and_merge_does_not_import_pause_or_authority() {
+        let mut ime = editor();
+        let mut a = LearningStore::new(1, u128::MAX).unwrap();
+        let id = learn(&mut a, &mut ime, Semantics::FrequentWord);
+        a.pause(Class::FrequentWord, true);
+        let encoded = a.export().encode().unwrap();
+        for runtime in [
+            "session",
+            "scope",
+            "editor",
+            "candidate",
+            "paused",
+            "audio",
+            "token",
+        ] {
+            assert!(!encoded.contains(runtime));
+        }
+        let snapshot = Snapshot::decode(&encoded).unwrap();
+        let mut b = LearningStore::new(1, 20).unwrap();
+        b.merge(snapshot).unwrap();
+        assert!(!b.is_paused(Class::FrequentWord));
+        assert_eq!(b.frequency(&word()), 1);
+        let new_id = learn(&mut b, &mut ime, Semantics::FrequentWord);
+        assert!(new_id.sequence > id.sequence);
+        let mut wrong = LearningStore::new(2, 20).unwrap();
+        assert_eq!(wrong.merge(a.export()), Err(Error::WrongDataset));
+    }
+    #[test]
+    fn invalid_snapshots_conflicts_and_budget_fail_atomically() {
+        let mut ime = editor();
+        let mut a = LearningStore::new(1, 10).unwrap();
+        learn(&mut a, &mut ime, Semantics::FrequentWord);
+        let saved = a.export().encode().unwrap();
+        let mut conflict = a.export();
+        conflict.events[0].key.word = "冲突".into();
+        assert_eq!(a.merge(conflict), Err(Error::Conflict));
+        assert_eq!(a.export().encode().unwrap(), saved);
+        let mut bad = a.export();
+        bad.clock = 0;
+        assert_eq!(a.merge(bad), Err(Error::InvalidSnapshot));
+        let mut large = a.export();
+        large.undone = vec![
+            EventId {
+                replica: 99,
+                sequence: 1
+            };
+            LearningStore::MAX_RECORDS
+        ];
+        assert_eq!(a.merge(large), Err(Error::Limit));
+        assert_eq!(a.export().encode().unwrap(), saved);
+        let mut full = a.export();
+        full.events.clear();
+        full.clock = 4096;
+        full.undone = (1..=4096)
+            .map(|sequence| EventId {
+                replica: 99,
+                sequence,
+            })
+            .collect();
+        let mut b = LearningStore::new(1, 20).unwrap();
+        b.merge(full).unwrap();
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        assert_eq!(
+            b.record(sample, &ime, Semantics::FrequentWord),
+            Err(Error::Limit)
+        );
+        assert_eq!(b.delete_key(&word()), Err(Error::Limit));
+        a.clock = u64::MAX;
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        assert_eq!(
+            a.record(sample, &ime, Semantics::FrequentWord),
+            Err(Error::CounterExhausted)
+        );
+        assert!(matches!(
+            Snapshot::decode(&" ".repeat(Snapshot::MAX_BYTES + 1)),
+            Err(Error::Limit)
+        ));
+        assert!(EntryKey::new(
+            Class::PersonalCorrection,
+            Some("你好".into()),
+            "你好".into()
+        )
+        .is_err());
+        assert!(EntryKey::new(Class::FrequentWord, None, "a".repeat(129)).is_err());
+    }
+    #[test]
+    fn schema_identity_collisions_and_delete_merge_orders_are_checked() {
+        let mut ime = editor();
+        let mut a = LearningStore::new(1, 10).unwrap();
+        let id = learn(&mut a, &mut ime, Semantics::FrequentWord);
+        let before = a.export();
+        let saved = before.encode().unwrap();
+        let mut bad = before.clone();
+        bad.version = 2;
+        assert_eq!(a.merge(bad), Err(Error::InvalidSnapshot));
+        let mut bad = before.clone();
+        bad.events[0].id.replica = 0;
+        assert_eq!(a.merge(bad), Err(Error::InvalidSnapshot));
+        let mut bad = before.clone();
+        bad.deletions.push(Deletion {
+            id,
+            key_hash: word().fingerprint(),
+        });
+        assert_eq!(a.merge(bad), Err(Error::Conflict));
+        assert_eq!(a.export().encode().unwrap(), saved);
+        a.delete_key(&word()).unwrap();
+        let mut b = LearningStore::new(1, 20).unwrap();
+        b.merge(a.export()).unwrap();
+        b.merge(before.clone()).unwrap();
+        let mut c = LearningStore::new(1, 30).unwrap();
+        c.merge(before).unwrap();
+        c.merge(a.export()).unwrap();
+        assert_eq!(b.export().encode().unwrap(), c.export().encode().unwrap());
+        assert_eq!(b.frequency(&word()), 0);
+        let mut bad = a.export();
+        let mut another = bad.deletions[0].clone();
+        another.key_hash = EntryKey::new(Class::FrequentWord, None, "其它".into())
+            .unwrap()
+            .fingerprint();
+        bad.deletions.push(another);
+        assert_eq!(a.merge(bad), Err(Error::Conflict));
+        let mut bad = a.export();
+        bad.erased = true;
+        assert_eq!(a.merge(bad), Err(Error::InvalidSnapshot));
+    }
+
+    #[test]
+    fn deterministic_1000_event_inverse_merge_baseline() {
+        let mut a = LearningStore::new(1, 10).unwrap();
+        let mut b = LearningStore::new(1, 20).unwrap();
+        let mut ime = editor();
+        for n in 0..1000 {
+            let id = learn(&mut a, &mut ime, Semantics::FrequentWord);
+            if n % 5 == 0 {
+                a.undo(id).unwrap();
+            }
+            if n % 100 == 0 {
+                let snapshot = a.export();
+                b.merge(snapshot.clone()).unwrap();
+                b.merge(snapshot).unwrap();
+            }
+        }
+        b.merge(a.export()).unwrap();
+        a.merge(b.export()).unwrap();
+        assert_eq!(a.frequency(&word()), 800);
+        assert_eq!(b.frequency(&word()), 800);
+        assert_eq!(a.export().undone().len(), 200);
+        assert_eq!(a.export().encode().unwrap(), b.export().encode().unwrap());
+    }
+}

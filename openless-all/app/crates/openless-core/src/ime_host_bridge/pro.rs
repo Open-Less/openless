@@ -1,0 +1,326 @@
+//! Ticketed Chinese queries and finite local expansions. No host edits outside commit().
+use super::*;
+use crate::ime_pro::{self as features, Clock, Config, Query};
+#[derive(Default)]
+pub(super) struct ProState {
+    pub config: Config,
+    pub pending: Option<Pending>,
+    pub t9_lock: Option<(String, String, Id)>,
+    pub clipboard: crate::ime_fourteen::Clipboard,
+    pub originals: BTreeMap<String, String>,
+}
+pub(super) struct Pending {
+    id: Id,
+    scope: tx::Scope,
+    input: String,
+    queries: Vec<Query>,
+    reservation: tx::CandidateRequest,
+}
+fn error(e: features::Error) -> Error {
+    match e {
+        features::Error::Privacy => Error::PrivacyDenied,
+        features::Error::Limit => Error::Limit,
+        _ => Error::InvalidInput,
+    }
+}
+impl Controller {
+    pub(super) fn set_script(
+        &mut self,
+        traditional: bool,
+        host: &mut impl HostExecutor,
+    ) -> Result<(), Error> {
+        let s = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+        let raw_preferred = s.preferred().id().0 == 0;
+        let mut originals = BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let candidates = s
+            .candidates()
+            .iter()
+            .filter_map(|c| {
+                let original = self
+                    .pro
+                    .originals
+                    .get(c.text())
+                    .map(String::as_str)
+                    .unwrap_or(c.text());
+                let text = crate::ime_fourteen::script(original, traditional);
+                if !seen.insert(text.clone()) {
+                    return None;
+                }
+                originals.insert(text.clone(), original.to_string());
+                Some(tx::Candidate::new(c.id(), text, c.consume_range()))
+            })
+            .collect();
+        self.expire(host);
+        self.pro.config.traditional = traditional;
+        self.pro.originals = originals;
+        let request = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        if raw_preferred {
+            self.transaction
+                .publish_raw_preferred(request, candidates)?;
+        } else {
+            self.transaction.publish(request, candidates)?;
+        }
+        Ok(())
+    }
+    pub(super) fn configure_pro(
+        &mut self,
+        config: Config,
+        host: &mut impl HostExecutor,
+    ) -> Result<(), Error> {
+        self.advanced(self.transaction.scope().into())?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if !self.composition.is_empty() {
+            return Err(Error::Busy);
+        }
+        config.validate().map_err(error)?;
+        self.expire(host);
+        self.pro.t9_lock = None;
+        self.pro.originals.clear();
+        if !config.clipboard {
+            self.pro.clipboard.clear();
+        }
+        self.pro.config = config;
+        Ok(())
+    }
+    pub(super) fn plan_pro(
+        &mut self,
+        scope: Scope,
+        input: String,
+        english: bool,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let policy = self.advanced(scope)?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if input.is_empty()
+            || self
+                .transaction
+                .snapshot()
+                .is_none_or(|s| s.raw().text() != input)
+        {
+            return Err(Error::StaleScope);
+        }
+        let prefix = self
+            .pro
+            .t9_lock
+            .as_ref()
+            .filter(|(raw, _, revision)| {
+                input.starts_with(raw) && *revision == self.document_revision
+            })
+            .map(|(_, s, _)| s.as_str())
+            .unwrap_or("");
+        let mut queries = features::plan_prefix(policy, &self.pro.config, &input, english, prefix)
+            .map_err(error)?;
+        if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
+            for text in self.lexicon.initial_queries(&input) {
+                if queries.len() == 8 {
+                    break;
+                }
+                if !queries.iter().any(|q| q.text == text) {
+                    queries.push(Query {
+                        text,
+                        cost: self.pro.config.penalty,
+                    });
+                }
+            }
+        }
+        let syllables = if self.pro.config.t9
+            && !self.pro.config.scheme.is_wubi()
+            && input.len() <= 32
+            && !english
+            && input.bytes().all(|b| (b'2'..=b'9').contains(&b))
+        {
+            crate::ime_fourteen::t9(&input, prefix)
+                .map_err(error)?
+                .syllables
+        } else {
+            vec![]
+        };
+        let id = self.handle_id()?;
+        let reservation = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        events.push(Event::ProPlanned {
+            ticket: id,
+            queries: queries.iter().map(|q| q.text.clone()).collect(),
+            syllables,
+        });
+        self.pro.pending = Some(Pending {
+            id,
+            scope: self.transaction.scope(),
+            input,
+            queries,
+            reservation,
+        });
+        Ok(())
+    }
+    pub(super) fn publish_pro(
+        &mut self,
+        ticket: Id,
+        results: Vec<Vec<String>>,
+        clock: Clock,
+        host: &mut impl HostExecutor,
+    ) -> Result<(), Error> {
+        let policy = self.advanced(self.transaction.scope().into())?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if self.pro.pending.as_ref().is_none_or(|p| p.id != ticket) {
+            return Err(Error::StaleHandle);
+        }
+        let p = self.pro.pending.take().ok_or(Error::StaleHandle)?;
+        if p.scope != self.transaction.scope()
+            || self
+                .transaction
+                .snapshot()
+                .is_none_or(|s| s.raw().text() != p.input)
+        {
+            return Err(Error::StaleScope);
+        }
+        if results.len() != p.queries.len()
+            || results
+                .iter()
+                .any(|v| v.len() > 16 || v.iter().any(|s| s.is_empty() || !short_text(s, 4096)))
+        {
+            return Err(Error::Limit);
+        }
+        let mut texts: Vec<(String, u16)> = vec![];
+        // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
+        // before later paths (e.g. ni'hao) contribute even their first candidate.
+        for row in 0..16 {
+            for (query, rows) in p.queries.iter().zip(&results) {
+                let Some(text) = rows.get(row) else {
+                    continue;
+                };
+                if text == &p.input {
+                    continue;
+                }
+                if let Some((_, cost)) = texts.iter_mut().find(|(s, _)| s == text) {
+                    *cost = (*cost).min(query.cost);
+                } else if texts.len() < 28 {
+                    texts.push((text.clone(), query.cost));
+                }
+            }
+        }
+        let mut metadata = vec![rerank::RerankCandidate::new(
+            0,
+            p.input.clone(),
+            rerank::Origin::Raw,
+        )];
+        for (i, (text, _)) in texts.iter().enumerate() {
+            metadata.push(
+                rerank::RerankCandidate::new((i + 1) as u64, text.clone(), rerank::Origin::Local)
+                    .with_flags(false, false, true),
+            );
+        }
+        let signals = rerank::Signals::new(
+            policy,
+            None,
+            Some(&self.learning as &dyn rerank::FrequencyLookup),
+            Some(&self.rejection as &dyn rerank::RejectionLookup),
+        );
+        let result = rerank::WeightedReranker::new(self.rerank_weights)?.rerank_with_scores(
+            &rerank::RerankRequest {
+                input: &p.input,
+                candidates: &metadata,
+                signals: &signals,
+            },
+            None,
+        )?;
+        let raw_score = result
+            .ranked
+            .iter()
+            .find(|c| c.id == 0)
+            .map(|c| c.score)
+            .unwrap_or(0);
+        // Common technical abbreviations remain a raw-first escape in Chinese mode unless
+        // the exact decoder already provides an ASCII spelling (e.g. CPU). Full pinyin's
+        // zero-cost candidates still outrank every initial-recall lane below.
+        let abbreviation = [
+            "cpu", "gpu", "http", "https", "url", "sdk", "usb", "pdf", "tcp", "udp", "dns", "sql",
+            "html", "css", "xml", "json",
+        ]
+        .contains(&p.input.as_str())
+            && !texts
+                .iter()
+                .any(|(text, cost)| *cost == 0 && text.is_ascii());
+        let prefer_raw = abbreviation || result.ranked.first().is_some_and(|c| c.id == 0);
+        let mut ranked: Vec<_> = result
+            .ranked
+            .into_iter()
+            .filter(|c| c.id != 0)
+            .filter_map(|c| {
+                let cost = texts[c.id as usize - 1].1;
+                let adjusted = c.score - i64::from(cost) / 100;
+                if cost > 0 && adjusted <= raw_score {
+                    return None;
+                }
+                Some((c.text, cost, adjusted))
+            })
+            .collect();
+        ranked.sort_by(|a, b| (a.1 != 0).cmp(&(b.1 != 0)).then(b.2.cmp(&a.2)));
+        let mut extra = features::extras(
+            policy,
+            &self.pro.config,
+            &p.input,
+            ranked.first().map(|r| r.0.as_str()),
+            clock,
+        )
+        .map_err(error)?;
+        // advanced() above enforces normal/verified fields before any asset lookup.
+        // Append only: emoji must never displace the raw or first ordinary candidate.
+        if self.pro.config.emoji {
+            let key = ranked.first().map_or(p.input.as_str(), |r| r.0.as_str());
+            for text in self.lexicon.emoji(key) {
+                if !extra.iter().any(|(s, _)| s == &text) {
+                    extra.push((text, false));
+                }
+            }
+        }
+        let mut output: Vec<String> = extra
+            .iter()
+            .filter(|(_, snippet)| *snippet)
+            .map(|(s, _)| s.clone())
+            .collect();
+        let snippet = !output.is_empty();
+        output.extend(ranked.into_iter().map(|r| r.0));
+        let no_words = output.is_empty();
+        output.extend(
+            extra
+                .into_iter()
+                .filter(|(_, snippet)| !*snippet)
+                .map(|(s, _)| s),
+        );
+        self.pro.originals.clear();
+        for text in &mut output {
+            let original = text.clone();
+            *text = crate::ime_fourteen::script(&original, self.pro.config.traditional);
+            self.pro.originals.entry(text.clone()).or_insert(original);
+        }
+        let mut seen = std::collections::HashSet::new();
+        output.retain(|s| s != &p.input && seen.insert(s.clone()));
+        output.truncate(32);
+        let converted = output
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                tx::Candidate::new(
+                    tx::CandidateId(i as u64 + 1),
+                    text,
+                    0..p.input.chars().count(),
+                )
+            })
+            .collect();
+        if no_words || (prefer_raw && !snippet) {
+            self.transaction
+                .publish_raw_preferred(p.reservation, converted)?
+        } else {
+            self.transaction.publish(p.reservation, converted)?
+        }
+        if !self.daily.preferences.is_empty() {
+            self.daily_reorder()?
+        }
+        Ok(())
+    }
+}

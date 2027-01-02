@@ -10,6 +10,11 @@ use crate::types::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+fn restore_write_error(domain: &'static str, error: crate::BackendError) -> DocumentError {
+    log::warn!(target: "openless_sync_restore", "stage=write domain={domain} code={:?}", error.code);
+    DocumentError::CaptureFailed
+}
+
 struct NativeRestore {
     preferences: Value,
     ui: SecretJson,
@@ -51,6 +56,10 @@ pub(super) fn canonicalize_native_documents(
             DocumentKind::Dictionary => serde_json::to_value(typed::<DictionaryEntry>(&original)?),
             DocumentKind::Corrections => serde_json::to_value(typed::<CorrectionRule>(&original)?),
             DocumentKind::History => serde_json::to_value(typed::<DictationSession>(&original)?),
+            DocumentKind::Channels => serde_json::to_value(typed::<ChannelRecord>(&original)?),
+            DocumentKind::ProviderCredentials => serde_json::to_value(typed::<ProviderCredentialRecord>(&original)?),
+            DocumentKind::VocabularyPresets => serde_json::to_value(typed::<VocabularyPresetRecord>(&original)?),
+            DocumentKind::Activity => serde_json::to_value(typed::<ActivityRecord>(&original)?),
             DocumentKind::StylePacks => {
                 let mut record: StylePackRecord = typed(&original)?;
                 let pack: crate::style_packs::StylePack = typed(record.pack.expose())?;
@@ -85,54 +94,50 @@ pub(super) fn canonicalize_native_documents(
     // Older sync snapshots kept public provider settings only in the
     // credential record. Normalize those records into the channel projection
     // before restore verification so legacy snapshots remain round-trippable.
-    let public_accounts: Vec<(String, std::collections::BTreeMap<String, String>)> = set
-        .documents
-        .iter()
-        .filter(|doc| doc.kind == DocumentKind::ProviderCredentials)
-        .filter_map(|doc| {
-            let record: ProviderCredentialRecord = typed(&doc.value).ok()?;
-            Some((doc.id.clone(), record.accounts.clone()))
-        })
-        .collect();
+    let mut credentials: std::collections::BTreeMap<String, ProviderCredentialRecord> = set
+        .documents.iter().filter(|doc| doc.kind == DocumentKind::ProviderCredentials)
+        .map(|doc| typed(&doc.value).map(|record| (doc.id.clone(), record)))
+        .collect::<DocumentResult<_>>()?;
     for channel in set
         .documents
         .iter_mut()
         .filter(|doc| doc.kind == DocumentKind::Channels)
     {
-        let Some((_, accounts)) = public_accounts.iter().find(|(id, _)| id == &channel.id) else {
-            continue;
-        };
-        let record: ChannelRecord = typed(&channel.value)?;
-        let public: std::collections::BTreeMap<_, _> = accounts
-            .iter()
-            .filter(|(account, value)| {
-                crate::cloud_sync_e2ee_documents::registry::public_credential_account(
-                    record.namespace,
-                    account,
-                ) && crate::cloud_sync_e2ee_documents::registry::public_credential_value_safe(
-                    account, value,
-                )
-            })
-            .map(|(account, value)| (account.clone(), value.clone()))
-            .collect();
-        if public.is_empty() {
-            continue;
-        }
-        let object = channel
-            .value
-            .as_object_mut()
-            .ok_or(DocumentError::InvalidDocument)?;
-        let configuration = object
-            .entry("configuration")
-            .or_insert_with(|| serde_json::json!({}));
-        let configuration = configuration
-            .as_object_mut()
-            .ok_or(DocumentError::InvalidDocument)?;
-        for (account, value) in public {
-            configuration.entry(account).or_insert(Value::String(value));
-        }
+        let accounts = credentials.get_mut(&channel.id).ok_or(DocumentError::InvalidReference)?;
+        let mut record: ChannelRecord = typed(&channel.value)?;
+        canonicalize_channel_pair(&mut record, accounts)?;
+        channel.value = serde_json::to_value(record).map_err(|_| DocumentError::InvalidDocument)?;
+    }
+    for doc in set.documents.iter_mut().filter(|doc| doc.kind == DocumentKind::ProviderCredentials) {
+        doc.value = serde_json::to_value(credentials.get(&doc.id).ok_or(DocumentError::InvalidReference)?)
+            .map_err(|_| DocumentError::InvalidDocument)?;
     }
     validate_sync_documents(set, desired.observed_revision())
+}
+
+fn canonicalize_channel_pair(channel: &mut ChannelRecord, credentials: &mut ProviderCredentialRecord) -> DocumentResult<()> {
+    use crate::cloud_sync_e2ee_documents::registry::{public_credential_account, public_credential_value_safe};
+    for (account, value) in &channel.configuration {
+        if credentials.accounts.get(account).is_some_and(|old| old != value) {
+            return Err(DocumentError::InvalidDocument);
+        }
+        credentials.accounts.entry(account.clone()).or_insert_with(|| value.clone());
+    }
+    for (account, value) in &credentials.accounts {
+        if public_credential_account(channel.namespace, account) && public_credential_value_safe(account, value) {
+            channel.configuration.entry(account.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn canonicalize_profile_channels(profile: &mut DeviceProfileRecord) -> DocumentResult<()> {
+    for channel in &mut profile.channels {
+        let credentials = profile.provider_credentials.iter_mut().find(|record| record.namespace == channel.namespace && record.channel_id == channel.id)
+            .ok_or(DocumentError::InvalidReference)?;
+        canonicalize_channel_pair(channel, credentials)?;
+    }
+    Ok(())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -536,44 +541,44 @@ impl CoreSyncStore {
     ) -> DocumentResult<()> {
         let prepared = self
             .preflight_native(scope, desired, permit, allow_salvage)
-            .await?;
+            .await.inspect_err(|error| log::warn!(target: "openless_sync_restore", "stage=preflight error={error}"))?;
         let repositories = &self.inner.repositories;
         // The durable before/after journal and recovery marker already exist here.
         repositories
             .vocabulary
             .sync_replace_all(&prepared.dictionary, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("dictionary", e))?;
         repositories
             .correction_rules
             .sync_replace_all(&prepared.corrections, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("corrections", e))?;
         repositories
             .history
             .sync_replace_all(&prepared.history, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("history", e))?;
         repositories
             .activity
             .sync_replace_records(&prepared.activity, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("activity", e))?;
         crate::vocabulary::save_vocab_presets_for_sync(
             &self.inner.data_dir,
             &prepared.presets,
             permit,
         )
-        .map_err(|_| DocumentError::CaptureFailed)?;
+        .map_err(|e| restore_write_error("vocabulary_presets", e))?;
         repositories
             .style_packs
             .sync_replace_all(&prepared.styles, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("styles", e))?;
         repositories
             .preferences
             .sync_replace_raw(prepared.preferences, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("preferences", e))?;
         self.inner
             .credentials
             .replace_sync_credentials(prepared.credentials, permit)
             .await
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|e| restore_write_error("credentials", e))?;
         self.inner
             .extensions
             .write_device(DeviceExtensionKey::UiPreferences, prepared.ui)

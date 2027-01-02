@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { frontendPolicy } from './harmony-frontend-fixture.mjs';
 
 const source = readFileSync(
   new URL('../../harmony/entry/src/main/ets/inputmethod/ClipboardHistory.ets', import.meta.url),
@@ -12,7 +13,7 @@ vm.runInNewContext(
   ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText,
-  { exports },
+  { exports, require: name => { assert.equal(name, './FrontendPolicy'); return frontendPolicy; } },
 );
 const history = new exports.ClipboardHistory();
 history.add('第一条');

@@ -1,0 +1,6 @@
+{
+  "float": [
+    { "name": "settings_sky_border_width", "value": "0.75vp" },
+    { "name": "settings_plain_border_width", "value": "1vp" }
+  ]
+}

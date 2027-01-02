@@ -32,6 +32,18 @@ async function write(alias: string, secret: Uint8Array): Promise<void> {
 }
 
 export async function publishVoiceConfiguration(): Promise<void> {
+  try { await publishSnapshot(); }
+  catch (error) {
+    // Never knowingly leave the old provider routable after a failed publication.
+    published = '';
+    const remove = new Map<asset.Tag, asset.Value>();
+    remove.set(asset.Tag.ALIAS, bytes(manifestAlias));
+    try { await asset.remove(remove); } catch (_) { console.warn('[OpenLess Voice Config] manifest removal unavailable'); }
+    throw new Error((error as Error)?.message || '语音配置同步失败');
+  }
+}
+
+async function publishSnapshot(): Promise<void> {
   const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync('__export_voice_configuration', '{}'));
   if (!reply.ok) throw new Error('语音配置读取失败');
   const snapshot = JSON.stringify(reply.value);
@@ -61,7 +73,7 @@ export async function publishVoiceConfiguration(): Promise<void> {
   } catch (_) { console.warn('[OpenLess Voice Config] old snapshot cleanup deferred'); }
 }
 
-export async function restoreVoiceConfiguration(): Promise<void> {
+export async function restoreVoiceConfiguration(stylesOnly: boolean = false): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const before = text(await read(manifestAlias));
@@ -75,9 +87,9 @@ export async function restoreVoiceConfiguration(): Promise<void> {
         payload.set(chunk, index * 1024);
       }
       if (text(await read(manifestAlias)) !== before) continue;
-      const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync('__import_voice_configuration', text(payload)));
+      const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync(stylesOnly ? '__import_ime_styles' : '__import_voice_configuration', text(payload)));
       if (!reply.ok) throw new Error('语音配置应用失败');
-      console.info('[OpenLess Voice Config] main application configuration restored');
+      if (!stylesOnly) console.info('[OpenLess Voice Config] main application configuration restored');
       return;
     } catch (error) {
       if (attempt === 2) throw new Error('语音配置同步失败，请先打开 OpenLess 主应用');
