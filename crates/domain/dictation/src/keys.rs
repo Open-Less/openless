@@ -54,7 +54,7 @@ pub(crate) struct Keys {
 pub(crate) fn valid(s: &Shortcut) -> bool {
     !s.chord.is_empty()
         && s.chord.iter().enumerate().all(|(i, k)| {
-            !matches!(k, Key::Escape)
+            !matches!(k, Key::Escape | Key::FinishRecording)
                 && !matches!(k,Key::Named(s) if s.trim().is_empty())
                 && !s.chord[..i].contains(k)
         })
@@ -91,13 +91,13 @@ impl Keys {
             self.held.retain(|k| k != &key);
         }
 
-        let bound = shortcut.is_some_and(|s| s.chord.contains(&key));
+        let bound = shortcut.is_some_and(|s| s.accepts(&key));
         if !bound
             && matches!(key, Key::Shift(_))
             && let Some(count) = quick
         {
             let alone = self.held.iter().all(|held| {
-                held == &key || (self.active && shortcut.is_some_and(|s| s.chord.contains(held)))
+                held == &key || (self.active && shortcut.is_some_and(|s| s.accepts(held)))
             });
             if alone {
                 if pressed {
@@ -119,7 +119,9 @@ impl Keys {
         if pressed
             && !self.active
             && self.held.len() == s.chord.len()
-            && s.chord.iter().all(|k| self.held.contains(k))
+            && s.chord
+                .iter()
+                .all(|k| self.held.iter().any(|held| k.matches_physical(held)))
         {
             self.active = true;
             return match s.gesture {
@@ -142,5 +144,32 @@ impl Keys {
             };
         }
         None
+    }
+}
+
+/// Recognize a non-dictation shortcut with the same timing and repeat suppression.
+/// A hold emits both edges, toggles and double taps only emit activation.
+pub struct GestureRecognizer {
+    shortcut: Shortcut,
+    keys: Keys,
+}
+
+impl GestureRecognizer {
+    pub fn new(shortcut: Shortcut) -> Result<Self, crate::Error> {
+        if !valid(&shortcut) {
+            return Err(crate::Error::InvalidSettings);
+        }
+        Ok(Self {
+            shortcut,
+            keys: Keys::default(),
+        })
+    }
+
+    pub fn key(&mut self, event: KeyEvent) -> Option<bool> {
+        match self.keys.event(event, Some(&self.shortcut), None)? {
+            Action::StartHold | Action::Toggle(_) => Some(true),
+            Action::ReleaseHold => Some(false),
+            Action::Translate | Action::Cancel => None,
+        }
     }
 }

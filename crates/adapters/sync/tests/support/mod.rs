@@ -32,6 +32,13 @@ impl Vault {
     }
 }
 impl CredentialVault for Vault {
+    fn belongs_to(&self, purpose: SecretPurpose, reference: &CredentialRef) -> bool {
+        match purpose {
+            SecretPurpose::SyncAccount => reference.slot() == "dav",
+            SecretPurpose::SyncDevice => reference.slot() == "device",
+            _ => false,
+        }
+    }
     fn store(
         &self,
         purpose: SecretPurpose,
@@ -110,14 +117,45 @@ pub struct Server(Arc<Mutex<Remote>>);
 #[derive(Default)]
 struct Remote {
     opens: usize,
+    account: Option<String>,
     etag: u64,
     files: BTreeMap<String, (String, Vec<u8>)>,
     interrupt: bool,
     pause: Option<Arc<Store>>,
+    during_identity: Option<Arc<Store>>,
 }
 pub struct Collection(Server, String);
 impl Directories for Server {
     type Dav = Collection;
+    fn principal<'a>(
+        &'a self,
+        _destination: &'a Destination,
+    ) -> BoxFuture<'a, Result<Option<String>, SyncError>> {
+        Box::pin(async move {
+            let pause = {
+                let mut remote = self.0.lock().unwrap();
+                if remote.etag > 0 {
+                    remote.during_identity.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(store) = pause {
+                let (revision, _) = SyncPreferences::load(&*store).await?;
+                store
+                    .save(revision, SyncSettings::Pending(consent(&[Scope::Core]).0))
+                    .await?;
+            }
+            Ok(Some(
+                self.0
+                    .lock()
+                    .unwrap()
+                    .account
+                    .clone()
+                    .unwrap_or_else(|| "original".into()),
+            ))
+        })
+    }
     fn open<'a>(
         &'a self,
         _: &'a Destination,
@@ -130,11 +168,25 @@ impl Directories for Server {
     }
 }
 impl Server {
+    pub fn contains_private(&self, phrase: &[u8]) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .any(|(_, bytes)| bytes.windows(phrase.len()).any(|part| part == phrase))
+    }
+    pub fn pause_during_identity(&self, store: Arc<Store>) {
+        self.0.lock().unwrap().during_identity = Some(store);
+    }
     pub fn pause_after_upload(&self, store: Arc<Store>) {
         self.0.lock().unwrap().pause = Some(store);
     }
     pub fn writes(&self) -> u64 {
         self.0.lock().unwrap().etag
+    }
+    pub fn set_account(&self, value: &str) {
+        self.0.lock().unwrap().account = Some(value.to_owned())
     }
     pub fn opens(&self) -> usize {
         self.0.lock().unwrap().opens

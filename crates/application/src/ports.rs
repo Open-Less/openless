@@ -38,6 +38,7 @@ pub struct InferencePorts {
 }
 
 pub struct DictationPorts {
+    pub effects: Arc<dyn dictation::CaptureEffects>,
     pub microphone: Arc<dyn dictation::AudioCapture>,
     pub reference: Arc<dyn dictation::EchoReference>,
     pub playback: Arc<dyn dictation::AudioPlayback>,
@@ -58,6 +59,7 @@ pub struct AssistancePorts {
 }
 
 pub struct LifecyclePorts {
+    pub diagnostics: Arc<dyn lifecycle::Diagnostics>,
     pub clock: Arc<dyn lifecycle::Clock>,
     pub permissions: Arc<dyn lifecycle::PermissionManager>,
     pub startup: Arc<dyn lifecycle::StartupRegistration>,

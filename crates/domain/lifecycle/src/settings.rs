@@ -3,23 +3,9 @@ use super::Platform;
 use openless_dictation_contract::Shortcut;
 use openless_lifecycle_contract::*;
 use openless_providers_contract::ProviderConfiguration;
-use openless_values::{OperationId, Revision, StyleId};
+use openless_values::{OperationId, Revision};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HotkeyAction {
-    Dictation,
-    Translation,
-    Qa,
-    SwitchStyle,
-    OpenApp,
-    QuickNote,
-    SelectionPolish,
-    LessComputerVoice,
-    LessComputerPanel,
-    LessComputerQuick,
-    SkipAutoStyle,
-    StylePack(StyleId),
-}
+pub use openless_lifecycle_contract::HotkeyAction;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptureTarget {
@@ -41,6 +27,7 @@ pub enum SettingsError {
     },
     InvalidHotkey(HotkeyAction),
     InvalidLanguage,
+    InvalidBounds,
     GuideChanged,
     WrongOperation,
     Preferences(PreferenceError),
@@ -80,6 +67,23 @@ impl SettingsEffectPlan {
         proposed: Preferences,
         collision: CollisionPolicy,
     ) -> Result<Self, SettingsError> {
+        let old = &saved.settings;
+        // A preserved malformed legacy sentinel is inert until explicitly
+        // corrected. Unrelated edits must not enable a default deletion policy.
+        if (proposed
+            .desktop
+            .history_limit
+            .is_some_and(|n| !(HISTORY_MIN..=HISTORY_MAX).contains(&n))
+            && (proposed.desktop.history_limit != old.desktop.history_limit || proposed == *old))
+            || (proposed.desktop.audio_limit == Some(0)
+                && (old.desktop.audio_limit != Some(0) || proposed == *old))
+            || !proposed.capture.vocabulary_learning_settings.valid()
+            || proposed.capture.polish_strategy_script.len() > MAX_STRATEGY_BYTES
+            || proposed.capture.insertion.auto_enter_delay_ms > AUTO_ENTER_MAX_MS
+            || !(-50..=50).contains(&proposed.capture.dsp.gain_db)
+        {
+            return Err(SettingsError::InvalidBounds);
+        }
         if saved.revision != expected_revision {
             return Err(SettingsError::Preferences(PreferenceError::Conflict {
                 current: saved.revision,
@@ -103,7 +107,8 @@ impl SettingsEffectPlan {
                 UpdateStartupRegistration,
             ),
             (
-                previous.voice_activation != proposed.voice_activation,
+                previous.voice_activation != proposed.voice_activation
+                    || previous.capture != proposed.capture,
                 ReconfigureCapture,
             ),
             (
@@ -150,7 +155,10 @@ impl SettingsEffectPlan {
             || before.channels != after.channels;
         let effects = &mut self.plan.effects;
         effects.retain(|effect| *effect != SettingsEffect::ReconfigureCapture);
-        if changed || self.previous.voice_activation != self.plan.proposed.voice_activation {
+        if changed
+            || self.previous.voice_activation != self.plan.proposed.voice_activation
+            || self.previous.capture != self.plan.proposed.capture
+        {
             let index = effects
                 .iter()
                 .position(|effect| *effect == SettingsEffect::RefreshTranslation)

@@ -1,3 +1,5 @@
+pub(super) mod markers;
+pub(super) mod materials;
 use super::*;
 use openless_history_contract::*;
 use openless_values::*;
@@ -21,6 +23,10 @@ fn record_key(id: RecordId) -> String {
 pub(super) fn record_json(r: &DictationRecord) -> Value {
     json!({
         "id": r.id.0,
+        "pipeline":r.pipeline,
+        "delivery":r.delivery,
+        "source":r.source,
+        "application":r.application,
         "rev": r.revision.0,
         "time": r.captured_at.0,
         "duration": r.duration,
@@ -35,6 +41,15 @@ pub(super) fn record_json(r: &DictationRecord) -> Value {
 }
 pub(super) fn decode_record(v: &Value) -> Db<DictationRecord> {
     Ok(DictationRecord {
+        pipeline: v
+            .get("pipeline")
+            .map(parse)
+            .transpose()?
+            .unwrap_or_default(),
+        delivery: parse(&v["delivery"])?,
+        source: v.get("source").map(parse).transpose()?.unwrap_or_default(),
+        application: parse(&v["application"])?,
+
         id: RecordId(parse(&v["id"])?),
         revision: Revision(parse(&v["rev"])?),
         captured_at: WallTimestamp(parse(&v["time"])?),
@@ -54,29 +69,61 @@ fn record(db: &Connection, id: RecordId) -> Db<Option<DictationRecord>> {
         .map(decode_record)
         .transpose()
 }
-pub(super) fn put_record(db: &Connection, r: &DictationRecord) -> Db<()> {
-    let mut value = record_json(r);
+fn put_record(store: &Storage, db: &Connection, r: &DictationRecord) -> Db<()> {
     let key = record_key(r.id);
-    if fetch(db, &key)?.is_some_and(|old| old["legacy"] == true) {
-        value["legacy"] = true.into();
-    }
-    save(db, &key, Some(value))
+    let legacy = fetch(db, &key)?.is_some_and(|old| old["legacy"] == true);
+    let markers = markers::load(store, db, r.id)?;
+    markers::publish(
+        db,
+        store.cipher.get().ok_or(Failure::Unavailable)?,
+        r,
+        legacy,
+        &markers,
+    )
 }
 fn usage_json(u: &UsageEntry) -> Value {
-    json!({
+    let mut value = json!({
         "time": u.occurred_at.0,
         "channel": u.channel.0,
         "service": u.service,
         "model": u.model,
         "record": u.record.map(|x|x.0),
+        "purpose":u.purpose,
+        "role":u.role,
+        "speechChars":u.speech_chars,
+        "cacheHits":u.cached_input_tokens,
+        "cacheWrites":u.cache_write_tokens,
         "input": u.input_tokens,
         "output": u.output_tokens,
         "in_audio": u.input_audio,
         "out_audio": u.output_audio
-    })
+    });
+    if u.provenance != UsageProvenance::default() {
+        value["provenance"] = json!(u.provenance);
+    }
+    value
 }
 pub(super) fn decode_usage(v: &Value) -> Db<UsageEntry> {
+    let mut provenance: UsageProvenance = v
+        .get("provenance")
+        .map(parse)
+        .transpose()?
+        .unwrap_or_default();
+    provenance.channel = provenance
+        .channel
+        .as_deref()
+        .and_then(UsageProvenance::identifier);
+    provenance.protocol = provenance
+        .protocol
+        .as_deref()
+        .and_then(UsageProvenance::identifier);
     Ok(UsageEntry {
+        provenance,
+        role: parse(&v["role"])?,
+        speech_chars: parse(&v["speechChars"])?,
+        purpose: v.get("purpose").map(parse).transpose()?.unwrap_or_default(),
+        cached_input_tokens: parse(&v["cacheHits"])?,
+        cache_write_tokens: parse(&v["cacheWrites"])?,
         occurred_at: WallTimestamp(parse(&v["time"])?),
         channel: ChannelId(parse(&v["channel"])?),
         service: parse(&v["service"])?,
@@ -138,7 +185,12 @@ fn queue(db: &Connection, id: RecordingId) -> Db<()> {
     )?;
     Ok(())
 }
-fn commit_history(db: &Connection, c: HistoryCommit) -> Db<()> {
+fn commit_history(
+    store: &Storage,
+    db: &Connection,
+    c: HistoryCommit,
+    items: &[RetainedMaterial],
+) -> Db<()> {
     use HistoryChange::*;
     let operation = c.operation.0.to_string();
     // Retain a digest only, so deleting a dictation also removes its text.
@@ -155,6 +207,7 @@ fn commit_history(db: &Connection, c: HistoryCommit) -> Db<()> {
             record_json(record),
             usage_rows(usage)
         ]),
+        ClearUsage => json!(["clear_usage"]),
         RecordUsage(usage) => json!(["usage", usage_rows(usage)]),
         Delete {
             record,
@@ -171,7 +224,15 @@ fn commit_history(db: &Connection, c: HistoryCommit) -> Db<()> {
         } => json!(["retention", expected_revision.0, retention_json(*retention)]),
         AcknowledgeRecordingRemoval(id) => json!(["remove", id.0]),
     };
-    let digest = Sha256::digest(serde_json::to_vec(&fingerprint)?).to_vec();
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&fingerprint)?);
+    if !items.is_empty() {
+        if !matches!(c.change, Capture { .. }) {
+            return Err(Failure::Invalid);
+        }
+        materials::fingerprint(&mut hash, items)?;
+    }
+    let digest = hash.finalize().to_vec();
     if db.execute(
         "INSERT OR IGNORE INTO operation VALUES(?,?)",
         params![operation, digest],
@@ -192,7 +253,13 @@ fn commit_history(db: &Connection, c: HistoryCommit) -> Db<()> {
             if let Some(old) = record(db, r.id)? {
                 return Err(Failure::Conflict(old.revision.0));
             }
-            put_record(db, &r)?;
+            put_record(store, db, &r)?;
+            materials::insert(
+                db,
+                store.cipher.get().ok_or(Failure::Unavailable)?,
+                r.id,
+                items,
+            )?;
             usage
         }
         Reprocess {
@@ -207,8 +274,19 @@ fn commit_history(db: &Connection, c: HistoryCommit) -> Db<()> {
             if let Some(id) = old.recording.filter(|id| Some(*id) != r.recording) {
                 queue(db, id)?;
             }
-            put_record(db, &r)?;
+            put_record(store, db, &r)?;
             usage
+        }
+        ClearUsage => {
+            // Every removal travels through the replica journal, like an individual edit.
+            let mut rows = db.prepare("SELECT id FROM document WHERE id GLOB 'usage/*'")?;
+            let keys = rows
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for key in keys {
+                save(db, &key, None)?;
+            }
+            vec![]
         }
         RecordUsage(usage) => usage,
         Delete {
@@ -233,7 +311,7 @@ fn commit_history(db: &Connection, c: HistoryCommit) -> Db<()> {
             }
             r.revision.0 += 1;
             queue(db, recording)?;
-            put_record(db, &r)?;
+            put_record(store, db, &r)?;
             vec![]
         }
         SetRetention {
@@ -302,6 +380,80 @@ fn query<T>(
     }
     Ok(Page { items, next: None })
 }
+const DAY_MS: i64 = 86_400_000;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Sample {
+    #[serde(default)]
+    legacy: bool,
+    #[serde(rename = "time")]
+    stamp: i64,
+    #[serde(rename = "words")]
+    word_count: u64,
+    duration: Duration,
+    application: Option<String>,
+}
+pub(super) fn remember_activity(db: &Connection, key: &str, bytes: &[u8]) -> Db<()> {
+    let sample: Sample = serde_json::from_slice(bytes)?;
+    db.execute(
+        "INSERT OR IGNORE INTO activity_sample(record,stamp,payload) VALUES (?,?,?)",
+        params![key, sample.stamp, serde_json::to_vec(&sample)?],
+    )?;
+    Ok(())
+}
+
+pub(super) fn backfill_activity(db: &Connection) -> Db<()> {
+    let mut statement=db.prepare("SELECT id,payload FROM document d WHERE id GLOB 'record/*' AND NOT EXISTS(SELECT 1 FROM activity_sample WHERE record=d.id)")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        remember_activity(db, &row.get::<_, String>(0)?, &row.get::<_, Vec<u8>>(1)?)?;
+    }
+    Ok(())
+}
+
+fn applications(
+    db: &Connection,
+    time: TimeRange,
+) -> Db<std::collections::BTreeMap<String, ActivityBucket>> {
+    use std::collections::{BTreeMap, HashSet};
+    let (start, end) = bounds(Some(&time))?;
+    let mut totals = BTreeMap::new();
+    let mut covered = HashSet::new();
+    let new_bucket = || ActivityBucket {
+        time: time.clone(),
+        dictation_count: 0,
+        word_count: 0,
+        duration: Duration::ZERO,
+    };
+    let mut stmt =
+        db.prepare("SELECT stamp,app,tally FROM imported_app_activity WHERE stamp>=? AND stamp<?")?;
+    let mut rows = stmt.query(params![start, end])?;
+    while let Some(row) = rows.next()? {
+        let app: String = row.get(1)?;
+        covered.insert((row.get::<_, i64>(0)?.div_euclid(DAY_MS), app.clone()));
+        let bucket = totals.entry(app).or_insert_with(new_bucket);
+        bucket.dictation_count = bucket.dictation_count.saturating_add(row.get(2)?);
+    }
+    let mut stmt =
+        db.prepare("SELECT stamp,payload FROM activity_sample WHERE stamp>=? AND stamp<?")?;
+    let mut rows = stmt.query(params![start, end])?;
+    while let Some(row) = rows.next()? {
+        let record: Sample = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+        let Some(app) = record.application.filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        // Imported rankings already include their matching legacy calls.
+        let counted =
+            record.legacy && covered.contains(&(record.stamp.div_euclid(DAY_MS), app.clone()));
+        let bucket = totals.entry(app).or_insert_with(new_bucket);
+        if !counted {
+            bucket.dictation_count = bucket.dictation_count.saturating_add(1);
+        }
+        bucket.word_count = bucket.word_count.saturating_add(record.word_count);
+        bucket.duration = bucket.duration.saturating_add(record.duration);
+    }
+    Ok(totals)
+}
 fn bucket(db: &Connection, time: TimeRange) -> Db<ActivityBucket> {
     let (start, end) = bounds(Some(&time))?;
     let mut b = ActivityBucket {
@@ -315,7 +467,7 @@ fn bucket(db: &Connection, time: TimeRange) -> Db<ActivityBucket> {
         "SELECT payload FROM document WHERE id GLOB 'activity/*' AND stamp>=? AND stamp<?",
     )?;
     let mut rows = stmt.query(params![start, end])?;
-    let mut aggregate = false;
+    let mut covered = std::collections::HashSet::new();
     while let Some(row) = rows.next()? {
         let v: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
         b.dictation_count = b
@@ -330,18 +482,15 @@ fn bucket(db: &Connection, time: TimeRange) -> Db<ActivityBucket> {
             .duration
             .checked_add(Duration::from_millis(parse(&v["duration"])?))
             .ok_or(Failure::Invalid)?;
-        aggregate = true;
+        covered.insert(parse::<i64>(&v["time"])?.div_euclid(DAY_MS));
     }
-    let mut stmt = db.prepare(
-        "SELECT payload FROM document WHERE id GLOB 'record/*' AND stamp>=? AND stamp<?",
-    )?;
+    let mut stmt = db.prepare("SELECT payload FROM activity_sample WHERE stamp>=? AND stamp<?")?;
     let mut rows = stmt.query(params![start, end])?;
     while let Some(row) = rows.next()? {
-        let v: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
-        if aggregate && v["legacy"] == true {
+        let r: Sample = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+        if r.legacy && covered.contains(&r.stamp.div_euclid(DAY_MS)) {
             continue;
         }
-        let r = decode_record(&v)?;
         b.dictation_count = b.dictation_count.checked_add(1).ok_or(Failure::Invalid)?;
         b.word_count = b
             .word_count
@@ -352,6 +501,44 @@ fn bucket(db: &Connection, time: TimeRange) -> Db<ActivityBucket> {
     Ok(b)
 }
 impl HistoryStore for Storage {
+    fn retained_count(&self) -> BoxFuture<'_, Result<u64, HistoryError>> {
+        Box::pin(async move {
+            self.read_db(|db| {
+                Ok(db.query_row(
+                    "SELECT COUNT(*) FROM document WHERE id GLOB 'record/*'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .map_err(error)
+        })
+    }
+    fn for_inference(
+        &self,
+        record: DictationRecord,
+    ) -> BoxFuture<'_, Result<DictationRecord, HistoryError>> {
+        Box::pin(async move {
+            self.read_db(|db| {
+                let mut current = checked(db, record.id, record.revision)?;
+                markers::filter(&mut current, &markers::load(self, db, record.id)?);
+                Ok(current)
+            })
+            .map_err(error)
+        })
+    }
+    fn application_activity(
+        &self,
+        time: TimeRange,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<std::collections::BTreeMap<String, ActivityBucket>>, HistoryError>,
+    > {
+        Box::pin(async move {
+            self.read_db(|db| applications(db, time))
+                .map(Some)
+                .map_err(error)
+        })
+    }
     fn state(&self) -> BoxFuture<'_, Result<HistoryState, HistoryError>> {
         Box::pin(async { self.read_db(state).map_err(error) })
     }
@@ -367,12 +554,14 @@ impl HistoryStore for Storage {
             self.read_db(|db| {
                 query(db, "record/*", q.time.as_ref(), q.page, |v| {
                     let r = decode_record(v)?;
-                    let matches = q.channel.is_none_or(|id| {
-                        r.recognition_channel == Some(id) || r.polish_channel == Some(id)
-                    }) && text.as_ref().is_none_or(|t| {
-                        r.original_text.to_lowercase().contains(t)
-                            || r.final_text.to_lowercase().contains(t)
-                    });
+                    let matches = q.source.is_none_or(|source| r.source == source)
+                        && q.channel.is_none_or(|id| {
+                            r.recognition_channel == Some(id) || r.polish_channel == Some(id)
+                        })
+                        && text.as_ref().is_none_or(|t| {
+                            r.original_text.to_lowercase().contains(t)
+                                || r.final_text.to_lowercase().contains(t)
+                        });
                     Ok(matches.then_some(r))
                 })
             })
@@ -400,7 +589,49 @@ impl HistoryStore for Storage {
         })
     }
     fn commit(&self, c: HistoryCommit) -> BoxFuture<'_, Result<(), HistoryError>> {
-        Box::pin(async move { self.write_db(|db| commit_history(db, c)).map_err(error) })
+        self.capture_with_materials(c, vec![])
+    }
+    fn capture_with_materials(
+        &self,
+        c: HistoryCommit,
+        items: Vec<RetainedMaterial>,
+    ) -> BoxFuture<'_, Result<(), HistoryError>> {
+        Box::pin(async move {
+            self.write_db(|db| commit_history(self, db, c, &items))
+                .map_err(error)
+        })
+    }
+    fn materials(
+        &self,
+        id: RecordId,
+        rev: Revision,
+    ) -> BoxFuture<'_, Result<Vec<HistoryMaterial>, HistoryError>> {
+        Box::pin(async move {
+            self.read_db(|db| materials::list(db, id, rev))
+                .map_err(error)
+        })
+    }
+    fn preview_material(
+        &self,
+        id: RecordId,
+        rev: Revision,
+        seq: u32,
+    ) -> BoxFuture<'_, Result<Vec<u8>, HistoryError>> {
+        Box::pin(async move {
+            self.read_db(|db| materials::preview(self, db, id, rev, seq))
+                .map_err(error)
+        })
+    }
+    fn remove_material(
+        &self,
+        id: RecordId,
+        rev: Revision,
+        seq: u32,
+    ) -> BoxFuture<'_, Result<(), HistoryError>> {
+        Box::pin(async move {
+            self.write_db(|db| materials::remove(db, id, rev, seq))
+                .map_err(error)
+        })
     }
     fn recordings_due_for_removal(
         &self,

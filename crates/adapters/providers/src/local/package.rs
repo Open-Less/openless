@@ -140,6 +140,9 @@ pub async fn download(
     root: &Path,
     events: &Sender<LocalModelEvent>,
 ) -> Result<(TempDir, Checksums), LocalModelError> {
+    if matches!(package.payload, Payload::SherpaZipformer) {
+        return zipformer(package, url, source, root, events).await;
+    }
     let mut data = source.fetch(url);
     let stage = TempDir::new_in(root).map_err(storage)?;
     let dest = if matches!(package.payload, Payload::Whisper) {
@@ -193,6 +196,60 @@ pub async fn download(
         .map_err(|_| StorageUnavailable)?
 }
 
+async fn zipformer(
+    package: Package,
+    url: String,
+    source: &dyn Downloads,
+    root: &Path,
+    events: &Sender<LocalModelEvent>,
+) -> Result<(TempDir, Checksums), LocalModelError> {
+    let pinned = Package::sherpa_zipformer();
+    if package.sha256 != pinned.sha256 || package.model.id != pinned.model.id {
+        return Err(InvalidPackage);
+    }
+    let stage = TempDir::new_in(root).map_err(storage)?;
+    let checksums = super::catalog::zipformer_checksums();
+    let mut hash = Sha256::new();
+    let mut received_bytes = 0;
+    for &(name, size, _) in super::catalog::ZIPFORMER_FILES {
+        let mut input = source.fetch(format!("{url}/{name}"));
+        let file = File::create_new(stage.path().join(name)).map_err(storage)?;
+        let mut file = tokio::fs::File::from_std(file);
+        let mut remaining = size;
+        let mut file_hash = Sha256::new();
+        while let Some(chunk) = poll_fn(|cx| input.as_mut().poll_next(cx)).await {
+            let data = chunk?;
+            remaining = remaining
+                .checked_sub(data.len() as u64)
+                .ok_or(IntegrityFailure)?;
+            hash.update(&data);
+            file_hash.update(&data);
+            file.write_all(&data).await.map_err(storage)?;
+            received_bytes += data.len() as u64;
+            events
+                .send(LocalModelEvent::Downloading {
+                    received_bytes,
+                    total_bytes: pinned.model.download_size,
+                })
+                .await
+                .map_err(|_| Cancelled)?;
+        }
+        if remaining != 0 || <[u8; 32]>::from(file_hash.finalize()) != checksums[name] {
+            return Err(IntegrityFailure);
+        }
+        file.flush().await.map_err(storage)?;
+        file.sync_all().await.map_err(storage)?;
+    }
+    events
+        .send(LocalModelEvent::Verifying)
+        .await
+        .map_err(|_| Cancelled)?;
+    if <[u8; 32]>::from(hash.finalize()) != pinned.sha256 {
+        return Err(IntegrityFailure);
+    }
+    Ok((stage, checksums))
+}
+
 fn extract(
     mut file: File,
     stage: TempDir,
@@ -232,14 +289,7 @@ fn extract(
                 if parent != QWEN_ROOT {
                     return Err(InvalidPackage);
                 }
-                if !QWEN_FILES.contains(&file)
-                    && !matches!(
-                        file,
-                        "tokenizer/tokenizer.json"
-                            | "tokenizer/vocab.json"
-                            | "tokenizer/merges.txt"
-                    )
-                {
+                if !QWEN_FILES.iter().any(|(required, _)| *required == file) {
                     continue;
                 }
                 file
@@ -258,13 +308,10 @@ fn extract(
     }
     let valid = match payload {
         Payload::TarBz2 { required } => required.len() == available.len(),
-        Payload::SherpaQwen => {
-            QWEN_FILES.iter().all(|file| available.contains_key(*file))
-                && (available.contains_key("tokenizer/tokenizer.json")
-                    || (available.contains_key("tokenizer/vocab.json")
-                        && available.contains_key("tokenizer/merges.txt")))
-        }
-        Payload::Whisper => false,
+        Payload::SherpaQwen => QWEN_FILES
+            .iter()
+            .all(|(file, _)| available.contains_key(*file)),
+        Payload::Whisper | Payload::SherpaZipformer => false,
     };
     if !valid {
         return Err(InvalidPackage);

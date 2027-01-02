@@ -42,14 +42,14 @@ pub fn native_error(error: cpal::Error) -> AudioError {
 
 pub struct Cpal<E> {
     endpoints: E,
-    selected: Option<String>,
+    selected: Mutex<Option<String>>,
 }
 
 impl<E: Endpoints> Cpal<E> {
     pub fn new(endpoints: E, selected: Option<String>) -> Self {
         Self {
             endpoints,
-            selected,
+            selected: Mutex::new(selected),
         }
     }
 
@@ -58,7 +58,7 @@ impl<E: Endpoints> Cpal<E> {
             return self.endpoints.reference(host);
         }
         // Never silently substitute another microphone when the selected one disappears.
-        let device = match &self.selected {
+        let device = match &*self.selected.lock().map_err(|_| AudioError::Interrupted)? {
             Some(id) => host.device_by_id(&id.parse().map_err(native_error)?),
             None => host.default_input_device(),
         }
@@ -145,14 +145,25 @@ macro_rules! open_stream {
 }
 
 impl<E: Endpoints> Driver for Cpal<E> {
+    fn select(&self, id: Option<String>) -> Result<(), AudioError> {
+        *self.selected.lock().map_err(|_| AudioError::Interrupted)? = id;
+        Ok(())
+    }
+
     fn microphones(&self) -> Result<Vec<Microphone>, AudioError> {
         // A CPAL device can be apartment-bound. Only move stable IDs across threads.
-        let devices = cpal::default_host().input_devices().map_err(native_error)?;
+        let host = cpal::default_host();
+        let preferred = host
+            .default_input_device()
+            .and_then(|device| device.id().ok());
+        let devices = host.input_devices().map_err(native_error)?;
         Ok(devices
             .filter(|d| !self.endpoints.is_monitor(d))
             .filter_map(|d| {
+                let id = d.id().ok()?;
                 Some(Microphone {
-                    id: d.id().ok()?.to_string(),
+                    is_default: preferred.as_ref() == Some(&id),
+                    id: id.to_string(),
                     name: d.description().ok()?.name().to_owned(),
                 })
             })

@@ -95,6 +95,8 @@ impl Session {
                         let duration = Duration::from_secs_f64(count as f64 / SAMPLE_RATE as f64);
                         return events
                             .send(ProviderEvent::Usage(ProviderUsage {
+                                cached_input_tokens: None,
+                                cache_write_tokens: None,
                                 input_tokens: None,
                                 output_tokens: None,
                                 input_audio: None,

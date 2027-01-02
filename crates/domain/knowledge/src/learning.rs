@@ -26,6 +26,14 @@ fn word(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '\'')
 }
 
+pub(super) fn pattern(source: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(source)
+        .size_limit(1 << 20)
+        .build()
+        .ok()
+        .filter(|r| !r.is_match(""))
+}
+
 pub fn correct(s: &KnowledgeState, text: &str, language: Option<&LanguageTag>) -> String {
     let mut output = String::new();
     let mut rest = text;
@@ -35,7 +43,8 @@ pub fn correct(s: &KnowledgeState, text: &str, language: Option<&LanguageTag>) -
             .corrections
             .iter()
             .filter(|rule| {
-                if !rule.enabled
+                if rule.is_regex
+                    || !rule.enabled
                     || rule.original.is_empty()
                     || !applies(rule.language.as_ref(), language)
                 {
@@ -56,10 +65,21 @@ pub fn correct(s: &KnowledgeState, text: &str, language: Option<&LanguageTag>) -
             rest = &rest[first.len_utf8()..];
         }
     }
+    for rule in s
+        .corrections
+        .iter()
+        .filter(|r| r.is_regex && r.enabled && applies(r.language.as_ref(), language))
+    {
+        if let Some(re) = pattern(&rule.original)
+            && let std::borrow::Cow::Owned(updated) = re.replace_all(&output, &rule.replacement)
+        {
+            output = updated;
+        }
+    }
     output
 }
 
-fn sensitive(text: &str) -> bool {
+pub(super) fn sensitive(text: &str) -> bool {
     let lower = text.to_lowercase();
     [
         "token=",
@@ -84,6 +104,48 @@ fn sensitive(text: &str) -> bool {
     ]
     .iter()
     .any(|s| lower.contains(s))
+}
+
+pub(super) fn private_text(normalized: &str) -> bool {
+    use std::sync::LazyLock;
+    static RISK: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"www\.|file:|\b(?:authorization|passwd|access[ _-]?token|apikey)\b|驗證碼|私鑰|私钥|(?:\d[ -]?){7}|[a-z0-9_-]{20}|(?:^|\s)(?:/|[a-z]:\\)"
+    ).unwrap()
+    });
+    sensitive(normalized) || RISK.is_match(normalized)
+}
+
+/// Only the configured dictionary can supply static spelling hints. The
+/// rendered block is shared by the editor and the live language model.
+pub fn glossary(library: &KnowledgeState, language: Option<&LanguageTag>) -> Option<String> {
+    use unicode_normalization::UnicodeNormalization;
+    let mut terms = std::collections::BTreeMap::new();
+    for term in active_terms(library, language) {
+        let word = term.trim();
+        if word.is_empty() || word.chars().count() > 128 || word.chars().any(|c| c.is_control()) {
+            continue;
+        }
+        let folded = word.nfkc().flat_map(char::to_lowercase).collect::<String>();
+        if private_text(&folded)
+            || folded.contains(['<', '>', '/', '\\', ':', '='])
+            || folded.starts_with("ghp_")
+        {
+            continue;
+        }
+        terms
+            .entry(folded)
+            .or_insert_with(|| word.replace('&', "&amp;"));
+        if terms.len() > 120 {
+            terms.pop_last();
+        }
+    }
+    (!terms.is_empty()).then(|| {
+        format!(
+            "<glossary>{}</glossary>",
+            terms.into_values().collect::<Vec<_>>().join("、")
+        )
+    })
 }
 
 fn unsafe_change(text: &str) -> bool {
@@ -178,10 +240,27 @@ impl Library<'_> {
         cursor: usize,
         language: Option<LanguageTag>,
     ) -> State {
+        self.observe_for(revision, None, before, after, cursor, language)
+            .await
+    }
+    pub async fn observe_for(
+        &self,
+        revision: Revision,
+        record: Option<RecordId>,
+        before: &str,
+        after: &str,
+        cursor: usize,
+        language: Option<LanguageTag>,
+    ) -> State {
         let s = self.snapshot(revision).await?;
         let Some((original, replacement)) = difference(before, after, cursor) else {
             return Ok(s);
         };
+        if replacement.chars().count() > self.max_phrase
+            || original.chars().count() > self.max_phrase
+        {
+            return Ok(s);
+        }
         let mut suggestions = Vec::new();
         if !original.is_empty()
             && !s
@@ -208,13 +287,26 @@ impl Library<'_> {
         }
         let mut changes = Vec::new();
         for change in suggestions {
-            if s.suggestions.iter().any(|v| v.change == change) {
+            if s.suggestions
+                .iter()
+                .any(|v| v.record == record && v.change == change)
+            {
                 continue;
             }
-            let id = next_id(s.suggestions.iter().map(|v| v.id.0))?
-                .checked_add(changes.len() as u64)
-                .ok_or(KnowledgeStoreError::InvalidChange)?;
+            let id = if let Some(ids) = self.offer_ids {
+                if ids[0] == ids[1] || s.suggestions.iter().any(|row| ids.contains(&row.id)) {
+                    return Err(KnowledgeStoreError::InvalidChange.into());
+                }
+                ids.get(changes.len())
+                    .ok_or(KnowledgeStoreError::InvalidChange)?
+                    .0
+            } else {
+                next_id(s.suggestions.iter().map(|v| v.id.0))?
+                    .checked_add(changes.len() as u64)
+                    .ok_or(KnowledgeStoreError::InvalidChange)?
+            };
             changes.push(KnowledgeChange::AddSuggestion(KnowledgeSuggestion {
+                record,
                 id: SuggestionId(id),
                 change,
             }));
@@ -256,6 +348,7 @@ impl Library<'_> {
                         .any(|v| v.term == term && v.language == language)
                     {
                         applied = Some(KnowledgeChange::SaveVocabulary(VocabularyEntry {
+                            learned: true,
                             id: VocabularyId(next_id(s.vocabulary.iter().map(|v| v.id.0))?),
                             term,
                             language,
@@ -276,6 +369,8 @@ impl Library<'_> {
                         return Err(KnowledgeStoreError::InvalidChange.into());
                     }
                     applied = Some(KnowledgeChange::SaveCorrection(CorrectionRule {
+                        learned: true,
+                        is_regex: false,
                         id: CorrectionId(next_id(s.corrections.iter().map(|v| v.id.0))?),
                         original,
                         replacement,

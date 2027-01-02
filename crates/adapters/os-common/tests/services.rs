@@ -20,6 +20,8 @@ fn forwarding_stops_with_the_owner_and_stale_actions_never_replay() {
             for intent in [
                 CliIntent::OpenSettings,
                 CliIntent::StartDictation,
+                CliIntent::ToggleQa,
+                CliIntent::ToggleDictation,
                 CliIntent::Quit,
             ] {
                 assert_eq!(

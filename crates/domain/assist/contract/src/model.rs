@@ -1,6 +1,29 @@
 use openless_dictation_contract::{EditReceipt, TargetReceipt};
 use openless_values::{LanguageTag, LocationId, OperationId, Revision, SessionId};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchService {
+    #[default]
+    #[serde(alias = "auto")]
+    Free,
+    Hybrid,
+    #[serde(alias = "free_serp")]
+    FreeSerp,
+    Bing,
+    Tavily,
+    Brave,
+    #[serde(alias = "searxng")]
+    Searx,
+    Off,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SearchSettings {
+    pub service: SearchService,
+    pub endpoint: Option<String>,
+    pub credential: Option<openless_credentials_contract::CredentialRef>,
+}
 pub struct Attachment {
     pub media_type: String,
     pub contents: Vec<u8>,
@@ -33,6 +56,8 @@ pub enum Change {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectionPreview {
+    pub can_undo: bool,
+    pub can_redo: bool,
     pub target: TargetReceipt,
     pub revision: Revision,
     pub changes: Vec<Change>,
@@ -102,8 +127,34 @@ pub enum AssistError {
     Cancelled,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceTask {
+    Computer {
+        server: String,
+        tool: String,
+    },
+    Selection,
+    Ask {
+        conversation: Option<SessionId>,
+        attachments: Vec<LocationId>,
+        allow_web_fallback: bool,
+    },
+}
+
 pub enum AssistCommand {
+    StartVoice(VoiceTask),
+    StopVoice(SessionId),
     Preview(SelectionTask),
+    EditPreview {
+        session: SessionId,
+        revision: Revision,
+        text: String,
+    },
+    ReviewVersion {
+        session: SessionId,
+        revision: Revision,
+        redo: bool,
+    },
     Apply {
         session: SessionId,
         revision: Revision,
@@ -126,6 +177,10 @@ pub enum AssistCommand {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssistState {
+    Listening {
+        session: SessionId,
+        task: VoiceTask,
+    },
     Idle,
     Working(SessionId),
     Reviewing {

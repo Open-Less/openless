@@ -327,6 +327,15 @@ impl SyncData for Storage {
         })
         .map_err(error)
     }
+    fn mark_synced(&self, consent: &Consent, at: WallTimestamp) -> Result<(), SyncError> {
+        self.write_db(|db|{
+            if !matches!(sync_settings::load(db)?.1,SyncSettings::Accepted(current) if current==*consent) {
+                return Err(Failure::Sync(SyncError::ConsentRequired));
+            }
+            db.execute("INSERT INTO sync_activity(singleton,last_success) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET last_success=excluded.last_success",[at.0])?;
+            Ok(())
+        }).map_err(error)
+    }
     fn head(&self, s: &Scopes) -> Result<ReplicaHead, SyncError> {
         self.read_db(|db| {
             Ok(ReplicaHead {
@@ -335,11 +344,26 @@ impl SyncData for Storage {
                     [],
                     |r| r.get(0),
                 )?),
+                last_synced_at: db
+                    .query_row("SELECT last_success FROM sync_activity", [], |row| {
+                        row.get(0)
+                    })
+                    .optional()?
+                    .map(WallTimestamp),
                 anchor: anchor(self, db)?,
                 pending_through: pending(db, s)?,
             })
         })
         .map_err(error)
+    }
+    fn pending_count(&self, s: &Scopes) -> Result<u64, SyncError> {
+        self.read_db(|db|{
+            let mut count=0;
+            for tag in tags(s) {
+                count+=db.query_row("SELECT count(*) FROM replica WHERE scope=? AND working IS NOT NULL AND pending IS NOT NULL",[tag],|row|row.get::<_,u64>(0))?;
+            }
+            Ok(count)
+        }).map_err(error)
     }
     fn scan(
         &self,
@@ -438,10 +462,16 @@ impl SyncData for Storage {
                         params![self.pack(tag, &id, &values)?, sequence(db)?, tag, id],
                     )?;
                 }
-                ReplicaChange::Disconnect => {
+                ReplicaChange::Disconnect | ReplicaChange::DisconnectReviewed(_) => {
+                    if let ReplicaChange::DisconnectReviewed(expected) = change
+                        && sync_settings::load(db)?.0 != expected
+                    {
+                        return Err(Failure::Sync(SyncError::Conflict));
+                    }
                     clear_stage(db)?;
                     discard(db)?;
                     sync_settings::disconnect(db)?;
+                    db.execute("DELETE FROM sync_activity", [])?;
                     db.execute_batch(
                         "UPDATE profile SET binding=NULL,anchor=NULL;UPDATE replica SET base=NULL;",
                     )?;

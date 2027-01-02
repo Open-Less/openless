@@ -16,4 +16,6 @@ futures-timer = { workspace = true }
 keyring = { workspace = true }
 
 [dev-dependencies]
+openless-domain-dictation = { workspace = true }
+openless-providers-contract = { workspace = true }
 tempfile = { workspace = true }

@@ -149,6 +149,8 @@ fn edit_uses_current_revision_preserves_graphemes_and_requires_confirmed_receipt
             preview: SelectionPreview {
                 target: TargetReceipt(1),
                 revision,
+                can_undo: true,
+                can_redo: false,
                 changes: vec![
                     Unchanged("a".into()),
                     Removed("👩‍💻".into()),
@@ -162,6 +164,19 @@ fn edit_uses_current_revision_preserves_graphemes_and_requires_confirmed_receipt
             }
         }
     );
+    edit.review_version(ID, revision, false).unwrap();
+    let AssistState::Reviewing { preview: undo, .. } = edit.state() else {
+        panic!()
+    };
+    assert!(!undo.can_undo && undo.can_redo);
+    assert!(edit.review_version(ID, revision, true).is_err());
+    edit.review_version(ID, undo.revision, true).unwrap();
+    assert!(run(edit.apply(OP, ID, revision, &editor, &editor)).is_err());
+    let AssistState::Reviewing { preview: redo, .. } = edit.state() else {
+        panic!()
+    };
+    assert!(redo.can_undo && !redo.can_redo);
+    let revision = redo.revision;
     assert!(run(edit.apply(OP, ID, old, &editor, &editor)).is_err());
     assert!(run(edit.apply(OP, VOICE, revision, &editor, &editor)).is_err());
     assert!(editor.writes.lock().unwrap().is_empty());
@@ -592,6 +607,7 @@ fn agent_detection_model_listing_and_connectivity_respect_voice_constraints() {
     let connection = ProviderConnection {
         role: ProviderRole::LanguageModel,
         channel: CloudChannel {
+            advanced: Default::default(),
             service: ServiceId("opencode-cli".into()),
             endpoint: None,
             model: None,

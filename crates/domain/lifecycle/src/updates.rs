@@ -13,14 +13,11 @@ const MANIFEST_LIMIT: usize = 1024 * 1024;
 const SIGNATURE_LIMIT: usize = 8192;
 const ARCHIVE_LIMIT: usize = 768 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateChannel {
-    Stable,
-    Beta,
-}
+pub use openless_lifecycle_contract::UpdateChannel;
 
 /// Trust inputs come from the packaged application, never the feed.
 /// The signed build name can differ from the public download filename.
+#[derive(Clone)]
 pub struct ReleasePolicy {
     installed: Version,
     channel: UpdateChannel,
@@ -86,6 +83,15 @@ impl ReleasePolicy {
         })
     }
 
+    /// The selected manifest may change. The installed version, artifact
+    /// identity and trust anchor remain those of the running build.
+    pub fn for_channel(&self, channel: UpdateChannel) -> Self {
+        Self {
+            channel,
+            ..self.clone()
+        }
+    }
+
     pub fn parse(&self, bytes: &[u8]) -> Result<Option<Release>, UpdateError> {
         if bytes.len() > MANIFEST_LIMIT {
             return Err(Incompatible);
@@ -115,7 +121,7 @@ impl ReleasePolicy {
         &self,
         source: &dyn UpdateSource,
     ) -> Result<Option<SignedUpdate>, UpdateError> {
-        let Some(update) = source.latest().await? else {
+        let Some(update) = source.latest(self.channel).await? else {
             return Ok(None);
         };
         if !self.newer(&update.version)? {

@@ -8,8 +8,9 @@ the OpenLess workspace. Keep their license files with the source distributions.
   input-loss handling and apartment-local WASAPI devices with packet release guards.
   Its tree matches the audited import.
 * [GPUI 0.2.2](gpui/OPENLESS.md) retains native overlay, lifecycle, CJK layout
-  and rendering changes. Only the benchmark dispatch API was made crate-private
-  and its patch notes updated. The lock records both trees.
+  and rendering changes. The benchmark dispatch API is crate-private. The
+  macOS text-input callback now preserves key-repeat information. The lock
+  records both the audited import and the current tree.
 
 To reproduce either tree digest, map each relative POSIX file name in its package
 to the lowercase SHA-256 of its bytes. Hash the UTF-8 encoding of that JSON object

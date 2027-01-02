@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 fn document() -> StyleDocument {
     StyleDocument {
+        selection_prompt: None,
         name: "Concise".into(),
         description: "For reports".into(),
         instruction: "Preserve all technical terms.".into(),
@@ -18,8 +19,12 @@ fn document() -> StyleDocument {
 }
 fn state() -> KnowledgeState {
     KnowledgeState {
+        categories: vec![],
+        unassigned: vec![],
+        memberships: vec![],
         revision: Revision(4),
         active_style: None,
+        selection_style: None,
         styles: vec![],
         routing_rules: vec![],
         vocabulary: vec![],
@@ -47,12 +52,29 @@ impl KnowledgeStore for Memory {
             }
             for change in request.changes {
                 match change {
+                    KnowledgeChange::SaveCategory(category) => {
+                        s.categories.retain(|c| c.id != category.id);
+                        s.categories.push(category);
+                    }
+                    KnowledgeChange::SetMembership {
+                        application,
+                        category,
+                    } => {
+                        s.memberships.retain(|(a, _)| a != &application);
+                        s.unassigned.retain(|a| a != &application);
+                        if let Some(category) = category {
+                            s.memberships.push((application, category))
+                        } else {
+                            s.unassigned.push(application)
+                        }
+                    }
                     KnowledgeChange::SaveStyle(p) => {
                         s.styles.retain(|v| v.id != p.id);
                         s.styles.push(p)
                     }
                     KnowledgeChange::DeleteStyle(id) => s.styles.retain(|v| v.id != id),
                     KnowledgeChange::SelectStyle(id) => s.active_style = id,
+                    KnowledgeChange::SelectSelectionStyle(id) => s.selection_style = id,
                     KnowledgeChange::DeleteRoutingRule(id) => {
                         s.routing_rules.retain(|r| r.id != id)
                     }
@@ -76,7 +98,7 @@ fn portable_style_import_edit_switch_and_delete() {
     block_on(async {
         let store = Memory(Mutex::new(state()));
         let library = Library::new(&store);
-        let defaults = library.seed(Revision(4)).await.unwrap();
+        let defaults = library.seed(Revision(4), &bundled()).await.unwrap();
         assert_eq!(defaults.styles.len(), 5);
         let archive = StyleArchive.encode(&document()).unwrap();
         let imported = library.import(defaults.revision, &archive).await.unwrap();
@@ -94,6 +116,7 @@ fn portable_style_import_edit_switch_and_delete() {
                 changes: vec![
                     KnowledgeChange::SaveStyle(edited.clone()),
                     KnowledgeChange::SelectStyle(Some(edited.id)),
+                    KnowledgeChange::SelectSelectionStyle(Some(edited.id)),
                 ],
             })
             .await
@@ -114,6 +137,8 @@ fn portable_style_import_edit_switch_and_delete() {
             .await
             .unwrap();
         assert_eq!(deleted.styles, defaults.styles);
+        assert_eq!(saved.selection_style, Some(edited.id));
+        assert_eq!(deleted.selection_style, None);
         assert!(
             matches!(library.import(imported.revision,&archive).await,Err(LibraryError::Store(KnowledgeStoreError::Conflict{current})) if current==deleted.revision)
         );
@@ -160,6 +185,8 @@ fn routes_respect_domain_boundaries_priority_browser_and_one_session_skip() {
     let mut s = state();
     s.styles = (1..=3)
         .map(|i| StylePack {
+            metadata: Default::default(),
+            builtin: false,
             id: StyleId(i),
             document: document(),
         })
@@ -233,6 +260,7 @@ fn manual_edit_creates_reviewable_rules_and_respects_presets() {
             ))
         );
         let accepted = review.state;
+        assert!(accepted.corrections[0].learned);
         assert_eq!(accepted.corrections[0].original, "OpenLes");
         assert_eq!(accepted.corrections[0].replacement, "OpenLess");
         assert_eq!(accepted.suggestions.len(), 1);
@@ -325,7 +353,7 @@ fn imports_release_archive_with_nested_content_and_ignores_local_identity() {
     block_on(async {
         let store = Memory(Mutex::new(state()));
         let library = Library::new(&store);
-        let defaults = library.seed(Revision(4)).await.unwrap();
+        let defaults = library.seed(Revision(4), &bundled()).await.unwrap();
         let imported = library.import(defaults.revision, &archive).await.unwrap();
         assert_eq!(imported.styles.len(), 6);
         assert_eq!(imported.styles[0], defaults.styles[0]);
@@ -348,4 +376,206 @@ fn marketplace_archive_carries_listing_tags_and_omits_routing() {
     assert_eq!(listing["tags"], serde_json::json!(["work", "tech"]));
     assert_eq!(listing["name"], "Concise");
     assert!(listing.get("routingRules").is_none());
+}
+
+#[test]
+fn pattern_rules_interpolate_captures_and_invalid_patterns_never_commit() {
+    block_on(async {
+        let store = Memory(Mutex::new(state()));
+        let library = Library::new(&store);
+        let change = |pattern: &str| {
+            KnowledgeChange::SaveCorrection(CorrectionRule {
+                id: CorrectionId(55),
+                original: pattern.into(),
+                replacement: "Ticket #$1".into(),
+                language: None,
+                enabled: true,
+                is_regex: true,
+                learned: false,
+            })
+        };
+        assert!(
+            library
+                .update(KnowledgeCommit {
+                    expected_revision: Revision(4),
+                    changes: vec![change("(")]
+                })
+                .await
+                .is_err()
+        );
+        let saved = library
+            .update(KnowledgeCommit {
+                expected_revision: Revision(4),
+                changes: vec![change(r"ticket (\d+)")],
+            })
+            .await
+            .unwrap();
+        assert_eq!(correct(&saved, "fix ticket 428", None), "fix Ticket #428");
+    })
+}
+
+fn bundled() -> LibraryCatalog {
+    let built_in = |name: &str| StyleBundle {
+        metadata: StyleMetadata {
+            author: Some("Sample".into()),
+            ..Default::default()
+        },
+        document: StyleDocument {
+            name: name.into(),
+            selection_prompt: Some(format!("Select {name}")),
+            ..document()
+        },
+    };
+    LibraryCatalog {
+        raw: built_in("Verbatim"),
+        light: built_in("Light"),
+        structured: built_in("Structured"),
+        formal: built_in("Formal"),
+        intent: built_in("Instructions"),
+        applications: vec![CatalogApplication {
+            application: ApplicationId("macos:mail.test".into()),
+            catalog_id: "mail".into(),
+            category: "email".into(),
+        }],
+    }
+}
+#[test]
+fn bundled_prompts_and_default_groups_preserve_user_membership_clears_on_restart() {
+    block_on(async {
+        let db = Memory(Mutex::new(state()));
+        let library = Library::new(&db);
+        let first = library.seed(Revision(4), &bundled()).await.unwrap();
+        assert_eq!(first.categories.len(), 6);
+        assert_eq!(first.styles[2].document, bundled().structured.document);
+        assert_eq!(first.styles[2].metadata.author.as_deref(), Some("Sample"));
+        assert_eq!(first.active_style, Some(first.styles[2].id));
+        assert_eq!(
+            route_for(&first, "mail.test", None, false, Some("macos")),
+            Some(first.styles[3].id)
+        );
+        let previous = first.categories.iter().find(|v| v.id == "email").unwrap();
+        let changed = library
+            .update(KnowledgeCommit {
+                expected_revision: first.revision,
+                changes: vec![
+                    KnowledgeChange::SetMembership {
+                        application: ApplicationId("macos:mail.test".into()),
+                        category: None,
+                    },
+                    KnowledgeChange::SaveCategory(RoutingCategory {
+                        style: None,
+                        ..previous.clone()
+                    }),
+                ],
+            })
+            .await
+            .unwrap();
+        let restart = library.seed(changed.revision, &bundled()).await.unwrap();
+        assert_eq!(changed, restart);
+        assert_eq!(
+            route_for(&restart, "mail.test", None, false, Some("macos")),
+            restart.active_style
+        );
+    })
+}
+
+#[test]
+fn bounded_art_round_trips_and_rejects_disguised_and_oversized_inputs() {
+    use std::io::Cursor;
+    let encode = |width, format| {
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, 4)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let png = encode(6, image::ImageFormat::Png);
+    let jpeg = encode(6, image::ImageFormat::Jpeg);
+    let webp = encode(6, image::ImageFormat::WebP);
+    for (data, suffix) in [(&png, "png"), (&jpeg, "jpg"), (&webp, "webp")] {
+        let meta = StyleMetadata {
+            icon_png: Some(import_icon(data, suffix).unwrap()),
+            origin_author_login: Some("author".into()),
+            origin_pack_id: Some("packId".into()),
+            ..Default::default()
+        };
+        let exported = StyleArchive.encode_pack(&document(), &meta).unwrap();
+        let imported = StyleArchive.decode_pack(&exported).unwrap();
+        assert!(valid_icon(imported.metadata.icon_png.as_ref().unwrap()));
+        assert_eq!(imported.metadata.icon_png, meta.icon_png);
+        assert_eq!(imported.metadata.origin_pack_id.as_deref(), Some("packId"));
+        assert_eq!(
+            imported.metadata.origin_author_login.as_deref(),
+            Some("author")
+        );
+    }
+    for bytes in [
+        encode(1025, image::ImageFormat::Png),
+        jpeg,
+        png[..16].to_vec(),
+        vec![0; 65537],
+    ] {
+        let meta = StyleMetadata {
+            icon_png: Some(bytes),
+            ..Default::default()
+        };
+        assert_eq!(
+            StyleArchive.encode_pack(&document(), &meta),
+            Err(StyleExchangeError::InvalidDocument)
+        );
+    }
+}
+
+#[test]
+fn formatting_only_learning_rejects_secret_or_ambiguous_content_and_requires_stability() {
+    let text = "The team arrived";
+    assert_eq!(
+        expression::signal(text, "The team arrived!"),
+        Some([0, 1, 1, 0, 0, 0])
+    );
+    assert_eq!(expression::signal(text, "The other team arrived!"), None);
+    assert_eq!(expression::signal(text, "The teamarrived!"), None);
+    assert_eq!(
+        expression::signal(
+            "Private password: synthetic",
+            "Private password: synthetic!"
+        ),
+        None
+    );
+    assert_eq!(expression::signal("ok", "ok!"), None);
+    assert_eq!(
+        expression::signal("你好，请帮忙确认明天的材料", "您好，请确认明天的材料。"),
+        Some([0, 0, 1, 0, 1, 1])
+    );
+    assert_eq!(
+        expression::signal("First item\nSecond item", "- First item\n- Second item"),
+        Some([0, 0, 0, 1, 0, 0])
+    );
+    let mut profile = ExpressionProfile {
+        revision: Revision(0),
+        samples: vec![],
+    };
+    for id in 0..10 {
+        let signal = if id < 7 {
+            [1, 1, 0, 0, 0, 0]
+        } else {
+            [-1, -1, 0, 0, 0, 0]
+        };
+        profile.samples.push(ExpressionSample {
+            record: RecordId(id),
+            day: 1,
+            signals: signal,
+        });
+    }
+    assert!(expression::directions(&profile).is_empty());
+    profile.samples[9].day = 4;
+    assert_eq!(expression::directions(&profile).len(), 2);
+    profile.samples[6].signals[0] = -1;
+    assert_eq!(
+        expression::directions(&profile),
+        [ExpressionDirection {
+            feature: ExpressionFeature::Exclamations,
+            more: true
+        }]
+    );
 }

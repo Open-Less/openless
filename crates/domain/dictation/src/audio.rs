@@ -1,5 +1,6 @@
 use crate::Settings;
-use openless_dictation_contract::AudioError;
+use crate::dsp;
+use openless_dictation_contract::*;
 use openless_values::{AudioFrame, NormalizedPcm};
 use std::collections::VecDeque;
 
@@ -78,6 +79,31 @@ impl Converter {
     }
 }
 
+/// Continuous downmix and resampling for TTS, exports and retained recordings.
+#[derive(Default)]
+pub struct Normalizer(Converter);
+
+impl Normalizer {
+    pub fn push(&mut self, frame: AudioFrame) -> Result<NormalizedPcm, AudioError> {
+        self.0.convert(frame).map(|samples| {
+            NormalizedPcm(
+                samples
+                    .into_iter()
+                    .map(|v| (v * 32768.).round() as i16)
+                    .collect(),
+            )
+        })
+    }
+
+    pub fn finish(self) -> NormalizedPcm {
+        let mut tail = Vec::new();
+        if self.0.phase > 0 {
+            tail.push((self.0.sum / f64::from(self.0.phase) * 32768.).round() as i16);
+        }
+        NormalizedPcm(tail)
+    }
+}
+
 #[derive(Default)]
 struct Reference {
     converter: Converter,
@@ -134,6 +160,7 @@ impl Reference {
 
 #[derive(Default)]
 pub(crate) struct Capture {
+    processor: dsp::Processor,
     mic: Converter,
     echo: Reference,
     pcm: VecDeque<i16>,
@@ -163,24 +190,83 @@ impl Capture {
         &mut self,
         frame: AudioFrame,
         settings: &Settings,
-        armed: bool,
         voice: bool,
+        host: Option<(openless_values::SessionId, &dyn CaptureEffects, bool)>,
     ) -> Result<(), AudioError> {
         let start = index(&frame);
-        let samples = self.mic.convert(frame)?;
+        let (sequence, timestamp) = (frame.sequence, frame.timestamp);
+        let mut samples = self.mic.convert(frame)?;
+        let d = &settings.dsp;
+        for &stage in &d.order {
+            match stage {
+                DspStage::Echo if settings.echo_cancellation && d.aec_mode != AecMode::Model => {
+                    for (i, value) in samples.iter_mut().enumerate() {
+                        *value = self.echo.suppress(start + i as u64, *value)
+                    }
+                }
+                DspStage::Noise
+                    if settings.noise_reduction && d.noise_reduction == NoiseAlgorithm::Off =>
+                {
+                    for value in &mut samples {
+                        if value.abs() < 0.003 {
+                            *value = 0.
+                        }
+                    }
+                }
+                DspStage::Echo if settings.echo_cancellation => {
+                    let (id, host, _) = host.ok_or(AudioError::UnsupportedFormat)?;
+                    let mut pcm = samples.iter().copied().map(dsp::pcm).collect::<Vec<_>>();
+                    let mut reference = vec![0; pcm.len()];
+                    while let Some(&(at, v)) = self.echo.samples.front() {
+                        if at >= start.saturating_add(pcm.len() as u64) {
+                            break;
+                        }
+                        self.echo.samples.pop_front();
+                        if at >= start {
+                            reference[(at - start) as usize] = dsp::pcm(v)
+                        }
+                    }
+                    host.cancel_echo(id, &reference, &mut pcm)?;
+                    for (dest, s) in samples.iter_mut().zip(pcm) {
+                        *dest = f32::from(s) / 32768.
+                    }
+                }
+                DspStage::Noise if settings.noise_reduction => {
+                    let (id, host, _) = host.ok_or(AudioError::UnsupportedFormat)?;
+                    let mut pcm = samples.iter().copied().map(dsp::pcm).collect::<Vec<_>>();
+                    host.filter(id, d.noise_reduction, d.noise_strength, &mut pcm)?;
+                    for (dest, s) in samples.iter_mut().zip(pcm) {
+                        *dest = f32::from(s) / 32768.
+                    }
+                }
+                _ => self.processor.stage(stage, d, &mut samples),
+            }
+        }
+        if let Some((id, host, true)) = host
+            && !samples.is_empty()
+        {
+            host.archive(
+                id,
+                true,
+                AudioFrame {
+                    sequence,
+                    timestamp,
+                    sample_rate: 16000.try_into().unwrap(),
+                    channels: std::num::NonZeroU16::MIN,
+                    samples: samples.clone(),
+                    discontinuity: false,
+                },
+            )?;
+        }
         let mut energy = 0.;
         let mut count = 0;
-        for (i, mut value) in samples.into_iter().enumerate() {
-            if settings.echo_cancellation {
-                value = self.echo.suppress(start + i as u64, value);
-            }
-            if settings.noise_reduction && value.abs() < 0.003 {
-                value = 0.;
-            }
+        for value in samples {
             let power = f64::from(value).powi(2);
             self.pcm.push_back((value * 32768.).round() as i16);
-            if armed && !self.speech && self.pcm.len() > RATE / 2 {
-                self.pcm.pop_front();
+            // Bound the backlog while a previous window is in flight.
+            // Stable transcription explicitly requests the complete recording.
+            if !settings.stable_transcription && self.pcm.len() > RATE * 120 {
+                return Err(AudioError::Interrupted);
             }
             self.energy += power;
             self.block_samples += 1;
@@ -204,7 +290,7 @@ impl Capture {
                 }
                 if let Some(ms) = settings.silence_ms.or(voice.then_some(1500)) {
                     self.stop = self.speech && self.silent_blocks >= ms.div_ceil(10) as usize;
-                    self.cancel = !armed && !self.speech && self.blocks >= 1000;
+                    self.cancel = !self.speech && self.blocks >= 1000;
                     if self.stop || self.cancel {
                         break;
                     }
@@ -221,6 +307,17 @@ impl Capture {
                 .push_back((self.mic.sum / f64::from(self.mic.phase) * 32768.).round() as i16);
             self.mic.phase = 0;
         }
+    }
+    pub fn window(&mut self, remaining: usize, translate: bool) -> (NormalizedPcm, bool) {
+        let n = self.pcm.len().min(remaining);
+        let complete = n == remaining || (translate && self.phrase && self.silent_blocks >= 25);
+        if complete {
+            self.phrase = self.silent_blocks * BLOCK < self.pcm.len() - n;
+        }
+        (NormalizedPcm(self.pcm.drain(..n).collect()), complete)
+    }
+    pub fn drain(&mut self) -> NormalizedPcm {
+        NormalizedPcm(self.pcm.drain(..).collect())
     }
     pub fn empty(&self) -> bool {
         self.pcm.is_empty()

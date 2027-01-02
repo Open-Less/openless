@@ -5,7 +5,6 @@ use openless_values::*;
 use sha2::{Digest, Sha256};
 use std::{
     future::poll_fn,
-    path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -37,13 +36,20 @@ struct Engine;
 impl SpeechEngine for Engine {
     fn transcribe(
         &self,
-        model: PathBuf,
+        model: SpeechModel,
         pcm: NormalizedPcm,
         language: Option<LanguageTag>,
         vocabulary: Vec<String>,
     ) -> BoxFuture<'_, Result<String, ProviderError>> {
         Box::pin(async move {
-            assert_eq!(std::fs::read(model.join("model.bin")).unwrap(), b"weights");
+            assert_eq!(
+                std::fs::read(model.path().join("model.bin")).unwrap(),
+                b"weights"
+            );
+            if language.is_none() && vocabulary.is_empty() {
+                assert!(pcm.0.iter().any(|x| x.unsigned_abs() > 2048));
+                return Ok("heard the local sample".to_owned());
+            }
             assert_eq!(pcm.0, [2, 3]);
             Ok(format!("{}: {}", language.unwrap().0, vocabulary[0]))
         })
@@ -83,6 +89,7 @@ impl Fixture {
     fn new(data: Vec<u8>) -> Self {
         let package = Package {
             model: LocalModel {
+                family: "Tiny".into(),
                 id: LocalModelId("tiny".into()),
                 name: "Tiny".into(),
                 version: "1".into(),
@@ -187,6 +194,19 @@ async fn mirror_progress_relocation_and_lease_survive_handle_drop_and_restart() 
     }
     assert_eq!(previous as usize, fixture.source.data.len());
     let old = installed(&store).await.unwrap();
+    let details = store.inspect(old.id.clone()).await.unwrap();
+    assert_eq!(details.files.len(), 1);
+    assert_eq!(details.files[0].size_bytes, 7);
+    assert_eq!(details.files[0].path, "model.bin");
+    assert_eq!(fixture.source.seen.lock().unwrap().len(), 1);
+    let test = store.test(old.clone()).await.unwrap();
+    assert_eq!(test.model, old);
+    assert_eq!(test.transcribed_text, "heard the local sample");
+    assert_eq!(
+        test.expected_text,
+        "Hello. This is a test of the Voxtrail speech-to-text system."
+    );
+    assert!((3500..3800).contains(&test.audio_ms));
     let lease = store.acquire(old.clone()).await.unwrap();
     let mut stream = lease.recognize(RecognitionRequest {
         audio: RecognitionAudio::Complete(NormalizedPcm(vec![2, 3])),
@@ -227,6 +247,15 @@ async fn mirror_progress_relocation_and_lease_survive_handle_drop_and_restart() 
     let store = fixture.open();
     let new = installed(&store).await.unwrap();
     assert_eq!(new.location, LocationId(2));
+    let restored = store
+        .browse(PageRequest {
+            limit: 1.try_into().unwrap(),
+            after: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(restored.default_location, LocationId(1));
+    assert_eq!(store.test(old.clone()).await.err(), Some(StaleGeneration));
     assert!(matches!(
         store.acquire(old.clone()).await,
         Err(StaleGeneration)

@@ -11,6 +11,7 @@ use std::{
 #[derive(Clone, Default)]
 struct Device {
     source: Arc<Mutex<Option<(Source, Input, Fault)>>>,
+    selected: Arc<Mutex<Option<String>>>,
     output: Arc<Mutex<Option<Output>>>,
     active: Arc<Mutex<Weak<()>>>,
 }
@@ -28,9 +29,14 @@ impl Device {
     }
 }
 impl Driver for Device {
+    fn select(&self, id: Option<String>) -> Result<(), AudioError> {
+        *self.selected.lock().unwrap() = id;
+        Ok(())
+    }
     fn microphones(&self) -> Result<Vec<Microphone>, AudioError> {
         Ok(vec![Microphone {
             id: "mic:3".into(),
+            is_default: true,
             name: "Monitor stand microphone".into(),
         }])
     }
@@ -48,7 +54,9 @@ impl Driver for Device {
 fn recording_is_bounded_and_release_on_loss_does_not_reopen_another_route() {
     let dev = Device::default();
     let audio = Audio::new(dev.clone());
-    assert_eq!(audio.microphones().unwrap()[0].id, "mic:3");
+    let current = audio.microphones().unwrap();
+    assert_eq!(current[0].id, "mic:3");
+    assert!(current[0].is_default);
     let mut input = audio.capture(SessionId(11));
     dev.send(Source::Microphone, vec![0.25, -0.75]);
     let frame = block_on(poll_fn(|cx| input.as_mut().poll_next(cx)))
@@ -78,7 +86,17 @@ fn recording_is_bounded_and_release_on_loss_does_not_reopen_another_route() {
     assert!(block_on(poll_fn(|cx| input.as_mut().poll_next(cx))).is_none());
     assert!(dev.active.lock().unwrap().upgrade().is_none());
 
-    let mut levels = audio.meter();
+    let capture: &dyn AudioCapture = &audio;
+    assert_eq!(
+        capture.microphones().unwrap()[0].name,
+        "Monitor stand microphone"
+    );
+    assert_eq!(capture.select(Some("missing")), Err(AudioError::DeviceLost));
+    capture.select(Some("Monitor stand microphone")).unwrap();
+    assert_eq!(dev.selected.lock().unwrap().as_deref(), Some("mic:3"));
+    capture.select(Some("mic:3")).unwrap();
+    assert_eq!(dev.selected.lock().unwrap().as_deref(), Some("mic:3"));
+    let mut levels = capture.meter();
     dev.send(Source::Preview, vec![-0.5, 0.25]);
     assert_eq!(
         block_on(poll_fn(|cx| levels.as_mut().poll_next(cx))),
@@ -141,6 +159,20 @@ fn playback_converts_mono_to_the_hardware_rate_drains_and_cancels_only_its_own_o
     assert_eq!(stereo, [0.; 12]);
     assert_eq!(done.now_or_never(), Some(Ok(())));
     assert!(dev.active.lock().unwrap().upgrade().is_none());
+    let seek = OperationId(28);
+    let mut rendered = audio.play(seek, Box::pin(Clip(Some(vec![42; 1600]), true)));
+    assert!(rendered.as_mut().now_or_never().is_none());
+    assert_eq!(audio.position_ms(seek), Some(0));
+    dev.output
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .fill(32000, 2, &mut [0f32; 3200]);
+    assert_eq!(audio.position_ms(seek), Some(50));
+    block_on(audio.stop(seek)).unwrap();
+    assert_eq!(rendered.now_or_never(), Some(Err(AudioError::Interrupted)));
+    assert_eq!(audio.position_ms(seek), None);
     let mut waiting = audio.play(OperationId(18), Box::pin(Clip(None, true)));
     assert!(waiting.as_mut().now_or_never().is_none());
     block_on(audio.stop(op)).unwrap();

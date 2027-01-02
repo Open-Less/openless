@@ -105,8 +105,24 @@ async fn adopt(
         AdoptionOutcome::MissingSource => Err(SourceUnreadable),
     }
 }
+fn dual_key(v: &Value) -> bool {
+    v["volcengineService"] != "agent_plan"
+        && match v["authMode"].as_str() {
+            Some("api_key") => false,
+            Some("app_id_token") => true,
+            _ => text(v, "appKey").is_some() && text(v, "accessKey").is_some(),
+        }
+}
 fn secret(v: &Value) -> Option<Box<[u8]>> {
-    if let Some(key) = text(v, "apiKey").or_else(|| text(v, "volcengineApiKey")) {
+    if json_field(&v["realtimeOptions"])["authMode"] == "headers" {
+        return v["extraHeaders"]
+            .as_object()
+            .and_then(|map| serde_json::to_vec(map).ok())
+            .map(Vec::into_boxed_slice);
+    }
+    if !dual_key(v)
+        && let Some(key) = text(v, "volcengineApiKey").or_else(|| text(v, "apiKey"))
+    {
         return Some(key.into_bytes().into());
     }
     let keys = [
@@ -289,15 +305,20 @@ pub(super) async fn load(
                     ),
                 }
             } else {
-                let credential = match secret(&v) {
-                    Some(bytes) => {
-                        Some(adopt(store, src, SecretPurpose::Provider(id), bytes).await?)
-                    }
-                    None => None,
+                let service = ServiceId(service);
+                let credential = if service.is_oauth() {
+                    // The original registration stays in the app's private account
+                    // vault. This local marker is never an exportable API key.
+                    Some(CredentialRef::provider_account(id))
+                } else if let Some(bytes) = secret(&v) {
+                    Some(adopt(store, src, SecretPurpose::Provider(id), bytes).await?)
+                } else {
+                    None
                 };
                 let endpoint = text(&v, "baseURL").filter(|s| valid_endpoint(s, false));
                 ChannelTarget::Cloud(CloudChannel {
-                    service: ServiceId(service),
+                    advanced: options(&v),
+                    service,
                     endpoint,
                     model: model.map(ProviderModelId),
                     credential,
@@ -331,6 +352,7 @@ pub(super) async fn load(
                 enabled: true,
                 priority: 0,
                 target: ChannelTarget::Cloud(CloudChannel {
+                    advanced: options(&v),
                     service: ServiceId("deepseek".into()),
                     endpoint: None,
                     model: text(&v, "model").map(ProviderModelId),
@@ -372,6 +394,7 @@ pub(super) async fn load(
             adopt(store, src, purpose, bytes).await?;
         }
     }
+    search(store, src, &root).await?;
     if channels.is_empty() && prefs.is_null() {
         return Ok(None);
     }
@@ -386,4 +409,98 @@ pub(super) async fn load(
         pipeline,
         local_asr_backup: prefs["localAsrFallbackEnabled"].as_bool().unwrap_or(false),
     }))
+}
+
+fn json_field(value: &Value) -> Value {
+    value
+        .as_str()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_else(|| value.clone())
+}
+fn number(value: &Value) -> Option<u32> {
+    value
+        .as_str()
+        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| value.as_u64().and_then(|n| n.try_into().ok()))
+}
+fn options(v: &Value) -> ProviderOptions {
+    let config = json_field(&v["advancedConfig"]);
+    let realtime = parse::<RealtimeOptions>(&json_field(&v["realtimeOptions"])).unwrap_or_default();
+    let headers = if realtime.auth_mode == RealtimeAuthMode::Headers {
+        Vec::new()
+    } else {
+        v["extraHeaders"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.to_owned(), v.as_str()?.to_owned())))
+            .filter(|(name, value)| ProviderOptions::public_header(name, value))
+            .collect()
+    };
+    ProviderOptions {
+        volc_dual_auth: dual_key(v),
+        headers,
+        realtime,
+        format: match v["requestFormat"].as_str() {
+            Some("chat_completions" | "chatCompletions") => RequestFormat::ChatCompletions,
+            Some("responses") => RequestFormat::Responses,
+            Some("messages") => RequestFormat::Messages,
+            _ => RequestFormat::Automatic,
+        },
+        thinking: match v["messagesThinking"].as_str() {
+            Some("budget") => number(&v["thinkingBudget"])
+                .map(Thinking::Budget)
+                .unwrap_or_default(),
+            Some("disabled" | "off") => Thinking::Off,
+            _ => parse(&v["messagesThinking"]).unwrap_or_default(),
+        },
+        tier: parse(&v["serviceTier"]).unwrap_or_default(),
+        max_tokens: number(&v["maxTokens"]),
+        context_minutes: number(&v["polishContextWindowMinutes"]),
+        temperature: text(v, "temperature")
+            .or_else(|| v["temperature"].as_f64().map(|value| value.to_string())),
+        vocabulary_id: text(v, "vocabularyId"),
+        enable_itn: config["enableItn"].as_bool(),
+        enable_nonstream: config["enableNonstream"] == true,
+        enable_ddc: config["enableDdc"] == true,
+        verbose_json: config["verboseJson"] == true,
+        chunk_ms: number(&config["chunkDurationMs"]),
+        bailian_protocol: parse(&config["bailianProtocol"]).unwrap_or_default(),
+        volc_agent_plan: v["volcengineService"] == "agent_plan",
+        volc_resource_id: text(v, "resourceId"),
+    }
+}
+
+async fn search(store: &Storage, src: &mut Legacy, root: &Value) -> Import<()> {
+    use openless_assist_contract::{SearchService, SearchSettings};
+    let config = if let Some(bytes) = read(store, "web_search.config").await? {
+        serde_json::from_slice::<Value>(&bytes).map_err(|_| SourceUnreadable)?
+    } else {
+        json_field(&root["web_search"])
+    };
+    if !config.is_object() {
+        return Ok(());
+    }
+    let service = parse::<SearchService>(&config["provider"]).unwrap_or_default();
+    let credential = match (service, text(&config, "apiKey")) {
+        (SearchService::Tavily | SearchService::Brave | SearchService::Hybrid, Some(key)) => Some(
+            adopt(
+                store,
+                src,
+                SecretPurpose::SearchProvider,
+                key.into_bytes().into(),
+            )
+            .await?,
+        ),
+        _ => None,
+    };
+    let endpoint = (service == SearchService::Searx)
+        .then(|| text(&config, "endpoint"))
+        .flatten();
+    src.search = Some(SearchSettings {
+        service,
+        endpoint,
+        credential,
+    });
+    Ok(())
 }

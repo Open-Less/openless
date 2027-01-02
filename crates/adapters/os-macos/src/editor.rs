@@ -9,8 +9,12 @@ use std::{
 };
 
 unsafe extern "C" {
+    fn ol_scoped_app_access() -> bool;
+    fn ol_target_identity(focus: *mut c_void) -> *mut c_char;
+    fn ol_target_access(bundle: *const c_char) -> bool;
     fn ol_capture(selected: *mut *mut c_char) -> *mut c_void;
     fn ol_release(focus: *mut c_void);
+    fn ol_continuation(focus: *mut c_void) -> *mut c_void;
     fn ol_scene(focus: *mut c_void, domain: *mut *mut c_char, terminal: *mut bool) -> *mut c_char;
     fn ol_icon(focus: *mut c_void, len: *mut usize) -> *mut u8;
     fn ol_observed(focus: *mut c_void) -> *mut c_char;
@@ -31,6 +35,11 @@ impl Drop for Focus {
 
 pub struct Accessibility;
 impl Accessibility {
+    /// Supply this capability to the Guide, Settings and Overview resources.
+    pub fn scoped_app_access() -> bool {
+        // SAFETY: The bridge queries OS availability only.
+        unsafe { ol_scoped_app_access() }
+    }
     pub fn icon(document: &Document<Self>, target: TargetReceipt) -> Result<Vec<u8>, HostError> {
         document.at_target(target, |_, focus| {
             let mut len = 0;
@@ -48,6 +57,27 @@ impl Accessibility {
 }
 impl Editor for Accessibility {
     type Focus = Arc<Focus>;
+    const CAN_CONTINUE: bool = true;
+    fn target_access(&self, focus: &Self::Focus) -> Result<Option<TargetAccess>, HostError> {
+        if !Self::scoped_app_access() {
+            return Ok(None);
+        }
+        // SAFETY: The guard keeps the immutable snapshot alive for this call.
+        let bundle =
+            take(unsafe { ol_target_identity(focus.0) }).ok_or(HostError::PermissionDenied)?;
+        let bundle = CString::new(bundle).map_err(|_| HostError::PermissionDenied)?;
+        // SAFETY: Native code checks synchronously and retains no C pointer.
+        Ok(Some(Box::new(move || unsafe {
+            ol_target_access(bundle.as_ptr())
+        })))
+    }
+    fn continuation(&self, edit: &Self::Focus) -> Result<Self::Focus, HostError> {
+        let next = unsafe { ol_continuation(edit.0) };
+        if next.is_null() {
+            return Err(HostError::StaleReceipt);
+        }
+        Ok(Arc::new(Focus(next)))
+    }
     fn capture(&self) -> Result<(Self::Focus, String), HostError> {
         let mut selected = null_mut();
         let focus = unsafe { ol_capture(&mut selected) };

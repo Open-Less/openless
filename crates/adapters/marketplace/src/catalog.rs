@@ -35,9 +35,12 @@ struct Summary {
     id: String,
     name: String,
     author_login: String,
+    state: Option<String>,
+    version: Option<String>,
     description: String,
     tags: Vec<String>,
     like_count: u64,
+    download_count: Option<u64>,
     updated_at: String,
 }
 impl Summary {
@@ -48,6 +51,14 @@ impl Summary {
         let updated = OffsetDateTime::parse(&self.updated_at, &Rfc3339)
             .map_err(|_| Error::InvalidResponse)?;
         Ok(MarketplaceListing {
+            download_count: self.download_count,
+            installed: false,
+            version: self.version,
+            review: self.state.as_deref().map(|state| match state {
+                "published" | "approved" => ListingReview::Approved,
+                "rejected" => ListingReview::Rejected,
+                _ => ListingReview::Pending,
+            }),
             liked_by_viewer: liked.contains(&self.id),
             id: ListingId(self.id),
             name: self.name,
@@ -127,6 +138,18 @@ impl Client {
             return Err(Error::InvalidResponse);
         }
         Ok((detail.summary.listing(&BTreeSet::new())?, detail.prompt))
+    }
+
+    async fn archive(&self, id: ListingId) -> Result<(Vec<u8>, StyleBundle), Error> {
+        let req = self.requests.get(format!("{}/download", resource(&id)?));
+        let mut bytes = self.send(req, ARCHIVE_LIMIT).await?;
+        let mut bundle = self
+            .exchange
+            .decode_pack(&bytes)
+            .map_err(|_| Error::InvalidStyle)?;
+        // The public resource, not an editable ZIP field, identifies the origin.
+        bundle.metadata.origin_pack_id = Some(id.0);
+        Ok((std::mem::take(&mut *bytes), bundle))
     }
 
     async fn search(
@@ -222,17 +245,27 @@ impl Marketplace for Client {
     ) -> BoxFuture<'_, Result<Page<MarketplaceListing>, Error>> {
         Box::pin(self.search(q, viewer))
     }
+    fn detail(&self, id: ListingId) -> BoxFuture<'_, Result<(MarketplaceListing, String), Error>> {
+        Box::pin(Client::detail(self, id))
+    }
+    fn download_zip(&self, id: ListingId) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        Box::pin(async move {
+            let (bytes, _) = self.archive(id).await?;
+            Ok(bytes)
+        })
+    }
+    fn avatar(&self, login: String) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        Box::pin(self.public_avatar(login))
+    }
+
     fn download(
         &self,
         id: ListingId,
         _: Option<CredentialRef>,
-    ) -> BoxFuture<'_, Result<StyleDocument, Error>> {
+    ) -> BoxFuture<'_, Result<StyleBundle, Error>> {
         Box::pin(async move {
-            let req = self.requests.get(format!("{}/download", resource(&id)?));
-            let bytes = self.send(req, ARCHIVE_LIMIT).await?;
-            self.exchange
-                .decode(&bytes)
-                .map_err(|_| Error::InvalidStyle)
+            let (_, bundle) = self.archive(id).await?;
+            Ok(bundle)
         })
     }
     fn set_liked(
@@ -277,7 +310,10 @@ impl Marketplace for Client {
             if !style.metadata.summary.is_empty() {
                 style.document.description = style.metadata.summary
             }
-            let archive = (self.encode)(&style.document, &style.metadata.tags)
+            style.style_metadata.tags = style.metadata.tags;
+            let archive = self
+                .exchange
+                .encode_pack(&style.document, &style.style_metadata)
                 .map_err(|_| Error::InvalidStyle)?;
             if archive.len() > ARCHIVE_LIMIT {
                 return Err(Error::InvalidStyle);

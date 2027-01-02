@@ -4,6 +4,19 @@ use openless_values::BoxFuture;
 pub type VaultResult<'a, T> = BoxFuture<'a, Result<T, CredentialError>>;
 
 pub trait CredentialVault: Send + Sync {
+    /// Return a new immutable reference. The caller publishes it in the same
+    /// transaction as the associated settings or retires it on failure.
+    fn stage(
+        &self,
+        _purpose: SecretPurpose,
+        _input: ProtectedInput,
+    ) -> VaultResult<'_, CredentialRef> {
+        Box::pin(async { Err(CredentialError::Unavailable) })
+    }
+    /// Check the logical slot before allowing an untrusted handle into a consumer.
+    fn belongs_to(&self, _purpose: SecretPurpose, _reference: &CredentialRef) -> bool {
+        false
+    }
     fn store(
         &self,
         purpose: SecretPurpose,

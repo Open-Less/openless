@@ -12,6 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{message, voice::resolve};
 
+#[derive(Clone)]
 enum Phase {
     Captured,
     Generating,
@@ -25,10 +26,34 @@ pub struct Selection {
     original: SelectionSnapshot,
     revision: Revision,
     draft: Option<String>,
+    undo: Vec<String>,
+    redo: Vec<String>,
     phase: Phase,
 }
 
 impl Selection {
+    pub fn target(&self) -> openless_dictation_contract::TargetReceipt {
+        self.original.target
+    }
+    /// Prepare a candidate independently. Only a successful revision
+    /// replaces the current draft and its authorization.
+    pub fn draft(&self) -> Result<Self, AssistError> {
+        if !matches!(self.phase, Phase::Reviewing(_)) {
+            return Err(AssistError::Cancelled);
+        }
+        Ok(Self {
+            session: self.session,
+            original: SelectionSnapshot {
+                target: self.original.target,
+                text: self.original.text.clone(),
+            },
+            revision: self.revision,
+            draft: self.draft.clone(),
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+            phase: self.phase.clone(),
+        })
+    }
     pub async fn capture(session: SessionId, host: &dyn HostDocument) -> Result<Self, HostError> {
         let original = host.selection().await?;
         if original.text.trim().is_empty() {
@@ -39,6 +64,8 @@ impl Selection {
             original,
             revision: Revision(0),
             draft: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
             phase: Phase::Captured,
         })
     }
@@ -124,8 +151,70 @@ impl Selection {
             self.phase = Phase::Captured;
             return Err(AssistError::ExecutionFailed);
         }
+        self.replace_draft(replacement);
+        Ok(())
+    }
+    pub fn edit_preview(
+        &mut self,
+        session: SessionId,
+        revision: Revision,
+        text: String,
+    ) -> Result<(), AssistError> {
+        if session != self.session
+            || revision != self.revision
+            || !matches!(self.phase, Phase::Reviewing(_))
+        {
+            return Err(AssistError::Cancelled);
+        }
+        if text.trim().is_empty() {
+            return Err(AssistError::ExecutionFailed);
+        }
+        if self.draft.as_ref() != Some(&text) {
+            self.revision = Revision(
+                revision
+                    .0
+                    .checked_add(1)
+                    .ok_or(AssistError::ExecutionFailed)?,
+            );
+            self.replace_draft(text);
+        }
+        Ok(())
+    }
+    fn replace_draft(&mut self, replacement: String) {
         self.phase = Phase::Reviewing(changes(&self.original.text, &replacement));
-        self.draft = Some(replacement);
+        self.redo.clear();
+        if let Some(prior) = self.draft.replace(replacement) {
+            self.undo.push(prior);
+        }
+    }
+
+    /// Historical drafts are not reusable authorization. Moving the review cursor
+    /// always assigns a fresh revision, including redo to the same replacement.
+    pub fn review_version(
+        &mut self,
+        session: SessionId,
+        revision: Revision,
+        redo: bool,
+    ) -> Result<(), AssistError> {
+        if self.session != session
+            || self.revision != revision
+            || !matches!(self.phase, Phase::Reviewing(_))
+        {
+            return Err(AssistError::Cancelled);
+        }
+        let next = revision
+            .0
+            .checked_add(1)
+            .ok_or(AssistError::ExecutionFailed)?;
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let target = from.pop().ok_or(AssistError::Cancelled)?;
+        self.phase = Phase::Reviewing(changes(&self.original.text, &target));
+        to.push(self.draft.replace(target).expect("reviewing a draft"));
+        self.revision = Revision(next);
         Ok(())
     }
 
@@ -136,6 +225,8 @@ impl Selection {
             Phase::Reviewing(changes) => AssistState::Reviewing {
                 session,
                 preview: SelectionPreview {
+                    can_undo: !self.undo.is_empty(),
+                    can_redo: !self.redo.is_empty(),
                     target: self.original.target,
                     revision: self.revision,
                     changes: changes.clone(),
@@ -155,6 +246,8 @@ impl Selection {
         }
         self.phase = Phase::Closed;
         self.draft = None;
+        self.undo.clear();
+        self.redo.clear();
         Ok(())
     }
 

@@ -10,8 +10,8 @@ pub fn parse_cli(argv: &[impl AsRef<str>]) -> Result<CliIntent, PlatformError> {
             "--stop-dictation" => CliIntent::StopDictation,
             "--cancel-dictation" | "--cancel" => CliIntent::CancelDictation,
             "--quit" => CliIntent::Quit,
-            // The frozen handoff contract cannot represent state-dependent toggles.
-            "--toggle-dictation" | "--toggle-qa" => return Err(PlatformError::Unsupported),
+            "--toggle-dictation" => CliIntent::ToggleDictation,
+            "--toggle-qa" => CliIntent::ToggleQa,
             _ => continue,
         });
     }

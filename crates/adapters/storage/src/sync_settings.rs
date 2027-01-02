@@ -33,7 +33,7 @@ pub(super) fn scopes(value: &Value) -> Db<Scopes> {
 pub(super) fn tags(s: &Scopes) -> Vec<u8> {
     s.iter().map(scope).collect()
 }
-fn load(db: &Connection) -> Db<(Revision, SyncSettings)> {
+pub(super) fn load(db: &Connection) -> Db<(Revision, SyncSettings)> {
     let s: Option<String> = db.query_row("SELECT consent FROM profile", [], |r| r.get(0))?;
     let Some(s) = s else {
         return Ok((Revision(0), SyncSettings::Disconnected));
@@ -83,6 +83,15 @@ impl SyncPreferences for Storage {
             self.write_db(|db|{
         let (old,state)=load(db)?;
         let rev=check_revision(expected.0,old.0)?;
+        // A new endpoint requires a separately staged account. Never rebind
+        // the active credential, even if this is a valid revision.
+        if let SyncSettings::Pending(candidate)=&settings
+            && let Destination::WebDav{endpoint,account}=&candidate.config.destination
+            && let SyncSettings::Pending(prior)|SyncSettings::Accepted(Consent(prior))=&state
+            && let Destination::WebDav{endpoint:old,account:key}=&prior.config.destination
+            && key==account && endpoint!=old {
+                return Err(Failure::Invalid);
+        }
         let (status,proposal)=match settings{
             SyncSettings::Disconnected=>(0,None),
             SyncSettings::Pending(p)=>(1,Some(p)),

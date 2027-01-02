@@ -1,13 +1,44 @@
-use openless_values::ChannelId;
+use openless_values::{ChannelId, Generation};
 
 /// Stable logical identity. It carries no keychain material.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CredentialRef(pub String);
+
+impl CredentialRef {
+    /// A generation can be selected only by the owner of its logical slot.
+    pub fn slot(&self) -> &str {
+        self.0
+            .rsplit_once('#')
+            .filter(|(_, tag)| tag.len() == 32 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map_or(&self.0, |(name, _)| name)
+    }
+
+    /// OAuth sessions are device-local, distinct from exportable API key slots.
+    pub fn provider_account(channel: ChannelId) -> Self {
+        Self(format!("oauth/{}", channel.0))
+    }
+
+    pub fn provider_generation(channel: ChannelId, generation: Generation) -> Self {
+        Self(format!("oauth/{}/{}", channel.0, generation.0))
+    }
+    pub fn account_channel(&self) -> Option<ChannelId> {
+        let value = self.0.strip_prefix("oauth/")?;
+        let mut parts = value.split('/');
+        let id = ChannelId(parts.next()?.parse().ok()?);
+        let expected = if let Some(generation) = parts.next() {
+            Self::provider_generation(id, Generation(generation.parse().ok()?))
+        } else {
+            Self::provider_account(id)
+        };
+        (self == &expected).then_some(id)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretPurpose {
     Provider(ChannelId),
     SyncAccount,
+    SearchProvider,
     SyncDevice,
     Marketplace,
     RemotePairing,

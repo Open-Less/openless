@@ -29,7 +29,7 @@ impl Physical {
             Key::Control(side) => Modifier("ctrl", Some(*side)),
             Key::Alt(side) => Modifier("alt", Some(*side)),
             Key::Meta(side) => Modifier("meta", Some(*side)),
-            Key::Escape => return None,
+            Key::Escape | Key::FinishRecording => return None,
             Key::Named(name) => match name.trim().to_ascii_lowercase().as_str() {
                 "" | "escape" | "esc" => return None,
                 "shift" => Modifier("shift", None),
@@ -121,7 +121,7 @@ pub(super) fn resolve(
         SwitchStyle => 3,
         OpenApp => 4,
         QuickNote => 5,
-        SelectionPolish => 6,
+        SelectionPolish | SelectionVoice => 6,
         LessComputerVoice => 7,
         LessComputerPanel => 8,
         LessComputerQuick => 9,

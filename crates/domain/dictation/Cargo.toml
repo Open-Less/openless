@@ -9,3 +9,5 @@ openless-dictation-contract = { workspace = true }
 openless-values = { workspace = true }
 openless-providers-contract = { workspace = true }
 zhconv = { workspace = true }
+rhai = { workspace = true }
+unicode-normalization = { workspace = true }

@@ -38,6 +38,7 @@ fn connection(endpoint: String, key: &str) -> ProviderConnection {
     ProviderConnection {
         role: ProviderRole::Asr,
         channel: CloudChannel {
+            advanced: Default::default(),
             service: ServiceId("volcengine".into()),
             endpoint: Some(endpoint),
             credential: Some(CredentialRef(key.into())),
@@ -152,13 +153,15 @@ fn audio(seq: u64, n: usize) -> AudioFrame {
 #[tokio::test]
 async fn legacy_app_pair_streams_pcm_with_vocabulary_and_replacing_updates() {
     let cloud = Cloud::new(Arc::new(Keys)).unwrap();
+    let trace = cloud.hotword_trace(TraceControl::Start).unwrap().unwrap();
+    assert!(trace.requests.is_empty());
     let (endpoint, server) = serve(true);
     let (input, rx) = tokio::sync::mpsc::channel(1);
     input.send(audio(0, 3200)).await.unwrap();
     let work = ProviderWork::Recognize(RecognitionRequest {
         audio: RecognitionAudio::Live(Box::pin(Live(rx))),
         language: None,
-        vocabulary: vec!["Codex".into()],
+        vocabulary: vec!["Codex".into(), "codex".into(), "   ".into()],
     });
     let mut events = cloud
         .start(ProviderRequest {
@@ -175,6 +178,29 @@ async fn legacy_app_pair_streams_pcm_with_vocabulary_and_replacing_updates() {
     .unwrap();
     assert!(
         matches!(provisional,Some(Ok(ProviderEvent::Text(t))) if t.status==TextStatus::Provisional && t.text=="Hi")
+    );
+    let captured = cloud
+        .hotword_trace(TraceControl::Read(trace.generation))
+        .unwrap()
+        .unwrap();
+    assert_eq!(captured.requests.len(), 1);
+    assert_eq!(captured.requests[0].sent, ["Codex"]);
+    assert_eq!(captured.requests[0].candidate_count, 3);
+    assert!(
+        Cloud::new(Arc::new(Keys))
+            .unwrap()
+            .hotword_trace(TraceControl::Read(trace.generation))
+            .unwrap()
+            .is_none()
+    );
+    cloud
+        .hotword_trace(TraceControl::Stop(trace.generation))
+        .unwrap();
+    assert!(
+        cloud
+            .hotword_trace(TraceControl::Read(trace.generation))
+            .unwrap()
+            .is_none()
     );
     input.send(audio(1, 100)).await.unwrap();
     drop(input);

@@ -1,7 +1,9 @@
 use http_body_util::BodyExt;
 use openless_adapter_marketplace::{Client, Http, Response};
 use openless_credentials_contract::*;
-use openless_knowledge_contract::{StyleDocument, StyleExchange, StyleExchangeError};
+use openless_knowledge_contract::{
+    StyleBundle, StyleDocument, StyleExchange, StyleExchangeError, StyleMetadata,
+};
 use openless_marketplace_contract::*;
 use openless_values::*;
 use reqwest::{Request, header};
@@ -21,6 +23,7 @@ fn reference() -> CredentialRef {
 }
 fn style() -> StyleDocument {
     StyleDocument {
+        selection_prompt: None,
         name: "Prose".into(),
         description: "Plain text".into(),
         instruction: "Use plain text".into(),
@@ -62,13 +65,28 @@ impl CredentialVault for Vault {
 }
 struct Exchange;
 impl StyleExchange for Exchange {
-    fn encode(&self, doc: &StyleDocument) -> Result<Vec<u8>, StyleExchangeError> {
+    fn encode_pack(
+        &self,
+        doc: &StyleDocument,
+        metadata: &StyleMetadata,
+    ) -> Result<Vec<u8>, StyleExchangeError> {
         assert_eq!(doc, &style());
+        assert_eq!(metadata.tags, ["text"]);
+        assert_eq!(metadata.author.as_deref(), Some("Alice"));
+        assert_eq!(metadata.version.as_deref(), Some("1.2"));
         Ok(b"fixture zip".to_vec())
     }
-    fn decode(&self, bytes: &[u8]) -> Result<StyleDocument, StyleExchangeError> {
+    fn decode_pack(&self, bytes: &[u8]) -> Result<StyleBundle, StyleExchangeError> {
         if bytes == b"fixture zip" {
-            Ok(style())
+            Ok(StyleBundle {
+                document: style(),
+                metadata: StyleMetadata {
+                    author: Some("Alice".into()),
+                    version: Some("1.2".into()),
+                    tags: vec!["old".into()],
+                    ..Default::default()
+                },
+            })
         } else {
             Err(StyleExchangeError::InvalidDocument)
         }
@@ -122,14 +140,7 @@ fn query(scope: ListingScope) -> MarketplaceQuery {
 async fn github_device_login_checks_poll_cadence_identity_cancellation_and_logout() {
     let http = Arc::new(Service::default());
     let vault = Arc::new(Vault::default());
-    let client = Client::new(
-        http.clone(),
-        vault.clone(),
-        reference(),
-        Arc::new(Exchange),
-        |doc, _| Exchange.encode(doc),
-    )
-    .unwrap();
+    let client = Client::new(http.clone(), vault.clone(), reference(), Arc::new(Exchange)).unwrap();
     let code = json!({"verification_uri":"https://github.com/login/device","device_code":"server-secret","user_code":"UI-123","interval":1,"expires_in":900});
     http.json(code.clone());
     let first = client.begin_sign_in().await.unwrap();
@@ -181,14 +192,8 @@ async fn github_device_login_checks_poll_cadence_identity_cancellation_and_logou
     assert_eq!(req[1].url().as_str(), "https://api.github.com/user");
     assert_eq!(req[1].headers()[header::AUTHORIZATION], "Bearer granted");
     assert_eq!(client.session().await.unwrap(), Some(session.clone()));
-    let reopened = Client::new(
-        http.clone(),
-        vault.clone(),
-        reference(),
-        Arc::new(Exchange),
-        |doc, _| Exchange.encode(doc),
-    )
-    .unwrap();
+    let reopened =
+        Client::new(http.clone(), vault.clone(), reference(), Arc::new(Exchange)).unwrap();
     http.json(json!({"id":12,"login":"Alice"}));
     assert_eq!(reopened.session().await.unwrap(), Some(session));
     client.sign_out().await.unwrap();
@@ -199,27 +204,75 @@ async fn github_device_login_checks_poll_cadence_identity_cancellation_and_logou
 async fn browse_detail_like_once_install_upload_and_manage() {
     let http = Arc::new(Service::default());
     let vault = Arc::new(Vault(Mutex::new(Some(b"granted".to_vec()))));
-    let client = Client::new(
-        http.clone(),
-        vault,
-        reference(),
-        Arc::new(Exchange),
-        |doc, tags| {
-            assert_eq!(tags, &["text"]);
-            Exchange.encode(doc)
-        },
-    )
-    .unwrap();
+    let client = Client::new(http.clone(), vault, reference(), Arc::new(Exchange)).unwrap();
     http.json(json!([detail()]));
     let page = client.browse(query(ListingScope::All), None).await.unwrap();
     assert_eq!(page.items[0].updated_at, WallTimestamp(1735776000000));
     assert_eq!(page.items[0].author.username, "Alice");
+    assert_eq!(page.items[0].download_count, Some(41));
+    assert_eq!(page.items[0].version.as_deref(), Some("1"));
+    assert_eq!(page.items[0].review, Some(ListingReview::Approved));
     let req = http.take();
     assert_eq!(
         req[0].url().as_str(),
         format!("{URL}/packs?q=Prose&sort=popular&limit=50")
     );
     assert!(req[0].headers().get(header::AUTHORIZATION).is_none());
+    http.json(detail());
+    assert_eq!(
+        Marketplace::detail(&client, listing()).await.unwrap().1,
+        "Use plain text"
+    );
+    let requests = http.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url().as_str(), format!("{URL}/packs/{ID}"));
+    http.reply(200, b"fixture zip".as_slice());
+    assert_eq!(
+        client.download_zip(listing()).await.unwrap(),
+        b"fixture zip"
+    );
+    assert_eq!(
+        http.take()[0].url().as_str(),
+        format!("{URL}/packs/{ID}/download")
+    );
+    http.reply(200, b"not a style archive".as_slice());
+    assert_eq!(
+        client.download_zip(listing()).await.err(),
+        Some(MarketplaceError::InvalidStyle)
+    );
+    assert_eq!(
+        client.avatar("../not-a-user".into()).await.err(),
+        Some(MarketplaceError::InvalidQuery)
+    );
+    assert_eq!(http.take().len(), 1);
+    http.json(json!({"login":"Alice","id":34,"avatar_url":"https://other.invalid"}));
+    let mut icon = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 2)
+        .write_to(&mut icon, image::ImageFormat::Png)
+        .unwrap();
+    http.reply(200, icon.into_inner());
+    let bytes = client.avatar("Alice".into()).await.unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 2);
+    let avatar = http.take();
+    assert_eq!(
+        avatar[0].url().as_str(),
+        "https://api.github.com/users/Alice"
+    );
+    assert_eq!(
+        avatar[1].url().as_str(),
+        "https://avatars.githubusercontent.com/u/34?v=4&s=96"
+    );
+    assert!(
+        avatar
+            .iter()
+            .all(|request| !request.headers().contains_key(header::AUTHORIZATION))
+    );
+    http.json(json!({"login":"SomebodyElse","id":34}));
+    assert_eq!(
+        client.avatar("Alice".into()).await.err(),
+        Some(MarketplaceError::InvalidResponse)
+    );
+    assert_eq!(http.take().len(), 1);
     http.json(detail());
     assert_eq!(client.detail(listing()).await.unwrap().1, "Use plain text");
     http.json(detail());
@@ -252,10 +305,12 @@ async fn browse_detail_like_once_install_upload_and_manage() {
         "Bearer granted"
     );
     http.reply(200, "fixture zip");
-    assert_eq!(
-        client.download(listing(), Some(reference())).await.unwrap(),
-        style()
-    );
+    let downloaded = client.download(listing(), Some(reference())).await.unwrap();
+    assert_eq!(downloaded.document, style());
+    assert_eq!(downloaded.metadata.origin_pack_id.as_deref(), Some(ID));
+    assert_eq!(downloaded.metadata.author.as_deref(), Some("Alice"));
+    assert_eq!(downloaded.metadata.version.as_deref(), Some("1.2"));
+    assert_eq!(downloaded.metadata.tags, ["old"]);
     let req = http.take();
     assert_eq!(req[0].url().path(), format!("/packs/{ID}/download"));
     assert!(req[0].headers().get(header::AUTHORIZATION).is_none());
@@ -263,7 +318,8 @@ async fn browse_detail_like_once_install_upload_and_manage() {
     http.json(json!([detail()]));
     let request = PublishStyle {
         listing: Some(listing()),
-        document: style(),
+        document: downloaded.document,
+        style_metadata: downloaded.metadata,
         metadata: ListingMetadata {
             summary: "Plain text".into(),
             tags: vec!["text".into()],
@@ -320,7 +376,6 @@ async fn malformed_responses_untrusted_references_and_redirects_fail_closed() {
         Arc::new(Vault::default()),
         reference(),
         Arc::new(Exchange),
-        |doc, _| Exchange.encode(doc),
     )
     .unwrap();
     assert_eq!(

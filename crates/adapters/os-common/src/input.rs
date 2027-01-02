@@ -14,6 +14,9 @@ struct Listener {
     down: Vec<Key>,
     tx: mpsc::Sender<Transition>,
     recording: bool,
+    modifiers: Vec<Key>,
+    finish_enabled: bool,
+    enter_down: Option<bool>,
 }
 struct Feed {
     rx: mpsc::Receiver<Transition>,
@@ -57,16 +60,72 @@ impl Input {
     pub fn recording(&self, active: bool) {
         if let Some(listener) = self.listener.lock().unwrap().as_mut() {
             listener.recording = active;
+            if !active {
+                listener.finish_enabled = false;
+            }
         }
     }
-    /// Return true only for a recording escape pair delivered to a live listener.
+    pub fn consumes_enter(&self) -> bool {
+        self.listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.recording && s.finish_enabled)
+    }
     pub fn dispatch(&self, key: Key, pressed: bool) -> bool {
+        self.dispatch_with_modifiers(key, pressed, false)
+    }
+    /// Native flags also cover a modifier already held when the hook was installed.
+    pub fn dispatch_with_modifiers(&self, key: Key, pressed: bool, modified: bool) -> bool {
         let Ok(mut guard) = self.listener.lock() else {
             return false;
         };
         let Some(state) = guard.as_mut() else {
             return false;
         };
+        if matches!(
+            key,
+            Key::Control(_) | Key::Alt(_) | Key::Meta(_) | Key::Shift(_)
+        ) || matches!(&key,Key::Named(name) if name=="Fn")
+        {
+            state.modifiers.retain(|held| held != &key);
+            if pressed {
+                state.modifiers.push(key.clone());
+            }
+        }
+        if matches!(&key,Key::Named(name) if name.eq_ignore_ascii_case("enter")) {
+            // Decide once on the physical down edge. A repeated key cannot
+            // change ownership halfway through a pair when recording ends.
+            let intercepted = if pressed {
+                if let Some(previous) = state.enter_down {
+                    return previous;
+                }
+                let eligible = state.recording
+                    && state.finish_enabled
+                    && !modified
+                    && state.modifiers.is_empty();
+                state.enter_down = Some(eligible);
+                eligible
+            } else {
+                state.enter_down.take() == Some(true)
+            };
+            if intercepted {
+                if state
+                    .tx
+                    .try_send(Ok(KeyEvent {
+                        key: Key::FinishRecording,
+                        pressed,
+                        at: now(),
+                    }))
+                    .is_err()
+                {
+                    state.tx.close_channel();
+                    state.enter_down = Some(false);
+                    return !pressed;
+                }
+                return true;
+            }
+        }
         let escape = key == Key::Escape;
         if pressed {
             if state.down.contains(&key) {
@@ -75,9 +134,20 @@ impl Input {
             let registered = if escape {
                 state.recording
             } else {
-                state.keys.contains(&key)
+                state
+                    .keys
+                    .iter()
+                    .any(|binding| binding.matches_physical(&key))
             };
-            if !registered {
+            // A second key must invalidate an in-flight standalone modifier
+            // gesture. No unrelated key is forwarded outside an active chord.
+            let chord_held = state.down.iter().any(|held| {
+                state
+                    .keys
+                    .iter()
+                    .any(|binding| binding.matches_physical(held))
+            });
+            if !registered && (escape || !chord_held) {
                 return false;
             }
             state.down.push(key.clone());
@@ -103,6 +173,14 @@ impl Input {
     }
 }
 impl HotkeySource for Input {
+    fn consume_enter(&self, enabled: bool) {
+        if let Some(s) = self.listener.lock().unwrap().as_mut() {
+            s.finish_enabled = enabled;
+        }
+    }
+    fn recording(&self, active: bool) {
+        Input::recording(self, active);
+    }
     fn listen(&self, shortcuts: Vec<Shortcut>) -> BoxStream<'static, Transition> {
         let (mut tx, rx) = mpsc::channel(128);
         let mut feed = Feed { rx, owner: None };
@@ -122,6 +200,9 @@ impl HotkeySource for Input {
                 tx,
                 down: vec![],
                 recording: false,
+                finish_enabled: false,
+                modifiers: vec![],
+                enter_down: None,
             });
         }
         if let Err(error) = (self.start)() {

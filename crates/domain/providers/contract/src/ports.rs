@@ -50,6 +50,7 @@ pub trait ChannelStore: Send + Sync {
 /// let mut probe = transport.probe(ProviderConnection {
 ///     role: ProviderRole::Asr,
 ///     channel: CloudChannel {
+///         advanced: Default::default(),
 ///         service: ServiceId("example".into()),
 ///         endpoint: None,
 ///         model: None,
@@ -60,6 +61,35 @@ pub trait ChannelStore: Send + Sync {
 /// assert_eq!(Future::poll(probe.as_mut(), &mut context), Poll::Ready(Err(ProviderError::Offline)));
 /// ```
 pub trait ProviderTransport: Send + Sync {
+    fn hotword_trace(&self, _action: TraceControl) -> Result<Option<HotwordTrace>, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    fn encode_secret(
+        &self,
+        secret: ProviderSecret,
+    ) -> Result<openless_credentials_contract::ProtectedInput, ProviderError> {
+        match secret {
+            ProviderSecret::ApiKey(input) => Ok(input),
+            _ => Err(ProviderError::Unsupported),
+        }
+    }
+    fn seal_account(
+        &self,
+        _reference: openless_credentials_contract::CredentialRef,
+    ) -> BoxFuture<'_, Result<(), ProviderError>> {
+        Box::pin(async { Err(ProviderError::Unsupported) })
+    }
+    /// Browser authorization is per channel. Finish owns the pending loopback listener.
+    /// Every successful Finish stages a distinct grant until seal or discard.
+    /// Begin and failed attempts preserve these grants. Inspect sees only saved grants.
+    fn account(
+        &self,
+        _channel: openless_values::ChannelId,
+        _action: AccountAction,
+    ) -> BoxFuture<'_, Result<AccountResult, ProviderError>> {
+        Box::pin(async { Err(ProviderError::Unsupported) })
+    }
+
     fn probe(&self, connection: ProviderConnection) -> BoxFuture<'_, Result<(), ProviderError>>;
 
     fn list_models(
@@ -83,6 +113,20 @@ pub trait LocalModelCatalog: Send + Sync {
         page: PageRequest,
     ) -> BoxFuture<'_, Result<LocalModelCatalogPage, LocalModelError>>;
 
+    fn inspect(
+        &self,
+        _model: LocalModelId,
+    ) -> BoxFuture<'_, Result<LocalModelDetails, LocalModelError>> {
+        Box::pin(async { Err(LocalModelError::RuntimeUnavailable) })
+    }
+    /// Verify the requested installed generation against the built-in test utterance.
+    fn test(
+        &self,
+        _model: InstalledModel,
+    ) -> BoxFuture<'_, Result<LocalModelTest, LocalModelError>> {
+        Box::pin(async { Err(LocalModelError::RuntimeUnavailable) })
+    }
+
     /// Install publishes only verified models. A failed relocation leaves the previous
     /// location usable. Completion means the new catalog state has been persisted.
     fn change(
@@ -91,7 +135,21 @@ pub trait LocalModelCatalog: Send + Sync {
     ) -> BoxStream<'static, Result<LocalModelEvent, LocalModelError>>;
 }
 
+pub const WAKE_MODEL_ID: &str = "zipformer-bilingual-zh-en-streaming";
+
+/// Verified local inference only. Discard the detector on any loss of authority.
+/// Each push returns a completed utterance, or None while collecting speech.
+pub trait WakeDetector: Send {
+    fn accept(
+        &mut self,
+        pcm: openless_values::NormalizedPcm,
+    ) -> BoxFuture<'_, Result<Option<String>, LocalModelError>>;
+}
+
 pub trait LocalAsrRuntime: Send + Sync {
+    fn acquire_wake(&self) -> BoxFuture<'_, Result<Box<dyn WakeDetector>, LocalModelError>> {
+        Box::pin(async { Err(LocalModelError::RuntimeUnavailable) })
+    }
     /// Pins the identified installation generation for the lifetime of the lease.
     fn acquire(
         &self,

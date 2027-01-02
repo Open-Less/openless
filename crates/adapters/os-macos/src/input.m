@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/hidsystem/ev_keymap.h>
-extern bool ol_key(unsigned short usage,bool pressed);
+extern bool ol_key(unsigned short usage,bool pressed,bool modified);
 static CFMachPortRef tap;
 static CFRunLoopSourceRef source;
 static CGEventRef handle(CGEventTapProxy proxy,CGEventType type,CGEventRef event,void *context) {
@@ -28,7 +28,8 @@ static CGEventRef handle(CGEventTapProxy proxy,CGEventType type,CGEventRef event
         if (code<54 || code>63) return event;
         down=(CGEventGetFlags(event)&masks[code-54])!=0;
     }
-    return ol_key(hid[code],down) ? NULL : event;
+    const CGEventFlags modifiers=kCGEventFlagMaskShift|kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|kCGEventFlagMaskCommand|kCGEventFlagMaskSecondaryFn;
+    return ol_key(hid[code],down,(CGEventGetFlags(event)&modifiers)!=0) ? NULL : event;
 }
 
 bool ol_tap(bool enable) {

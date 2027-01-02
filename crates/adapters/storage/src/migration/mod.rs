@@ -1,4 +1,6 @@
 mod channels;
+mod materials;
+mod preferences;
 mod project;
 mod source;
 
@@ -15,6 +17,7 @@ type Import<T> = Result<T, MigrationError>;
 #[derive(Default)]
 struct Legacy {
     docs: BTreeMap<String, Value>,
+    search: Option<openless_assist_contract::SearchSettings>,
     counts: Vec<MigrationCount>,
 }
 impl Legacy {
@@ -48,6 +51,11 @@ fn text(v: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 fn stable(kind: &str, id: &str) -> u64 {
+    if kind == "style"
+        && let Some(style) = openless_knowledge_contract::builtin_id(id)
+    {
+        return style.0;
+    }
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(format!("{kind}/{id}"));
     u64::from_be_bytes(hash[..8].try_into().expect("fixed digest length"))
@@ -96,6 +104,8 @@ impl Migration for Storage {
                 .map_err(|_| CommitFailed)?;
             let cipher = self.profile_key(already).await?;
             let report = if already {
+                self.transaction(TransactionBehavior::Immediate, history::backfill_activity)
+                    .map_err(|_| CommitFailed)?;
                 MigrationReport::AlreadyComplete
             } else {
                 let mut src = source::load(&self.legacy)?;
@@ -116,7 +126,14 @@ impl Migration for Storage {
                     if let Some(c) = &cfg {
                         portable::save_channels(db, c, &cipher, &wire)?;
                     }
-                    project::import(db, &self.legacy, &mut src, cfg)?;
+                    project::import(
+                        db,
+                        &self.legacy,
+                        &mut src,
+                        cfg,
+                        &cipher,
+                        self.heic.as_deref(),
+                    )?;
                     // Preserve official fields outside the typed port projections. Credentials
                     // never enter this archive. Keep legacy configuration extensions encrypted.
                     for (name, value) in &src.docs {

@@ -26,6 +26,81 @@ pub enum Inference<'a> {
     },
 }
 
+pub fn usage_role(role: ProviderRole, purpose: UsagePurpose) -> UsageRole {
+    match role {
+        ProviderRole::Asr => UsageRole::Asr,
+        ProviderRole::LanguageModel => UsageRole::LanguageModel,
+        ProviderRole::Omni => UsageRole::Omni,
+        ProviderRole::Tts => UsageRole::Tts,
+        ProviderRole::DeepSeekUnified => match purpose {
+            UsagePurpose::Recognition => UsageRole::Asr,
+            UsagePurpose::Speech => UsageRole::Tts,
+            _ => UsageRole::LanguageModel,
+        },
+    }
+}
+
+/// A completed language or multimodal call is an observed request even if
+/// its response had no usage object. Never estimate its token counts.
+pub fn unreported_call(
+    channel: &Channel,
+    purpose: UsagePurpose,
+    at: WallTimestamp,
+    model: Option<String>,
+    record: Option<RecordId>,
+) -> Option<UsageEntry> {
+    let role = usage_role(channel.role, purpose);
+    if !matches!(role, UsageRole::LanguageModel | UsageRole::Omni) {
+        return None;
+    }
+    let ChannelTarget::Cloud(cloud) = &channel.target else {
+        return None;
+    };
+    Some(UsageEntry {
+        provenance: UsageProvenance {
+            channel: UsageProvenance::identifier(&channel.name),
+            ..Default::default()
+        },
+        role: Some(role),
+        purpose,
+        occurred_at: at,
+        record,
+        channel: channel.id,
+        service: cloud.service.0.clone(),
+        model,
+        speech_chars: None,
+        input_tokens: None,
+        output_tokens: None,
+        cached_input_tokens: None,
+        cache_write_tokens: None,
+        input_audio: None,
+        output_audio: None,
+    })
+}
+pub fn pipeline_stage(channel: &Channel) -> PipelineStage {
+    let (service, model) = match &channel.target {
+        ChannelTarget::Cloud(cloud) => (
+            cloud.service.0.clone(),
+            cloud.model.as_ref().map(|m| m.0.clone()),
+        ),
+        ChannelTarget::LocalAsr { model } => ("local".into(), Some(model.0.clone())),
+    };
+    PipelineStage {
+        provider: Some(channel.name.clone()),
+        service: Some(service),
+        model,
+        latency_ms: None,
+    }
+}
+
+pub fn eligible(channel: &Channel, role: ProviderRole) -> bool {
+    channel.enabled
+        && (channel.role == role
+            || matches!(
+                channel.role,
+                ProviderRole::Omni | ProviderRole::DeepSeekUnified
+            ))
+}
 impl History<'_> {
     /// Reprocessing applies final segments and their usage together under the original revision.
     pub async fn reprocess(
@@ -36,15 +111,99 @@ impl History<'_> {
         inference: Inference<'_>,
         occurred_at: WallTimestamp,
     ) -> Result<(), Error> {
-        let HistoryCommand::Reprocess {
-            record: id,
-            expected_revision,
-            mode,
-        } = command
-        else {
+        if !matches!(command, HistoryCommand::Reprocess { .. }) {
             return Err(HistoryError::InvalidChange.into());
-        };
+        }
+        let (record, usage) = self
+            .generate(command, channel, inference, occurred_at, None)
+            .await?;
+        self.save(operation, record, usage).await
+    }
 
+    /// Previews incur provider usage. Only a separate, revision-checked confirmation
+    /// replaces the transcript, without running or billing another inference.
+    pub async fn preview(
+        &self,
+        operation: OperationId,
+        command: HistoryCommand,
+        channel: &Channel,
+        inference: Inference<'_>,
+        occurred_at: WallTimestamp,
+        instruction: Option<&str>,
+    ) -> Result<DictationRecord, Error> {
+        if !matches!(command, HistoryCommand::Preview { .. }) {
+            return Err(HistoryError::InvalidChange.into());
+        }
+        let (record, usage) = self
+            .generate(command, channel, inference, occurred_at, instruction)
+            .await?;
+        if !usage.is_empty() {
+            self.store
+                .commit(HistoryCommit {
+                    operation,
+                    change: HistoryChange::RecordUsage(usage),
+                })
+                .await?;
+        }
+        Ok(record)
+    }
+
+    pub async fn apply_preview(
+        &self,
+        operation: OperationId,
+        record: DictationRecord,
+    ) -> Result<(), Error> {
+        self.save(operation, record, Vec::new()).await
+    }
+
+    async fn save(
+        &self,
+        operation: OperationId,
+        record: DictationRecord,
+        usage: Vec<UsageEntry>,
+    ) -> Result<(), Error> {
+        let expected_revision = Revision(
+            record
+                .revision
+                .0
+                .checked_sub(1)
+                .ok_or(HistoryError::InvalidChange)?,
+        );
+        self.store
+            .commit(HistoryCommit {
+                operation,
+                change: HistoryChange::Reprocess {
+                    expected_revision,
+                    record,
+                    usage,
+                },
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn generate(
+        &self,
+        command: HistoryCommand,
+        channel: &Channel,
+        inference: Inference<'_>,
+        occurred_at: WallTimestamp,
+        instruction: Option<&str>,
+    ) -> Result<(DictationRecord, Vec<UsageEntry>), Error> {
+        let (id, expected_revision, mode, style) = match command {
+            HistoryCommand::Reprocess {
+                record,
+                expected_revision,
+                mode,
+            } => (record, expected_revision, mode, None),
+            HistoryCommand::Preview {
+                record,
+                expected_revision,
+                mode,
+                style,
+            } => (record, expected_revision, mode, style),
+            _ => return Err(HistoryError::InvalidChange.into()),
+        };
         let mut record = self.store.read(id).await?.ok_or(HistoryError::NotFound)?;
         if expected_revision != record.revision {
             return Err(HistoryError::Conflict {
@@ -56,14 +215,7 @@ impl History<'_> {
             ReprocessMode::Retranscribe { channel } => (channel, ProviderRole::Asr),
             ReprocessMode::Repolish { channel } => (channel, ProviderRole::LanguageModel),
         };
-        if !channel.enabled
-            || channel.id != selected
-            || !(channel.role == role
-                || matches!(
-                    channel.role,
-                    ProviderRole::Omni | ProviderRole::DeepSeekUnified
-                ))
-        {
+        if !eligible(channel, role) || channel.id != selected {
             return Err(ProviderError::InvalidConfiguration.into());
         }
         let work = match mode {
@@ -79,7 +231,10 @@ impl History<'_> {
                 })
             }
             ReprocessMode::Repolish { .. } => {
-                let instruction = "Polish this transcript without changing its meaning. Return only the edited text.";
+                if style.is_some() {
+                    record.style = style;
+                }
+                let instruction = instruction.unwrap_or("Polish this transcript without changing its meaning. Return only the edited text.");
                 ProviderWork::Generate {
                     messages: vec![
                         ProviderMessage {
@@ -88,7 +243,12 @@ impl History<'_> {
                         },
                         ProviderMessage {
                             role: MessageRole::User,
-                            content: vec![ProviderContent::Text(record.original_text.clone())],
+                            content: vec![ProviderContent::Text(
+                                self.store
+                                    .for_inference(record.clone())
+                                    .await?
+                                    .original_text,
+                            )],
                         },
                     ],
                     output_language: None,
@@ -109,6 +269,19 @@ impl History<'_> {
                     segments.insert(update.segment, update);
                 }
                 usage.push(UsageEntry {
+                    provenance: UsageProvenance::normalized(&channel.name),
+                    role: Some(usage_role(
+                        channel.role,
+                        if role == ProviderRole::Asr {
+                            UsagePurpose::Recognition
+                        } else {
+                            UsagePurpose::Polish
+                        },
+                    )),
+                    speech_chars: None,
+                    purpose: UsagePurpose::Recognition,
+                    cached_input_tokens: None,
+                    cache_write_tokens: None,
                     occurred_at,
                     channel: selected,
                     service: "local".into(),
@@ -136,6 +309,23 @@ impl History<'_> {
                             segments.insert(update.segment, update);
                         }
                         ProviderEvent::Usage(u) => usage.push(UsageEntry {
+                            provenance: UsageProvenance::normalized(&channel.name),
+                            role: Some(usage_role(
+                                channel.role,
+                                if role == ProviderRole::Asr {
+                                    UsagePurpose::Recognition
+                                } else {
+                                    UsagePurpose::Polish
+                                },
+                            )),
+                            speech_chars: None,
+                            purpose: if role == ProviderRole::Asr {
+                                UsagePurpose::Recognition
+                            } else {
+                                UsagePurpose::Polish
+                            },
+                            cached_input_tokens: u.cached_input_tokens,
+                            cache_write_tokens: u.cache_write_tokens,
                             occurred_at,
                             channel: selected,
                             service: cloud.service.0.clone(),
@@ -171,31 +361,69 @@ impl History<'_> {
         if text.trim().is_empty() {
             return Err(ProviderError::InvalidResponse.into());
         }
+        if usage.is_empty()
+            && let Some(call) = unreported_call(
+                channel,
+                if role == ProviderRole::Asr {
+                    UsagePurpose::Recognition
+                } else {
+                    UsagePurpose::Polish
+                },
+                occurred_at,
+                pipeline_stage(channel).model,
+                Some(id),
+            )
+        {
+            usage.push(call)
+        }
         match mode {
             ReprocessMode::Retranscribe { .. } => {
+                record.pipeline.recognition = pipeline_stage(channel);
+                record.pipeline.asr_transcript = Some(text.clone());
+                record.pipeline.polish = PipelineStage::default();
+                record.pipeline.polish_source = None;
+                record.pipeline.translation_active = false;
+                record.pipeline.style_name = None;
+                record.pipeline.style_mode = None;
+                record.style = None;
                 record.original_text = text.clone();
                 record.recognition_channel = Some(selected);
                 record.polish_channel = None;
             }
-            ReprocessMode::Repolish { .. } => record.polish_channel = Some(selected),
+            ReprocessMode::Repolish { .. } => {
+                record.pipeline.polish = pipeline_stage(channel);
+                record.pipeline.polish_source = None;
+                record.pipeline.translation_active = false;
+                record.polish_channel = Some(selected)
+            }
+        }
+        record.pipeline.mode = Some(
+            match channel.role {
+                ProviderRole::Omni => "multimodal",
+                ProviderRole::DeepSeekUnified => "deepseekUnified",
+                _ => "traditional",
+            }
+            .into(),
+        );
+        if matches!(
+            record.pipeline.error_code.as_deref(),
+            Some("polishFailed" | "llmNotConfigured" | "transcribeFailed" | "emptyTranscript")
+        ) {
+            record.pipeline.error_code = None;
         }
         record.word_count = word_count(&text);
         record.final_text = text;
-        self.store
-            .commit(HistoryCommit {
-                operation,
-                change: HistoryChange::Reprocess {
-                    expected_revision,
-                    record,
-                    usage,
-                },
-            })
-            .await?;
-        Ok(())
+        record.revision = Revision(
+            expected_revision
+                .0
+                .checked_add(1)
+                .ok_or(HistoryError::InvalidChange)?,
+        );
+        Ok((record, usage))
     }
 }
 
-fn word_count(text: &str) -> u64 {
+pub fn word_count(text: &str) -> u64 {
     let mut words = 0;
     let mut in_word = false;
     for c in text.chars() {

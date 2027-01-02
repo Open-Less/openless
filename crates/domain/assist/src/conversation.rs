@@ -21,6 +21,7 @@ pub struct Conversation {
     session: SessionId,
     context: Option<String>,
     turns: Vec<Turn>,
+    share_from: usize,
     pending: Option<Pending>,
     used: HashSet<OperationId>,
 }
@@ -31,11 +32,19 @@ impl Conversation {
             session,
             context,
             turns: Vec::new(),
+            share_from: 0,
             pending: None,
             used: HashSet::new(),
         }
     }
 
+    pub fn clear_context(&mut self) {
+        if self.context.take().is_some() {
+            // Earlier answers can quote the selection. Keep them visible in
+            // this conversation, but never replay them after revocation.
+            self.share_from = self.turns.len();
+        }
+    }
     pub fn state(&self) -> AssistState {
         if self.pending.is_some() {
             AssistState::Working(self.session)
@@ -98,7 +107,11 @@ impl Conversation {
             search_allowed: allow_web_fallback,
             sources: Vec::new(),
         };
-        let work = Self::request(self.context.as_deref(), &self.turns, &pending);
+        let work = Self::request(
+            self.context.as_deref(),
+            &self.turns[self.share_from..],
+            &pending,
+        );
         self.used.insert(operation);
         self.pending = Some(pending);
         Ok(work)
@@ -133,7 +146,7 @@ impl Conversation {
         }
         Ok(Some(Self::request(
             self.context.as_deref(),
-            &self.turns,
+            &self.turns[self.share_from..],
             pending,
         )))
     }

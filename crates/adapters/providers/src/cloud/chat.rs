@@ -3,6 +3,8 @@ use crate::media;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use openless_values::LanguageTag;
 use serde_json::{Value, json};
+mod formats;
+use formats::Format;
 
 fn encode(part: ProviderContent) -> Result<Value, ProviderError> {
     Ok(match part {
@@ -60,16 +62,28 @@ impl Session {
         if messages.is_empty() {
             return Err(InvalidConfiguration);
         }
+        if let Some(profile) = super::realtime::Profile::for_service(&self.service) {
+            return profile.generate(self, messages, language, events).await;
+        }
+        let format = match self.options.format {
+            RequestFormat::Automatic => Format::for_service(&self.service),
+            RequestFormat::Messages => Format::Messages,
+            RequestFormat::Responses => Format::Responses,
+            RequestFormat::ChatCompletions => Format::Chat,
+        };
         let mut history = Vec::new();
         if let Some(tag) = language {
-            history.push(json!({"role":"system","content":format!("Respond in {}.",tag.0)}));
+            history.push(ProviderMessage {
+                role: MessageRole::System,
+                content: vec![ProviderContent::Text(format!("Respond in {}.", tag.0))],
+            });
         }
-        for message in messages {
-            history.push(encode_message(message)?);
-        }
-        let payload = json!({"model":self.model()?,"messages":history,"stream":true,"stream_options":{"include_usage":true}});
+        history.extend(messages);
+        let mut payload = format.request(self.model()?, history)?;
+        format.apply_options(&self.service, &self.options, &mut payload)?;
         let mut response = self
-            .json(self.url("/chat/completions"), payload)
+            .json(self.url(format.path()), payload)
+            .header("accept", "text/event-stream")
             .send()
             .await
             .map_err(network)?;
@@ -78,7 +92,10 @@ impl Session {
             return Err(InvalidResponse);
         }
         let mut line = Vec::new();
-        let mut reply = Reply::default();
+        let mut reply = Reply {
+            format,
+            ..Reply::default()
+        };
         while let Some(chunk) = response.chunk().await.map_err(network)? {
             for part in chunk.split_inclusive(|b| *b == b'\n') {
                 if line.len() + part.len() > LIMIT {
@@ -102,6 +119,7 @@ impl Session {
 
 #[derive(Default)]
 struct Reply {
+    format: Format,
     text: String,
     finished: bool,
     usage: Option<ProviderUsage>,
@@ -116,11 +134,16 @@ impl Reply {
         }
         let raw = line.strip_prefix("data:").unwrap_or(line).trim();
         if raw == "[DONE]" {
-            self.finished = true;
+            if matches!(self.format, Format::Chat) {
+                self.finished = true;
+            }
             return Ok(true);
         }
         evaluate(200, raw.as_bytes(), None)?;
         let doc: Value = serde_json::from_str(raw).map_err(|_| InvalidResponse)?;
+        if !matches!(self.format, Format::Chat) {
+            return self.native(doc, events).await;
+        }
         let choice = &doc["choices"][0];
         if let Some(text) = choice["message"]["content"].as_str() {
             self.text = text.into();
@@ -143,6 +166,10 @@ impl Reply {
         }
         if let Some(usage) = doc.get("usage").filter(|v| v.is_object()) {
             self.usage = Some(ProviderUsage {
+                cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or_else(|| usage["prompt_cache_hit_tokens"].as_u64()),
+                cache_write_tokens: usage["cache_creation_input_tokens"].as_u64(),
                 input_tokens: usage["prompt_tokens"].as_u64(),
                 output_tokens: usage["completion_tokens"].as_u64(),
                 input_audio: None,

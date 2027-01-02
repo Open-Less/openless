@@ -8,23 +8,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GuideStep {
-    #[default]
-    Welcome,
-    Microphone,
-    Accessibility,
-    Mode,
-    Recognition,
-    Polish,
-    Shortcut,
-    #[serde(alias = "features")]
-    TutorialShortcut,
-    TutorialAdvanced,
-    TutorialMaterials,
-    Finish,
-}
+pub use openless_lifecycle_contract::GuideStep;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presentation {
@@ -33,29 +17,7 @@ pub enum Presentation {
     Show(GuideStep),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GuideMove {
-    Done,
-    Later,
-    Back,
-    Jump(GuideStep),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupService {
-    Asr,
-    Omni,
-    Polish,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GuideAction {
-    Continue,
-    Authorize(Permission),
-    Check(SetupService),
-    Finish,
-    Blocked,
-}
+pub use openless_lifecycle_contract::{GuideAction, GuideMove, SetupService};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recovery {
@@ -81,10 +43,11 @@ pub struct GuideContext<'a> {
     pub app_version: &'a str,
 }
 
-const STEPS: [GuideStep; 11] = [
+const STEPS: [GuideStep; 12] = [
     Welcome,
     Microphone,
     Accessibility,
+    InputMonitoring,
     Mode,
     Recognition,
     Polish,
@@ -244,6 +207,13 @@ impl Guide {
         self.record.guide_progress.as_ref().map_or("", |p| &p.name)
     }
 
+    pub fn steps(&self, ctx: &GuideContext<'_>) -> Vec<GuideStep> {
+        STEPS
+            .into_iter()
+            .filter(|step| self.visible(*step, ctx))
+            .collect()
+    }
+
     pub fn step(&self) -> GuideStep {
         if let Session::Recovery(step) = self.session {
             return step;
@@ -274,11 +244,11 @@ impl Guide {
         }
         match self.step() {
             Finish => GuideAction::Finish,
-            Microphone | Accessibility => {
-                let required = if self.step() == Microphone {
-                    Permission::Microphone
-                } else {
-                    Permission::GlobalInput
+            Microphone | Accessibility | InputMonitoring => {
+                let required = match self.step() {
+                    Microphone => Permission::Microphone,
+                    Accessibility => Permission::DocumentAccess,
+                    _ => Permission::GlobalInput,
                 };
                 match ctx.access.status(required) {
                     Some(Ok(PermissionStatus::Granted | PermissionStatus::NotRequired)) => {
@@ -308,10 +278,7 @@ impl Guide {
         }
         self.adapt(ctx);
         let current = self.step();
-        let steps: Vec<_> = STEPS
-            .into_iter()
-            .filter(|step| self.visible(*step, ctx))
-            .collect();
+        let steps = self.steps(ctx);
         let Some(index) = steps.iter().position(|step| *step == current) else {
             return false;
         };
@@ -388,12 +355,17 @@ impl Guide {
             return Recovery::Stay;
         };
         let missing = access.missing();
-        let required = if current == Accessibility {
-            Permission::GlobalInput
-        } else {
-            Permission::Microphone
+        let required = match current {
+            Accessibility => Permission::DocumentAccess,
+            InputMonitoring => Permission::GlobalInput,
+            _ => Permission::Microphone,
         };
-        if missing.contains(&required) {
+        if missing.contains(&required)
+            || !matches!(
+                access.status(required),
+                Some(Ok(PermissionStatus::Granted | PermissionStatus::NotRequired))
+            )
+        {
             return Recovery::Stay;
         }
         if let Some(next) = recovery_step(access) {
@@ -414,7 +386,7 @@ impl Guide {
         } else {
             match self.step() {
                 Welcome => Onboarding::Welcome,
-                Microphone | Accessibility => Onboarding::Permissions,
+                Microphone | Accessibility | InputMonitoring => Onboarding::Permissions,
                 _ => Onboarding::ProviderSetup,
             }
         }
@@ -442,7 +414,8 @@ impl Guide {
 
     fn visible(&self, step: GuideStep, ctx: &GuideContext<'_>) -> bool {
         (!matches!(self.session, Session::Tutorial) || step >= TutorialShortcut)
-            && (step != Accessibility || ctx.access.platform() == Platform::MacOs)
+            && (!matches!(step, Accessibility | InputMonitoring)
+                || ctx.access.platform() == Platform::MacOs)
             && (step != Polish || ctx.pipeline != Pipeline::Multimodal)
     }
 
@@ -470,9 +443,19 @@ impl Guide {
 }
 
 fn recovery_step(access: &PermissionGate) -> Option<GuideStep> {
+    if access.platform() == Platform::MacOs
+        && matches!(
+            access.status(Permission::DocumentAccess),
+            Some(Ok(
+                PermissionStatus::Denied | PermissionStatus::PromptRequired
+            ))
+        )
+    {
+        return Some(Accessibility);
+    }
     access.missing().first().map(|permission| {
         if *permission == Permission::GlobalInput {
-            Accessibility
+            InputMonitoring
         } else {
             Microphone
         }

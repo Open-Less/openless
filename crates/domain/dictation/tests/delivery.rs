@@ -177,6 +177,29 @@ fn failed_clipboard_and_unsafe_terminal_input_retain_recoverable_text() {
 }
 
 #[test]
+fn a_complete_voice_phrase_in_one_frame_can_bind_once_before_inference() {
+    let host = Host::editor();
+    let mut engine = Engine::new(Settings {
+        silence_ms: Some(40),
+        ..Settings::default()
+    })
+    .unwrap();
+    engine
+        .command(DictationCommand::SetVoiceActivation(true))
+        .unwrap();
+    assert!(engine.wake("start", "start").unwrap());
+    let mut samples = vec![0.15; 640];
+    samples.extend(vec![0.; 800]);
+    engine.audio(ID, frame(0, samples)).unwrap();
+    assert!(matches!(engine.state(), DictationState::Processing { .. }));
+    run(engine.bind(ID, &host.ports())).unwrap();
+    assert_eq!(
+        run(engine.bind(ID, &host.ports())),
+        Err(Error::InvalidTransition)
+    );
+}
+
+#[test]
 fn stream_commits_stable_prefix_once_and_terminal_coalesces_until_final() {
     for terminal in [false, true] {
         let h = Host {
@@ -187,7 +210,13 @@ fn stream_commits_stable_prefix_once_and_terminal_coalesces_until_final() {
             segment_seconds: Some(1),
             ..Settings::default()
         });
+        assert!(e.scene().is_none());
         run(e.bind(ID, &h.ports())).unwrap();
+        let scene = e.scene().unwrap();
+        assert_eq!(
+            (scene.application.as_str(), scene.terminal),
+            ("Editor", terminal)
+        );
         e.audio(ID, frame(0, vec![0.1; 32000])).unwrap();
         e.command(DictationCommand::Stop(ID)).unwrap();
         let first = next(&mut e);

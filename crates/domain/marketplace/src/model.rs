@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use openless_credentials_contract::CredentialRef;
-use openless_knowledge_contract::StyleDocument;
+use openless_knowledge_contract::{StyleDocument, StyleMetadata};
 use openless_values::{PageRequest, StyleId, WallTimestamp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,14 @@ pub struct DeviceAuthorization {
 pub struct MarketplaceSession {
     pub account: MarketplaceAccount,
     pub credential: CredentialRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignInStatus {
+    Pending { poll_after: Duration },
+    Authorized,
+    Expired,
+    Denied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +79,18 @@ pub struct ListingMetadata {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListingReview {
+    Approved,
+    Pending,
+    Rejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarketplaceListing {
+    pub download_count: Option<u64>,
+    pub version: Option<String>,
+    pub review: Option<ListingReview>,
+    pub installed: bool,
     pub id: ListingId,
     pub name: String,
     pub author: MarketplaceAccount,
@@ -83,6 +102,7 @@ pub struct MarketplaceListing {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishStyle {
+    pub style_metadata: StyleMetadata,
     /// Existing listing to update. An absent ID creates a new listing.
     pub listing: Option<ListingId>,
     pub document: StyleDocument,
@@ -105,7 +125,12 @@ pub enum MarketplaceCommand {
         listing: ListingId,
         liked: bool,
     },
+    /// Validate and import a listing into the local style library.
     Download(ListingId),
+    /// Validate and return the original public ZIP without changing the library.
+    DownloadZip(ListingId),
+    Detail(ListingId),
+    Avatar(String),
     Publish {
         listing: Option<ListingId>,
         style: StyleId,

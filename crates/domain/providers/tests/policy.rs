@@ -12,6 +12,7 @@ fn cloud(id: u64, role: ProviderRole, service: &str, priority: u16) -> Channel {
         enabled: true,
         priority,
         target: ChannelTarget::Cloud(CloudChannel {
+            advanced: Default::default(),
             service: ServiceId(service.into()),
             model: None,
             endpoint: None,
@@ -207,6 +208,11 @@ fn models_normalize_supported_envelopes_and_reject_malformed_success() {
 fn unavailable_protocols_and_missing_credentials_do_not_disable_ready_backups() {
     let mut cfg = configuration();
     cfg.channels[2] = cloud(3, Asr, "tencent-cloud", 1);
+    assert_eq!(
+        Route::new(&cfg, Stage::Recognize).unwrap().current().id,
+        ChannelId(3)
+    );
+    cfg.channels[2] = cloud(3, Asr, "unknown-protocol", 1);
     if let ChannelTarget::Cloud(c) = &mut cfg.channels[1].target {
         c.credential = None;
     }
@@ -239,4 +245,37 @@ fn default_volcengine_routes_securely_and_only_explicit_loopback_can_use_plain_w
     assert_eq!(resolve(&c).unwrap_err(), ValidationError::UnsafeEndpoint);
     c.channel.endpoint = Some("wss://user:pass@unsafe.example/sauc".into());
     assert_eq!(resolve(&c).unwrap_err(), ValidationError::UnsafeEndpoint);
+}
+
+#[test]
+fn migrated_cloud_profiles_are_routable_and_oauth_never_follows_an_endpoint_override() {
+    for (role, service) in [
+        (Asr, "iflytek"),
+        (Asr, "xfyun"),
+        (Asr, "tencent-cloud"),
+        (Asr, "bailian-qwen3-realtime"),
+        (Omni, "openai-realtime"),
+        (Omni, "dashscope-realtime"),
+        (Omni, "dashscope-realtime-legacy"),
+        (LanguageModel, "custom_messages"),
+        (LanguageModel, "custom_responses"),
+        (LanguageModel, "chatgpt_siwc"),
+        (LanguageModel, "codex_oauth"),
+    ] {
+        let mut c = connection(role, service);
+        if service.starts_with("custom_") {
+            c.channel.endpoint = Some("https://example.test/v1".into());
+            c.channel.model = Some(ProviderModelId("fixture".into()));
+        }
+        let ready = resolve(&c).unwrap();
+        if matches!(service, "codex_oauth" | "chatgpt_siwc") {
+            assert_eq!(ready.endpoint, "https://api.openai.com/v1");
+            c.channel.endpoint = Some("https://example.test/v1".into());
+            assert_eq!(resolve(&c).unwrap_err(), ValidationError::UnsafeEndpoint);
+        } else if !service.starts_with("custom_") {
+            assert!(ready.endpoint.starts_with("wss://"));
+            c.channel.endpoint = Some("ws://public.example.test".into());
+            assert_eq!(resolve(&c).unwrap_err(), ValidationError::UnsafeEndpoint);
+        }
+    }
 }

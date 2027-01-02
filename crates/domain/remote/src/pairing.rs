@@ -6,13 +6,17 @@ use openless_values::{BoxFuture, DeviceId, MonotonicTick};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-pub struct PinVerifier<'a>(pub &'a dyn CredentialVault);
+pub struct PinVerifier<V>(pub V);
 
 pub(crate) fn valid(pin: &[u8]) -> bool {
     pin.len() == 6 && pin.iter().all(u8::is_ascii_digit)
 }
 
-impl PairingAuthenticator for PinVerifier<'_> {
+impl<V> PairingAuthenticator for PinVerifier<V>
+where
+    V: std::ops::Deref + Send + Sync,
+    V::Target: CredentialVault,
+{
     fn verify(
         &self,
         expected: CredentialRef,

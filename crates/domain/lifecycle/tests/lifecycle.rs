@@ -185,8 +185,8 @@ fn launcher_forwards_the_first_recognized_action_once_and_returns_only_local_wor
     let secondary = Owner(InstanceRole::Forwarded, Mutex::default());
     for arg in ["--toggle-dictation", "--toggle-qa"] {
         assert_eq!(
-            run(dispatch_cli(&secondary, &["openless", arg])),
-            Err(PlatformError::Unsupported)
+            run(dispatch_cli(&secondary, &["openless", arg, "--quit"])),
+            Ok(None)
         );
     }
     assert_eq!(
@@ -196,7 +196,14 @@ fn launcher_forwards_the_first_recognized_action_once_and_returns_only_local_wor
         )),
         Ok(None)
     );
-    assert_eq!(*secondary.1.lock().unwrap(), [CliIntent::CancelDictation]);
+    assert_eq!(
+        *secondary.1.lock().unwrap(),
+        [
+            CliIntent::ToggleDictation,
+            CliIntent::ToggleQa,
+            CliIntent::CancelDictation
+        ]
+    );
     let primary = Owner(InstanceRole::Primary, Mutex::default());
     for (arg, intent) in [
         ("", CliIntent::ShowMain),
@@ -204,6 +211,8 @@ fn launcher_forwards_the_first_recognized_action_once_and_returns_only_local_wor
         ("--open-settings", CliIntent::OpenSettings),
         ("--start-dictation", CliIntent::StartDictation),
         ("--stop-dictation", CliIntent::StopDictation),
+        ("--toggle-dictation", CliIntent::ToggleDictation),
+        ("--toggle-qa", CliIntent::ToggleQa),
     ] {
         assert_eq!(
             run(dispatch_cli(&primary, &["openless", arg])),
@@ -503,4 +512,24 @@ fn concurrent_preference_write_restores_effects_and_preserves_the_newer_edit() {
         Ok(RegistrationStatus::Disabled)
     );
     assert_eq!(run(store.load()).unwrap().unwrap().settings, newer);
+}
+
+#[test]
+fn microphone_changes_reconfigure_capture_even_with_unchanged_pipeline() {
+    let (_, saved, _) = configured();
+    let mut settings = saved.settings.clone();
+    settings.capture.microphone = Some("external:17".into());
+    let current = capture(vec![]);
+    let plan = SettingsEffectPlan::propose(
+        Platform::MacOs,
+        OperationId(7),
+        &saved,
+        saved.revision,
+        settings,
+        CollisionPolicy::Reject,
+    )
+    .unwrap()
+    .with_capture(current.clone(), current)
+    .unwrap();
+    assert_eq!(plan.preview().effects, [SettingsEffect::ReconfigureCapture]);
 }

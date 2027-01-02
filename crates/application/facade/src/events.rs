@@ -12,14 +12,27 @@ pub struct EventCursor {
 /// The first subscription error ends the stream. Cursors from another epoch require a snapshot.
 pub type EventStream = BoxStream<'static, Result<CoreEvent, SubscriptionError>>;
 
+#[derive(Clone)]
 pub struct CoreEvent {
     pub cursor: EventCursor,
     pub revision: Revision,
     pub payload: EventPayload,
 }
 
+#[derive(Clone)]
 pub enum EventPayload {
     Changed(Feature),
+    OpenSettings(crate::Generation),
+    OpenComputer(crate::lifecycle::HotkeyAction),
+    PlaybackProgress {
+        operation: OperationId,
+        recording: crate::RecordingId,
+        position_ms: u64,
+    },
+    MicrophoneLevel {
+        operation: OperationId,
+        per_mille: u16,
+    },
     AudioLevel {
         session: SessionId,
         per_mille: u16,

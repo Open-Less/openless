@@ -19,6 +19,7 @@ pub struct Remote<'a> {
     code: Option<CredentialRef>,
     attempts: pairing::Attempts,
     sessions: HashSet<SessionId>,
+    revoked: HashSet<openless_values::DeviceId>,
 }
 
 impl<'a> Remote<'a> {
@@ -33,6 +34,7 @@ impl<'a> Remote<'a> {
             code: None,
             attempts: pairing::Attempts::default(),
             sessions: HashSet::new(),
+            revoked: HashSet::new(),
         }
     }
 
@@ -42,7 +44,7 @@ impl<'a> Remote<'a> {
 
     /// Call at the advertised deadline even when the transport is idle.
     pub async fn expire(&mut self, now: MonotonicTick) -> Result<(), RemoteError> {
-        if let RemoteState::Pairing { expires_at } = self.state
+        if let RemoteState::Pairing { expires_at, .. } = self.state
             && now >= expires_at
         {
             self.retire().await?;
@@ -68,7 +70,41 @@ impl<'a> Remote<'a> {
         now: MonotonicTick,
     ) -> Result<Option<RemoteReply>, RemoteError> {
         match command {
-            RemoteCommand::EnablePairing { pin, expires_at } => {
+            RemoteCommand::ForgetAll => {
+                self.retire().await?;
+                self.sessions.clear();
+            }
+            RemoteCommand::Configure(config) => {
+                self.revoked.extend(config.revoked);
+                if !config.enabled {
+                    self.retire().await?;
+                    self.sessions.clear();
+                }
+            }
+            RemoteCommand::Restart => {
+                self.retire().await?;
+                self.sessions.clear();
+            }
+            RemoteCommand::Revoke(peer) => {
+                self.revoked.insert(peer);
+                if self.disconnect(peer).is_ok() {
+                    return Ok(Some(RemoteReply::Disconnect(peer)));
+                }
+            }
+            RemoteCommand::BeginPairing(_) | RemoteCommand::EnablePairing { .. } => {
+                let (pin, expires_at, generation) = match command {
+                    RemoteCommand::BeginPairing(pin) => (
+                        pin,
+                        MonotonicTick(now.0.saturating_add(120_000_000_000)),
+                        openless_values::Generation(now.0),
+                    ),
+                    RemoteCommand::EnablePairing {
+                        pin,
+                        expires_at,
+                        generation,
+                    } => (pin, expires_at, generation),
+                    _ => unreachable!(),
+                };
                 let mut pin = Zeroizing::new(pin.0);
                 if !matches!(
                     self.state,
@@ -78,6 +114,7 @@ impl<'a> Remote<'a> {
                 {
                     return Err(RemoteError::AuthenticationUnavailable);
                 }
+                let rotating = matches!(self.state, RemoteState::Pairing { .. });
                 self.retire().await?;
                 let code = self
                     .vault
@@ -87,9 +124,14 @@ impl<'a> Remote<'a> {
                     )
                     .await
                     .map_err(|_| RemoteError::AuthenticationUnavailable)?;
-                self.attempts = pairing::Attempts::default();
+                if !rotating {
+                    self.attempts = pairing::Attempts::default();
+                }
                 self.code = Some(code);
-                self.state = RemoteState::Pairing { expires_at };
+                self.state = RemoteState::Pairing {
+                    expires_at,
+                    generation,
+                };
             }
             RemoteCommand::DisablePairing => {
                 if self.code.is_some() {
@@ -125,8 +167,14 @@ impl<'a> Remote<'a> {
         clock: impl Fn() -> MonotonicTick,
     ) -> Result<RemoteReply, RemoteError> {
         let mut pin = Zeroizing::new(request.pin.0);
+        if self.revoked.contains(&request.peer) {
+            return Ok(RemoteReply::Pairing {
+                operation: request.operation,
+                decision: PairingDecision::Rejected,
+            });
+        }
         let now = clock();
-        let RemoteState::Pairing { expires_at } = self.state else {
+        let RemoteState::Pairing { expires_at, .. } = self.state else {
             return Err(RemoteError::SessionExpired);
         };
         if now >= expires_at {

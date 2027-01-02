@@ -88,7 +88,7 @@ impl Theme {
             hover: pair(0xededef, 0x1c1c1f),
             active: pair(0xdededf, 0x2c2c2e),
             blue: pair(0x2563eb, 0x74b7ff),
-            subtle: pair(0xeff4ff, 0x74b7ff),
+            subtle: pair(0xeff4ff, 0x213346),
             accent: pair(0x2563eb, 0x3b82f6),
             green: pair(0x1f6b36, 0x71cd89),
             red: pair(0xdc353e, 0xfd8187),

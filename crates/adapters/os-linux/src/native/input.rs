@@ -62,6 +62,11 @@ fn start() -> Result<(), HostError> {
         .position(|syms| syms[0] == 0xff1b)
         .map(|i| i as u8 + first)
         .ok_or(Unavailable)?;
+    let enter = map
+        .keysyms
+        .chunks(width)
+        .position(|syms| syms[0] == 0xff0d)
+        .map(|i| i as u8 + first);
     bus.xinput_xi_query_version(2, 0)
         .map_err(|_| Unavailable)?
         .reply()
@@ -77,6 +82,7 @@ fn start() -> Result<(), HostError> {
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
         let mut grabbed = false;
+        let mut return_grabbed = false;
         loop {
             let active = input().is_recording();
             if active && !grabbed {
@@ -98,6 +104,25 @@ fn start() -> Result<(), HostError> {
                 let _ = bus.ungrab_key(escape, root, ModMask::ANY);
                 let _ = bus.flush();
                 grabbed = false;
+            }
+            // Match unmodified Return only. Modified key pairs belong to the foreground app.
+            if let Some(enter) = enter
+                && return_grabbed != input().consumes_enter()
+            {
+                let plain = ModMask::from(0u16);
+                if return_grabbed {
+                    let _ = bus.ungrab_key(enter, root, plain);
+                    let _ = bus.flush();
+                    return_grabbed = false;
+                } else {
+                    return_grabbed = bus
+                        .grab_key(false, root, plain, enter, GrabMode::ASYNC, GrabMode::ASYNC)
+                        .is_ok_and(|c| c.check().is_ok());
+                    if !return_grabbed {
+                        input().disconnected(HostError::ShortcutConflict);
+                        break;
+                    }
+                }
             }
             match bus.poll_for_event() {
                 Ok(Some(event)) => {

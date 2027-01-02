@@ -7,6 +7,14 @@ pub trait Migration: Send + Sync {
 }
 
 pub trait PreferenceStore: Send + Sync {
+    fn guide_checkpoint(&self) -> BoxFuture<'_, Result<Vec<u8>, PreferenceError>>;
+    /// Advance the durable checkpoint and coarse onboarding stage atomically.
+    fn save_guide(
+        &self,
+        expected: Revision,
+        settings: Preferences,
+        checkpoint: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Revision, PreferenceError>>;
     fn load(&self) -> BoxFuture<'_, Result<Option<SavedPreferences>, PreferenceError>>;
     /// Compare and write atomically. None requires an empty store.
     fn save(
@@ -19,6 +27,14 @@ pub trait PreferenceStore: Send + Sync {
 pub trait Clock: Send + Sync {
     fn monotonic(&self) -> MonotonicTick;
     fn wall_time(&self) -> WallTimestamp;
+
+    /// One-based Gregorian ordinal in the device calendar. Hosts without a
+    /// local time zone use UTC. Unix day zero was Gregorian day 719163.
+    fn local_day(&self) -> i32 {
+        let days = self.wall_time().0.div_euclid(86_400_000) + 719_163;
+        days.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+
     fn sleep_until(&self, deadline: MonotonicTick) -> BoxFuture<'_, ()>;
 }
 
@@ -76,10 +92,17 @@ pub trait InstanceControl: Send + Sync {
 }
 
 pub trait UpdateSource: Send + Sync {
-    fn latest(&self) -> BoxFuture<'_, Result<Option<SignedUpdate>, UpdateError>>;
+    fn latest(
+        &self,
+        channel: UpdateChannel,
+    ) -> BoxFuture<'_, Result<Option<SignedUpdate>, UpdateError>>;
 }
 
 pub trait UpdateInstaller: Send + Sync {
     /// Check trusted signature, compatibility and rollback policy on the exact bytes installed.
-    fn verify_and_install(&self, update: SignedUpdate) -> BoxFuture<'_, Result<(), UpdateError>>;
+    fn verify_and_install(
+        &self,
+        update: SignedUpdate,
+        channel: UpdateChannel,
+    ) -> BoxFuture<'_, Result<(), UpdateError>>;
 }

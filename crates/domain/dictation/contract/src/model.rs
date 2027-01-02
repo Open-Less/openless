@@ -51,35 +51,64 @@ pub enum AudioError {
     Interrupted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Side {
     Left,
     Right,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Key {
     Shift(Side),
     Control(Side),
     Alt(Side),
     Meta(Side),
     Escape,
+    /// Internal interception event, never a physical shortcut binding.
+    #[serde(skip)]
+    FinishRecording,
     Named(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Gesture {
     Hold,
     Toggle,
     DoubleTap,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Shortcut {
     pub chord: Vec<Key>,
     pub gesture: Gesture,
 }
 
+impl Shortcut {
+    /// Unsided modifier bindings accept either physical side. Explicit sides
+    /// stay distinct in the raw stream, including simultaneous modifier presses.
+    pub fn accepts(&self, physical: &Key) -> bool {
+        self.chord.iter().any(|key| key.matches_physical(physical))
+    }
+}
+
+impl Key {
+    pub fn matches_physical(&self, physical: &Key) -> bool {
+        let Self::Named(name) = self else {
+            return self == physical;
+        };
+        let names: &[&str] = match physical {
+            Self::Control(_) => &["ctrl", "control"],
+            Self::Shift(_) => &["shift"],
+            Self::Alt(_) => &["alt", "option", "opt"],
+            Self::Meta(_) => &["cmd", "command", "meta", "super", "win"],
+            Self::Named(value) => return name.eq_ignore_ascii_case(value),
+            Self::Escape | Self::FinishRecording => return false,
+        };
+        names.iter().any(|alias| name.eq_ignore_ascii_case(alias))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     pub key: Key,
     pub pressed: bool,
@@ -107,7 +136,28 @@ pub enum Activation {
     Remote,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Microphone {
+    /// System default at enumeration time, independent of the user's override.
+    pub is_default: bool,
+    /// Stable device identity, independent of its display name.
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Script {
+    #[default]
+    Preserve,
+    Simplified,
+    Traditional,
+}
+
 pub enum DictationCommand {
+    SetStandby(bool),
+    /// Produces levels until cancelled. Never records or delivers text.
+    MonitorMicrophone,
+    StartNote,
     SetShortcut(Shortcut),
     SetVoiceActivation(bool),
     Start {
@@ -152,4 +202,17 @@ pub struct TranscriptUpdate {
     pub segment: SequenceNo,
     pub text: String,
     pub is_final: bool,
+}
+
+/// Device-local listening health, independent of a recording session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StandbyState {
+    #[default]
+    Disabled,
+    Paused,
+    Starting,
+    Listening,
+    Prewarmed,
+    MissingModel,
+    Failed,
 }

@@ -6,6 +6,9 @@ pub use run::run;
 
 pub fn defaults() -> Preferences {
     Preferences {
+        desktop: DesktopSettings::default(),
+        capture: CaptureSettings::default(),
+        appearance: Appearance::default(),
         language: LanguageTag("en".into()),
         launch_at_login: false,
         voice_activation: false,
@@ -18,6 +21,17 @@ pub fn defaults() -> Preferences {
 pub struct Store(pub Mutex<Option<SavedPreferences>>);
 
 impl PreferenceStore for Store {
+    fn guide_checkpoint(&self) -> BoxFuture<'_, Result<Vec<u8>, PreferenceError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn save_guide(
+        &self,
+        expected: Revision,
+        settings: Preferences,
+        _: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Revision, PreferenceError>> {
+        self.save(Some(expected), settings)
+    }
     fn load(&self) -> BoxFuture<'_, Result<Option<SavedPreferences>, PreferenceError>> {
         Box::pin(async { Ok(self.0.lock().unwrap().clone()) })
     }
@@ -66,6 +80,7 @@ impl PermissionManager for System {
             match permission {
                 Permission::Microphone => *self.mic.lock().unwrap(),
                 Permission::GlobalInput => Ok(*self.access.lock().unwrap()),
+                Permission::DocumentAccess => Ok(PermissionStatus::Granted),
                 _ => panic!("optional permission queried during startup"),
             }
         })

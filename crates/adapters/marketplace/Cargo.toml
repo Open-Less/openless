@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+image = { workspace = true }
 openless-credentials-contract = { workspace = true }
 openless-knowledge-contract = { workspace = true }
 openless-marketplace-contract = { workspace = true }

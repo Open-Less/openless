@@ -58,6 +58,43 @@ impl Pipeline {
     pub fn ready(&self) -> bool {
         self.pending.is_none() && self.raw.len() == self.rendered
     }
+    pub fn begin_live(&mut self) -> Result<SequenceNo, Error> {
+        if !self.ready() {
+            return Err(Error::InvalidTransition);
+        }
+        self.serial += 1;
+        let sequence = SequenceNo(self.serial);
+        self.pending = Some(Pending {
+            sequence,
+            stage: Stage::Recognize,
+            updates: BTreeMap::new(),
+        });
+        Ok(sequence)
+    }
+    pub fn retain_unpolished(&mut self, sequence: SequenceNo, script: Script) -> Result<(), Error> {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.sequence == sequence && !matches!(p.stage, Stage::Recognize))
+        {
+            return Err(Error::Stale);
+        }
+        self.pending = None;
+        self.render(self.raw[self.rendered].clone(), script);
+        Ok(())
+    }
+
+    pub fn discard_command(&mut self, sequence: SequenceNo) -> Result<(), Error> {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.sequence == sequence && matches!(p.stage, Stage::Recognize))
+        {
+            return Err(Error::Stale);
+        }
+        self.pending = None;
+        Ok(())
+    }
     pub fn started(&self) -> bool {
         self.serial != 0
     }
@@ -93,7 +130,14 @@ impl Pipeline {
             if matches!(target.style, StyleTarget::Selected(_)) && prompt.is_none() {
                 return Err(Error::MissingStyle);
             }
-            if target.translate_to.is_some() || prompt.is_some() {
+            while self.rendered < self.raw.len()
+                && target.translate_to.is_none()
+                && short(&self.raw[self.rendered], settings.polish_skip_chars)
+            {
+                self.render(self.raw[self.rendered].clone(), settings.script);
+            }
+            if self.rendered < self.raw.len() && (target.translate_to.is_some() || prompt.is_some())
+            {
                 let (stage, mut instruction) = if let Some(lang) = &target.translate_to {
                     (
                         Stage::Translate,
@@ -107,6 +151,12 @@ impl Pipeline {
                         ),
                     )
                 };
+                if let Some(language) =
+                    Settings::language_policy(&settings.working_languages, settings.script)
+                {
+                    instruction.push('\n');
+                    instruction.push_str(&language);
+                }
                 if let Some(style) = prompt {
                     instruction.push('\n');
                     instruction.push_str(&style);
@@ -124,7 +174,7 @@ impl Pipeline {
                 };
                 return Ok(Some(self.schedule(session, stage, work)));
             }
-            self.plain = true;
+            self.plain = prompt.is_none() && target.translate_to.is_none();
             while self.rendered < self.raw.len() {
                 self.render(self.raw[self.rendered].clone(), settings.script);
             }
@@ -240,6 +290,15 @@ impl Pipeline {
         })
     }
 
+    pub fn render_without_references(&mut self, script: Script) {
+        self.output.clear();
+        self.rendered = 0;
+        self.latest = None;
+        while self.rendered < self.raw.len() {
+            self.render(self.raw[self.rendered].clone(), script);
+        }
+    }
+
     pub fn recover(&mut self) {
         for raw in &self.raw[self.rendered..] {
             join(&mut self.output, raw);
@@ -324,4 +383,83 @@ fn spoken(text: &str) -> String {
         }
     }
     result
+}
+
+fn short(text: &str, limit: u32) -> bool {
+    limit > 0
+        && text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .nth(limit as usize)
+            .is_none()
+}
+impl crate::Engine {
+    /// Apply local policy to each corrected segment before adding prompt
+    /// instructions or document context. Scope overrides to this request.
+    pub fn prepare_polish(
+        &mut self,
+        mut decide: impl FnMut(&str) -> Option<crate::StrategyDecision>,
+    ) -> Option<crate::PolishRequestOverrides> {
+        use crate::StrategyDecision;
+        use openless_dictation_contract::DictationState;
+        let translating = matches!(&self.state,DictationState::Listening{target,..}|DictationState::Processing{target,..} if target.translate_to.is_some());
+        let pipeline = &mut self.pipeline;
+        if pipeline.pending.is_some() {
+            return None;
+        }
+        while let Some(segment) = pipeline.raw.get(pipeline.rendered) {
+            if !translating && short(segment, self.settings.polish_skip_chars) {
+                pipeline.render(segment.clone(), self.settings.script);
+                continue;
+            }
+            match decide(segment) {
+                Some(StrategyDecision::Skip) if !translating => {
+                    pipeline.render(segment.clone(), self.settings.script)
+                }
+                Some(StrategyDecision::Request(overrides)) => return Some(overrides),
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Settings {
+    /// The static language premise is identical for preview and live
+    /// generation. Only valid language identifiers enter the system prompt.
+    pub fn language_policy(
+        working: &[openless_values::LanguageTag],
+        script: Script,
+    ) -> Option<String> {
+        let mut lines = vec![];
+        let tags = working
+            .iter()
+            .filter_map(Self::language_identifier)
+            .collect::<Vec<_>>();
+        if !tags.is_empty() {
+            lines.push(format!("Working languages: {}", tags.join(", ")))
+        }
+        match script {
+            Script::Traditional => {
+                lines.push("Use Traditional Chinese for Chinese output.".to_owned())
+            }
+            Script::Simplified => {
+                lines.push("Use Simplified Chinese for Chinese output.".to_owned())
+            }
+            Script::Preserve => {}
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+    pub fn language_identifier(tag: &openless_values::LanguageTag) -> Option<&str> {
+        let tag = tag.0.trim();
+        let mut parts = tag.split('-');
+        let base = parts.next()?;
+        ((2..=3).contains(&base.len())
+            && base.bytes().all(|b| b.is_ascii_alphabetic())
+            && tag.len() <= 63
+            && parts.all(|part| {
+                (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+            }))
+        .then_some(tag)
+    }
 }

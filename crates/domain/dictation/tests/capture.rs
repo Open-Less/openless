@@ -137,9 +137,12 @@ fn voice_activation_retains_onset_then_silence_stops_or_cancels_without_speech()
     .unwrap();
     e.command(DictationCommand::SetVoiceActivation(true))
         .unwrap();
-    assert_eq!(e.input_session(), Some(ID));
-    e.audio(ID, frame(0, vec![0.; 160])).unwrap();
+    assert!(e.input_session().is_none());
+    assert!(!e.wake("start", "unrelated").unwrap());
+    assert!(e.audio(ID, frame(0, vec![0.2; 1600])).is_err());
     assert_eq!(e.state(), &DictationState::Idle);
+    assert!(e.wake("start", "ＳＴＡＲＴ!").unwrap());
+    assert_eq!(e.input_session(), Some(ID));
     e.audio(ID, frame(1, vec![0.15; 480])).unwrap();
     assert!(matches!(e.state(), DictationState::Listening { .. }));
     e.audio(ID, frame(2, vec![0.; 640])).unwrap();

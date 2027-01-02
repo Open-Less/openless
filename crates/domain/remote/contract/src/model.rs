@@ -55,8 +55,51 @@ pub enum RemoteError {
     RateLimited,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteMode {
+    #[default]
+    Toggle,
+    Hold,
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RemoteConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub mode: RemoteMode,
+    pub revoked: Vec<DeviceId>,
+}
+impl Default for RemoteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 8765,
+            mode: RemoteMode::Toggle,
+            revoked: Vec::new(),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDevice {
+    pub id: DeviceId,
+    pub name: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteService {
+    pub running: bool,
+    pub urls: Vec<String>,
+    pub fingerprint: Option<String>,
+    pub devices: Vec<RemoteDevice>,
+}
 pub enum RemoteCommand {
+    ForgetAll,
+    Configure(RemoteConfig),
+    Restart,
+    Revoke(DeviceId),
+    BeginPairing(ProtectedInput),
     EnablePairing {
+        generation: openless_values::Generation,
         pin: ProtectedInput,
         expires_at: MonotonicTick,
     },
@@ -68,6 +111,7 @@ pub enum RemoteCommand {
 pub enum RemoteState {
     Offline,
     Pairing {
+        generation: openless_values::Generation,
         expires_at: MonotonicTick,
     },
     Paired(DeviceId),

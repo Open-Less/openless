@@ -20,3 +20,4 @@ cc = { workspace = true }
 [dev-dependencies]
 futures = { workspace = true }
 tempfile = { workspace = true }
+image = { workspace = true }

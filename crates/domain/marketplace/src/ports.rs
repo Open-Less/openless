@@ -1,5 +1,5 @@
 use openless_credentials_contract::CredentialRef;
-use openless_knowledge_contract::StyleDocument;
+use openless_knowledge_contract::StyleBundle;
 use openless_values::{BoxFuture, Page};
 
 use crate::model::*;
@@ -28,11 +28,29 @@ pub trait Marketplace: Send + Sync {
         viewer: Option<CredentialRef>,
     ) -> BoxFuture<'_, Result<Page<MarketplaceListing>, MarketplaceError>>;
 
+    fn detail(
+        &self,
+        _listing: ListingId,
+    ) -> BoxFuture<'_, Result<(MarketplaceListing, String), MarketplaceError>> {
+        Box::pin(async { Err(MarketplaceError::ServiceUnavailable) })
+    }
+
+    fn download_zip(
+        &self,
+        _listing: ListingId,
+    ) -> BoxFuture<'_, Result<Vec<u8>, MarketplaceError>> {
+        Box::pin(async { Err(MarketplaceError::ServiceUnavailable) })
+    }
+
+    fn avatar(&self, _login: String) -> BoxFuture<'_, Result<Vec<u8>, MarketplaceError>> {
+        Box::pin(async { Err(MarketplaceError::ServiceUnavailable) })
+    }
+
     fn download(
         &self,
         listing: ListingId,
         viewer: Option<CredentialRef>,
-    ) -> BoxFuture<'_, Result<StyleDocument, MarketplaceError>>;
+    ) -> BoxFuture<'_, Result<StyleBundle, MarketplaceError>>;
 
     fn set_liked(
         &self,

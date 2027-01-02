@@ -32,7 +32,7 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl StyleExchange for StyleArchive {
-    fn decode(&self, bytes: &[u8]) -> Result<StyleDocument> {
+    fn decode_pack(&self, bytes: &[u8]) -> Result<StyleBundle> {
         if bytes.len() > 512 * 1024 {
             return Err(Invalid);
         }
@@ -99,22 +99,41 @@ impl StyleExchange for StyleArchive {
             Value::String(lang) if !lang.trim().is_empty() => Some(LanguageTag(lang.clone())),
             _ => return Err(Invalid),
         };
-        Ok(StyleDocument {
-            name,
-            description: string(&manifest, "description")?.into(),
-            instruction,
-            examples,
-            output_language,
+        let selection_prompt = match manifest.get("selectionPrompt") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.clone()),
+            _ => return Err(Invalid),
+        };
+        let mut metadata: StyleMetadata =
+            serde_json::from_value(manifest.clone()).map_err(|_| Invalid)?;
+        metadata.example_titles = list
+            .iter()
+            .map(|v| v["title"].as_str().map(str::to_owned))
+            .collect();
+        if let Some(icon) = manifest.get("iconFile").filter(|v| !v.is_null()) {
+            let name = icon.as_str().ok_or(Invalid)?;
+            let (_, extension) = name.rsplit_once('.').ok_or(Invalid)?;
+            let file = zip.by_name(name).map_err(|_| Invalid)?;
+            let mut bytes = vec![];
+            file.take(MAX_ICON_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| Invalid)?;
+            metadata.icon_png = Some(import_icon(&bytes, extension).ok_or(Invalid)?);
+        }
+        Ok(StyleBundle {
+            metadata,
+            document: StyleDocument {
+                selection_prompt,
+                name,
+                description: string(&manifest, "description")?.into(),
+                instruction,
+                examples,
+                output_language,
+            },
         })
     }
 
-    fn encode(&self, d: &StyleDocument) -> Result<Vec<u8>> {
-        self.encode_tagged(d, &[])
-    }
-}
-
-impl StyleArchive {
-    pub fn encode_tagged(&self, d: &StyleDocument, tags: &[String]) -> Result<Vec<u8>> {
+    fn encode_pack(&self, d: &StyleDocument, metadata: &StyleMetadata) -> Result<Vec<u8>> {
         if d.name.trim().is_empty()
             || d.instruction.trim().is_empty()
             || d.output_language
@@ -123,13 +142,39 @@ impl StyleArchive {
         {
             return Err(Invalid);
         }
-        let manifest=json!({"schemaVersion":1,"id":"portable","version":"1.0.0","baseMode":"light","tags":tags,
+        let mut manifest = json!({"schemaVersion":1,"id":"portable","version":metadata.version.as_deref().unwrap_or("1.0.0"),"baseMode":metadata.base_mode.unwrap_or(StyleMode::Light),"tags":metadata.tags,
             "name":d.name,"description":d.description,"outputLanguage":d.output_language.as_ref().map(|t|&t.0),
-            "promptFile":"prompt.md","examplesFile":"examples.json"}).to_string();
+            "promptFile":"prompt.md","examplesFile":"examples.json"});
+        if let Some(prompt) = &d.selection_prompt {
+            manifest["selectionPrompt"] = json!(prompt)
+        }
+        for (key, value) in [
+            ("author", &metadata.author),
+            ("recommendedModel", &metadata.recommended_model),
+            ("compatibleAppVersion", &metadata.compatible_app_version),
+            ("voiceEditPrompt", &metadata.voice_edit_prompt),
+            ("originPackId", &metadata.origin_pack_id),
+            ("originAuthorLogin", &metadata.origin_author_login),
+        ] {
+            if let Some(text) = value {
+                manifest[key] = json!(text);
+            }
+        }
+        if metadata.icon_png.is_some() {
+            manifest["iconFile"] = json!("icon.png");
+        }
+        let manifest = manifest.to_string();
         let examples = Value::Array(
             d.examples
                 .iter()
-                .map(|e| json!({"input":e.input,"output":e.output}))
+                .enumerate()
+                .map(|(i, e)| {
+                    let mut row = json!({"input":e.input,"output":e.output});
+                    if let Some(Some(title)) = metadata.example_titles.get(i) {
+                        row["title"] = json!(title);
+                    }
+                    row
+                })
                 .collect(),
         )
         .to_string();
@@ -146,6 +191,26 @@ impl StyleArchive {
                 .map_err(|_| Invalid)?;
             out.write_all(text.as_bytes()).map_err(|_| Invalid)?;
         }
+        if let Some(png) = &metadata.icon_png {
+            if !valid_icon(png) {
+                return Err(Invalid);
+            }
+            out.start_file("icon.png", SimpleFileOptions::default())
+                .map_err(|_| Invalid)?;
+            out.write_all(png).map_err(|_| Invalid)?;
+        }
         Ok(out.finish().map_err(|_| Invalid)?.into_inner())
+    }
+}
+
+impl StyleArchive {
+    pub fn encode_tagged(&self, d: &StyleDocument, tags: &[String]) -> Result<Vec<u8>> {
+        self.encode_pack(
+            d,
+            &StyleMetadata {
+                tags: tags.to_vec(),
+                ..Default::default()
+            },
+        )
     }
 }

@@ -1,27 +1,11 @@
 use openless_providers_contract::{ProviderRole::*, *};
 use url::{Host, Url};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Auth {
-    Local,
-    ApiKey,
-    Optional,
-    OAuth,
-    Volcengine,
-    Xfyun,
-    TencentCloud,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Descriptor {
-    pub service: &'static str,
-    pub role: ProviderRole,
-    pub auth: Auth,
-    pub endpoint: Option<&'static str>,
-    pub model: Option<&'static str>,
-}
+pub use openless_providers_contract::{Auth, Descriptor};
 
 const BAILIAN: &str =
     "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+const DASHSCOPE_REALTIME: &str = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
 const OPENAI: &str = "https://api.openai.com/v1";
 const DEEPSEEK: &str = "https://api.deepseek.com/v1";
 const GEMINI: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
@@ -103,10 +87,27 @@ pub const CATALOG: &[Descriptor] = &[
         Some("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"),
         Some("bigmodel"),
     ),
-    service("iflytek", Asr, Auth::Xfyun, None, None),
-    service("tencent-cloud", Asr, Auth::TencentCloud, None, None),
+    service(
+        "iflytek",
+        Asr,
+        Auth::Xfyun,
+        Some("wss://rtasr.xfyun.cn/v1/ws"),
+        Some("rtasr"),
+    ),
+    service(
+        "tencent-cloud",
+        Asr,
+        Auth::TencentCloud,
+        Some("wss://asr.cloud.tencent.com/asr/v2"),
+        Some("Hy-ASR-3.0-preview"),
+    ),
     key("bailian", Asr, BAILIAN, "qwen3-asr-flash"),
-    service("bailian-qwen3-realtime", Asr, Auth::ApiKey, None, None),
+    key(
+        "bailian-qwen3-realtime",
+        Asr,
+        DASHSCOPE_REALTIME,
+        "qwen3-asr-flash-realtime",
+    ),
     key(
         "bailian-fun-asr-flash",
         Asr,
@@ -225,8 +226,20 @@ pub const CATALOG: &[Descriptor] = &[
         Some("https://api.orcarouter.ai/v1"),
         Some("orcarouter/fusion-flash"),
     ),
-    service("codex_oauth", LanguageModel, Auth::OAuth, None, None),
-    service("chatgpt_siwc", LanguageModel, Auth::OAuth, None, None),
+    service(
+        "codex_oauth",
+        LanguageModel,
+        Auth::OAuth,
+        Some(OPENAI),
+        None,
+    ),
+    service(
+        "chatgpt_siwc",
+        LanguageModel,
+        Auth::OAuth,
+        Some(OPENAI),
+        None,
+    ),
     service(
         "lmstudio",
         LanguageModel,
@@ -251,34 +264,28 @@ pub const CATALOG: &[Descriptor] = &[
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "qwen3-omni-flash",
     ),
-    key("openai-realtime", Omni, OPENAI, "gpt-realtime-2.1"),
-    service("dashscope-realtime", Omni, Auth::ApiKey, None, None),
-    service("dashscope-realtime-legacy", Omni, Auth::ApiKey, None, None),
+    key(
+        "openai-realtime",
+        Omni,
+        "wss://api.openai.com/v1/realtime",
+        "gpt-realtime-2.1",
+    ),
+    key(
+        "dashscope-realtime",
+        Omni,
+        DASHSCOPE_REALTIME,
+        "qwen3.5-omni-flash-realtime",
+    ),
+    key(
+        "dashscope-realtime-legacy",
+        Omni,
+        DASHSCOPE_REALTIME,
+        "qwen3-omni-flash-realtime-2025-09-15",
+    ),
     service("custom", Omni, Auth::Optional, None, None),
     key("deepseek", DeepSeekUnified, DEEPSEEK, "deepseek-flash"),
     key("deepseek", Tts, DEEPSEEK, "deepseek-tts"),
 ];
-
-impl Descriptor {
-    /// Catalog entries for migrated channels can require protocols that are
-    /// unavailable in this build. Do not present those as ready to invoke.
-    pub fn supports_cloud(&self) -> bool {
-        self.auth != Auth::Local
-            && !matches!(
-                self.service,
-                "iflytek"
-                    | "tencent-cloud"
-                    | "bailian-qwen3-realtime"
-                    | "custom_responses"
-                    | "custom_messages"
-                    | "chatgpt_siwc"
-                    | "codex_oauth"
-                    | "openai-realtime"
-                    | "dashscope-realtime"
-                    | "dashscope-realtime-legacy"
-            )
-    }
-}
 
 pub fn validate_work(role: ProviderRole, work: &ProviderWork) -> Result<(), ProviderError> {
     match (work, role) {
@@ -367,16 +374,77 @@ fn endpoint_for(raw: &str, websocket: bool) -> Result<String, ValidationError> {
 pub fn resolve(c: &ProviderConnection) -> Result<Resolved, ValidationError> {
     use ValidationError::*;
     let cloud = &c.channel;
+    let service = match cloud.service.0.as_str() {
+        "xfyun" => "iflytek",
+        other => other,
+    };
     let descriptor = CATALOG
         .iter()
-        .find(|p| p.role == c.role && p.service == cloud.service.0 && p.supports_cloud())
+        .find(|p| p.role == c.role && p.service == service && p.supports_cloud())
         .ok_or(Unsupported)?;
+    let options = &cloud.advanced;
+    let controls = cloud.controls(c.role);
+    if !options.valid_headers()
+        || !controls.headers && !options.headers.is_empty()
+        || options.temperature.as_deref().is_some_and(|v| {
+            !controls.temperature || !v.parse::<f64>().is_ok_and(|n| (0.0..=2.0).contains(&n))
+        })
+        || options.chunk_ms == Some(0)
+        || options.max_tokens == Some(0)
+        || matches!(options.thinking,Thinking::Budget(n) if !controls.messages || n<1024 || n>=options.max_tokens.unwrap_or(4096))
+        || !controls.format && options.format != RequestFormat::Automatic
+        || !controls.realtime && options.realtime != RealtimeOptions::default()
+        || !controls.bailian && options.bailian_protocol != BailianProtocol::Auto
+        || !controls.volcengine && options.volc_agent_plan
+    {
+        return Err(InvalidConfiguration);
+    }
     let raw = cloud
         .endpoint
         .as_deref()
         .or(descriptor.endpoint)
         .ok_or(InvalidConfiguration)?;
-    let endpoint = endpoint_for(raw, descriptor.auth == Auth::Volcengine)?;
+    let raw = if options.volc_agent_plan && descriptor.endpoint == Some(raw) {
+        "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async"
+    } else {
+        raw
+    };
+    let protocol = cloud.bailian_protocol();
+    let raw = if raw == BAILIAN {
+        match protocol {
+            BailianProtocol::QwenRealtime => DASHSCOPE_REALTIME,
+            BailianProtocol::DashscopeRealtime => {
+                "wss://dashscope.aliyuncs.com/api-ws/v1/inference/"
+            }
+            BailianProtocol::AsyncTranscription => {
+                "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription"
+            }
+            _ => raw,
+        }
+    } else {
+        raw
+    };
+    let websocket = cloud.supports_live();
+    let endpoint = if websocket && (raw.starts_with("https://") || raw.starts_with("http://")) {
+        let base = validate_endpoint(raw)?;
+        let ws = base.replacen("http", "ws", 1);
+        match service {
+            "openai-realtime" if ws.ends_with("/v1") => format!("{ws}/realtime"),
+            "dashscope-realtime" | "dashscope-realtime-legacy" if !ws.ends_with("/realtime") => {
+                format!("{ws}/api-ws/v1/realtime")
+            }
+            _ => ws,
+        }
+    } else if service == "codex_oauth"
+        && raw.trim_end_matches('/') == "https://chatgpt.com/backend-api"
+    {
+        OPENAI.to_owned()
+    } else {
+        endpoint_for(raw, websocket)?
+    };
+    if descriptor.auth == Auth::OAuth && endpoint != OPENAI {
+        return Err(UnsafeEndpoint);
+    }
     if (c.role == DeepSeekUnified || c.role == Tts) && endpoint != DEEPSEEK {
         return Err(UnsafeEndpoint);
     }
@@ -392,11 +460,20 @@ pub fn resolve(c: &ProviderConnection) -> Result<Resolved, ValidationError> {
         .model
         .as_ref()
         .map(|m| m.0.as_str())
-        .or(descriptor.model);
+        .or(match protocol {
+            BailianProtocol::QwenRealtime => Some("qwen3-asr-flash-realtime"),
+            BailianProtocol::DashscopeRealtime => Some("paraformer-realtime-v2"),
+            BailianProtocol::AsyncTranscription => Some("paraformer-v2"),
+            _ => descriptor.model,
+        });
     if model.is_some_and(|m| m.trim().is_empty() || m.chars().any(char::is_control)) {
         return Err(InvalidConfiguration);
     }
-    if matches!(descriptor.service, "bailian" | "bailian-fun-asr-flash") {
+    if matches!(descriptor.service, "bailian" | "bailian-fun-asr-flash")
+        && cloud.advanced.bailian_protocol == BailianProtocol::Auto
+        && !websocket
+        && protocol != BailianProtocol::AsyncTranscription
+    {
         let name = model.ok_or(InvalidConfiguration)?;
         if !(name.starts_with("qwen3-asr-flash")
             || name.starts_with("fun-asr-flash")

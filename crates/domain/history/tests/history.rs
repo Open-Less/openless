@@ -15,6 +15,10 @@ use std::{
 
 fn row(i: u64) -> DictationRecord {
     DictationRecord {
+        pipeline: Default::default(),
+        delivery: None,
+        source: RecordSource::Dictation,
+        application: None,
         id: RecordId(i),
         revision: Revision(3),
         captured_at: WallTimestamp((i * 1000) as i64),
@@ -30,6 +34,15 @@ fn row(i: u64) -> DictationRecord {
 }
 fn usage(i: u64) -> UsageEntry {
     UsageEntry {
+        provenance: UsageProvenance {
+            input_accounting: Some(CacheInputAccounting::Inclusive),
+            ..Default::default()
+        },
+        role: None,
+        speech_chars: None,
+        purpose: UsagePurpose::Other,
+        cached_input_tokens: None,
+        cache_write_tokens: None,
         occurred_at: WallTimestamp((i * 1000) as i64),
         channel: ChannelId(2),
         service: "service".into(),
@@ -167,6 +180,7 @@ impl HistoryStore for Memory {
                 HistoryChange::AcknowledgeRecordingRemoval(id) => {
                     pending.retain(|item| *item != id)
                 }
+                HistoryChange::RecordUsage(usage) => self.ledger.lock().unwrap().extend(usage),
                 HistoryChange::Reprocess {
                     record,
                     usage,
@@ -178,8 +192,10 @@ impl HistoryStore for Memory {
                             current: old.revision,
                         });
                     }
+                    if record.revision.0 != expected_revision.0 + 1 {
+                        return Err(HistoryError::InvalidChange);
+                    }
                     *old = record;
-                    old.revision.0 += 1;
                     self.ledger.lock().unwrap().extend(usage);
                 }
                 _ => panic!("unexpected history mutation"),
@@ -275,6 +291,15 @@ fn paged_search_then_delete_and_retry_interrupted_retention() {
 fn daily_report_excludes_end_and_groups_apps_and_provider_cost_inputs() {
     block_on(async {
         let db = Memory::new();
+        {
+            let mut rows = db.ledger.lock().unwrap();
+            let row = rows
+                .iter_mut()
+                .find(|u| u.occurred_at == WallTimestamp(1000))
+                .unwrap();
+            row.cached_input_tokens = Some(3);
+            row.cache_write_tokens = Some(1);
+        }
         let day = TimeRange {
             start_inclusive: WallTimestamp(1000),
             end_exclusive: WallTimestamp(3000),
@@ -298,6 +323,10 @@ fn daily_report_excludes_end_and_groups_apps_and_provider_cost_inputs() {
             (3, D::from_millis(3200), 8)
         );
         assert_eq!(report.applications["Mail"].word_count, 2);
+        let service = &report.providers["service"];
+        assert_eq!(service.cached_input_tokens, Some(3));
+        assert_eq!(service.cache_write_tokens, Some(1));
+        assert_eq!(service.cache_hit_percent(), Some(75.0));
         assert_eq!(report.providers["service"].input_tokens, 8);
         assert_eq!(report.providers["service"].input_audio, D::from_secs(2));
     })
@@ -354,6 +383,8 @@ impl ProviderTransport for FakeAi {
                     status: TextStatus::Final,
                 })),
                 Ok(ProviderEvent::Usage(ProviderUsage {
+                    cached_input_tokens: Some(3),
+                    cache_write_tokens: Some(1),
                     input_tokens: Some(7),
                     output_tokens: Some(2),
                     input_audio: None,
@@ -387,6 +418,7 @@ fn reprocess_replaces_provisional_text_and_bills_the_selected_channel_once() {
                 enabled: true,
                 priority: 1,
                 target: ChannelTarget::Cloud(CloudChannel {
+                    advanced: Default::default(),
                     service: ServiceId(service.into()),
                     endpoint: None,
                     model: None,
@@ -424,8 +456,56 @@ fn reprocess_replaces_provisional_text_and_bills_the_selected_channel_once() {
         assert_eq!(r.word_count, 1);
         assert_eq!(r.recognition_channel, Some(ChannelId(13)));
         assert_eq!(r.polish_channel, Some(ChannelId(14)));
+        assert_eq!(db.ledger.lock().unwrap().len(), 5);
+        let channel = Channel {
+            id: ChannelId(14),
+            name: "Editor".into(),
+            role: ProviderRole::LanguageModel,
+            target: ChannelTarget::Cloud(CloudChannel {
+                advanced: Default::default(),
+                service: ServiceId("llm".into()),
+                endpoint: None,
+                model: None,
+                credential: None,
+            }),
+            enabled: true,
+            priority: 0,
+        };
+        let preview = h
+            .preview(
+                OperationId(51),
+                HistoryCommand::Preview {
+                    record: r.id,
+                    expected_revision: r.revision,
+                    mode: ReprocessMode::Repolish {
+                        channel: channel.id,
+                    },
+                    style: Some(StyleId(7)),
+                },
+                &channel,
+                Inference::Cloud(&FakeAi),
+                WallTimestamp(5001),
+                Some("Reformat as a note"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(HistoryStore::read(&db, r.id).await.unwrap(), Some(r));
+        assert_eq!(preview.style, Some(StyleId(7)));
+        h.apply_preview(OperationId(52), preview.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            HistoryStore::read(&db, preview.id).await.unwrap(),
+            Some(preview.clone())
+        );
+        assert_eq!(
+            h.apply_preview(OperationId(53), preview).await,
+            Err(Error::Store(HistoryError::Conflict {
+                current: Revision(6)
+            }))
+        );
         let ledger = db.ledger.lock().unwrap();
-        assert_eq!(ledger.len(), 5);
+        assert_eq!(ledger.len(), 6);
         assert_eq!(ledger[4].input_tokens, Some(7));
         assert_eq!(ledger[4].channel, ChannelId(14));
     })
@@ -495,9 +575,153 @@ fn local_retranscription_obeys_model_and_revision_and_records_usage() {
         run(3, model).await.unwrap();
         let r = HistoryStore::read(&db, RecordId(1)).await.unwrap().unwrap();
         assert_eq!(r.word_count, 3);
+        assert_eq!(word_count("会议 notes"), 3);
+        assert_eq!(r.revision, Revision(4));
         assert_eq!(r.final_text, "会议 notes");
         let ledger = db.ledger.lock().unwrap();
         assert_eq!(ledger.len(), 4);
         assert_eq!(ledger[3].input_audio, Some(D::from_millis(900)));
     })
+}
+
+#[test]
+fn cache_coverage_follows_only_comparable_language_and_multimodal_reports() {
+    block_on(async {
+        let db = Memory::new();
+        let row = |role, accounting, input, read, write| {
+            let mut v = usage(1);
+            v.role = role;
+            v.provenance.input_accounting = accounting;
+            v.input_tokens = input;
+            v.cached_input_tokens = read;
+            v.cache_write_tokens = write;
+            v
+        };
+        use CacheInputAccounting::*;
+        use CacheStatus::*;
+        use UsageRole::*;
+        let mut rows = vec![
+            row(Some(Asr), Some(Inclusive), Some(12), Some(3), None),
+            row(Some(Tts), Some(Inclusive), Some(20), Some(10), None),
+            row(None, Some(Inclusive), Some(12), Some(5), None),
+        ];
+        let report = |rows: Vec<UsageEntry>| async {
+            *db.ledger.lock().unwrap() = rows;
+            History::new(&db, &db)
+                .report(
+                    TimeRange {
+                        start_inclusive: WallTimestamp(0),
+                        end_exclusive: WallTimestamp(2000),
+                    },
+                    |_| None,
+                )
+                .await
+                .unwrap()
+                .cache_total()
+        };
+        assert_eq!(report(rows.clone()).await.cache_status(), [NoEligible]);
+        rows.push(row(Some(LanguageModel), Some(Inclusive), None, None, None));
+        assert_eq!(report(rows.clone()).await.cache_status(), [Unreported]);
+        rows.push(row(Some(Omni), Some(Inclusive), Some(50), None, Some(7)));
+        assert_eq!(report(rows.clone()).await.cache_status(), [WriteOnly]);
+        rows.push(row(Some(LanguageModel), None, Some(10), Some(2), None));
+        rows.push(row(
+            Some(LanguageModel),
+            Some(ExcludesCache),
+            Some(2),
+            Some(3),
+            None,
+        ));
+        rows.push(row(
+            Some(LanguageModel),
+            Some(Inclusive),
+            Some(2),
+            Some(2),
+            Some(1),
+        ));
+        rows.push(row(Some(Omni), Some(Inclusive), Some(0), Some(0), None));
+        assert_eq!(report(rows.clone()).await.cache_status(), [Uncomparable]);
+        rows.push(row(Some(Omni), Some(Inclusive), Some(10), Some(0), None));
+        let empty = report(rows.clone()).await;
+        assert_eq!(empty.cache_hit_percent(), Some(0.0));
+        assert_eq!(empty.cache_status(), [ZeroHits, WithWrites, Partial]);
+        rows.push(row(
+            Some(LanguageModel),
+            Some(ExcludesCache),
+            Some(5),
+            Some(3),
+            Some(2),
+        ));
+        let result = report(rows).await;
+        assert_eq!(result.cache_eligible_calls, 8);
+        assert_eq!(result.cache_read_calls, 6);
+        assert_eq!(result.cache_write_calls, 3);
+        assert_eq!(result.cache_sample_calls, 2);
+        assert_eq!(
+            (result.cache_sample_hits, result.cache_sample_input),
+            (3, 20)
+        );
+        assert_eq!(result.cache_hit_percent(), Some(15.0));
+        assert_eq!(result.cache_status(), [WithWrites, Partial]);
+        let complete = report(vec![row(
+            Some(LanguageModel),
+            Some(Inclusive),
+            Some(100),
+            Some(60),
+            None,
+        )])
+        .await;
+        assert!(complete.cache_status().is_empty());
+        assert_eq!(complete.cache_hit_percent(), Some(60.0));
+    })
+}
+
+#[test]
+fn model_labels_keep_equal_names_separate_and_never_render_credentials() {
+    block_on(async {
+        let db = Memory::new();
+        *db.ledger.lock().unwrap() = [
+            ("alpha", Some("model"), None),
+            ("beta", Some("model"), None),
+            ("a · b", Some("c"), None),
+            ("a", Some("b · c"), None),
+            ("same", Some("component"), None),
+            ("same", None, Some("component")),
+            (
+                "https://name:pass@private.invalid",
+                Some("sk-secret"),
+                Some("Bearer secret"),
+            ),
+        ]
+        .into_iter()
+        .map(|(service, model, channel)| {
+            let mut entry = usage(1);
+            entry.service = service.into();
+            entry.model = model.map(str::to_owned);
+            entry.provenance.channel = channel.map(str::to_owned);
+            entry
+        })
+        .collect();
+        let report = History::new(&db, &db)
+            .report(
+                TimeRange {
+                    start_inclusive: WallTimestamp(0),
+                    end_exclusive: WallTimestamp(2000),
+                },
+                |_| None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.by_model.len(), 7);
+        assert_eq!(report.by_model["alpha · model"].requests, 1);
+        assert_eq!(report.by_model["beta · model"].requests, 1);
+        assert_eq!(report.by_model[""].requests, 1);
+        assert!(report.by_model.values().all(|m| m.requests == 1));
+        assert!(
+            report
+                .providers
+                .keys()
+                .all(|k| !k.contains("private.invalid"))
+        );
+    });
 }

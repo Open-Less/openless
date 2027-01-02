@@ -153,6 +153,7 @@ pub(super) fn load(root: &Path) -> Import<Legacy> {
         "app-style-routing.json",
         "vocab-presets.json",
         "activity.json",
+        "activity-apps.json",
     ]) {
         if !src.docs.contains_key(name)
             && let Some(bytes) = file(&root.join(name))?
@@ -162,6 +163,26 @@ pub(super) fn load(root: &Path) -> Import<Legacy> {
                 serde_json::from_slice(&bytes).map_err(|_| SourceUnreadable)?,
             );
         }
+    }
+    // Optional display preferences are recoverable separately. An unreadable
+    // customization must not lock a user out of their history and credentials.
+    let expression = "expression-profile.json";
+    let path = root.join(expression);
+    if !src.docs.contains_key(expression)
+        && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 512 * 1024)
+        && let Ok(Some(bytes)) = file(&path)
+        && let Ok(profile) = serde_json::from_slice(&bytes)
+    {
+        src.docs.insert(expression.into(), profile);
+    }
+    let typography = "typography.json";
+    let profile = root.join(typography);
+    if !src.docs.contains_key(typography)
+        && fs::symlink_metadata(&profile).is_ok_and(|m| m.is_file() && m.len() <= 16_384)
+        && let Ok(Some(bytes)) = file(&profile)
+        && let Ok(value) = serde_json::from_slice(&bytes)
+    {
+        src.docs.insert(typography.into(), value);
     }
     for (_, name, _) in LISTS {
         if let Some(v) = src.docs.get_mut(name) {

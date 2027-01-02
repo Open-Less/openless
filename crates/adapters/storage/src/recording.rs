@@ -8,41 +8,91 @@ use std::{
     task::{Context, Poll},
 };
 
-pub(super) fn publish(db: &Connection, id: RecordingId, frames: &[AudioFrame]) -> Db<()> {
-    if frames.is_empty() {
+fn encode(frame: &AudioFrame) -> Db<(String, Vec<u8>)> {
+    if frame.samples.is_empty()
+        || !frame
+            .samples
+            .len()
+            .is_multiple_of(frame.channels.get().into())
+        || frame.samples.iter().any(|s| !s.is_finite())
+    {
+        return Err(Failure::Invalid);
+    }
+    let bytes = frame.samples.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let format = serde_json::to_string(&(
+        frame.sequence.0,
+        frame.timestamp.0,
+        frame.sample_rate,
+        frame.channels,
+        frame.discontinuity,
+    ))?;
+    Ok((format, bytes))
+}
+
+fn reserve(db: &Connection, id: RecordingId, count: usize) -> Db<String> {
+    if count == 0 {
         return Err(Failure::Invalid);
     }
     let key = id.0.to_string();
     if db.execute(
         "INSERT OR IGNORE INTO audio(id,frames) VALUES(?,?)",
-        params![key, frames.len()],
+        params![key, count],
     )? == 0
     {
         return Err(Failure::Conflict(0));
     }
+    Ok(key)
+}
+
+pub(super) fn publish(db: &Connection, id: RecordingId, frames: &[AudioFrame]) -> Db<()> {
+    let key = reserve(db, id, frames.len())?;
     let mut insert = db.prepare("INSERT INTO frame VALUES(?,?,?,?)")?;
-    for (i, f) in frames.iter().enumerate() {
-        if f.samples.is_empty()
-            || !f.samples.len().is_multiple_of(f.channels.get().into())
-            || f.samples.iter().any(|s| !s.is_finite())
-        {
-            return Err(Failure::Invalid);
-        }
-        let bytes = f
-            .samples
-            .iter()
-            .flat_map(|x| x.to_le_bytes())
-            .collect::<Vec<_>>();
-        let format = serde_json::to_string(&(
-            f.sequence.0,
-            f.timestamp.0,
-            f.sample_rate,
-            f.channels,
-            f.discontinuity,
-        ))?;
-        insert.execute(params![key, i, format, bytes])?;
+    for (index, frame) in frames.iter().enumerate() {
+        let (format, bytes) = encode(frame)?;
+        insert.execute(params![key, index, format, bytes])?;
     }
     Ok(())
+}
+
+/// A private temporary SQLite database spills to disk instead of growing a
+/// session-sized PCM buffer. No profile write lock is held while awaiting input.
+/// SQLite deletes the private database on close, including future cancellation.
+struct PendingAudio {
+    frames: Connection,
+    count: usize,
+}
+impl PendingAudio {
+    fn new() -> Db<Self> {
+        let frames = Connection::open("")?;
+        frames.execute_batch("PRAGMA cache_size=-1024; CREATE TABLE chunk(ordinal INTEGER PRIMARY KEY, format TEXT NOT NULL, samples BLOB NOT NULL);")?;
+        Ok(Self { frames, count: 0 })
+    }
+    fn append(&mut self, frame: AudioFrame) -> Db<()> {
+        let (format, bytes) = encode(&frame)?;
+        self.frames.execute(
+            "INSERT INTO chunk VALUES(?,?,?)",
+            params![self.count, format, bytes],
+        )?;
+        self.count += 1;
+        Ok(())
+    }
+    fn publish(self, db: &Connection, id: RecordingId) -> Db<()> {
+        let key = reserve(db, id, self.count)?;
+        let mut select = self
+            .frames
+            .prepare("SELECT ordinal,format,samples FROM chunk ORDER BY ordinal")?;
+        let mut rows = select.query([])?;
+        let mut insert = db.prepare("INSERT INTO frame VALUES(?,?,?,?)")?;
+        while let Some(row) = rows.next()? {
+            insert.execute(params![
+                key,
+                row.get::<_, usize>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?
+            ])?;
+        }
+        Ok(())
+    }
 }
 pub(super) fn wav(bytes: &[u8]) -> Option<Vec<AudioFrame>> {
     let mut reader = hound::WavReader::new(Cursor::new(bytes)).ok()?;
@@ -159,13 +209,13 @@ fn error(e: Failure) -> RecordingError {
 impl RecordingStore for Storage {
     fn write(&self, mut recording: RecordingWrite) -> BoxFuture<'_, Result<(), RecordingError>> {
         Box::pin(async move {
-            let mut frames = vec![];
+            let mut pending = PendingAudio::new().map_err(error)?;
             while let Some(frame) =
                 std::future::poll_fn(|cx| recording.audio.as_mut().poll_next(cx)).await
             {
-                frames.push(frame?)
+                pending.append(frame?).map_err(error)?;
             }
-            self.write_db(|db| publish(db, recording.id, &frames))
+            self.write_db(|db| pending.publish(db, recording.id))
                 .map_err(error)
         })
     }

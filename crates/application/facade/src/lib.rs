@@ -48,61 +48,81 @@ pub mod credentials {
 }
 pub mod providers {
     pub use openless_providers_contract::{
-        Channel, ChannelTarget, CloudChannel, InstalledModel, LocalModel, LocalModelCatalogPage,
-        LocalModelChange, LocalModelError, LocalModelEvent, LocalModelId, ModelMirror,
-        ModelMirrorId, Pipeline, ProviderCommand, ProviderConfiguration, ProviderError,
-        ProviderModel, ProviderModelId, ProviderRole, ProviderState, ServiceId,
+        AccountResult, Auth, BailianProtocol, Channel, ChannelTarget, CloudChannel, Descriptor,
+        DraftAction, HotwordRequest, HotwordTrace, InstalledModel, LocalModel,
+        LocalModelCatalogPage, LocalModelChange, LocalModelDetails, LocalModelError,
+        LocalModelEvent, LocalModelFile, LocalModelId, LocalModelTest, ModelCard, ModelMirror,
+        ModelMirrorId, Pipeline, ProviderCommand, ProviderConfiguration, ProviderControls,
+        ProviderError, ProviderModel, ProviderModelId, ProviderOptions, ProviderRole,
+        ProviderSecret, ProviderState, RealtimeAuthMode, RealtimeEffort, RealtimeOptions,
+        RequestFormat, ServiceId, ServiceTier, Thinking, TraceControl, WAKE_MODEL_ID,
     };
 }
 pub mod dictation {
     pub use openless_dictation_contract::{
-        Activation, AudioError, DeliveryOutcome, DictationCommand, DictationState, DictationTarget,
-        EditReceipt, Gesture, HostError, Key, Shortcut, Side, StyleTarget, TargetReceipt,
-        TranscriptUpdate,
+        Activation, AecMode, AudioError, DeliveryOutcome, DictationCommand, DictationState,
+        DictationTarget, DspSettings, DspStage, EQUALIZER_PRESETS, EditReceipt, Gesture, HostError,
+        InsertionMode, InsertionSettings, Key, MaterialKind, MaterialNotice, Microphone,
+        NewlineMode, NoiseAlgorithm, PasteShortcut, Script, Shortcut, Side, StandbyState,
+        StyleTarget, TargetReceipt, TranscriptUpdate,
     };
 }
 pub mod knowledge {
     pub use openless_knowledge_contract::{
-        ApplicationId, CorrectionId, CorrectionRule, KnowledgeChange, KnowledgeCommand,
-        KnowledgeCommit, KnowledgeState, KnowledgeSuggestion, StyleDestination, StyleDocument,
-        StyleExample, StylePack, StyleRoutingRule, StyleRuleId, SuggestedChange, SuggestionId,
-        VocabularyEntry, VocabularyId, VocabularyPreset, VocabularyPresetId,
+        ApplicationId, CorrectionId, CorrectionRule, ExpressionDirection, ExpressionFeature,
+        KnowledgeChange, KnowledgeCommand, KnowledgeCommit, KnowledgeState, KnowledgeSuggestion,
+        RoutingCategory, StyleBundle, StyleDestination, StyleDocument, StyleExample, StyleMetadata,
+        StyleMode, StylePack, StyleRoutingRule, StyleRuleId, StyleRuntimePreview, SuggestedChange,
+        SuggestionId, VocabularyEntry, VocabularyId, VocabularyPreset, VocabularyPresetId,
     };
 }
 pub mod history {
     pub use openless_history_contract::{
-        ActivityBucket, DictationRecord, HistoryCommand, HistoryError, HistoryQuery, HistoryState,
-        RecordingRetention, ReprocessMode, TimeRange, UsageEntry, UsageQuery,
+        ActivityBucket, CacheInputAccounting, CacheStatus, DeliveryStatus, DictationRecord,
+        HistoryCommand, HistoryError, HistoryMaterial, HistoryQuery, HistoryState, PipelineStage,
+        RecordPipeline, RecordSource, RecordingRetention, Report, ReprocessMode, TimeRange, Usage,
+        UsageEntry, UsageProvenance, UsagePurpose, UsageQuery, UsageRole,
     };
 }
 pub mod assist {
     pub use openless_assist_contract::{
         Action, ActionProposal, AssistCommand, AssistError, AssistState, Change, Prompt, Risk,
-        SearchHit, SelectionPreview, SelectionTask, Turn,
+        SearchHit, SearchService, SearchSettings, SelectionPreview, SelectionTask, Turn, VoiceTask,
     };
 }
 pub mod remote {
-    pub use openless_remote_contract::{RemoteCommand, RemoteError, RemoteSession, RemoteState};
+    pub use openless_remote_contract::{
+        RemoteCommand, RemoteConfig, RemoteDevice, RemoteError, RemoteMode, RemoteService,
+        RemoteSession, RemoteState,
+    };
 }
 pub mod lifecycle {
     pub use openless_lifecycle_contract::{
-        CliIntent, LifecycleCommand, LifecycleState, MigrationError, Onboarding, Permission,
-        PermissionStatus, PlatformError, Preferences, RegistrationStatus, SavedPreferences,
-        SettingsEffect, SettingsPlan, UpdateError, UpdateState,
+        AUTO_ENTER_MAX_MS, Appearance, CaptureSettings, CliIntent, DesktopSettings, Diagnostic,
+        DiagnosticResult, DisplayTarget, FontFamily, Fonts, GuideAction, GuideMove, GuideState,
+        GuideStep, HISTORY_MAX, HISTORY_MIN, HotkeyAction, LifecycleCommand, LifecycleState,
+        MAX_STRATEGY_BYTES, MigrationError, Onboarding, Permission, PermissionStatus,
+        PlatformError, Preferences, ReadingWidth, RegistrationStatus, SavedPreferences,
+        ScrollbarVisibility, SettingsEffect, SettingsPlan, SetupService, SuggestionPosition,
+        Typography, UpdateChannel, UpdateError, UpdateState, VocabularyLearningSettings,
+        strategy_prompt,
     };
 }
 pub mod sync {
     pub use openless_sync_contract::{
         CandidateId, ConflictId, ConflictSummary, Consent, Destination, DestinationInput,
-        DisclosureProposal, Scope, Scopes, SyncCommand, SyncConfig, SyncError, SyncOperation,
-        SyncState,
+        DisclosureProposal, ReconnectToken, RecoveryReceipt, Scope, Scopes, SyncAccount,
+        SyncAuthorization, SyncBinding, SyncCommand, SyncConfig, SyncDetails, SyncDevice,
+        SyncError, SyncFlowId, SyncOperation, SyncSignIn, SyncSignInStatus, SyncState,
+        WebDavTestId,
     };
 }
 pub mod marketplace {
     pub use openless_marketplace_contract::{
-        DeviceAuthorization, DeviceFlowId, ListingId, ListingMetadata, ListingScope, ListingSort,
-        MarketplaceAccount, MarketplaceAccountId, MarketplaceAuthError, MarketplaceCommand,
-        MarketplaceError, MarketplaceListing, MarketplaceQuery, MarketplaceState,
+        DeviceAuthorization, DeviceFlowId, ListingId, ListingMetadata, ListingReview, ListingScope,
+        ListingSort, MarketplaceAccount, MarketplaceAccountId, MarketplaceAuthError,
+        MarketplaceCommand, MarketplaceError, MarketplaceListing, MarketplaceQuery,
+        MarketplaceState, SignInStatus,
     };
 }
 

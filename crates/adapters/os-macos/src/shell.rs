@@ -31,8 +31,8 @@ pub fn input() -> &'static Input {
     })
 }
 #[unsafe(no_mangle)]
-extern "C" fn ol_key(usage: u16, down: bool) -> bool {
-    physical_key(usage).is_some_and(|key| input().dispatch(key, down))
+extern "C" fn ol_key(usage: u16, down: bool, modified: bool) -> bool {
+    physical_key(usage).is_some_and(|key| input().dispatch_with_modifiers(key, down, modified))
 }
 pub fn shell() -> &'static Shell {
     static SHELL: OnceLock<Shell> = OnceLock::new();

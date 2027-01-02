@@ -35,6 +35,7 @@ struct Replica {
     revision: u64,
     binding: Option<Binding>,
     generation: u64,
+    last_sync: Option<WallTimestamp>,
     anchor: Option<Anchor>,
     journal: Option<Publication>,
     working: Rows,
@@ -149,6 +150,14 @@ impl SyncData for Store {
         }
         Ok(())
     }
+    fn mark_synced(&self, c: &Consent, at: WallTimestamp) -> Result<(), SyncError> {
+        let mut rep = self.0.lock().unwrap();
+        if !matches!(&rep.settings,Some(SyncSettings::Accepted(saved)) if saved==c) {
+            return Err(SyncError::ConsentRequired);
+        }
+        rep.last_sync = Some(at);
+        Ok(())
+    }
     fn head(&self, scopes: &Scopes) -> Result<ReplicaHead, SyncError> {
         let r = self.0.lock().unwrap();
         let cut = r
@@ -159,6 +168,7 @@ impl SyncData for Store {
             .max()
             .unwrap_or_default();
         Ok(ReplicaHead {
+            last_synced_at: r.last_sync,
             generation: Generation(r.generation),
             pending_through: SequenceNo(cut),
             anchor: r.anchor.as_ref().map(|a| Anchor {
@@ -226,10 +236,17 @@ impl SyncData for Store {
                 }
                 r.enqueue(key, values(vec![choice]));
             }
-            ReplicaChange::Disconnect => {
+            ReplicaChange::Disconnect | ReplicaChange::DisconnectReviewed(_) => {
+                if let ReplicaChange::DisconnectReviewed(expected) = change
+                    && expected.0 != r.revision
+                {
+                    return Err(SyncError::Conflict);
+                }
+
                 r.settings = None;
                 r.revision += 1;
                 r.binding = None;
+                r.last_sync = None;
                 r.anchor = None;
                 r.stage.clear();
                 r.frozen.clear();

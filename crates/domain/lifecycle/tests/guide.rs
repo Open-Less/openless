@@ -44,6 +44,8 @@ fn first_run_round_trips_answers_name_steps_and_completion_without_repeating_tut
     assert!(guide.navigate(GuideMove::Done, &ctx));
     assert_eq!(guide.step(), Accessibility);
     assert!(guide.navigate(GuideMove::Later, &ctx));
+    assert_eq!(guide.step(), InputMonitoring);
+    assert!(guide.navigate(GuideMove::Done, &ctx));
     let saved = run(guide.persist(&store, &saved)).unwrap();
     assert_eq!(saved.settings.onboarding, Onboarding::ProviderSetup);
     let mut resumed = Guide::restore(saved.settings.onboarding, &guide.checkpoint()).unwrap();
@@ -57,7 +59,9 @@ fn first_run_round_trips_answers_name_steps_and_completion_without_repeating_tut
         resumed.action(&ctx),
         GuideAction::Check(SetupService::Polish)
     );
+    assert!(resumed.steps(&ctx).contains(&Polish));
     ctx.pipeline = Pipeline::Multimodal;
+    assert!(!resumed.steps(&ctx).contains(&Polish));
     resumed.adapt(&ctx);
     assert_eq!(resumed.action(&ctx), GuideAction::Check(SetupService::Omni));
     for step in [
@@ -90,7 +94,7 @@ fn existing_user_recovers_access_before_microphone_and_defers_exit_during_prompt
     let mut guide = Guide::restore(Onboarding::Complete, &[]).unwrap();
     assert_eq!(
         guide.open(&context(&gate), true),
-        Presentation::Show(Accessibility)
+        Presentation::Show(InputMonitoring)
     );
     assert_eq!(
         guide.action(&context(&gate)),

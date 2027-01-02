@@ -65,3 +65,44 @@ fn unbundled_process_cannot_register_and_defaults_are_isolated() {
     defaults.write(key, None).unwrap();
     assert_eq!(defaults.read(key).unwrap(), None);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn heic_history_preview_is_bounded_decodable_and_ignores_non_image_sources() {
+    use openless_os_macos::history_heic_preview;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("original.png");
+    let target = root.path().join("approved.heic");
+    let pixels = image::RgbImage::from_pixel(1536, 768, image::Rgb([40, 98, 220]));
+    pixels.save(&source).unwrap();
+    let result = std::process::Command::new("/usr/bin/sips")
+        .current_dir(root.path())
+        .env("HOME", root.path())
+        .env("CFFIXED_USER_HOME", root.path())
+        .args([
+            "-s",
+            "format",
+            "heic",
+            "original.png",
+            "--out",
+            "approved.heic",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let original = fs::read(target).unwrap();
+    let bytes = history_heic_preview(&original).expect("valid macOS HEIC");
+    assert!(bytes.len() <= 4 * 1024 * 1024);
+    let preview = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(preview.dimensions(), (1024, 512));
+    let [red, _, blue] = preview.get_pixel(120, 105).0;
+    assert!(red < 70 && blue > 190);
+    assert!(history_heic_preview(&fs::read(source).unwrap()).is_none());
+    assert!(history_heic_preview(&original[..24]).is_none());
+}

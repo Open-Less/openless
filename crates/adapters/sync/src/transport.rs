@@ -1,16 +1,37 @@
 use super::*;
-use engine::{
-    AuthBroker, Directory, HttpWebDavDirectory, OfficialAuthBrokerClient, auth::AuthSession,
-};
+use engine::{Directory, HttpWebDavDirectory};
 
 /// The host supplies a vault-bound directory. Production uses the audited DAV client.
 pub trait Directories: Send + Sync {
     type Dav: engine::Directory;
+    /// A stable account identity for local authorization checks. Never an access token.
+    fn principal<'a>(
+        &'a self,
+        _destination: &'a Destination,
+    ) -> BoxFuture<'a, Result<Option<String>, SyncError>> {
+        Box::pin(async { Ok(None) })
+    }
     fn open<'a>(
         &'a self,
         destination: &'a Destination,
         vault: &'a str,
     ) -> BoxFuture<'a, Result<Self::Dav, SyncError>>;
+    fn account(&self) -> BoxFuture<'_, Result<Option<SyncAccount>, SyncError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn sign_in(&self, _action: SyncSignIn) -> BoxFuture<'_, Result<SyncSignInStatus, SyncError>> {
+        Box::pin(async { Err(SyncError::Unsupported) })
+    }
+    fn confirm_sign_in(
+        &self,
+        _flow: SyncFlowId,
+        _owner: Option<String>,
+    ) -> BoxFuture<'_, Result<(), SyncError>> {
+        Box::pin(async { Err(SyncError::Unsupported) })
+    }
+    fn probe<'a>(&'a self, _encoded: &'a [u8]) -> BoxFuture<'a, Result<(), SyncError>> {
+        Box::pin(async { Err(SyncError::Unsupported) })
+    }
     fn disconnect(&self, _logout: bool) -> BoxFuture<'_, Result<(), SyncError>> {
         Box::pin(async { Ok(()) })
     }
@@ -27,20 +48,25 @@ pub(crate) fn validate(endpoint: &str, account: &CredentialRef) -> Result<(), Sy
 pub struct WebDav {
     credentials: Arc<dyn CredentialVault>,
     account: CredentialRef,
-    github: CredentialRef,
+    login: login::Login,
 }
 impl WebDav {
-    /// Stable vault references for SyncAccount and Marketplace respectively.
+    /// One stable SyncAccount reference. Marketplace credentials have no authority here.
     pub fn new(
         credentials: Arc<dyn CredentialVault>,
         account: CredentialRef,
-        github: CredentialRef,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, SyncError> {
+        if account.slot() != account.0
+            || !credentials.belongs_to(SecretPurpose::SyncAccount, &account)
+        {
+            return Err(SyncError::Authentication);
+        }
+        let login = login::Login::new(credentials.clone(), account.clone())?;
+        Ok(Self {
             credentials,
             account,
-            github,
-        }
+            login,
+        })
     }
     /// Store the result as SyncAccount. A missing username denotes a DAV bearer.
     /// Bind credentials to the reviewed endpoint so a changed URL cannot receive them.
@@ -57,43 +83,6 @@ impl WebDav {
             .map_err(|_| SyncError::InvalidData)?;
         Ok(ProtectedInput(bytes.into()))
     }
-    async fn official(&self) -> Result<AuthSession, SyncError> {
-        match self.credentials.resolve(self.account.clone()).await {
-            Ok(value) => {
-                let raw = Zeroizing::new(value.0.into_vec());
-                match AuthSession::from_broker_response(&raw) {
-                    Ok(session) => return Ok(session),
-                    Err(engine::Fault::State) => (),
-                    Err(_) => return Err(SyncError::Authentication),
-                }
-            }
-            Err(CredentialError::Missing) => (),
-            Err(_) => return Err(SyncError::Storage),
-        }
-        let value = self
-            .credentials
-            .resolve(self.github.clone())
-            .await
-            .map_err(|_| SyncError::Authentication)?;
-        let token = Zeroizing::new(
-            String::from_utf8(value.0.into_vec()).map_err(|_| SyncError::Authentication)?,
-        );
-        let broker = OfficialAuthBrokerClient::new().map_err(error)?;
-        let session = broker.github(token, None).await.map_err(error)?;
-        let raw = session.protected_export().map_err(error)?;
-        let key = self
-            .credentials
-            .store(
-                SecretPurpose::SyncAccount,
-                ProtectedInput(raw.as_bytes().into()),
-            )
-            .await
-            .map_err(|_| SyncError::Storage)?;
-        if key != self.account {
-            return Err(SyncError::Storage);
-        }
-        Ok(session)
-    }
 }
 fn custom(
     endpoint: &str,
@@ -109,6 +98,44 @@ fn custom(
 }
 impl Directories for WebDav {
     type Dav = HttpWebDavDirectory;
+    fn principal<'a>(
+        &'a self,
+        destination: &'a Destination,
+    ) -> BoxFuture<'a, Result<Option<String>, SyncError>> {
+        Box::pin(async move {
+            match destination {
+                Destination::Official => Ok(Some(format!(
+                    "official/{}",
+                    self.login.session().await?.tenant_id()
+                ))),
+                Destination::WebDav { endpoint, account } => {
+                    if account.slot() != self.account.0 {
+                        return Err(SyncError::Authentication);
+                    }
+                    let raw = self
+                        .credentials
+                        .resolve(account.clone())
+                        .await
+                        .map_err(|_| SyncError::Authentication)?;
+                    let raw = Zeroizing::new(raw.0.into_vec());
+                    let (bound, user, secret): (&str, Option<String>, String) =
+                        serde_json::from_slice(&raw).map_err(|_| SyncError::Authentication)?;
+                    let secret = Zeroizing::new(secret);
+                    if bound != endpoint {
+                        return Err(SyncError::Authentication);
+                    }
+                    // Without a username the bearer is the only authority available.
+                    let owner = match user {
+                        Some(user) => format!("user/{user}"),
+                        None => format!("bearer/{}", vault::hash(secret.as_bytes())),
+                    };
+                    Ok(Some(vault::hash(
+                        serde_json::to_vec(&(bound, owner)).map_err(|_| SyncError::InvalidData)?,
+                    )))
+                }
+            }
+        })
+    }
     fn open<'a>(
         &'a self,
         destination: &'a Destination,
@@ -116,9 +143,14 @@ impl Directories for WebDav {
     ) -> BoxFuture<'a, Result<Self::Dav, SyncError>> {
         Box::pin(async move {
             let directory = match destination {
-                Destination::Official => self.official().await?.directory(vault).map_err(error)?,
+                Destination::Official => self
+                    .login
+                    .session()
+                    .await?
+                    .directory(vault)
+                    .map_err(error)?,
                 Destination::WebDav { endpoint, account } => {
-                    if account != &self.account {
+                    if account.slot() != self.account.0 {
                         return Err(SyncError::Authentication);
                     }
                     let raw = self
@@ -140,30 +172,30 @@ impl Directories for WebDav {
             Ok(directory)
         })
     }
-    fn disconnect(&self, logout: bool) -> BoxFuture<'_, Result<(), SyncError>> {
+    fn account(&self) -> BoxFuture<'_, Result<Option<SyncAccount>, SyncError>> {
+        Box::pin(self.login.account())
+    }
+    fn sign_in(&self, action: SyncSignIn) -> BoxFuture<'_, Result<SyncSignInStatus, SyncError>> {
+        Box::pin(self.login.act(action))
+    }
+    fn confirm_sign_in(
+        &self,
+        flow: SyncFlowId,
+        owner: Option<String>,
+    ) -> BoxFuture<'_, Result<(), SyncError>> {
+        Box::pin(self.login.confirm(flow, owner))
+    }
+    fn probe<'a>(&'a self, encoded: &'a [u8]) -> BoxFuture<'a, Result<(), SyncError>> {
         Box::pin(async move {
-            let session = if logout {
-                self.credentials
-                    .resolve(self.account.clone())
-                    .await
-                    .ok()
-                    .and_then(|value| {
-                        AuthSession::from_broker_response(&Zeroizing::new(value.0.into_vec())).ok()
-                    })
-            } else {
-                None
-            };
-            match self.credentials.remove(self.account.clone()).await {
-                Ok(()) | Err(CredentialError::Missing) => (),
-                _ => return Err(SyncError::Storage),
-            }
-            if let Some(session) = session
-                && let Ok(broker) = OfficialAuthBrokerClient::new()
-            {
-                let _ = broker.logout(&session).await;
-            }
-            Ok(())
+            let (endpoint, username, secret): (&str, Option<String>, String) =
+                serde_json::from_slice(encoded).map_err(|_| SyncError::InvalidData)?;
+            let secret = Zeroizing::new(secret);
+            let test = custom(endpoint, "openless-check", username.as_deref(), &secret)?;
+            test.probe_capabilities().await.map_err(error)
         })
+    }
+    fn disconnect(&self, logout: bool) -> BoxFuture<'_, Result<(), SyncError>> {
+        Box::pin(self.login.disconnect(logout))
     }
 }
 
@@ -173,12 +205,27 @@ pub(crate) struct Authorized<'a, F: Directories> {
     pub actor: &'a SyncAdapter<F>,
     pub consent: &'a Consent,
     pub vault: String,
+    pub owner: Option<String>,
     pub dav: tokio::sync::OnceCell<F::Dav>,
     pub failure: std::sync::OnceLock<SyncError>,
 }
 impl<F: Directories> Authorized<'_, F> {
     async fn directory(&self) -> engine::Result<&F::Dav> {
         let result = async {
+            self.actor.accepted(self.consent).await?;
+            if let Some(owner) = &self.owner
+                && self
+                    .actor
+                    .factory
+                    .principal(&self.consent.0.config.destination)
+                    .await?
+                    .as_ref()
+                    != Some(owner)
+            {
+                return Err(SyncError::Authentication);
+            }
+            // Account resolution may suspend for protected storage. A cached
+            // directory still needs authority immediately before the request.
             self.actor.accepted(self.consent).await?;
             self.dav
                 .get_or_try_init(|| async {

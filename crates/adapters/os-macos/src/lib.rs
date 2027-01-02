@@ -40,3 +40,7 @@ pub use editor::*;
 mod shell;
 #[cfg(target_os = "macos")]
 pub use shell::*;
+#[cfg(target_os = "macos")]
+mod history_preview;
+#[cfg(target_os = "macos")]
+pub use history_preview::history_heic_preview;

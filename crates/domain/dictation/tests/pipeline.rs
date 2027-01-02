@@ -254,6 +254,15 @@ fn capture_and_local_asr_ports_replace_provisional_text_and_end_in_a_final_snaps
     }
     struct Local;
     impl AudioCapture for Local {
+        fn microphones(&self) -> Result<Vec<Microphone>, AudioError> {
+            Ok(vec![])
+        }
+        fn select(&self, _: Option<&str>) -> Result<(), AudioError> {
+            unreachable!()
+        }
+        fn meter(&self) -> BoxStream<'static, Result<u16, AudioError>> {
+            unreachable!()
+        }
         fn capture(
             &self,
             session: SessionId,
@@ -336,4 +345,68 @@ fn stale_device_loss_never_cancels_the_next_capture() {
         e.end(),
         Some(End::Failed(Error::Audio(AudioError::DeviceLost)))
     );
+}
+
+#[test]
+fn reconfiguring_a_session_keeps_identities_and_independent_hold_bindings() {
+    let mut engine = start(Settings::default());
+    assert_eq!(
+        engine.configure(Settings::default()),
+        Err(Error::InvalidTransition)
+    );
+    engine.command(DictationCommand::Cancel(ID)).unwrap();
+    let binding = Shortcut {
+        chord: vec![Key::Control(Side::Right)],
+        gesture: Gesture::Hold,
+    };
+    engine
+        .configure(Settings {
+            shortcut: Some(binding.clone()),
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut action = GestureRecognizer::new(binding).unwrap();
+    let event = |pressed, t| KeyEvent {
+        key: Key::Control(Side::Right),
+        pressed,
+        at: MonotonicTick(t),
+    };
+    assert_eq!(action.key(event(true, 1)), Some(true));
+    assert_eq!(action.key(event(true, 2)), None);
+    assert_eq!(action.key(event(false, 3)), Some(false));
+    let mut generic = GestureRecognizer::new(Shortcut {
+        chord: vec![Key::Named("ctrl".into()), Key::Named("k".into())],
+        gesture: Gesture::Toggle,
+    })
+    .unwrap();
+    assert_eq!(generic.key(event(true, 1)), None);
+    assert_eq!(
+        generic.key(KeyEvent {
+            key: Key::Named("K".into()),
+            ..event(true, 2)
+        }),
+        Some(true)
+    );
+    engine.key(event(true, 4)).unwrap();
+    let next = engine.input_session().unwrap();
+    assert_ne!(next, ID);
+    assert_eq!(
+        engine.command(DictationCommand::Stop(ID)),
+        Err(Error::Stale)
+    );
+    engine.key(event(false, 5)).unwrap();
+    assert_eq!(engine.end(), Some(End::Cancelled));
+}
+
+#[test]
+fn playback_resamples_fractional_tail_across_frame_boundaries() {
+    let mut normal = Normalizer::default();
+    let mut pcm = vec![];
+    for seq in 0..4 {
+        let mut chunk = frame(seq, vec![0.5]);
+        chunk.sample_rate = 48_000.try_into().unwrap();
+        pcm.extend(normal.push(chunk).unwrap().0);
+    }
+    pcm.extend(normal.finish().0);
+    assert_eq!(pcm, [16384, 16384]);
 }

@@ -10,6 +10,19 @@ pub trait AttachmentSource: Send + Sync {
 }
 
 pub trait SearchProvider: Send + Sync {
+    fn search_with(
+        &self,
+        settings: SearchSettings,
+        query: String,
+    ) -> BoxFuture<'_, Result<Vec<SearchHit>, AssistError>> {
+        if settings.service == SearchService::Off {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
+        self.search(query)
+    }
+    fn validate(&self, _settings: &SearchSettings) -> Result<(), AssistError> {
+        Ok(())
+    }
     fn search(&self, query: String) -> BoxFuture<'_, Result<Vec<SearchHit>, AssistError>>;
 }
 

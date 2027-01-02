@@ -6,6 +6,8 @@ The root workspace uses one path override for every desktop target. The manifest
 ## Local changes
 - Imported from the audited tree at `8bc4fc47` (tree SHA-256 `a64e53acddf7750f119a70e08ddb4edc4b5579b01663dcb8f85e9063b840fd51`). Window input dispatch and its result are crate-private. The old benchmark export is unnecessary for the desktop kit.
 
+- macOS keeps the original key-down event through `doCommandBySelector:` so text services preserve the native autorepeat flag. Shortcut interpretation remains with the receiving window.
+
 - The launcher can call `App::stop_event_loop` on startup failure to run shutdown hooks and return its own exit status. macOS posts an application event after `stop:` to wake AppKit. Linux honors a stop during startup before entering calloop.
 
 - `window/layers.rs`, `window.rs` and `scene.rs` expose an axis-aligned paint transform and a one-frame range in the existing display list. Replay uses the original geometry and never re-registers event handlers. The range expires on the next frame, a resize, a scale change or an atlas eviction. Input regions and accessibility bounds use the same transform as painting.

@@ -1,0 +1,261 @@
+{
+  "appStyles": {
+    "browser": "Identifiant du navigateur (facultatif)",
+    "browserScene": "Ajouter un site web",
+    "domain": "Domaine du site"
+  },
+  "capsule": {
+    "deliveryComplete": "Inséré"
+  },
+  "desktop": {
+    "hotkeyRetry": "Réenregistrer les raccourcis",
+    "notificationsOverflow": "9+",
+    "percent": "{{count}} %"
+  },
+  "desktopGuide": {
+    "collapse": "Réduire la vidéo",
+    "expand": "Agrandir la vidéo",
+    "greetingName": ", {{name}}",
+    "inputMonitoringBody": "Autorisez OpenLess à utiliser les raccourcis dans d’autres applications.",
+    "inputMonitoringHint": "Activez OpenLess dans Surveillance de l’entrée, puis revenez ici.",
+    "inputMonitoringTitle": "Surveillance de l’entrée",
+    "mute": "Couper le son",
+    "pause": "Pause",
+    "play": "Lire",
+    "scopedAccessBody": "Choisissez les apps dans lesquelles OpenLess peut insérer le texte dicté.",
+    "seek": "Position de lecture",
+    "unmute": "Activer le son"
+  },
+  "diagnostics": {
+    "characters": "Caractères sélectionnés {{count}}",
+    "writable": "Insertion de texte disponible"
+  },
+  "dsp": {
+    "band": "Bande {{count}}",
+    "purevox": "PureVox",
+    "rnnoise": "RNNoise"
+  },
+  "history": {
+    "materialFile": "Fichier",
+    "materialFolder": "Dossier",
+    "materialText": "Texte"
+  },
+  "localAsr": {
+    "inUse": "Ce modèle est utilisé. Arrêtez la reconnaissance avant de le supprimer.",
+    "insufficientSpace": "Libérez de l’espace pour télécharger ce modèle.",
+    "integrityError": "La vérification du modèle a échoué. Téléchargez-le à nouveau."
+  },
+  "marketplace": {
+    "likes": "{{count}} mentions J’aime",
+    "summary": "Description",
+    "tags": "Tags séparés par des virgules"
+  },
+  "overview": {
+    "localArchive": "Archives locales"
+  },
+  "playback": {
+    "paused": "En pause",
+    "playing": "Lecture en cours"
+  },
+  "protocol": {
+    "chat": "Chat Completions",
+    "messages": "Messages",
+    "responses": "Responses"
+  },
+  "qa": {
+    "addAttachment": "Joindre un fichier",
+    "failures": {
+      "unhealthyServer": "Le serveur sélectionné est indisponible. Vérifiez sa connexion."
+    },
+    "voice": "Saisie vocale",
+    "webSearch": "Autoriser la recherche web"
+  },
+  "search": {
+    "bing": "Bing",
+    "brave": "Brave",
+    "freeSerp": "Free SERP",
+    "searx": "SearXNG",
+    "tavily": "Tavily"
+  },
+  "settings": {
+    "about": {
+      "installUpdate": "Installer la mise à jour",
+      "updateFailed": "Impossible de vérifier ou d’installer la mise à jour."
+    },
+    "addArgument": "Ajouter un argument",
+    "argumentName": "Nom du paramètre",
+    "argumentValue": "Valeur",
+    "audioRetention": "Durée de conservation des enregistrements",
+    "channels": {
+      "removeHint": "Retirer ce canal de la liste des services ?"
+    },
+    "codingAgent": "Agent de programmation",
+    "codingAgentHint": "Sélectionnez un projet et examinez les actions proposées.",
+    "codingInstruction": "Décrivez la modification",
+    "codingRun": "Examiner la demande",
+    "codingWorkspace": "Choisir le dossier du projet",
+    "dataStorage": {
+      "unlimited": "Conserver indéfiniment"
+    },
+    "invalidNumber": "Saisissez un nombre valide.",
+    "lessComputer": "Less Computer",
+    "lessComputerRun": "Examiner l’appel à l’outil",
+    "mcpServer": "Serveur MCP",
+    "mcpTool": "Nom de l’outil",
+    "permissions": {
+      "systemAudio": "Audio système"
+    },
+    "providers": {
+      "agentPlan": "Agent Plan",
+      "errors": {
+        "insufficientBalance": "Votre solde est insuffisant. Vérifiez la facturation auprès de votre fournisseur.",
+        "serviceNotActivated": "Activez ce service dans votre compte fournisseur."
+      },
+      "publicHeadersHint": "Ces en-têtes sont publics. Saisissez les clés et les jetons dans les champs d’authentification.",
+      "reenterCredential": "Renseignez tous les identifiants requis pour cette connexion avant d’enregistrer.",
+      "secureHeaders": "En-têtes d’authentification (JSON)"
+    },
+    "recording": {
+      "capsuleScale": "Taille de la capsule",
+      "doubleTap": "Double appui",
+      "manualStart": "Le raccourci d’enregistrement permet toujours de lancer la dictée manuellement.",
+      "microphoneReady": "Micro prêt",
+      "monitor": "Tester le micro",
+      "script": "Écriture chinoise",
+      "scriptPreserve": "Conserver l’original",
+      "simplified": "Chinois simplifié",
+      "traditional": "Chinois traditionnel",
+      "voiceActivationPause": "Suspendre l’écoute",
+      "voiceActivationResume": "Reprendre l’écoute",
+      "wakeDescription": "La dictée démarre quand cet appareil détecte la phrase d’activation.",
+      "wakeDownload": "Télécharger Zipformer",
+      "wakeModelMissing": "Installez le modèle local Zipformer pour utiliser l’activation vocale.",
+      "wakePrivacy": "En veille, le son reste en mémoire sur cet appareil. Il n’est ni enregistré ni envoyé."
+    },
+    "remoteInput": {
+      "disconnect": "Déconnecter",
+      "revoke": "Révoquer l’accès de l’appareil",
+      "revokeConfirm": "Il faudra à nouveau jumeler cet appareil pour le reconnecter."
+    },
+    "riskBlocked": "Cette action est bloquée.",
+    "riskDestructive": "Cette action peut supprimer définitivement ou écraser des données.",
+    "riskEdit": "Cette action peut modifier vos fichiers ou vos réglages.",
+    "riskRead": "Lecture seule",
+    "shortcuts": {
+      "computerPanel": "Ouvrir Less Computer",
+      "computerQuick": "Action rapide de Less Computer",
+      "computerVoice": "Saisie vocale de Less Computer"
+    }
+  },
+  "shortcut": {
+    "alt": "Alt",
+    "control": "Ctrl",
+    "escape": "Échap",
+    "left": "{{key}} gauche",
+    "meta": "Méta",
+    "right": "{{key}} droite",
+    "shift": "Maj"
+  },
+  "siwc": {
+    "saveToRefresh": "Enregistrez ce canal pour actualiser la liste des modèles."
+  },
+  "style": {
+    "pack": {
+      "outputLanguage": "Langue de sortie",
+      "saveCopy": "Enregistrer comme nouveau pack"
+    }
+  },
+  "thinking": {
+    "high": "Élevé",
+    "low": "Faible",
+    "medium": "Moyen"
+  },
+  "tier": {
+    "fast": "Rapide",
+    "flex": "Flex",
+    "priority": "Prioritaire",
+    "standard": "Standard"
+  },
+  "uiRefinement": {
+    "fontCjk": "PingFang · Microsoft YaHei",
+    "fontHumanist": "Avenir Next · Aptos",
+    "fontMenlo": "Menlo · Consolas",
+    "fontMono": "SF Mono · Cascadia Code",
+    "fontSerif": "New York · Georgia",
+    "fontSong": "Songti · SimSun"
+  },
+  "vaultSync": {
+    "accept": "Accepter et continuer",
+    "disclosure": "OpenLess chiffrera les données sélectionnées sur cet appareil avant de les envoyer à la destination indiquée. Les appareils associés pourront les déchiffrer. Si vous incluez vos identifiants, ils seront également partagés avec ces appareils. Gardez votre phrase de récupération secrète.",
+    "disclosureVersion": "Version de l’avis {{count}}",
+    "reconnectExpired": "La vérification a expiré. Vérifiez à nouveau votre clé de récupération."
+  },
+  "vocab": {
+    "pronunciation": "Prononciation (facultatif)"
+  },
+  "gallery": {
+    "accurate": "Précis",
+    "balanced": "Équilibré",
+    "busy": "Basculer occupé",
+    "buttons": "Boutons",
+    "checkbox": "Case à cocher",
+    "colors": "Couleurs sémantiques",
+    "confirm": "Confirmer ici",
+    "confirmed": "Confirmé",
+    "controls": "Commandes",
+    "disclose": "Déplier",
+    "disclosureBody": "Le réglage de réduction des animations est respecté.",
+    "done": "Avis de réussite",
+    "empty": "Afficher le vide",
+    "emptyHint": "Proposez une seule action claire.",
+    "error": "Erreur",
+    "fast": "Rapide",
+    "feedback": "Avis et calques",
+    "ghost": "Transparent",
+    "icons": "Icônes et animation",
+    "input": "Saisir ici…",
+    "noItems": "Aucun élément",
+    "open": "Ouvrir",
+    "primary": "Principal",
+    "random": "Aléatoire",
+    "replay": "Tout rejouer",
+    "sample": "Une dictée claire et naturelle",
+    "secondary": "Secondaire",
+    "skeleton": "Afficher le chargement",
+    "spacing": "Rayon et espacement",
+    "subtle": "Subtil",
+    "title": "Galerie de composants",
+    "toggle": "Interrupteur",
+    "tokens": "Variables",
+    "type": "Typographie",
+    "warning": "Avertissement"
+  },
+  "motion": {
+    "replay": "Rejouer",
+    "reset": "Réinitialiser",
+    "title": "Animation",
+    "toast": "Avis",
+    "tuning": "Régler les animations",
+    "menu": "Menu",
+    "submenu": "Sous-menu",
+    "panel": "Panneau",
+    "preview": "Aperçu",
+    "toolbar": "Barre",
+    "tooltip": "Infobulle",
+    "accordion": "Accordéon",
+    "list": "Liste",
+    "page": "Page",
+    "bounce": "Rebond",
+    "damping": "Amortissement",
+    "dampingRatio": "Coefficient",
+    "delay": "Attente",
+    "duration": "Durée",
+    "lag": "Retard",
+    "offset": "Décalage",
+    "scale": "Échelle",
+    "slide": "Glisser",
+    "speed": "Vitesse",
+    "squash": "Écrasement",
+    "stagger": "Intervalle"
+  }
+}

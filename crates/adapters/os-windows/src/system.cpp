@@ -147,7 +147,7 @@ bool ol_tray(const wchar_t *text,bool notify) {
     return Shell_NotifyIconW(NIM_MODIFY,&tray);
 }
 
-bool ol_key(unsigned short,bool);
+bool ol_key(unsigned short,bool,bool);
 static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM lp) {
     if (code==HC_ACTION) {
         auto event=reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
@@ -165,7 +165,10 @@ static LRESULT CALLBACK keyboard(int code,WPARAM message,LPARAM lp) {
               case VK_ESCAPE:usage=41;break; case VK_SPACE:usage=44;break;
               case VK_RETURN:usage=40;break; case VK_TAB:usage=43;break;
             }
-            if (usage && ol_key(usage,!(event->flags&LLKHF_UP))) return 1;
+            bool modified = usage == 40 && ((event->flags & LLKHF_EXTENDED) ||
+                ((GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) |
+                  GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000));
+            if (usage && ol_key(usage,!(event->flags&LLKHF_UP),modified)) return 1;
         }
     }
     return CallNextHookEx(nullptr,code,message,lp);

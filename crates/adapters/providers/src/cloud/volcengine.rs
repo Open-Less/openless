@@ -37,20 +37,36 @@ pub(super) fn credentials(raw: &[u8]) -> Result<HeaderMap, ProviderError> {
     Ok(headers)
 }
 
-fn configuration(uid: &str, words: &[String]) -> Value {
+fn configuration(uid: &str, words: &[String], options: &ProviderOptions) -> (Value, Vec<String>) {
     let mut settings = json!({"model_name":"bigmodel","enable_itn":true,"enable_punc":true,"show_utterances":true});
+    if options.enable_ddc {
+        settings["enable_ddc"] = true.into();
+    }
+    if options.enable_nonstream {
+        settings["enable_nonstream"] = true.into();
+    }
+    if let Some(itn) = options.enable_itn {
+        settings["enable_itn"] = itn.into();
+    }
     let mut unique = std::collections::HashSet::new();
     let hints: Vec<_> = words
         .iter()
         .map(|w| w.trim())
         .filter(|w| !w.is_empty() && unique.insert(w.to_ascii_lowercase()))
         .take(80)
-        .map(|word| json!({"word":word}))
+        .map(str::to_owned)
         .collect();
     if !hints.is_empty() {
-        settings["context"] = Value::String(json!({"hotwords":hints}).to_string());
+        let words = hints
+            .iter()
+            .map(|word| json!({"word":word}))
+            .collect::<Vec<_>>();
+        settings["context"] = Value::String(json!({"hotwords":words}).to_string());
     }
-    json!({"user":{"uid":uid},"audio":{"format":"pcm","rate":16000,"bits":16,"channel":1,"codec":"raw"},"request":settings})
+    (
+        json!({"user":{"uid":uid},"audio":{"format":"pcm","rate":16000,"bits":16,"channel":1,"codec":"raw"},"request":settings}),
+        hints,
+    )
 }
 
 /// SAUC v1 uses big-endian metadata and little-endian PCM. The client
@@ -187,8 +203,13 @@ impl Session {
             .await
             .map_err(|_| Timeout)?
             .map_err(socket_error)?;
-        let settings = configuration(&id, &request.vocabulary).to_string();
-        send(&mut socket, 1, settings.as_bytes()).await?;
+        let (settings, sent) = configuration(&id, &request.vocabulary, &self.options);
+        let generation = self.trace.current();
+        send(&mut socket, 1, settings.to_string().as_bytes()).await?;
+        if events.is_some() {
+            self.trace
+                .record(generation, &self.service, request.vocabulary.len(), &sent)
+        }
         let (out, mut replies) = socket.split();
         let mut writing = std::pin::pin!(upload(out, request.audio));
         let mut samples = None;
@@ -239,6 +260,8 @@ impl Session {
             if done {
                 if let (Some(events), Some(samples)) = (events, samples) {
                     let usage = ProviderUsage {
+                        cached_input_tokens: None,
+                        cache_write_tokens: None,
                         input_audio: Some(Duration::from_secs_f64(samples as f64 / 16000.)),
                         input_tokens: None,
                         output_tokens: None,

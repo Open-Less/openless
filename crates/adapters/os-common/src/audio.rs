@@ -16,16 +16,14 @@ use std::{
     collections::HashMap,
     num::{NonZeroU16, NonZeroU32},
     pin::Pin,
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Microphone {
-    /// Opaque, persistent device identity. Labels can collide or change.
-    pub id: String,
-    pub name: String,
-}
+pub use openless_dictation_contract::Microphone;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -40,6 +38,7 @@ pub type Fault = Box<dyn FnMut(AudioError) + Send>;
 
 pub trait Driver: Send + Sync {
     fn microphones(&self) -> Result<Vec<Microphone>, AudioError>;
+    fn select(&self, id: Option<String>) -> Result<(), AudioError>;
     fn record(&self, source: Source, input: Input, fault: Fault) -> Result<Lease, AudioError>;
     fn play(&self, output: Output, fault: Fault) -> Result<Lease, AudioError>;
 }
@@ -55,14 +54,6 @@ impl Audio {
             driver: Box::new(driver),
             playing: Mutex::default(),
         }
-    }
-
-    pub fn microphones(&self) -> Result<Vec<Microphone>, AudioError> {
-        self.driver.microphones()
-    }
-
-    pub fn meter(&self) -> BoxStream<'static, Result<u16, AudioError>> {
-        Box::pin(Meter(self.start(Source::Preview)))
     }
 
     fn start(&self, source: Source) -> Capture {
@@ -181,6 +172,32 @@ impl Stream for Meter {
 }
 
 impl AudioCapture for Audio {
+    fn microphones(&self) -> Result<Vec<Microphone>, AudioError> {
+        self.driver.microphones()
+    }
+
+    fn select(&self, id: Option<&str>) -> Result<(), AudioError> {
+        let Some(id) = id else {
+            return self.driver.select(None);
+        };
+        let devices = self.microphones()?;
+        if devices.iter().any(|mic| mic.id == id) {
+            return self.driver.select(Some(id.to_owned()));
+        }
+        // Official versions saved names. Resolve only an unambiguous legacy choice.
+        let mut matches = devices.iter().filter(|mic| mic.name == id);
+        if let Some(mic) = matches.next()
+            && matches.next().is_none()
+        {
+            return self.driver.select(Some(mic.id.clone()));
+        }
+        Err(AudioError::DeviceLost)
+    }
+
+    fn meter(&self) -> BoxStream<'static, Result<u16, AudioError>> {
+        Box::pin(Meter(self.start(Source::Preview)))
+    }
+
     fn capture(&self, _: SessionId) -> BoxStream<'static, Result<AudioFrame, AudioError>> {
         Box::pin(self.start(Source::Microphone))
     }
@@ -193,6 +210,7 @@ impl EchoReference for Audio {
 }
 
 pub struct Output {
+    consumed: Arc<AtomicU64>,
     queue: mpsc::Receiver<Vec<i16>>,
     chunk: std::vec::IntoIter<i16>,
     drained: Option<oneshot::Sender<()>>,
@@ -238,6 +256,7 @@ impl Output {
                     self.phase -= rate;
                 }
                 self.current = self.chunk.next();
+                self.consumed.fetch_add(1, Ordering::Relaxed);
             }
             frame.fill(T::from_sample(self.current.unwrap()));
             self.phase += 16000;
@@ -246,6 +265,7 @@ impl Output {
 }
 
 struct Playback {
+    consumed: Arc<AtomicU64>,
     cancel: AbortHandle,
     stream: Option<Lease>,
 }
@@ -260,12 +280,19 @@ impl Drop for Playing<'_> {
 }
 
 impl AudioPlayback for Audio {
+    fn position_ms(&self, operation: OperationId) -> Option<u64> {
+        let playing = self.playing.lock().ok()?;
+        let session = playing.get(&operation)?;
+        session.stream.as_ref()?;
+        Some(session.consumed.load(Ordering::Relaxed) / 16)
+    }
     fn play(
         &self,
         operation: OperationId,
         mut audio: BoxStream<'static, Result<NormalizedPcm, AudioError>>,
     ) -> BoxFuture<'_, Result<(), AudioError>> {
         Box::pin(async move {
+            let consumed = Arc::new(AtomicU64::new(0));
             let (handle, registration) = AbortHandle::new_pair();
             {
                 use std::collections::hash_map::Entry;
@@ -274,6 +301,7 @@ impl AudioPlayback for Audio {
                     return Err(AudioError::Interrupted);
                 };
                 entry.insert(Playback {
+                    consumed: consumed.clone(),
                     cancel: handle,
                     stream: None,
                 });
@@ -283,6 +311,7 @@ impl AudioPlayback for Audio {
             let (drained, done) = oneshot::channel();
             let (fault, failed) = failure_channel();
             let output = Output {
+                consumed,
                 queue,
                 drained: Some(drained),
                 chunk: Vec::new().into_iter(),

@@ -6,10 +6,15 @@
 //! submit the request and confirmed fingerprint to Approve. Pass that signed
 //! receipt to Enroll to materialize the selected scopes. Never log these payloads.
 //! If creation was interrupted, retry Create to return the original backup.
+mod details;
+mod device_store;
 mod identity;
+use device_store::DeviceStore;
 mod ledger;
+mod login;
+mod reconnect;
 mod transport;
-use identity::{Device, Invitation, Request, members, parse, private};
+use identity::{Device, Invitation as Invite, Request, members, parse, private, value};
 use ledger::{Ledger, scopes};
 use openless_credentials_contract::*;
 use openless_sync_client::{
@@ -49,10 +54,11 @@ pub struct SyncAdapter<F> {
     journal: Arc<dyn SyncJournal>,
     preferences: Arc<dyn SyncPreferences>,
     vault: Arc<dyn CredentialVault>,
-    device: CredentialRef,
+    device: DeviceStore,
     disclosure: Revision,
     factory: F,
     writer: Mutex<()>,
+    reconnect: reconnect::Reconnect,
 }
 impl<F: Directories> SyncAdapter<F> {
     /// Supply the stable protected reference for SecretPurpose::SyncDevice.
@@ -68,11 +74,12 @@ impl<F: Directories> SyncAdapter<F> {
             data: store.clone(),
             journal: store.clone(),
             preferences: store,
+            device: DeviceStore::new(vault.clone(), device),
             vault,
-            device,
             disclosure,
             factory,
             writer: Mutex::new(()),
+            reconnect: Default::default(),
         }
     }
     fn ledger<'a>(&'a self, selected: &'a Scopes) -> Ledger<'a> {
@@ -98,7 +105,15 @@ impl<F: Directories> SyncAdapter<F> {
     async fn current(&self, c: Consent) -> Result<SyncState, SyncError> {
         let config = &c.0.config;
         let l = self.ledger(&config.scopes);
-        let actor = Device::load(&*self.vault, &self.device, &config.destination).await?;
+        let actor = match Device::load(&self.device, &config.destination).await {
+            Err(SyncError::Authentication) => {
+                return Ok(SyncState::Paused(SyncError::Authentication));
+            }
+            other => other?,
+        };
+        let recovery_pending = actor
+            .as_ref()
+            .is_some_and(|d| d.pending.as_ref().is_some_and(identity::Pending::issued));
         let devices = if let Some(a) = l.anchor().map_err(error)? {
             let actor = actor.ok_or(SyncError::Authentication)?;
             let file = Tip::locator(&a.head).map_err(protocol_error)?;
@@ -115,6 +130,7 @@ impl<F: Directories> SyncAdapter<F> {
         let conflicts = l.conflicts(&scopes(&config.scopes)).map_err(error)?;
         if conflicts.is_empty() {
             return Ok(SyncState::Ready {
+                recovery_pending,
                 consent: c,
                 devices,
             });
@@ -137,7 +153,83 @@ impl<F: Directories> SyncAdapter<F> {
         if let Destination::WebDav { endpoint, account } = dest {
             transport::validate(endpoint, account)?;
         }
-        let previous = Device::load(&*self.vault, &self.device, dest).await?;
+        let op = match op {
+            CheckRecovery {
+                binding,
+                phrase,
+                receipt,
+                passphrase,
+            } => {
+                return self
+                    .check_recovery(&c, binding, phrase, receipt, passphrase)
+                    .await;
+            }
+            CompleteRecovery(token) => self.complete_recovery(&c, token).await?,
+            Lock => {
+                self.device.lock().await?;
+                return Ok(SyncOutcome::Updated(SyncState::Paused(
+                    SyncError::Authentication,
+                )));
+            }
+            Unlock(pass) => {
+                self.device.unlock(pass).await?;
+                return Ok(SyncOutcome::Updated(self.current(c).await?));
+            }
+            op => op,
+        };
+        let mut previous = Device::load(&self.device, dest).await?;
+        let (op, pass) = match op {
+            ChangePassphrase { old, new } => {
+                let actor = previous.ok_or(SyncError::Missing)?;
+                self.device.change(actor.address.vault, old, new).await?;
+                return Ok(SyncOutcome::Updated(self.current(c).await?));
+            }
+            CreateWithPassphrase(pass) => (Create, Some(pass)),
+            EnrollWithPassphrase {
+                receipt,
+                passphrase,
+            } => {
+                parse::<engine::ApprovalReceipt>(&receipt)?;
+                (Enroll(receipt), Some(passphrase))
+            }
+            RecoverWithReceipt {
+                phrase,
+                receipt,
+                passphrase,
+            } => {
+                if let Some(value) = receipt.as_ref() {
+                    parse::<engine::ApprovalReceipt>(value)?;
+                }
+                (
+                    RecoverWithReceipt {
+                        phrase,
+                        receipt,
+                        passphrase: None,
+                    },
+                    passphrase,
+                )
+            }
+            op => (op, None),
+        };
+        let issued = previous
+            .as_mut()
+            .and_then(|actor| actor.pending.take_if(|p| p.issued()));
+        match op {
+            ResumeRecovery => {
+                return issued
+                    .ok_or(SyncError::Missing)?
+                    .issue(&c, &self.device)
+                    .await;
+            }
+            AcknowledgeRecovery(receipt) => {
+                issued
+                    .ok_or(SyncError::Missing)?
+                    .acknowledge(&self.device, &c, receipt)
+                    .await?;
+                return Ok(SyncOutcome::Updated(self.current(c).await?));
+            }
+            _ => drop(issued),
+        }
         let root = match &op {
             Create if previous.is_none() => {
                 Some(engine::RecoveryRoot::generate().map_err(protocol_error)?)
@@ -145,14 +237,18 @@ impl<F: Directories> SyncAdapter<F> {
             Create if previous.as_ref().is_some_and(|d| d.pending.is_none()) => {
                 return Err(SyncError::Conflict);
             }
-            Recover(input) => {
+            Recover(input) | RecoverWithReceipt { phrase: input, .. } => {
                 let phrase = std::str::from_utf8(&input.0).map_err(|_| SyncError::InvalidData)?;
                 Some(engine::RecoveryRoot::from_phrase(phrase).map_err(protocol_error)?)
             }
             _ => None,
         };
         let invitation = match &op {
-            Enroll(value) => parse::<Invitation>(value).ok(),
+            Enroll(value) => parse::<Invite>(value).ok(),
+            Pair { address, pin } => Some(Invite {
+                address: parse(address)?,
+                pin: parse(pin)?,
+            }),
             _ => None,
         };
         if let Some(i) = &invitation {
@@ -169,11 +265,19 @@ impl<F: Directories> SyncAdapter<F> {
                 if address.as_ref().is_some_and(|v| *v != d.address) {
                     return Err(SyncError::Conflict);
                 }
+                if let Some(pass) = pass {
+                    if self.device.protection().await?.0 {
+                        self.device.unlock(pass).await?;
+                    } else {
+                        self.device
+                            .change(d.address.vault.clone(), None, Some(pass))
+                            .await?;
+                    }
+                }
                 d
             }
             None => {
                 Device::create(
-                    &*self.vault,
                     &self.device,
                     dest,
                     address.ok_or(SyncError::Missing)?,
@@ -182,6 +286,8 @@ impl<F: Directories> SyncAdapter<F> {
                     } else {
                         None
                     },
+                    pass,
+                    self.factory.principal(dest).await?,
                 )
                 .await?
             }
@@ -190,6 +296,7 @@ impl<F: Directories> SyncAdapter<F> {
             actor: self,
             consent: &c,
             vault: actor.address.vault.clone(),
+            owner: actor.owner,
             dav: Default::default(),
             failure: Default::default(),
         };
@@ -202,12 +309,21 @@ impl<F: Directories> SyncAdapter<F> {
         )
         .map_err(error)?;
         let result = self
-            .apply(&mut engine, op, root, actor.pending, invitation)
+            .apply(&mut engine, op, root, actor.pending, invitation, &c)
             .await;
         if let Some(failure) = engine.directory.failure.get() {
             return Err(*failure);
         }
-        match result? {
+        let outcome = result?;
+        if engine.directory.dav.get().is_some() {
+            // Never hide an irreplaceable private receipt if timestamp storage
+            // is unavailable after a successful transfer.
+            let saved = details::now().and_then(|at| self.data.mark_synced(&c, at));
+            if outcome.is_none() {
+                saved?
+            }
+        }
+        match outcome {
             Some(private) => Ok(private),
             None => Ok(SyncOutcome::Updated(self.current(c).await?)),
         }
@@ -218,7 +334,8 @@ impl<F: Directories> SyncAdapter<F> {
         op: SyncOperation,
         root: Option<engine::RecoveryRoot>,
         pending: Option<identity::Pending>,
-        invitation: Option<Invitation>,
+        invitation: Option<Invite>,
+        consent: &Consent,
     ) -> Result<Option<SyncOutcome>, SyncError> {
         use SyncOperation::*;
         if let Some(pending) = pending {
@@ -234,17 +351,61 @@ impl<F: Directories> SyncAdapter<F> {
                 };
                 engine.create(&root).await.map_err(error)?;
             }
-            return pending.finish(&*self.vault, &self.device).await.map(Some);
+            return pending.issue(consent, &self.device).await.map(Some);
         }
         match op {
-            Create => return Err(SyncError::Conflict),
+            Create
+            | CheckRecovery { .. }
+            | CompleteRecovery(_)
+            | ResumeRecovery
+            | AcknowledgeRecovery(_)
+            | Lock
+            | Unlock(_)
+            | ChangePassphrase { .. }
+            | CreateWithPassphrase(_)
+            | EnrollWithPassphrase { .. } => return Err(SyncError::Conflict),
+            RecoverWithReceipt { receipt, .. } => {
+                let receipt = receipt
+                    .as_ref()
+                    .map(parse::<engine::ApprovalReceipt>)
+                    .transpose()?;
+                engine
+                    .recover(&root.ok_or(SyncError::InvalidData)?, receipt.as_ref())
+                    .await
+                    .map_err(error)?;
+            }
+            Invitation => {
+                return Ok(Some(SyncOutcome::Invitation {
+                    address: value(engine.address())?,
+                    pin: value(&engine.pin().map_err(error)?)?,
+                }));
+            }
+            Pair { .. } => {
+                let invite = invitation.ok_or(SyncError::InvalidData)?;
+                let req = Request {
+                    fingerprint: engine.identity().to_owned(),
+                    proof: engine.pairing_request(&invite.pin).map_err(error)?,
+                };
+                return Ok(Some(SyncOutcome::PairingRequest {
+                    request: value(&req)?,
+                    fingerprint: req.fingerprint,
+                }));
+            }
+            DeviceReceipt(id) => {
+                let member = members(engine.member_ids().map_err(error)?)?
+                    .get(&id)
+                    .ok_or(SyncError::Missing)?
+                    .to_string();
+                return private(&engine.receipt(&member).map_err(error)?).map(Some);
+            }
+            Rotate => engine.rotate().await.map_err(error)?,
             Recover(_) => engine
                 .recover(&root.ok_or(SyncError::InvalidData)?, None)
                 .await
                 .map_err(error)?,
             Synchronize => engine.sync().await.map_err(error)?,
             RequestPairing => {
-                return private(&Invitation {
+                return private(&Invite {
                     address: engine.address().clone(),
                     pin: engine.pin().map_err(error)?,
                 })
@@ -344,6 +505,60 @@ fn summary(r: &engine::LocalRecord, reviewed: Generation) -> ConflictSummary {
 }
 
 impl<F: Directories> SyncEnginePort for SyncAdapter<F> {
+    fn details(&self) -> BoxFuture<'_, Result<SyncDetails, SyncError>> {
+        Box::pin(self.local_details())
+    }
+    fn sign_in(&self, action: SyncSignIn) -> BoxFuture<'_, Result<SyncSignInStatus, SyncError>> {
+        Box::pin(async move {
+            let config = details::config(self.preferences.load().await?.1);
+            if matches!(
+                config.map(|c| c.destination),
+                Some(Destination::WebDav { .. })
+            ) {
+                return Err(SyncError::Conflict);
+            }
+            self.factory.sign_in(action).await
+        })
+    }
+    fn confirm_sign_in(&self, flow: SyncFlowId) -> BoxFuture<'_, Result<(), SyncError>> {
+        Box::pin(async move {
+            let _guard = self.writer.try_lock().map_err(|_| SyncError::Busy)?;
+            let config = details::config(self.preferences.load().await?.1);
+            if matches!(
+                config.map(|c| c.destination),
+                Some(Destination::WebDav { .. })
+            ) {
+                return Err(SyncError::Conflict);
+            }
+            let owner = self
+                .device
+                .owner()
+                .await?
+                .or_else(|| self.reconnect.owner());
+            self.factory.confirm_sign_in(flow, owner).await
+        })
+    }
+    fn test_webdav(
+        &self,
+        endpoint: String,
+        username: Option<String>,
+        secret: ProtectedInput,
+    ) -> BoxFuture<'_, Result<ProtectedInput, SyncError>> {
+        Box::pin(async move {
+            let encoded = WebDav::credentials(&endpoint, username.as_deref(), secret)?;
+            let mut encoded = Zeroizing::new(encoded.0.into_vec());
+            self.factory.probe(&encoded).await?;
+            Ok(ProtectedInput(std::mem::take(&mut *encoded).into()))
+        })
+    }
+    fn encode_webdav(
+        &self,
+        endpoint: &str,
+        username: Option<&str>,
+        secret: ProtectedInput,
+    ) -> Result<ProtectedInput, SyncError> {
+        WebDav::credentials(endpoint, username, secret)
+    }
     fn validate(&self, input: DestinationInput) -> Result<Destination, SyncError> {
         match input {
             DestinationInput::Official => Ok(Destination::Official),
@@ -381,22 +596,51 @@ impl<F: Directories> SyncEnginePort for SyncAdapter<F> {
             }
         })
     }
+    fn discard_recovery(&self, token: ReconnectToken) -> BoxFuture<'_, Result<(), SyncError>> {
+        Box::pin(async move { self.reconnect.discard(token) })
+    }
     fn disconnect(&self) -> BoxFuture<'_, Result<(), SyncError>> {
         Box::pin(async move {
             let _guard = self.writer.try_lock().map_err(|_| SyncError::Busy)?;
-            let (_, settings) = self.preferences.load().await?;
-            let g = self
+            let (revision, settings) = self.preferences.load().await?;
+            let generation = self
                 .data
                 .head(&[Scope::Core, Scope::History, Scope::Credentials].into())?
                 .generation;
-            self.data.commit(g, ReplicaChange::Disconnect)?;
-            let removed = self.vault.remove(self.device.clone()).await;
-            let logout = matches!(settings, SyncSettings::Accepted(ref c) if c.0.disclosure == self.disclosure && c.0.config.destination == Destination::Official);
-            self.factory.disconnect(logout).await?;
-            match removed {
-                Ok(()) | Err(CredentialError::Missing) => Ok(()),
-                _ => Err(SyncError::Storage),
-            }
+            self.reset(
+                settings,
+                SyncBinding {
+                    revision,
+                    generation,
+                },
+            )
+            .await
         })
+    }
+}
+impl<F: Directories> SyncAdapter<F> {
+    async fn reset(&self, settings: SyncSettings, binding: SyncBinding) -> Result<(), SyncError> {
+        self.data.commit(
+            binding.generation,
+            ReplicaChange::DisconnectReviewed(binding.revision),
+        )?;
+        self.reconnect.clear();
+        let removed = self.device.clear().await;
+        let logout = matches!(settings, SyncSettings::Accepted(ref c) if c.0.disclosure == self.disclosure && c.0.config.destination == Destination::Official);
+        self.factory.disconnect(logout).await?;
+        let destination = match &settings {
+            SyncSettings::Accepted(consent) => Some(&consent.0.config.destination),
+            SyncSettings::Pending(proposal) => Some(&proposal.config.destination),
+            _ => None,
+        };
+        if let Some(Destination::WebDav { account, .. }) = destination
+            && account.slot() != account.0
+        {
+            match self.vault.remove(account.clone()).await {
+                Ok(()) | Err(CredentialError::Missing) => (),
+                Err(_) => return Err(SyncError::Storage),
+            }
+        }
+        removed
     }
 }

@@ -10,7 +10,7 @@ static id readAX(AXUIElementRef element,CFStringRef field) {
 @interface OLFocus:NSObject
 @property(nonatomic,strong) id element;
 @property(nonatomic,strong) id window;
-@property(nonatomic,copy) NSString *app,*value,*selected,*domain;
+@property(nonatomic,copy) NSString *app,*value,*selected,*domain,*document;
 @property(nonatomic) pid_t pid;
 @property(nonatomic) NSRange selection,edited;
 @property(nonatomic) BOOL terminal;
@@ -18,17 +18,54 @@ static id readAX(AXUIElementRef element,CFStringRef field) {
 @implementation OLFocus
 @end
 
+bool ol_scoped_app_access(void) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270300
+    if (@available(macOS 27.3, *)) return true;
+#endif
+    return false;
+}
+
+static BOOL mayAccess(NSString *bundle) {
+    if (@available(macOS 27.3, *)) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270300
+        if (!bundle.length) return NO;
+        NSDictionary *options = @{
+            (__bridge NSString *)kAXTrustedCheckOptionPrompt: @NO,
+            (__bridge NSString *)kAXTrustedCheckOptionTargetBundleIdentifier: bundle,
+        };
+        return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+#else
+        // A partial grant cannot safely be interpreted by an older SDK.
+        return NO;
+#endif
+    }
+    return AXIsProcessTrusted();
+}
+
+bool ol_target_access(const char *bundle) {
+    @autoreleasepool { return bundle && mayAccess(@(bundle)); }
+}
+
+char *ol_target_identity(void *handle) {
+    @autoreleasepool {
+        OLFocus *focus=(__bridge OLFocus *)handle;
+        if (!focus.app.length || !mayAccess(focus.app)) return NULL;
+        return strdup(focus.app.UTF8String);
+    }
+}
+
 static OLFocus *snapshot(void) {
-    if (!AXIsProcessTrusted()) return nil;
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!front.active || !mayAccess(front.bundleIdentifier)) return nil;
     AXUIElementRef system=AXUIElementCreateSystemWide();
     id focused=readAX(system,kAXFocusedUIElementAttribute);
     CFRelease(system);
     AXUIElementRef field=(__bridge AXUIElementRef)focused;
     pid_t pid;
-    if (!field || AXUIElementGetPid(field,&pid)!=kAXErrorSuccess ||
+    if (!field || AXUIElementGetPid(field,&pid)!=kAXErrorSuccess || pid!=front.processIdentifier ||
         [readAX(field,kAXSubroleAttribute) isEqual:(__bridge NSString*)kAXSecureTextFieldSubrole]) return nil;
     NSRunningApplication *process=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    if (!process.active) return nil;
+    if (!process.active || !mayAccess(process.bundleIdentifier)) return nil;
     OLFocus *result=[OLFocus new];
     result.element=focused;
     result.window=readAX(field,kAXWindowAttribute);
@@ -50,14 +87,15 @@ static OLFocus *snapshot(void) {
     result.edited=result.selection;
     id document=readAX((__bridge AXUIElementRef)result.window,kAXDocumentAttribute);
     if ([document isKindOfClass:NSString.class]) {
+        result.document=document;
         NSURL *url=[NSURL URLWithString:document];
         if ([@[@"https",@"http"] containsObject:url.scheme]) result.domain=url.host;
     }
-    return result;
+    return mayAccess(process.bundleIdentifier) ? result : nil;
 }
 
 static BOOL same(OLFocus *a,OLFocus *b,BOOL exact) {
-    return a && b && a.pid==b.pid && [a.window isEqual:b.window] && [a.element isEqual:b.element] &&
+    return a && b && a.pid==b.pid && (a.document==b.document || [a.document isEqual:b.document]) && [a.window isEqual:b.window] && [a.element isEqual:b.element] &&
         (!exact || ([a.value isEqual:b.value] && NSEqualRanges(a.selection,b.selection)));
 }
 
@@ -70,6 +108,15 @@ void *ol_capture(char **selected) {
     }
 }
 void ol_release(void *handle){CFRelease(handle);}
+
+void *ol_continuation(void *handle) {
+    @autoreleasepool {
+        OLFocus *edited=(__bridge OLFocus*)handle, *now=snapshot();
+        if (!same(edited,now,YES) || now.terminal || now.selection.length ||
+            now.selection.location!=NSMaxRange(edited.edited)) return NULL;
+        return (void*)CFBridgingRetain(now);
+    }
+}
 
 char *ol_scene(void *handle,char **domain,bool *terminal) {
     @autoreleasepool {
@@ -122,11 +169,12 @@ int ol_replace(void *handle,const char *replacement,void **next) {
         AXUIElementRef field=(__bridge AXUIElementRef)s.element;
         if (s.terminal) {
             if (s.edited.length) return -1;
-            if (!ol_copy(replacement)) return -2;
-            if (!same(s,snapshot(),YES)) return -2;
+            if (!ol_copy(replacement)) return -1;
+            if (!same(s,snapshot(),YES)) return 0;
             CGEventRef down=CGEventCreateKeyboardEvent(NULL,9,true);
             CGEventRef up=CGEventCreateKeyboardEvent(NULL,9,false);
-            if (down && up) {
+            const bool sent=down && up;
+            if (sent) {
                 CGEventSetFlags(down,kCGEventFlagMaskCommand);
                 CGEventSetFlags(up,kCGEventFlagMaskCommand);
                 CGEventPostToPid(s.pid,down);
@@ -135,7 +183,7 @@ int ol_replace(void *handle,const char *replacement,void **next) {
             if (down) CFRelease(down);
             if (up) CFRelease(up);
             // Paste is asynchronous. Never authorize a second send or undo.
-            return -2;
+            return sent ? -2 : -1;
         }
         Boolean writable=false;
         if (AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute,&writable)!=kAXErrorSuccess || !writable) return -1;

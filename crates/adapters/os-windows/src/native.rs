@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn ol_icon(focus: *mut c_void, len: *mut usize) -> *mut u8;
     fn ol_copy(text: *const u16) -> bool;
     fn ol_release(focus: *mut c_void);
+    fn ol_continuation(focus: *mut c_void) -> *mut c_void;
 }
 
 fn take(data: *mut u16) -> Option<String> {
@@ -174,8 +175,8 @@ pub fn input() -> &'static Input {
     })
 }
 #[unsafe(no_mangle)]
-extern "C" fn ol_key(usage: u16, down: bool) -> bool {
-    physical_key(usage).is_some_and(|key| input().dispatch(key, down))
+extern "C" fn ol_key(usage: u16, down: bool, modified: bool) -> bool {
+    physical_key(usage).is_some_and(|key| input().dispatch_with_modifiers(key, down, modified))
 }
 pub fn shell() -> &'static Shell {
     static SHELL: OnceLock<Shell> = OnceLock::new();
@@ -243,6 +244,14 @@ impl Win32 {
 }
 impl Editor for Win32 {
     type Focus = Arc<Focus>;
+    const CAN_CONTINUE: bool = true;
+    fn continuation(&self, edit: &Self::Focus) -> Result<Self::Focus, HostError> {
+        let next = unsafe { ol_continuation(edit.0) };
+        if next.is_null() {
+            return Err(HostError::StaleReceipt);
+        }
+        Ok(Arc::new(Focus(next)))
+    }
     fn capture(&self) -> Result<(Self::Focus, String), HostError> {
         let mut text = null_mut();
         let focus = unsafe { ol_capture(&mut text) };

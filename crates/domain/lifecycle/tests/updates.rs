@@ -24,7 +24,11 @@ fn manifest(pair: &KeyPair, version: &str, comment: &str) -> serde_json::Value {
 struct Cached(SignedUpdate);
 
 impl UpdateSource for Cached {
-    fn latest(&self) -> BoxFuture<'_, Result<Option<SignedUpdate>, UpdateError>> {
+    fn latest(
+        &self,
+        channel: UpdateChannel,
+    ) -> BoxFuture<'_, Result<Option<SignedUpdate>, UpdateError>> {
+        assert_eq!(channel, UpdateChannel::Stable);
         Box::pin(async {
             Ok(Some(SignedUpdate {
                 version: self.0.version.clone(),
@@ -52,6 +56,29 @@ fn release_verifies_only_the_pinned_key_version_build_and_exact_archive() {
     assert_eq!((candidate.url(), candidate.notes()), (URL, "What's new"));
     let cached = Cached(candidate.bind(LocationId(41)));
     let update = ready::run(policy.latest(&cached)).unwrap().unwrap();
+    let preference = openless_lifecycle_contract::DesktopSettings::default();
+    assert_eq!(
+        preference.effective_update_channel("2.1.0+build-2026"),
+        UpdateChannel::Stable
+    );
+    assert_eq!(
+        preference.effective_update_channel("2.1.0-beta.2"),
+        UpdateChannel::Beta
+    );
+    let chosen = openless_lifecycle_contract::DesktopSettings {
+        update_channel: Some(UpdateChannel::Stable),
+        ..preference
+    };
+    assert_eq!(
+        chosen.effective_update_channel("2.1.0-beta.2"),
+        UpdateChannel::Stable
+    );
+    assert_eq!(
+        policy
+            .for_channel(UpdateChannel::Beta)
+            .verify(&update, [ARTIFACT]),
+        Err(UpdateError::Incompatible)
+    );
     let altered_comment = SignedUpdate {
         version: "2.2.0".into(),
         signature: String::from_utf8(update.signature.clone())

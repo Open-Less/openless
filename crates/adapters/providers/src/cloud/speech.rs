@@ -14,6 +14,9 @@ impl Session {
     ) -> Result<String, ProviderError> {
         let wav = media::wav(pcm);
         let provider = self.service.as_str();
+        if self.options.bailian_protocol == BailianProtocol::AsyncTranscription {
+            return self.file_transcription(wav).await;
+        }
         if matches!(provider, "bailian" | "bailian-fun-asr-flash") {
             return self.dashscope(wav).await;
         }
@@ -26,6 +29,7 @@ impl Session {
         };
         let url = self.url(path);
         let audio_chat = matches!(provider, "xiaomi-mimo-asr" | "orcarouter");
+        let mut prompt = false;
         let request = if audio_chat {
             let mut content = Vec::new();
             let mut data = STANDARD.encode(wav);
@@ -39,7 +43,7 @@ impl Session {
         } else if matches!(provider, "openrouter" | "zenmux") {
             let mut data = json!({"model":self.model()?,"input_audio":{"data":STANDARD.encode(wav),"format":"wav"}});
             if provider == "zenmux" {
-                data["enable_itn"] = true.into();
+                data["enable_itn"] = self.options.enable_itn.unwrap_or(true).into();
                 if let Some(tag) = language {
                     data["language"] = tag.0.clone().into();
                 }
@@ -51,6 +55,9 @@ impl Session {
                 .mime_str("audio/wav")
                 .map_err(network)?;
             let mut form = Form::new().part("file", audio);
+            if self.options.verbose_json {
+                form = form.text("response_format", "verbose_json");
+            }
             if provider != "deepseek" {
                 let eleven = provider == "elevenlabs";
                 form = form.text(
@@ -64,12 +71,19 @@ impl Session {
                     );
                 }
                 if !eleven && !vocabulary.is_empty() {
+                    prompt = true;
                     form = form.text("prompt", vocabulary.join(", "));
                 }
             }
             self.authorize(self.client.post(url).multipart(form))
         };
-        let bytes = body(request.send().await.map_err(network)?).await?;
+        let generation = self.trace.current();
+        let response = request.send().await.map_err(network)?;
+        if prompt {
+            self.trace
+                .record(generation, provider, vocabulary.len(), vocabulary);
+        }
+        let bytes = body(response).await?;
         let response: Value = serde_json::from_slice(&bytes).map_err(|_| InvalidResponse)?;
         let text = if audio_chat {
             &response["choices"][0]["message"]["content"]
@@ -81,7 +95,7 @@ impl Session {
     async fn dashscope(&self, wav: Vec<u8>) -> Result<String, ProviderError> {
         let model = self.model()?;
         let audio = format!("data:audio/wav;base64,{}", STANDARD.encode(wav));
-        let qwen = model.starts_with("qwen3-asr-flash");
+        let qwen = self.options.bailian_protocol == BailianProtocol::QwenMultimodal;
         let item = if qwen {
             json!({"audio":audio})
         } else {
@@ -91,6 +105,9 @@ impl Session {
             json!({"model":model,"input":{"messages":[{"role":"user","content":[item]}]}});
         if !qwen {
             payload["parameters"] = json!({"format":"wav","sample_rate":"16000"});
+        }
+        if let Some(v) = &self.options.vocabulary_id {
+            payload["parameters"]["vocabulary_id"] = v.clone().into();
         }
         let request = self.json(self.target.endpoint.clone(), payload);
         let response = body(request.send().await.map_err(network)?).await?;
@@ -114,6 +131,12 @@ impl Session {
         request: RecognitionRequest,
         events: &Events,
     ) -> Result<(), ProviderError> {
+        if self.options.bailian_protocol == BailianProtocol::DashscopeRealtime {
+            return self.paraformer(Some((request, events))).await;
+        }
+        if let Some(profile) = self.realtime_profile() {
+            return profile.recognize(self, request, events).await;
+        }
         if self.service == "volcengine" {
             return self.volcengine(request, Some(events)).await;
         }
@@ -142,6 +165,12 @@ impl Session {
                 "xiaomi-mimo-asr" | "orcarouter" | "bailian" | "bailian-fun-asr-flash" => 180,
                 _ => 600,
             };
+        let chunk = self
+            .options
+            .chunk_ms
+            .map(|ms| ms as usize * 16)
+            .unwrap_or(chunk)
+            .min(chunk);
         for (segment, data) in pcm.0.chunks(chunk).enumerate() {
             let text = self
                 .transcribe(data, request.language.as_ref(), &request.vocabulary)
@@ -157,6 +186,8 @@ impl Session {
         }
         events
             .send(ProviderEvent::Usage(ProviderUsage {
+                cached_input_tokens: None,
+                cache_write_tokens: None,
                 input_tokens: None,
                 output_tokens: None,
                 input_audio: Some(Duration::from_secs_f64(pcm.0.len() as f64 / 16000.)),

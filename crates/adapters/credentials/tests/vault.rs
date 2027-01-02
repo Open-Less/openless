@@ -118,3 +118,69 @@ fn adopts_once_and_isolates_accounts_and_namespaces() {
         assert_eq!(items.read(key).await.unwrap().0.as_ref(), &[0, 255]);
     })
 }
+
+#[test]
+fn immutable_candidate_cannot_replace_live_channel_or_dav_credentials() {
+    block_on(async {
+        let items = Arc::new(Items::default());
+        let vault = Arc::new(Vault::new("synthetic.generation", items.clone()));
+        for purpose in [
+            SecretPurpose::Provider(ChannelId(17)),
+            SecretPurpose::SyncAccount,
+        ] {
+            let live = vault
+                .store(
+                    purpose.clone(),
+                    ProtectedInput(b"installed".to_vec().into()),
+                )
+                .await
+                .unwrap();
+            let a = vault
+                .stage(
+                    purpose.clone(),
+                    ProtectedInput(b"abandoned".to_vec().into()),
+                )
+                .await
+                .unwrap();
+            let b = vault
+                .stage(
+                    purpose.clone(),
+                    ProtectedInput(b"replacement".to_vec().into()),
+                )
+                .await
+                .unwrap();
+            assert_ne!(a, b);
+            assert_ne!(live, b);
+            vault.remove(a.clone()).await.unwrap();
+            let reopened = Arc::new(Vault::new("synthetic.generation", items.clone()));
+            assert!(matches!(
+                reopened.resolve(a).await,
+                Err(CredentialError::Missing)
+            ));
+            assert_eq!(
+                reopened.resolve(live).await.unwrap().0.as_ref(),
+                b"installed"
+            );
+            assert_eq!(
+                reopened.resolve(b.clone()).await.unwrap().0.as_ref(),
+                b"replacement"
+            );
+            if let SecretPurpose::Provider(id) = purpose {
+                assert_eq!(
+                    reopened
+                        .clone()
+                        .read_provider(id, b.clone())
+                        .await
+                        .unwrap()
+                        .0
+                        .as_ref(),
+                    b"replacement"
+                );
+                assert!(matches!(
+                    reopened.read_provider(ChannelId(16), b).await,
+                    Err(CredentialError::PermissionDenied)
+                ));
+            }
+        }
+    });
+}

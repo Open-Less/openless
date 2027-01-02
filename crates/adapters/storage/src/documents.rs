@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openless_knowledge_contract::*;
 use openless_lifecycle_contract::*;
 use openless_providers_contract::*;
@@ -22,13 +23,32 @@ pub(super) fn put_preferences(db: &Connection, rev: u64, p: &Preferences) -> Db<
             p.launch_at_login,
             p.voice_activation,
             p.translation_language.as_ref().map(|x| &x.0),
-            step
+            step,
+            p.capture,
+            p.appearance,
+            p.desktop
         ])),
     )
 }
 fn preferences(db: &Connection) -> Db<Option<SavedPreferences>> {
     let Some(v) = fetch(db, "preferences")? else {
         return Ok(None);
+    };
+    let mut v = v;
+    let row = v.as_array_mut().ok_or(Failure::Invalid)?;
+    // Six-field rows predate device-local input and appearance settings.
+    let desktop = if row.len() == 9 {
+        parse(&row.pop().ok_or(Failure::Invalid)?)?
+    } else {
+        DesktopSettings::default()
+    };
+    let (mut capture, appearance) = match row.len() {
+        6 => (CaptureSettings::default(), Appearance::default()),
+        8 => {
+            let extra = row.split_off(6);
+            (parse(&extra[0])?, parse(&extra[1])?)
+        }
+        _ => return Err(Failure::Invalid),
     };
     let (revision, language, launch_at_login, voice_activation, translation, step): (
         u64,
@@ -38,6 +58,11 @@ fn preferences(db: &Connection) -> Db<Option<SavedPreferences>> {
         Option<String>,
         u8,
     ) = parse(&v)?;
+    capture.working_languages = capture
+        .working_languages
+        .iter()
+        .filter_map(|tag| languages::tag(&tag.0))
+        .collect();
     let onboarding = match step {
         0 => Onboarding::Welcome,
         1 => Onboarding::Permissions,
@@ -48,15 +73,30 @@ fn preferences(db: &Connection) -> Db<Option<SavedPreferences>> {
     Ok(Some(SavedPreferences {
         revision: Revision(revision),
         settings: Preferences {
+            capture,
+            appearance,
+            desktop,
             language: LanguageTag(language),
             launch_at_login,
             voice_activation,
-            translation_language: translation.map(LanguageTag),
+            translation_language: translation.as_deref().and_then(languages::tag),
             onboarding,
         },
     }))
 }
 impl PreferenceStore for Storage {
+    fn guide_checkpoint(&self) -> BoxFuture<'_, Result<Vec<u8>, PreferenceError>> {
+        Box::pin(async { Storage::guide_checkpoint(self) })
+    }
+    fn save_guide(
+        &self,
+        expected: Revision,
+        settings: Preferences,
+        checkpoint: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Revision, PreferenceError>> {
+        Box::pin(async move { Storage::save_guide(self, expected, settings, &checkpoint) })
+    }
+
     fn load(&self) -> BoxFuture<'_, Result<Option<SavedPreferences>, PreferenceError>> {
         Box::pin(async {
             self.read_db(preferences)
@@ -138,7 +178,52 @@ fn role(tag: u8) -> Db<ProviderRole> {
         _ => Err(Failure::Invalid),
     }
 }
+fn handles(config: &ProviderConfiguration) -> HashSet<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    config
+        .channels
+        .iter()
+        .filter_map(|channel| {
+            let ChannelTarget::Cloud(target) = &channel.target else {
+                return None;
+            };
+            let key = target.credential.as_ref()?;
+            Some(Sha256::digest(key.0.as_bytes()).into())
+        })
+        .collect()
+}
+fn check_retired(db: &Connection, keys: &HashSet<[u8; 32]>) -> Db<()> {
+    let mut query = db.prepare("SELECT 1 FROM retired_credential WHERE digest=?")?;
+    for key in keys {
+        if query.exists([key.as_slice()])? {
+            return Err(Failure::Invalid);
+        }
+    }
+    Ok(())
+}
+fn validate_change(db: &Connection, next: &ProviderConfiguration) -> Db<Revision> {
+    let current = channels(db)?;
+    let revision = Revision(check_revision(next.revision.0, current.revision.0)?);
+    for channel in &next.channels {
+        openless_domain_providers::validate_binding(&current, channel)
+            .map_err(|_| Failure::Invalid)?;
+    }
+    check_retired(db, &handles(next))?;
+    Ok(revision)
+}
+
 pub(super) fn put_channels(db: &Connection, c: &ProviderConfiguration) -> Db<()> {
+    // Local commits and imported snapshots retire old handles atomically.
+    // Migration can import incomplete legacy channels without relaxing edits.
+    let incoming = handles(c);
+    check_retired(db, &incoming)?;
+    let previous = handles(&channels(db)?);
+    for retired in previous.difference(&incoming) {
+        db.execute(
+            "INSERT OR IGNORE INTO retired_credential VALUES(?)",
+            [retired.as_slice()],
+        )?;
+    }
     project(
         db,
         "channels",
@@ -149,12 +234,13 @@ pub(super) fn encode_channels(c: &ProviderConfiguration) -> Db<Value> {
     let mut ids = HashSet::new();
     let mut rows = vec![];
     for ch in &c.channels {
-        if !ids.insert(ch.id) || ch.name.trim().is_empty() {
+        if !ids.insert(ch.id) {
             return Err(Failure::Invalid);
         }
         let target = match &ch.target {
             ChannelTarget::Cloud(cloud) => {
                 if cloud.service.0.trim().is_empty()
+                    || !cloud.advanced.valid_headers()
                     || cloud
                         .endpoint
                         .as_deref()
@@ -164,6 +250,7 @@ pub(super) fn encode_channels(c: &ProviderConfiguration) -> Db<Value> {
                 }
                 json!({
                     "service": cloud.service.0,
+                    "advanced": cloud.advanced,
                     "endpoint": cloud.endpoint,
                     "model": cloud.model.as_ref().map(|m|&m.0),
                     "credential": cloud.credential.as_ref().map(|r|&r.0)
@@ -235,6 +322,11 @@ pub(super) fn decode_channels(v: &Value) -> Db<ProviderConfiguration> {
                 return Err(Failure::Invalid);
             }
             ChannelTarget::Cloud(CloudChannel {
+                advanced: t
+                    .get("advanced")
+                    .map(parse)
+                    .transpose()?
+                    .unwrap_or_default(),
                 service: ServiceId(parse(&t["service"])?),
                 endpoint,
                 model: parse::<Option<_>>(&t["model"])?.map(ProviderModelId),
@@ -257,6 +349,15 @@ pub(super) fn decode_channels(v: &Value) -> Db<ProviderConfiguration> {
         channels,
     })
 }
+fn channel_error(error: Failure) -> ChannelStoreError {
+    match error {
+        Failure::Conflict(v) => ChannelStoreError::Conflict {
+            current: Revision(v),
+        },
+        Failure::Invalid => ChannelStoreError::InvalidConfiguration,
+        _ => ChannelStoreError::Unavailable,
+    }
+}
 impl ChannelStore for Storage {
     fn load(&self) -> BoxFuture<'_, Result<ProviderConfiguration, ChannelStoreError>> {
         Box::pin(self.import_channels())
@@ -267,6 +368,9 @@ impl ChannelStore for Storage {
     ) -> BoxFuture<'_, Result<ProviderConfiguration, ChannelStoreError>> {
         Box::pin(async move {
             let _guard = self.channel_writer.lock().await;
+            // Validate before privileged reads, then recheck inside publication.
+            self.read_db(|db| validate_change(db, &desired))
+                .map_err(channel_error)?;
             let wire = portable::channels(self, &desired)
                 .await
                 .map_err(|e| match e {
@@ -279,10 +383,7 @@ impl ChannelStore for Storage {
                 })? {
                     return Err(Failure::Unavailable);
                 }
-                desired.revision = Revision(check_revision(
-                    desired.revision.0,
-                    channels(db)?.revision.0,
-                )?);
+                desired.revision = validate_change(db, &desired)?;
                 portable::save_channels(
                     db,
                     &desired,
@@ -291,13 +392,7 @@ impl ChannelStore for Storage {
                 )?;
                 Ok(desired)
             })
-            .map_err(|e| match e {
-                Failure::Conflict(v) => ChannelStoreError::Conflict {
-                    current: Revision(v),
-                },
-                Failure::Invalid => ChannelStoreError::InvalidConfiguration,
-                _ => ChannelStoreError::Unavailable,
-            })
+            .map_err(channel_error)
         })
     }
 }
@@ -306,8 +401,22 @@ fn lang(tag: &Option<LanguageTag>) -> Option<&str> {
     tag.as_ref().map(|l| l.0.as_str())
 }
 pub(super) fn put_knowledge(db: &Connection, k: &KnowledgeState) -> Db<()> {
-    if k.active_style
-        .is_some_and(|id| !k.styles.iter().any(|s| s.id == id))
+    let mut groups = HashSet::new();
+    let mut members = HashSet::new();
+    if k.categories.iter().any(|category| {
+        category.id.trim().is_empty()
+            || !groups.insert(&category.id)
+            || category
+                .style
+                .is_some_and(|id| !k.styles.iter().any(|style| style.id == id))
+    }) || k
+        .memberships
+        .iter()
+        .any(|(app, group)| app.0.is_empty() || !groups.contains(group) || !members.insert(&app.0))
+        || k.selection_style
+            .is_some_and(|id| !k.styles.iter().any(|s| s.id == id))
+        || k.active_style
+            .is_some_and(|id| !k.styles.iter().any(|s| s.id == id))
         || k.routing_rules
             .iter()
             .any(|r| !k.styles.iter().any(|s| s.id == r.style))
@@ -317,6 +426,18 @@ pub(super) fn put_knowledge(db: &Connection, k: &KnowledgeState) -> Db<()> {
             .any(|id| !k.vocabulary.iter().any(|v| &v.id == id))
     {
         return Err(Failure::Invalid);
+    }
+    let mut metadata = serde_json::Map::new();
+    for pack in &k.styles {
+        let mut value = serde_json::to_value(&pack.metadata)?;
+        if let Some(icon) = &pack.metadata.icon_png {
+            if !openless_domain_knowledge::valid_icon(icon) {
+                return Err(Failure::Invalid);
+            }
+            value["iconPng"] = STANDARD.encode(icon).into();
+        }
+        value["updatedAt"] = json!(pack.metadata.updated_at.map(|t| t.0));
+        metadata.insert(pack.id.0.to_string(), value);
     }
     let styles = k
         .styles
@@ -389,28 +510,51 @@ pub(super) fn put_knowledge(db: &Connection, k: &KnowledgeState) -> Db<()> {
             ])
         })
         .collect::<Vec<_>>();
+    let encode = |s: &KnowledgeSuggestion| match &s.change {
+        SuggestedChange::Vocabulary { term, language } => {
+            json!([s.id.0, term, null, lang(language)])
+        }
+        SuggestedChange::Correction {
+            original,
+            replacement,
+            language,
+        } => json!([s.id.0, original, replacement, lang(language)]),
+    };
     let suggestions = k
         .suggestions
         .iter()
-        .map(|s| match &s.change {
-            SuggestedChange::Vocabulary { term, language } => {
-                json!([s.id.0, term, null, lang(language)])
-            }
-            SuggestedChange::Correction {
-                original,
-                replacement,
-                language,
-            } => json!([s.id.0, original, replacement, lang(language)]),
-        })
+        .filter(|s| s.record.is_some())
+        .map(encode)
         .collect::<Vec<_>>();
+    let offers = k
+        .suggestions
+        .iter()
+        .filter(|s| s.record.is_none())
+        .map(encode)
+        .collect::<Vec<_>>();
+    db.execute(
+        "INSERT OR REPLACE INTO offers VALUES (1,?)",
+        [serde_json::to_vec(&offers)?],
+    )?;
     save(
         db,
         "knowledge",
         Some(json!({
             "revision": k.revision.0,
             "active": k.active_style.map(|x|x.0),
+            "selection": k.selection_style.map(|x|x.0),
+            "selectionPrompts": k.styles.iter().filter_map(|s|s.document.selection_prompt.as_deref().map(|v|(s.id.0,v))).collect::<std::collections::BTreeMap<_,_>>(),
+            "builtins": k.styles.iter().filter(|s|s.builtin).map(|s|s.id.0).collect::<Vec<_>>(),
+            "learnedTerms":k.vocabulary.iter().filter(|v|v.learned).map(|v|v.id.0).collect::<Vec<_>>(),
+            "learnedRules":k.corrections.iter().filter(|c|c.learned).map(|c|c.id.0).collect::<Vec<_>>(),
+            "regex":k.corrections.iter().filter(|c|c.is_regex).map(|c|c.id.0).collect::<Vec<_>>(),
             "styles": styles,
-            "rules": rules,
+            "styleMetadata":metadata,
+            "rules":rules,
+            "unassigned":k.unassigned.iter().map(|id|&id.0).collect::<Vec<_>>(),
+            "categories":k.categories.iter().map(|c|(&c.id,&c.name,c.style.map(|s|s.0))).collect::<Vec<_>>(),
+            "memberships":k.memberships.iter().map(|(app,group)|(&app.0,group)).collect::<Vec<_>>(),
+            "suggestionRecords":k.suggestions.iter().filter_map(|s|s.record.map(|r|(s.id.0,r.0))).collect::<std::collections::BTreeMap<_,_>>(),
             "vocabulary": vocabulary,
             "presets": presets,
             "corrections": corrections,
@@ -422,6 +566,10 @@ pub(super) fn empty_knowledge() -> KnowledgeState {
     KnowledgeState {
         revision: Revision(0),
         active_style: None,
+        selection_style: None,
+        unassigned: vec![],
+        categories: Vec::new(),
+        memberships: Vec::new(),
         styles: vec![],
         routing_rules: vec![],
         vocabulary: vec![],
@@ -436,17 +584,62 @@ fn knowledge(db: &Connection) -> Db<KnowledgeState> {
     };
     let mut k = empty_knowledge();
     k.revision = Revision(parse(&v["revision"])?);
+    let ids = |key: &str| -> Db<HashSet<u64>> {
+        Ok(v.get(key).map(parse).transpose()?.unwrap_or_default())
+    };
+    if let Some(unassigned) = v.get("unassigned") {
+        k.unassigned = parse::<Vec<String>>(unassigned)?
+            .into_iter()
+            .map(ApplicationId)
+            .collect();
+    }
+    if let Some(rows) = v.get("categories") {
+        for (id, name, style) in parse::<Vec<(_, _, Option<u64>)>>(rows)? {
+            k.categories.push(RoutingCategory {
+                id,
+                name,
+                style: style.map(StyleId),
+            });
+        }
+    }
+    if let Some(rows) = v.get("memberships") {
+        for (app, group) in parse::<Vec<(_, _)>>(rows)? {
+            k.memberships.push((ApplicationId(app), group));
+        }
+    }
+    let builtins = ids("builtins")?;
+    let learned_terms = ids("learnedTerms")?;
+    let learned_rules = ids("learnedRules")?;
+    let regex = ids("regex")?;
+    k.selection_style = parse::<Option<_>>(&v["selection"])?.map(StyleId);
     k.active_style = parse::<Option<_>>(&v["active"])?.map(StyleId);
     for (id, name, description, instruction, pairs, lang) in
-        parse::<Vec<(_, _, _, _, Vec<(String, String)>, Option<_>)>>(&v["styles"])?
+        parse::<Vec<(u64, _, _, _, Vec<(String, String)>, Option<_>)>>(&v["styles"])?
     {
         let examples = pairs
             .into_iter()
             .map(|(input, output)| StyleExample { input, output })
             .collect();
+        let stored = &v["styleMetadata"][id.to_string()];
+        let metadata = if stored.is_null() {
+            StyleMetadata::default()
+        } else {
+            let mut metadata: StyleMetadata = parse(stored)?;
+            metadata.updated_at = stored["updatedAt"].as_i64().map(WallTimestamp);
+            if let Some(icon) = stored["iconPng"].as_str() {
+                if icon.len() > openless_domain_knowledge::MAX_ICON_BYTES.div_ceil(3) * 4 {
+                    return Err(Failure::Invalid);
+                }
+                metadata.icon_png = Some(STANDARD.decode(icon).map_err(|_| Failure::Invalid)?);
+            }
+            metadata
+        };
         k.styles.push(StylePack {
+            metadata: metadata.into(),
             id: StyleId(id),
+            builtin: builtins.contains(&id),
             document: StyleDocument {
+                selection_prompt: parse(&v["selectionPrompts"][id.to_string()])?,
                 name,
                 description,
                 instruction,
@@ -479,6 +672,7 @@ fn knowledge(db: &Connection) -> Db<KnowledgeState> {
     {
         k.vocabulary.push(VocabularyEntry {
             id: VocabularyId(id),
+            learned: learned_terms.contains(&id),
             term,
             pronunciation,
             language: lang.map(LanguageTag),
@@ -498,15 +692,24 @@ fn knowledge(db: &Connection) -> Db<KnowledgeState> {
     {
         k.corrections.push(CorrectionRule {
             id: CorrectionId(id),
+            learned: learned_rules.contains(&id),
+            is_regex: regex.contains(&id),
             original,
             replacement,
             language: lang.map(LanguageTag),
             enabled,
         })
     }
-    for (id, original, replacement, lang) in
-        parse::<Vec<(_, _, Option<_>, Option<_>)>>(&v["suggestions"])?
-    {
+    let mut suggestions = parse::<Vec<(_, _, Option<_>, Option<_>)>>(&v["suggestions"])?;
+    let offers: Option<Vec<u8>> = db
+        .query_row("SELECT payload FROM offers WHERE singleton=1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if let Some(bytes) = offers {
+        suggestions.append(&mut serde_json::from_slice(&bytes)?)
+    }
+    for (id, original, replacement, lang) in suggestions {
         let language = lang.map(LanguageTag);
         let change = match replacement {
             Some(replacement) => SuggestedChange::Correction {
@@ -521,6 +724,7 @@ fn knowledge(db: &Connection) -> Db<KnowledgeState> {
         };
         k.suggestions.push(KnowledgeSuggestion {
             id: SuggestionId(id),
+            record: parse::<Option<u64>>(&v["suggestionRecords"][id.to_string()])?.map(RecordId),
             change,
         });
     }
@@ -540,6 +744,28 @@ fn remove<T>(rows: &mut Vec<T>, matches: impl Fn(&T) -> bool) -> Db<()> {
     Ok(())
 }
 impl KnowledgeStore for Storage {
+    fn expression_profile(&self) -> BoxFuture<'_, Result<ExpressionProfile, KnowledgeStoreError>> {
+        Box::pin(async {
+            self.read_db(expression::read)
+                .map_err(|_| KnowledgeStoreError::Unavailable)
+        })
+    }
+    fn save_expression(
+        &self,
+        expected: Revision,
+        samples: Vec<ExpressionSample>,
+    ) -> BoxFuture<'_, Result<(), KnowledgeStoreError>> {
+        Box::pin(async move {
+            self.write_db(|db| expression::save(db, expected, &samples))
+                .map_err(|e| match e {
+                    Failure::Conflict(n) => KnowledgeStoreError::Conflict {
+                        current: Revision(n),
+                    },
+                    Failure::Invalid => KnowledgeStoreError::InvalidChange,
+                    _ => KnowledgeStoreError::Unavailable,
+                })
+        })
+    }
     fn load(&self) -> BoxFuture<'_, Result<KnowledgeState, KnowledgeStoreError>> {
         Box::pin(async {
             self.read_db(knowledge)
@@ -557,9 +783,37 @@ impl KnowledgeStore for Storage {
                 k.revision = Revision(check_revision(commit.expected_revision.0, k.revision.0)?);
                 for change in commit.changes {
                     match change {
+                        SaveCategory(category) => {
+                            upsert(&mut k.categories, category, |a, b| a.id == b.id)
+                        }
+                        DeleteCategory(id) => {
+                            remove(&mut k.categories, |c| c.id == id)?;
+                            k.memberships.retain(|(_, group)| group != &id);
+                        }
+                        SetMembership {
+                            application,
+                            category,
+                        } => {
+                            k.memberships.retain(|(app, _)| app != &application);
+                            k.unassigned.retain(|v| v != &application);
+                            if let Some(group) = category {
+                                k.memberships.push((application, group))
+                            } else {
+                                k.unassigned.push(application)
+                            }
+                        }
+                        SetStyleIcon { style, png } => {
+                            k.styles
+                                .iter_mut()
+                                .find(|p| p.id == style)
+                                .ok_or(Failure::Missing)?
+                                .metadata
+                                .icon_png = png
+                        }
                         SaveStyle(x) => upsert(&mut k.styles, x, |a, b| a.id == b.id),
                         DeleteStyle(id) => remove(&mut k.styles, |x| x.id == id)?,
                         SelectStyle(id) => k.active_style = id,
+                        SelectSelectionStyle(id) => k.selection_style = id,
                         SaveRoutingRule(x) => upsert(&mut k.routing_rules, x, |a, b| a.id == b.id),
                         DeleteRoutingRule(id) => remove(&mut k.routing_rules, |x| x.id == id)?,
                         SaveVocabulary(x) => upsert(&mut k.vocabulary, x, |a, b| a.id == b.id),
@@ -596,7 +850,15 @@ pub(super) fn validate(db: &Connection, id: &str) -> Db<()> {
             preferences(db)?;
         }
         "knowledge" => {
-            knowledge(db)?;
+            let incoming = knowledge(db)?;
+            if incoming
+                .styles
+                .iter()
+                .filter_map(|p| p.metadata.icon_png.as_deref())
+                .any(|png| !openless_domain_knowledge::valid_icon(png))
+            {
+                return Err(Failure::Invalid);
+            }
         }
         "channels" => {
             channels(db)?;

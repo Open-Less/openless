@@ -24,6 +24,7 @@ pub enum CommandError {
 /// Errors can be replayed. No raw transport responses, private data or host handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationError {
+    DeliveryUnknown,
     Conflict { current: Revision },
     Cancelled,
     Unavailable,

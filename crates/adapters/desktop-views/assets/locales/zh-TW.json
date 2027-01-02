@@ -1,0 +1,261 @@
+{
+  "appStyles": {
+    "browser": "瀏覽器應用程式識別碼（選填）",
+    "browserScene": "新增網站",
+    "domain": "網站網域"
+  },
+  "capsule": {
+    "deliveryComplete": "已插入"
+  },
+  "desktop": {
+    "hotkeyRetry": "重新註冊快捷鍵",
+    "notificationsOverflow": "9+",
+    "percent": "{{count}}%"
+  },
+  "desktopGuide": {
+    "collapse": "退出放大",
+    "expand": "放大影片",
+    "greetingName": "，{{name}}",
+    "inputMonitoringBody": "允許 OpenLess 在其他應用程式中回應快速鍵。",
+    "inputMonitoringHint": "在「輸入監控」中啟用 OpenLess，然後返回此頁面。",
+    "inputMonitoringTitle": "輸入監控",
+    "mute": "靜音",
+    "pause": "暫停",
+    "play": "播放",
+    "scopedAccessBody": "選擇允許 OpenLess 插入聽寫文字的 App。",
+    "seek": "播放進度",
+    "unmute": "取消靜音"
+  },
+  "diagnostics": {
+    "characters": "已選字元數 {{count}}",
+    "writable": "可插入文字"
+  },
+  "dsp": {
+    "band": "頻段 {{count}}",
+    "purevox": "PureVox",
+    "rnnoise": "RNNoise"
+  },
+  "history": {
+    "materialFile": "檔案",
+    "materialFolder": "資料夾",
+    "materialText": "文字"
+  },
+  "localAsr": {
+    "inUse": "此模型使用中，請先停止辨識再移除。",
+    "insufficientSpace": "儲存空間不足，請清理後再下載此模型。",
+    "integrityError": "模型驗證失敗，請重新下載。"
+  },
+  "marketplace": {
+    "likes": "{{count}} 人喜歡",
+    "summary": "簡介",
+    "tags": "標籤，以半形逗號分隔"
+  },
+  "overview": {
+    "localArchive": "本機封存"
+  },
+  "playback": {
+    "paused": "已暫停",
+    "playing": "播放中"
+  },
+  "protocol": {
+    "chat": "Chat Completions",
+    "messages": "Messages",
+    "responses": "Responses"
+  },
+  "qa": {
+    "addAttachment": "加入附件",
+    "failures": {
+      "unhealthyServer": "所選伺服器無法使用，請檢查連線。"
+    },
+    "voice": "語音輸入",
+    "webSearch": "允許搜尋網路"
+  },
+  "search": {
+    "bing": "Bing",
+    "brave": "Brave",
+    "freeSerp": "Free SERP",
+    "searx": "SearXNG",
+    "tavily": "Tavily"
+  },
+  "settings": {
+    "about": {
+      "installUpdate": "安裝更新",
+      "updateFailed": "無法驗證或安裝更新。"
+    },
+    "addArgument": "新增引數",
+    "argumentName": "參數名稱",
+    "argumentValue": "值",
+    "audioRetention": "錄音保留時間",
+    "channels": {
+      "removeHint": "從服務清單移除此管道？"
+    },
+    "codingAgent": "程式設計助理",
+    "codingAgentHint": "選擇專案並檢閱操作請求。",
+    "codingInstruction": "描述你想進行的變更",
+    "codingRun": "檢閱請求",
+    "codingWorkspace": "選擇專案資料夾",
+    "dataStorage": {
+      "unlimited": "永久保留"
+    },
+    "invalidNumber": "請輸入有效數字。",
+    "lessComputer": "Less Computer",
+    "lessComputerRun": "檢閱工具呼叫",
+    "mcpServer": "MCP 伺服器",
+    "mcpTool": "工具名稱",
+    "permissions": {
+      "systemAudio": "系統音訊"
+    },
+    "providers": {
+      "agentPlan": "Agent Plan",
+      "errors": {
+        "insufficientBalance": "服務供應商帳戶餘額不足，請檢查帳單。",
+        "serviceNotActivated": "請先在服務供應商帳戶中啟用此服務。"
+      },
+      "publicHeadersHint": "這些標頭會以一般設定儲存。請在驗證欄位中輸入金鑰和權杖。",
+      "reenterCredential": "請填妥此連線所需的所有憑證，再儲存。",
+      "secureHeaders": "驗證標頭（JSON）"
+    },
+    "recording": {
+      "capsuleScale": "膠囊大小",
+      "doubleTap": "點兩下",
+      "manualStart": "仍可使用錄音快速鍵手動開始聽寫。",
+      "microphoneReady": "麥克風已預熱",
+      "monitor": "測試麥克風",
+      "script": "中文簡繁轉換",
+      "scriptPreserve": "保留原文",
+      "simplified": "簡體中文",
+      "traditional": "繁體中文",
+      "voiceActivationPause": "暫停聆聽",
+      "voiceActivationResume": "恢復聆聽",
+      "wakeDescription": "在本機聆聽喚醒詞，聽到後開始聽寫。",
+      "wakeDownload": "下載 Zipformer",
+      "wakeModelMissing": "請先安裝本機 Zipformer 模型以使用語音喚醒。",
+      "wakePrivacy": "待機音訊僅在本機記憶體中處理，不會儲存或上傳。"
+    },
+    "remoteInput": {
+      "disconnect": "中斷連線",
+      "revoke": "撤銷裝置存取權",
+      "revokeConfirm": "此裝置必須重新配對才能再次連線。"
+    },
+    "riskBlocked": "此操作已被封鎖。",
+    "riskDestructive": "此操作可能永久刪除或覆寫資料。",
+    "riskEdit": "此操作可能變更檔案或設定。",
+    "riskRead": "唯讀",
+    "shortcuts": {
+      "computerPanel": "開啟 Less Computer",
+      "computerQuick": "Less Computer 快速操作",
+      "computerVoice": "Less Computer 語音輸入"
+    }
+  },
+  "shortcut": {
+    "alt": "Alt",
+    "control": "Ctrl",
+    "escape": "Esc",
+    "left": "左 {{key}}",
+    "meta": "Meta",
+    "right": "右 {{key}}",
+    "shift": "Shift"
+  },
+  "siwc": {
+    "saveToRefresh": "儲存管道後即可重新整理模型清單。"
+  },
+  "style": {
+    "pack": {
+      "outputLanguage": "輸出語言",
+      "saveCopy": "另存為新風格包"
+    }
+  },
+  "thinking": {
+    "high": "高",
+    "low": "低",
+    "medium": "中"
+  },
+  "tier": {
+    "fast": "快速",
+    "flex": "Flex",
+    "priority": "優先",
+    "standard": "標準"
+  },
+  "uiRefinement": {
+    "fontCjk": "PingFang · Microsoft YaHei",
+    "fontHumanist": "Avenir Next · Aptos",
+    "fontMenlo": "Menlo · Consolas",
+    "fontMono": "SF Mono · Cascadia Code",
+    "fontSerif": "New York · Georgia",
+    "fontSong": "Songti · SimSun"
+  },
+  "vaultSync": {
+    "accept": "同意並繼續",
+    "disclosure": "OpenLess 會先在此裝置上加密所選資料，再上傳至上方顯示的儲存位置。已配對的裝置可以解密這些資料。若勾選憑證，憑證也會同步到這些裝置。請妥善保管復原短語。",
+    "disclosureVersion": "同步說明版本 {{count}}",
+    "reconnectExpired": "復原金鑰驗證已過期，請重新驗證。"
+  },
+  "vocab": {
+    "pronunciation": "讀音（選填）"
+  },
+  "gallery": {
+    "accurate": "精準",
+    "balanced": "均衡",
+    "busy": "切換忙碌",
+    "buttons": "按鈕矩陣",
+    "checkbox": "核取方塊",
+    "colors": "語意色彩",
+    "confirm": "快顯確認",
+    "confirmed": "已確認",
+    "controls": "控制項",
+    "disclose": "切換展開",
+    "disclosureBody": "展開動畫遵循減少動態效果設定。",
+    "done": "成功提示",
+    "empty": "顯示空狀態",
+    "emptyHint": "只需一個清楚的下一步操作。",
+    "error": "錯誤提示",
+    "fast": "快速",
+    "feedback": "回饋與浮層",
+    "ghost": "透明",
+    "icons": "圖示與動效",
+    "input": "試試在這裡輸入…",
+    "noItems": "尚無內容",
+    "open": "開啟",
+    "primary": "主要",
+    "random": "隨機更新",
+    "replay": "全部重播",
+    "sample": "清晰自然的語音輸入",
+    "secondary": "次要",
+    "skeleton": "顯示骨架畫面",
+    "spacing": "圓角與間距",
+    "subtle": "柔和",
+    "title": "元件庫",
+    "toggle": "開關範例",
+    "tokens": "設計變數",
+    "type": "字級層次",
+    "warning": "警告提示"
+  },
+  "motion": {
+    "replay": "重播",
+    "reset": "重設",
+    "title": "動效",
+    "toast": "提示列",
+    "tuning": "動效調整",
+    "menu": "選單",
+    "submenu": "子選單",
+    "panel": "面板",
+    "preview": "預覽",
+    "toolbar": "工具列",
+    "tooltip": "工具提示",
+    "accordion": "折疊面板",
+    "list": "清單",
+    "page": "頁面",
+    "bounce": "回彈",
+    "damping": "阻尼",
+    "dampingRatio": "阻尼比",
+    "delay": "延遲",
+    "duration": "時長",
+    "lag": "落後",
+    "offset": "位移",
+    "scale": "初始縮放",
+    "slide": "滑動",
+    "speed": "速度",
+    "squash": "壓縮",
+    "stagger": "錯開"
+  }
+}

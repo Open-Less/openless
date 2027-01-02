@@ -179,23 +179,43 @@ impl Binding {
 fn affected(projection: &Projection, feature: Feature) -> bool {
     matches!(
         (projection, feature),
-        (Projection::Lifecycle(_), Feature::Lifecycle)
-            | (Projection::Dictation(_), Feature::Dictation)
-            | (
-                Projection::Providers(_) | Projection::LocalModels(_),
-                Feature::Providers
-            )
-            | (
-                Projection::History(_)
-                    | Projection::Records(_)
-                    | Projection::Activity(_)
-                    | Projection::Usage(_),
-                Feature::History
-            )
-            | (Projection::Knowledge(_), Feature::Knowledge)
-            | (Projection::Assist(_), Feature::Assist)
+        (
+            Projection::Overview { .. },
+            Feature::Providers | Feature::History
+        ) | (
+            Projection::Lifecycle(_)
+                | Projection::Preferences(_)
+                | Projection::Guide(_)
+                | Projection::Permissions(_)
+                | Projection::Microphones(_),
+            Feature::Lifecycle
+        ) | (
+            Projection::Dictation(_) | Projection::DictationActivity(_) | Projection::Standby(_),
+            Feature::Dictation
+        ) | (
+            Projection::Providers(_) | Projection::LocalModels(_),
+            Feature::Providers
+        ) | (
+            Projection::History(_)
+                | Projection::UnsavedDictations(_)
+                | Projection::RecordMaterials { .. }
+                | Projection::Report(_)
+                | Projection::Records(_)
+                | Projection::Activity(_)
+                | Projection::Usage(_),
+            Feature::History
+        ) | (
+            Projection::StyleRuntime(_),
+            Feature::Knowledge | Feature::Lifecycle
+        ) | (
+            Projection::Knowledge(_) | Projection::Expression(_),
+            Feature::Knowledge
+        ) | (Projection::Assist(_), Feature::Assist)
             | (Projection::Remote(_), Feature::Remote)
-            | (Projection::Sync(_), Feature::Sync)
+            | (
+                Projection::Sync(_) | Projection::SyncDetails(_),
+                Feature::Sync
+            )
             | (Projection::Marketplace(_), Feature::Marketplace)
     )
 }

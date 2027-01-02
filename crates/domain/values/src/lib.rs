@@ -31,7 +31,7 @@ pub trait Stream {
 
 macro_rules! identifiers {
     ($($name:ident),+ $(,)?) => {$(
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
         pub struct $name(pub u64);
     )+};
 }
@@ -58,7 +58,7 @@ pub struct MonotonicTick(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WallTimestamp(pub i64);
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LanguageTag(pub String);
 
 #[derive(Clone, Debug, PartialEq, Eq)]

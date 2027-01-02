@@ -64,6 +64,7 @@ fn pin(s: &str) -> ProtectedInput {
 }
 fn enable(pin_text: &str) -> RemoteCommand {
     RemoteCommand::EnablePairing {
+        generation: openless_values::Generation(1),
         pin: pin(pin_text),
         expires_at: MonotonicTick(120_000_000_000),
     }
@@ -296,4 +297,21 @@ fn distributed_attempt_budget_spans_clock_boundaries_and_slow_verification_canno
         Err(RemoteError::SessionExpired)
     ));
     assert_eq!(remote.state(), RemoteState::Offline);
+}
+
+#[test]
+fn host_can_share_owned_vault_with_authenticator_and_retire_the_pairing_code() {
+    use std::sync::Arc;
+    let vault: Arc<dyn CredentialVault> = Arc::new(Vault::default());
+    let verifier: Arc<dyn PairingAuthenticator> = Arc::new(PinVerifier(vault.clone()));
+    let key = run(vault.store(SecretPurpose::RemotePairing, pin("024680"))).unwrap();
+    assert_eq!(
+        run(verifier.verify(key.clone(), pin("024680"))),
+        Ok(PairingDecision::Accepted)
+    );
+    run(vault.remove(key.clone())).unwrap();
+    assert_eq!(
+        run(verifier.verify(key, pin("024680"))),
+        Err(RemoteError::AuthenticationUnavailable)
+    );
 }

@@ -3,22 +3,25 @@
 //! and feeds revisions and completion back with the original request identity.
 //! Event timestamps and audio sample counts are the only clocks.
 mod audio;
+mod dsp;
+mod voice;
+pub use voice::VoiceCommands;
 mod delivery;
+pub use delivery::CaretHandoff;
 mod keys;
+mod materials;
+pub use materials::Materials;
 mod pipeline;
-pub use audio::wav;
+mod strategy;
+pub use audio::{Normalizer, wav};
 use keys::Action;
+pub use keys::GestureRecognizer;
 use openless_dictation_contract::*;
 use openless_providers_contract::*;
 use openless_values::*;
+pub use strategy::{PolishRequestOverrides, StrategyDecision, StrategyInput, evaluate_strategy};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Script {
-    #[default]
-    Preserve,
-    Simplified,
-    Traditional,
-}
+pub use openless_dictation_contract::Script;
 
 #[derive(Clone, Default)]
 pub struct Settings {
@@ -27,8 +30,12 @@ pub struct Settings {
     pub quick_translate: Option<(LanguageTag, u8)>,
     pub silence_ms: Option<u32>,
     pub segment_seconds: Option<u16>,
+    pub stable_transcription: bool,
     pub echo_cancellation: bool,
     pub noise_reduction: bool,
+    pub dsp: DspSettings,
+    pub polish_skip_chars: u32,
+    pub working_languages: Vec<LanguageTag>,
     pub script: Script,
     pub language: Option<LanguageTag>,
     pub vocabulary: Vec<String>,
@@ -101,7 +108,7 @@ pub struct Engine {
     delivery: delivery::Delivery,
 }
 
-fn valid_language(tag: &LanguageTag) -> bool {
+pub fn valid_language(tag: &LanguageTag) -> bool {
     let mut parts = tag.0.split('-');
     tag.0.len() <= 63
         && parts
@@ -127,6 +134,7 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|l| !valid_language(l))
             || matches!(settings.segment_seconds, Some(0 | 61..))
+            || !dsp::validate(&settings.dsp)
             || settings.silence_ms == Some(0)
         {
             return Err(Error::InvalidSettings);
@@ -144,6 +152,31 @@ impl Engine {
             delivery: delivery::Delivery::default(),
         })
     }
+    /// Continue the session sequence without sharing audio, processing or
+    /// delivery authority with the previous recording.
+    pub fn successor(&self) -> Result<Self, Error> {
+        if !matches!(self.state, DictationState::Processing { .. }) {
+            return Err(Error::InvalidTransition);
+        }
+        let mut next = Self::new(self.settings.clone())?;
+        next.session = self.session;
+        next.voice = self.voice;
+        Ok(next)
+    }
+
+    pub fn configure(&mut self, settings: Settings) -> Result<(), Error> {
+        if self.activation.is_some() {
+            return Err(Error::InvalidTransition);
+        }
+        let updated = Self::new(settings)?;
+        if self.settings.shortcut != updated.settings.shortcut {
+            self.keys = keys::Keys::default();
+        }
+        self.capture = audio::Capture::default();
+        self.settings = updated.settings;
+        Ok(())
+    }
+
     pub fn state(&self) -> &DictationState {
         &self.state
     }
@@ -168,28 +201,26 @@ impl Engine {
         &mut self,
         activation: Activation,
         target: DictationTarget,
-        from_preroll: bool,
+        verified: bool,
     ) -> Result<(), Error> {
-        if self.activation.is_some() || (activation == Activation::Voice && !self.voice) {
+        if self.activation.is_some()
+            || (activation == Activation::Voice && (!self.voice || !verified))
+        {
             return Err(Error::InvalidTransition);
         }
         if !valid_target(&target) {
             return Err(Error::InvalidSettings);
         }
-        // A manually opened microphone must not accept queued preroll events.
-        let step = if self.voice && !from_preroll { 2 } else { 1 };
         self.session = SessionId(
             self.session
                 .0
-                .checked_add(step)
+                .checked_add(1)
                 .ok_or(Error::InvalidTransition)?,
         );
         self.end = None;
         self.activation = Some(activation);
         self.keys.reset_shift();
-        if !from_preroll {
-            self.capture = audio::Capture::default();
-        }
+        self.capture = audio::Capture::default();
         self.pipeline = pipeline::Pipeline::default();
         self.delivery = delivery::Delivery::default();
         self.state = DictationState::Listening {
@@ -220,6 +251,18 @@ impl Engine {
 
     pub fn command(&mut self, cmd: DictationCommand) -> Result<(), Error> {
         match cmd {
+            // The application owns preview streams. They cannot drive dictation.
+            DictationCommand::MonitorMicrophone => return Err(Error::InvalidTransition),
+            DictationCommand::StartNote => {
+                return self.start(
+                    Activation::Manual,
+                    DictationTarget {
+                        style: StyleTarget::SkipAutomatic,
+                        translate_to: None,
+                    },
+                    false,
+                );
+            }
             DictationCommand::SetShortcut(s) => {
                 if !keys::valid(&s) {
                     return Err(Error::InvalidSettings);
@@ -230,13 +273,8 @@ impl Engine {
                 self.settings.shortcut = Some(s);
                 self.keys = keys::Keys::default();
             }
-            DictationCommand::SetVoiceActivation(enabled) => {
-                if self.activation.is_none() && self.voice && !enabled {
-                    self.session = self.input_session().ok_or(Error::InvalidTransition)?;
-                    self.capture = audio::Capture::default();
-                }
-                self.voice = enabled;
-            }
+            DictationCommand::SetVoiceActivation(enabled) => self.voice = enabled,
+            DictationCommand::SetStandby(_) => return Err(Error::InvalidTransition),
             DictationCommand::Start { activation, target } => {
                 return self.start(activation, target, false);
             }
@@ -274,7 +312,7 @@ impl Engine {
             }
             DictationCommand::Cancel(session) => {
                 self.check(session)?;
-                if matches!(self.state, DictationState::Delivering { .. }) {
+                if self.committed() || matches!(self.state, DictationState::Delivering { .. }) {
                     return Err(Error::InvalidTransition);
                 }
                 self.terminate(End::Cancelled);
@@ -338,15 +376,31 @@ impl Engine {
         }
     }
 
-    /// Identity for AudioCapture and EchoReference, including voice activation preroll.
-    pub fn input_session(&self) -> Option<SessionId> {
-        if matches!(self.state, DictationState::Listening { .. }) {
-            Some(self.session)
-        } else if self.activation.is_none() && self.voice {
-            self.session.0.checked_add(1).map(SessionId)
-        } else {
-            None
+    /// A completed on-device utterance is the only automatic start authority.
+    /// Standby PCM never enters this engine.
+    pub fn wake(&mut self, phrase: &str, utterance: &str) -> Result<bool, Error> {
+        if !VoiceCommands::matches_wake(phrase, utterance)? {
+            return Ok(false);
         }
+        self.start(Activation::Voice, self.default_target(), true)?;
+        Ok(true)
+    }
+    pub fn eligible_for_materials(&self) -> bool {
+        matches!(
+            self.activation,
+            Some(
+                Activation::Manual
+                    | Activation::Voice
+                    | Activation::Shortcut(Gesture::Hold | Gesture::Toggle)
+            )
+        ) && self.scene().is_some()
+    }
+    pub fn toggle_session(&self) -> bool {
+        matches!(self.state, DictationState::Listening { .. })
+            && self.activation == Some(Activation::Shortcut(Gesture::Toggle))
+    }
+    pub fn input_session(&self) -> Option<SessionId> {
+        matches!(self.state, DictationState::Listening { .. }).then_some(self.session)
     }
     pub fn reference(&mut self, session: SessionId, frame: AudioFrame) -> Result<(), Error> {
         if Some(session) != self.input_session() {
@@ -358,17 +412,30 @@ impl Engine {
         Ok(())
     }
     pub fn audio(&mut self, session: SessionId, frame: AudioFrame) -> Result<(), Error> {
+        self.audio_with(session, frame, None, false)
+    }
+    pub fn activated_by_voice(&self) -> bool {
+        self.activation == Some(Activation::Voice)
+    }
+    pub fn audio_with(
+        &mut self,
+        session: SessionId,
+        frame: AudioFrame,
+        host: Option<&dyn CaptureEffects>,
+        archive: bool,
+    ) -> Result<(), Error> {
         if Some(session) != self.input_session() {
             return Err(Error::Stale);
         }
-        let armed = self.activation.is_none();
-        let voice = armed || self.activation == Some(Activation::Voice);
-        if let Err(error) = self.capture.push(frame, &self.settings, armed, voice) {
+        let voice = self.activation == Some(Activation::Voice);
+        if let Err(error) = self.capture.push(
+            frame,
+            &self.settings,
+            voice,
+            host.map(|h| (session, h, archive)),
+        ) {
             self.capture_failed(session, error)?;
             return Err(Error::Audio(error));
-        }
-        if armed && self.capture.speech {
-            self.start(Activation::Voice, self.default_target(), true)?;
         }
         if let DictationState::Listening {
             level_per_mille, ..
@@ -386,6 +453,41 @@ impl Engine {
 
     /// Pull after each frame, stop or completion. Resolve style against the active
     /// session, including bypass of automatic routing. One stream runs at a time.
+    pub fn has_unprocessed_audio(&self) -> bool {
+        !self.capture.empty() && self.pipeline.ready()
+    }
+    pub fn begin_live(&mut self, id: SessionId) -> Result<SequenceNo, Error> {
+        self.check(id)?;
+        self.pipeline.begin_live()
+    }
+    pub fn live_samples(
+        &mut self,
+        id: SessionId,
+        already: usize,
+    ) -> Result<(NormalizedPcm, bool), Error> {
+        self.check(id)?;
+        let translating = matches!(&self.state,DictationState::Listening{target,..}|DictationState::Processing{target,..} if target.translate_to.is_some());
+        let seconds = self
+            .settings
+            .segment_seconds
+            .unwrap_or(if translating { 5 } else { 60 });
+        Ok(self.capture.window(
+            (usize::from(seconds) * audio::RATE).saturating_sub(already),
+            translating,
+        ))
+    }
+    pub fn render_live(
+        &mut self,
+        style: impl FnOnce(&StyleTarget) -> Option<String>,
+    ) -> Result<Option<Request>, Error> {
+        let target = match &self.state {
+            DictationState::Processing { target, .. }
+            | DictationState::Listening { target, .. } => target,
+            _ => return Err(Error::InvalidTransition),
+        };
+        self.pipeline
+            .next(self.session, target, &self.settings, style, || None)
+    }
     pub fn next_request(
         &mut self,
         style: impl FnOnce(&StyleTarget) -> Option<String>,
@@ -402,7 +504,15 @@ impl Engine {
             .unwrap_or(if translating { 5 } else { 60 });
         self.pipeline
             .next(self.session, target, &self.settings, style, || {
-                self.capture.take(seconds, finished, translating)
+                if self.settings.stable_transcription {
+                    if !finished || self.capture.empty() {
+                        None
+                    } else {
+                        Some(self.capture.drain())
+                    }
+                } else {
+                    self.capture.take(seconds, finished, translating)
+                }
             })
     }
 
@@ -416,6 +526,39 @@ impl Engine {
         self.pipeline.update(session, sequence, revision)
     }
 
+    /// A standalone finish command ends input without becoming a transcript
+    /// segment or cancelling the words rendered in previous windows.
+    pub fn finish_command(
+        &mut self,
+        session: SessionId,
+        sequence: SequenceNo,
+    ) -> Result<(), Error> {
+        self.check(session)?;
+        if !self.activated_by_voice() {
+            return Err(Error::InvalidTransition);
+        }
+        self.pipeline.discard_command(sequence)?;
+        self.capture = audio::Capture::default();
+        if self.pipeline.output.is_empty() {
+            self.terminate(End::Cancelled);
+            return Err(Error::Provider(ProviderError::Cancelled));
+        }
+        if matches!(self.state, DictationState::Listening { .. }) {
+            self.command(DictationCommand::Stop(session))?;
+        }
+        Ok(())
+    }
+    /// When document permission expires during generation the recognized
+    /// words are still the user's own audio. Discard the contextual request.
+    pub fn retain_unpolished(
+        &mut self,
+        session: SessionId,
+        sequence: SequenceNo,
+    ) -> Result<(), Error> {
+        self.check(session)?;
+        self.pipeline
+            .retain_unpolished(sequence, self.settings.script)
+    }
     pub fn complete(
         &mut self,
         session: SessionId,
@@ -427,7 +570,7 @@ impl Engine {
             .pipeline
             .complete(sequence, status, self.settings.script);
         if let Err(error @ Error::Provider(cause)) = result {
-            self.terminate(if cause == ProviderError::Cancelled {
+            self.terminate(if cause == ProviderError::Cancelled && !self.committed() {
                 End::Cancelled
             } else {
                 End::Failed(error)
@@ -456,14 +599,7 @@ impl Engine {
         if Some(session) != self.input_session() {
             return Err(Error::Stale);
         }
-        if self.activation.is_none() {
-            self.session = session;
-            self.capture = audio::Capture::default();
-            self.end = Some(End::Failed(Error::Audio(error)));
-            self.state = DictationState::Idle;
-        } else {
-            self.terminate(End::Failed(Error::Audio(error)));
-        }
+        self.terminate(End::Failed(Error::Audio(error)));
         Ok(())
     }
 }

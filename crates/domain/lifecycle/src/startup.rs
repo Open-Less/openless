@@ -74,6 +74,14 @@ impl PermissionGate {
 
     pub async fn recheck(&mut self, manager: &dyn PermissionManager) {
         self.observations.clear();
+        // Document access is distinct from the input event tap. Its absence
+        // allows recording with clipboard-only delivery.
+        if self.platform == Platform::MacOs {
+            self.observations.push((
+                Permission::DocumentAccess,
+                manager.status(Permission::DocumentAccess).await,
+            ));
+        }
         for &permission in self.platform.required_permissions() {
             self.observations
                 .push((permission, manager.status(permission).await));

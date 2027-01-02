@@ -71,6 +71,11 @@ Focus *ol_capture(wchar_t **selected) {
     return new Focus(f);
 }
 void ol_release(Focus *f) { delete f; }
+Focus *ol_continuation(Focus *f) {
+    Focus next;
+    if(f->terminal || !capture(next) || !same(*f,next) || next.start!=next.end || next.end!=f->editedEnd) return nullptr;
+    return new Focus(next);
+}
 wchar_t *ol_scene(Focus *f,bool *terminal) {
     Focus current;
     if (!capture(current) || !same(*f,current)) return nullptr;
@@ -138,11 +143,10 @@ int ol_replace(Focus *f,const wchar_t *replacement,Focus **next) {
     Focus current;
     if(!capture(current)||!same(*f,current)) return 0;
     if(f->terminal){
-        if(!ol_copy(replacement))return -2;
-        if(!capture(current)||!same(*f,current)) return -2;
+        if(!ol_copy(replacement))return -1;
+        if(!capture(current)||!same(*f,current)) return 0;
         // Address the captured console window instead of injecting global keystrokes.
-        PostMessageW(f->control,WM_PASTE,0,0);
-        return -2;
+        return PostMessageW(f->control,WM_PASTE,0,0) ? -2 : -1;
     }
     if(GetWindowLongW(f->control,GWL_STYLE)&ES_READONLY)return -1;
     DWORD_PTR result=0;

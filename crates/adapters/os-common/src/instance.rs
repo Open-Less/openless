@@ -9,13 +9,16 @@ use std::{
     time::Duration,
 };
 
-const INTENTS: [CliIntent; 6] = [
+// Append only. A secondary may be newer than the running primary.
+const INTENTS: [CliIntent; 8] = [
     CliIntent::ShowMain,
     CliIntent::OpenSettings,
     CliIntent::StartDictation,
     CliIntent::StopDictation,
     CliIntent::CancelDictation,
     CliIntent::Quit,
+    CliIntent::ToggleDictation,
+    CliIntent::ToggleQa,
 ];
 const OFFLINE: PlatformError = PlatformError::InstanceUnreachable;
 

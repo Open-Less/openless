@@ -1,9 +1,13 @@
 mod catalog;
 mod package;
 pub use catalog::{Package, Payload, WHISPER_TREE};
+mod inspection;
 mod runtime;
+mod sherpa;
+mod zipformer;
 pub use package::HttpsDownloads;
-pub use runtime::WhisperCli;
+pub use runtime::{SpeechModel, WhisperCli};
+pub use sherpa::SherpaEngine;
 
 use crate::stream::produce;
 use openless_providers_contract::{LocalModelError::*, *};
@@ -24,9 +28,15 @@ pub trait Downloads: Send + Sync {
 }
 
 pub trait SpeechEngine: Send + Sync {
+    /// Reject unavailable engines and incompatible verified packages during
+    /// channel probing, before accepting microphone input.
+    fn check(&self, _model: &SpeechModel) -> Result<(), LocalModelError> {
+        Ok(())
+    }
+
     fn transcribe(
         &self,
-        model: PathBuf,
+        model: SpeechModel,
         pcm: NormalizedPcm,
         language: Option<LanguageTag>,
         vocabulary: Vec<String>,
@@ -60,6 +70,7 @@ struct Store {
     _lock: File,
     index: PathBuf,
     roots: HashMap<u64, PathBuf>,
+    default_location: LocationId,
     packages: Vec<Package>,
     downloads: Arc<dyn Downloads>,
     engine: Arc<dyn SpeechEngine>,
@@ -117,6 +128,7 @@ impl LocalModels {
             _lock: lock,
             index,
             roots: locations,
+            default_location: LocationId(location),
             packages,
             downloads,
             engine,
@@ -318,10 +330,23 @@ impl LocalModelCatalog for LocalModels {
                 .filter(|_| after + items.len() < self.0.packages.len())
                 .map(|m| PageCursor(m.id.0.clone()));
             Ok(LocalModelCatalogPage {
+                default_location: self.0.default_location,
                 location,
                 models: Page { items, next },
             })
         })
+    }
+    fn inspect(
+        &self,
+        model: LocalModelId,
+    ) -> BoxFuture<'_, Result<LocalModelDetails, LocalModelError>> {
+        Box::pin(self.inspect_model(model))
+    }
+    fn test(
+        &self,
+        model: InstalledModel,
+    ) -> BoxFuture<'_, Result<LocalModelTest, LocalModelError>> {
+        Box::pin(self.test_sample(model))
     }
     fn change(
         &self,

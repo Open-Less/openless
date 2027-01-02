@@ -24,6 +24,7 @@ impl Vault {
     fn key(&self, purpose: SecretPurpose) -> ItemKey {
         let account = match purpose {
             SecretPurpose::Provider(id) => format!("provider.{}", id.0),
+            SecretPurpose::SearchProvider => "web.search".into(),
             SecretPurpose::SyncAccount => "sync.account".into(),
             SecretPurpose::SyncDevice => "sync.device".into(),
             SecretPurpose::Marketplace => "marketplace".into(),
@@ -36,13 +37,13 @@ impl Vault {
     }
     fn lookup(&self, reference: CredentialRef) -> Result<ItemKey, CredentialError> {
         let account = reference
-            .0
+            .slot()
             .strip_prefix(&self.namespace)
             .and_then(|s| s.strip_prefix('/'))
             .ok_or(CredentialError::Missing)?;
         if !matches!(
             account,
-            "sync.account" | "sync.device" | "marketplace" | "remote.pairing"
+            "sync.account" | "sync.device" | "marketplace" | "remote.pairing" | "web.search"
         ) && !account
             .strip_prefix("provider.")
             .and_then(|s| s.parse::<u64>().ok())
@@ -52,7 +53,7 @@ impl Vault {
         }
         Ok(ItemKey {
             namespace: self.namespace.clone(),
-            account: account.into(),
+            account: reference.0[self.namespace.len() + 1..].to_owned(),
         })
     }
     pub fn read_provider(
@@ -62,10 +63,10 @@ impl Vault {
     ) -> VaultResult<'static, ProtectedValue> {
         Box::pin(async move {
             let key = self.key(SecretPurpose::Provider(channel));
-            if reference(&key) != id {
+            if reference(&key).0 != id.slot() {
                 return Err(CredentialError::PermissionDenied);
             }
-            self.items.read(key).await
+            self.items.read(self.lookup(id)?).await
         })
     }
     /// Import a field extracted in memory from a legacy multi-account keychain item.
@@ -100,6 +101,35 @@ fn reference(key: &ItemKey) -> CredentialRef {
 }
 
 impl CredentialVault for Vault {
+    fn belongs_to(&self, purpose: SecretPurpose, reference: &CredentialRef) -> bool {
+        self.reference(purpose).0 == reference.slot()
+    }
+    fn stage(
+        &self,
+        purpose: SecretPurpose,
+        input: ProtectedInput,
+    ) -> VaultResult<'_, CredentialRef> {
+        Box::pin(async move {
+            if !matches!(
+                purpose,
+                SecretPurpose::Provider(_)
+                    | SecretPurpose::SyncAccount
+                    | SecretPurpose::SearchProvider
+            ) || input.0.is_empty()
+            {
+                return Err(CredentialError::PermissionDenied);
+            }
+            // The configuration transaction is the only publisher. A failed
+            // draft never overwrites the value currently used by a reader.
+            let mut key = self.key(purpose);
+            key.account.push('#');
+            key.account
+                .push_str(&uuid::Uuid::new_v4().simple().to_string());
+            let id = reference(&key);
+            self.items.write(key, ProtectedValue(input.0)).await?;
+            Ok(id)
+        })
+    }
     fn store(
         &self,
         purpose: SecretPurpose,
