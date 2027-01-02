@@ -1,6 +1,7 @@
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
+import { panelLayout } from '../../inputmethod/PanelLayout'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
@@ -15,9 +16,13 @@ const IME_FONT: string = 'HarmonyOS Sans'
 // scaled into the requested render box, so the icon really grows/shrinks
 // with the keyboard height (setting only Path width/height never scales
 // the command coordinates).
-const SPACE_PATH_BOX_W: number = 76
+const SPACE_PATH_BOX_W: number = 82
 const SPACE_PATH_BOX_H: number = 26
-const SPACE_PATH_COMMANDS: string = 'M6 6 V14 A6 6 0 0 0 12 20 H64 A6 6 0 0 0 70 14 V6'
+const SPACE_PATH_COMMANDS: string = 'M6 6 V14 A6 6 0 0 0 12 20 H70 A6 6 0 0 0 76 14 V6'
+
+function punctuationSwipe(dx: number, up: number, distance: number): boolean {
+  return distance > 0 && up >= distance && up > Math.abs(dx) * 1.4
+}
 
 function pathNumber(value: number): string {
   const rounded: number = Math.round(value * 100) / 100
@@ -93,6 +98,7 @@ function modeFloatOverlay(args: ModeFloatOverlayArgs) {
       .onTouch((e: TouchEvent) => {
         e.stopPropagation()
         if (e.type === TouchType.Down) args.onClose()
+        else if (e.type === TouchType.Up || e.type === TouchType.Cancel) { e.stopPropagation(); args.onClose() }
       })
     ImeModeSwitcher({
       currentKeyboard: args.currentKeyboard,
@@ -102,9 +108,10 @@ function modeFloatOverlay(args: ModeFloatOverlayArgs) {
     })
       .width(args.cardWidth).height(args.cardHeight)
       .backgroundColor(ImeTheme.elevated)
-      .borderRadius(14)
+      .borderRadius(10)
       .border({ width: 0.5, color: ImeTheme.separator })
-      .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      // 小艺模式浮层阴影极淡：只有一层很轻的投影，避免厚重黑边。
+      .shadow({ radius: 6, color: '#14000000', offsetX: 0, offsetY: 1 })
       .hitTestBehavior(HitTestMode.Default)
       .position({ x: args.cardX, y: args.cardY })
   }
@@ -120,17 +127,19 @@ export struct ImeKey {
   @Prop label: string = ''
   @Prop legend: string = ''
   @Prop hint: string = ''
-  // HM-V3: hide only the painted hint (e.g. top-row digits duplicated by the
-  // independent number row, Android ImeKeyLabels.secondary) while keeping the
-  // hint string as the live swipe-up/long-press gesture target.
+  // An independent number row hides duplicate digits in both the legend and
+  // the hold menu. Swipe-up still uses the original hint.
   @Prop hideHint: boolean = false
   // HM-V3: enable Android-style long-press choice strip ([UPPER, secondary, lower]).
   @Prop slideChoices: boolean = false
   @Prop preview: boolean = false
+  @Prop suppressTapPreview: boolean = false
+  @Prop previewLetter: string = ''
   @Prop edge: number = 0
   @Prop shiftState: number = -1
   @Prop language: boolean = false
   @Prop punctuation: boolean = false
+  onAlternateMark?: (mark: string) => void
   @State alternate: string = ''
   @State choiceOpen: boolean = false
   @State choiceItems: string[] = []
@@ -163,6 +172,7 @@ export struct ImeKey {
     // the window overlay and the inline fallback, without guarding a new tap.
     if (!this.modeTap) return
     this.modeOpen = false
+    imeStorage.setOrCreate('modeFloatOpen', false)
     this.modeGuardUntil = 0
     this.hideModeOverlay()
   }
@@ -194,10 +204,12 @@ export struct ImeKey {
   private openMode(): void {
     this.consumed = true
     this.modeOpen = true
+    imeStorage.setOrCreate('modeFloatOpen', true)
     this.showModeOverlay()
   }
   private closeFloat(): void {
     this.modeOpen = false
+    imeStorage.setOrCreate('modeFloatOpen', false)
     this.hideModeOverlay()
     // Swallow the remainder of the dismissing gesture if its Down/Up still
     // bubbles to this key's root onTouch.
@@ -207,9 +219,9 @@ export struct ImeKey {
     const args = new ModeFloatOverlayArgs()
     args.currentKeyboard = this.currentKeyboard
     args.cardWidth = this.modeFloatWidth()
-    args.cardHeight = this.modeFloatHeight()
+    args.cardHeight = this.modeCardHeight()
     args.cardX = this.modeFloatX()
-    args.cardY = Math.max(0, this.anchorTop - args.cardHeight - 8)
+    args.cardY = this.modeCardY(args.cardHeight)
     args.onChoose = (id: string) => { this.closeFloat(); this.chooseMode(id) }
     args.onClose = () => { this.closeFloat() }
     args.onResize = () => { this.closeFloat(); this.onResizeKeyboard() }
@@ -231,7 +243,7 @@ export struct ImeKey {
       }
       this.overlayFailed = false
     } catch (_) {
-      this.overlayContent = undefined
+      this.hideModeOverlay()
       this.overlayFailed = true
     }
   }
@@ -250,7 +262,7 @@ export struct ImeKey {
         // A press that started on the cap face toggles the float shut;
         // a press bubbling up from inside the card is the card's own
         // click (choose/close) and must not toggle anything here.
-        if (this.capPressed) { this.modeOpen = false; this.hideModeOverlay() }
+        if (this.capPressed) this.closeFloat()
         return
       }
       this.openMode(); return
@@ -267,6 +279,20 @@ export struct ImeKey {
   // instead of the "空格" word, so every layer shows an icon, never the word.
   // Every space cap, numeric page included, still long-presses for voice.
   @Prop micSpace: boolean = true
+  @Prop symbolSpace: boolean = false
+  @Prop splitSpace: boolean = false
+  @Prop spaceLayout: string = 'standard'
+
+  private micSlotWidth(): number {
+    if (this.symbolSpace && this.keyWidth > 0) return this.keyWidth * 0.143
+    if (this.spaceLayout === 't9' && this.keyWidth > 0) return this.keyWidth * 0.27
+    if (this.numeric && this.keyWidth > 0) return this.keyWidth * 0.35
+    if (this.keyWidth <= 0) return 28
+    if (this.splitSpace) return this.keyWidth * 0.85
+    if (this.spaceLayout === 'floating') return this.keyWidth * 0.45
+    if (this.spaceLayout === 'onehand') return this.keyWidth * 0.74
+    return Math.min(42, this.keyWidth * 0.55)
+  }
   // 回车/确认键: plain (non-green) cap with the enter arrow glyph, never the
   // word "返回". The green cap belongs to the return-to-main-keyboard key.
   @Prop enterGlyph: boolean = false
@@ -278,10 +304,12 @@ export struct ImeKey {
   // cap (HM-Fix-3); the enter key beside it stays a plain cap.
   @Prop numericEnter: boolean = false
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
+  @LocalStorageProp('swipeDistance') swipeDistance: number = 26
   @LocalStorageProp('keyFontSize') preferredFont: number = 22
   @LocalStorageProp('keyPopup') popup: boolean = true
   @LocalStorageProp('secondaryPreview') showHint: boolean = true
   @LocalStorageProp('holdDelay') delay: number = 350
+  @LocalStorageProp('voiceHoldDelay') voiceDelay: number = 250
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('inkActive') inkStroke: boolean = false
   @State pressed: boolean = false
@@ -315,10 +343,13 @@ export struct ImeKey {
     // off the window and breaking its hit region.
     const top: number = Number(area.globalPosition.y)
     const left: number = Number(area.globalPosition.x)
+    const reposition = this.modeOpen && !!this.overlayContent && Number.isFinite(top) && Number.isFinite(left) &&
+      Number.isFinite(width) && width > 0 && (top !== this.anchorTop || left !== this.anchorLeft || width !== this.anchorWidth)
     if (Number.isFinite(top)) this.anchorTop = top
     if (Number.isFinite(left)) this.anchorLeft = left
-    this.anchorWidth = Number(area.width)
+    if (Number.isFinite(width)) this.anchorWidth = width
     if (Number.isFinite(h) && h > 0) this.anchorHeight = h
+    if (reposition) this.showModeOverlay()
     this.arbiter?.register(this.code, area, (active: boolean, secondary: boolean) => {
       this.pressed = active
       this.alternate = secondary ? this.hint : ''
@@ -327,6 +358,7 @@ export struct ImeKey {
     }, () => {
       if (this.consumeChoice()) return
       if (this.hold && this.swipe) session.actorLiteral(this.hold)
+      else if (this.slideChoices && this.swipe && this.hint === '@') this.onChoice(this.hint)
       else if (this.hint && this.swipe) session.insertSymbol(this.hint)
       else this.tap()
     }, this.hold ? () => session.actorLiteral(this.hold) : undefined, this.preview && !!this.hint,
@@ -341,10 +373,11 @@ export struct ImeKey {
     return this.color === '#BEC1C6'
   }
 
-  // Mirror ImePalette: pressed function/enter caps flatten to the key colour,
-  // every other cap sinks to the pressed colour.
   private cap(): ResourceColor {
-    if (this.pressed) return this.function() || this.color === '#1CC58E' || this.numericEnter ? ImeTheme.key : ImeTheme.action
+    if (this.pressed) {
+      if (this.color === '#1CC58E' || this.numericEnter) return ImeTheme.enterPressed
+      return this.function() && this.shiftState <= 0 ? ImeTheme.key : ImeTheme.action
+    }
     // An armed shift key reads as a normal key cap, not as a function key.
     if (this.shiftState > 0) return ImeTheme.key
     if (this.numericEnter) return ImeTheme.accent
@@ -352,19 +385,18 @@ export struct ImeKey {
     return this.color === '#FCFDFD' ? ImeTheme.key : this.color === '#1CC58E' ? ImeTheme.accent : this.color
   }
 
-  // Soft bottom elevation instead of a painted strip: a blurred shadow that
-  // falls only below the cap. ArkUI has no shadow-colour-by-theme hook beyond
-  // the colour resource itself, so the same $r resolves per base/dark.
+  // A narrow lower edge, not an all-around glow. Pressed and flat keys
+  // stay shadowless; only the painted cap moves, never its hit target.
   private capShadowOptions(): ShadowOptions {
     if (this.pressed || this.flat) return { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
     const tint: ResourceColor = this.color === '#1CC58E' || this.numericEnter ? $r('app.color.ime_enter_shadow') :
       this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
-    return { radius: this.numeric ? 1.5 : 1, type: ShadowType.COLOR, color: tint, offsetX: 0, offsetY: this.numeric ? 0.5 : 1 }
+    return { radius: this.numeric ? 0.8 : 0.35, type: ShadowType.COLOR, color: tint, offsetX: 0, offsetY: this.numeric ? 0.3 : 0.9 }
   }
 
   private capStroke(): ResourceColor {
     if (this.flat) return Color.Transparent
-    if (this.pressed) return '#55FFFFFF'
+    if (this.pressed) return ImeTheme.stroke
     return this.function() ? $r('app.color.ime_function_stroke') : ImeTheme.stroke
   }
 
@@ -377,19 +409,24 @@ export struct ImeKey {
   // Limit the ink, not the touch area, on tall tablet keyboards.
   private commandSize(): number {
     const scale: number = this.glyphScale > 0 ? this.glyphScale : 1
-    return Math.max(18, Math.min(26, Math.round(23 * scale)))
+    // 小艺手写/上滑图里命令图标（回车/删除/麦克风）明显比字形大一圈，
+    // 而模式浮层里的键盘图标又偏大；这里命令字形统一到 21 外框，
+    // 避免删除键图标喧宾夺主。
+    return Math.max(18, Math.min(24, Math.round(21 * scale)))
   }
   private glyphSize(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
-    // HM-W2: tighten the primary glyph on every cap (letters, digits, words,
-    // punctuation) so the keys read refined instead of oversized.
-    // HM-X3: Xiaoyi-style slightly smaller glyphs — 10% down from the design
-    // size (was 6%).
-    // Keep the default tablet metrics and command icons intact. Compact
-    // floating caps reserve room for their secondary symbol above the letter.
+    // Roomy tablet caps can carry larger primary ink without scaling secondary hints.
     const ratio = this.code ? this.preferredFont / 22 : 1
     const factor = this.compactHint() && this.showSecondary() ? Math.min(1.05, ratio) : ratio
-    return Math.round(base * 0.9 * factor * 10) / 10
+    let primary: number = 0.9
+    if (this.keyWidth >= 56 && this.glyphScale >= 0.85 && !this.numeric) {
+      if (this.punctuation || this.label === '符号' || this.label === '123' || this.enterGlyph) primary = 1.08
+      else if (/^[a-z]$/.test(this.code) && !this.legend) primary = 1.02
+      else if (/^[0-9]$/.test(this.code)) primary = 0.9
+      else if ((this.code.length === 1 && !this.legend) || this.labelSize === ImeMetrics.DIGIT_ROW) primary = 1.18
+    }
+    return Math.round(base * primary * factor * 10) / 10
   }
   private compactHint(): boolean {
     return !!this.code && !this.legend && ((this.glyphScale > 0 && this.glyphScale < 0.85) ||
@@ -397,6 +434,7 @@ export struct ImeKey {
   }
   private hintSize(): number {
     if (this.compactHint()) return 10
+    if (this.code.startsWith('t9-')) return 10.5
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
   }
   private hintInset(): number {
@@ -406,7 +444,7 @@ export struct ImeKey {
   // space key never clips while a full-width key shows a substantial trough.
   private spaceTroughWidth(): number {
     if (!(this.keyWidth > 0)) return SPACE_PATH_BOX_W
-    return Math.max(42, Math.min(96, this.keyWidth * 0.86))
+    return Math.max(42, Math.min(88, this.keyWidth * 0.84))
   }
   private spaceTroughScale(): number {
     return this.spaceTroughWidth() / SPACE_PATH_BOX_W
@@ -431,6 +469,8 @@ export struct ImeKey {
 
   /** Android key popup: one large glyph, smaller for digits, smallest for words. */
   private popupSize(): string {
+    if (this.alternate && this.alternate.length === 1) return '30vp'
+    if (!this.alternate && this.previewLetter) return '34vp'
     const text = this.alternate || this.label
     if (text.length > 1) return '15vp'
     const code = text.charCodeAt(0)
@@ -439,7 +479,20 @@ export struct ImeKey {
 
   /** Android sizes the popup as keyWidth + 72 design units and leaves a gap above the cap. */
   private popupWidth(): number {
+    if (this.alternate) return Math.min(60, Math.max(46, this.keyWidth * 1.5), Math.max(0, this.windowSize()[0] - 8))
+    if (this.previewLetter) return Math.min(62, Math.max(0, this.windowSize()[0] - 8))
     return this.keyWidth > 0 ? Math.max(48, this.keyWidth + 24) : 52
+  }
+
+  private popupShiftX(): number {
+    const half = this.popupWidth() / 2
+    if (this.anchorWidth <= 0) return -half + this.edge * 14
+    const centre = this.anchorLeft + this.anchorWidth / 2
+    return Math.max(4, Math.min(centre - half, this.windowSize()[0] - 4 - 2 * half)) - centre
+  }
+
+  private popupRise(): number {
+    return Math.min(this.alternate ? 62 : (this.previewLetter ? 57 : 45), Math.max(0, this.anchorTop - 4))
   }
 
   private isCjkPunctuation(): boolean {
@@ -463,29 +516,40 @@ export struct ImeKey {
 
   private punctuationInkX(): number {
     // CJK ink sits left of its advance centre; ASCII ,/. sits ~(near) centre.
-    return this.isCjkPunctuation() ? this.glyphSize() * 0.3 : 0
+    return this.isCjkPunctuation() ? this.glyphSize() * 0.20 : 0
   }
 
   private punctuationInkY(): number {
     // One rule for both languages: ink centre a touch below cap centre.
-    return this.glyphSize() * 0.14
+    return this.glyphSize() * 0.08
   }
 
   /** Width of the self-drawn mode float (kept from the old bindPopup width). */
-  private modeFloatWidth(): number { return Math.min(244, this.windowSize()[0] - 16) }
+  private modeFloatWidth(): number {
+    const avail: number = this.windowSize()[0] - 16
+    // 浮层负尺寸防御：窗口宽度异常（0/NaN/极窄）时不能给负宽，
+    // 否则 ArkUI 布局会把浮层和底纹一起压扁，甚至触发窗口重排。
+    if (!Number.isFinite(avail) || avail <= 0) return 244
+    return Math.max(120, Math.min(244, avail))
+  }
 
-  /**
-   * HM-Q1: float height that fits above this bottom-row cap. The IME window
-   * top is near y=0, so the room above the anchor is anchorTop minus the
-   * 8vp top margin and the 8vp gap above the cap. Raised from the old
-   * 380vp cap / 160vp floor (user test: the float was too short and the
-   * input-method list at the top was unreadable): now up to 560vp, and
-   * the floor only binds on genuinely short panels where the window
-   * itself leaves less room.
-   */
+  // Five layout rows, one external IME, section heading and fixed form strip.
+  // Extra IMEs scroll rather than stretching the card into the raised window.
   private modeFloatHeight(): number {
-    const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 16) : 480
-    return Math.max(180, Math.min(560, room))
+    const room = this.anchorTop > 12 ? Math.floor(this.anchorTop - 16) : 380
+    return Math.max(180, Math.min(380, room))
+  }
+
+  // The transparent fixed-panel reserve is visible but does not receive taps.
+  // Keep one full 44vp row, its padding and the fixed form strip even when
+  // that means overlapping the anchor. The remaining options scroll.
+  private modeCardHeight(): number {
+    const room = Math.floor(this.anchorTop - panelLayout.inputTopVp() - 8)
+    return Math.min(this.modeFloatHeight(), Math.max(128, room))
+  }
+
+  private modeCardY(height: number): number {
+    return Math.max(panelLayout.inputTopVp(), this.anchorTop - height - 8)
   }
 
   // HM-V3: Android long-press choices for a letter key:
@@ -496,27 +560,34 @@ export struct ImeKey {
     const upper: string = base.toUpperCase()
     const lower: string = base.toLowerCase()
     if (upper) items.push(upper)
-    if (this.hint && !items.includes(this.hint)) items.push(this.hint)
+    if (!this.hideHint && this.hint && !items.includes(this.hint)) items.push(this.hint)
     if (lower && !items.includes(lower)) items.push(lower)
     return items
   }
 
-  private choiceCellWidth(): number { return 48 }
+  private choiceCellWidth(): number {
+    const available = Math.max(0, this.windowSize()[0] - 16)
+    // One cell includes the gutters around its key-sized highlight.
+    const pitch = this.anchorWidth > 0 ? Math.max(38, Math.min(54, this.anchorWidth * 1.28)) : 48
+    return Math.min(pitch, available / Math.max(1, this.choiceItems.length))
+  }
+
+  private choiceRise(): number {
+    return Math.min(56, Math.max(0, this.anchorTop - 4))
+  }
 
   private choiceLeftWindow(): number {
     const total: number = Math.max(1, this.choiceItems.length) * this.choiceCellWidth()
     const screenW: number = this.windowSize()[0]
-    // HM-V3: Android anchors the choice bubble on the finger's DOWN x
-    // (capture.x), so sliding left/right is symmetric from where the user
-    // pressed instead of drifting from the key's geometric centre.
-    const centre: number = this.choiceStartX > 0 ? this.choiceStartX : this.anchorLeft + this.anchorWidth / 2
+    // Align the default cell with the press, not the divider of a two-item menu.
+    const centre: number = this.anchorWidth > 0 ? this.anchorLeft + this.anchorWidth / 2 : this.choiceStartX
     const maxLeft: number = Math.max(8, screenW - total - 8)
-    return Math.max(8, Math.min(centre - total / 2, maxLeft))
+    const offset: number = this.choiceItems.length === 2 ? this.choiceCellWidth() / 2 : total / 2
+    return Math.max(8, Math.min(centre - offset, maxLeft))
   }
 
   private choiceShiftX(): number {
-    // Positioned relative to the key's centre (position x:'50%'), but the
-    // card itself is centred on the down point.
+    // Convert the clamped window position to an offset from the key centre.
     const keyCentre: number = this.anchorLeft + this.anchorWidth / 2
     return this.choiceLeftWindow() - keyCentre
   }
@@ -526,15 +597,15 @@ export struct ImeKey {
   // leaving the bubble/corridor cancels the commit (-1).
   private choiceSelection(x: number, y: number): number {
     const count: number = this.choiceItems.length
-    if (count <= 0) return -1
+    if (count <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return -1
     if (Math.abs(x - this.choiceStartX) <= 8 && Math.abs(y - this.choiceStartY) <= 8) {
-      return Math.floor(count / 2)
+      return Math.floor((count - 1) / 2)
     }
     const cell: number = this.choiceCellWidth()
     const left: number = this.choiceLeftWindow()
-    const top: number = this.anchorTop - 52
+    const top: number = this.anchorTop - this.choiceRise()
     const keyBottom: number = this.anchorTop + (this.anchorHeight > 0 ? this.anchorHeight : 44)
-    const bottom: number = Math.max(keyBottom + 24, top + cell + 64)
+    const bottom: number = Math.max(keyBottom + 24, top + this.choiceRise() + 60)
     if (x < left || x >= left + count * cell || y < top - 32 || y > bottom) return -1
     return Math.max(0, Math.min(count - 1, Math.floor((x - left) / cell)))
   }
@@ -543,7 +614,7 @@ export struct ImeKey {
     const items: string[] = this.choiceAlternatives()
     if (items.length <= 1) return
     this.choiceItems = items
-    this.choiceSelect = Math.floor(items.length / 2)
+    this.choiceSelect = Math.floor((items.length - 1) / 2)
     this.choiceOpen = true
   }
 
@@ -620,13 +691,14 @@ export struct ImeKey {
       // HM-S1: full-window transparent backdrop: outside taps dismiss the
       // float on Down (before any key behind reacts). Block is correct here
       // (no children; it must stop siblings behind it from being hit).
-      Column()
+    Column()
         .width('100%').height('100%')
         .backgroundColor(Color.Transparent)
         .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
         .hitTestBehavior(HitTestMode.Block)
         .onTouch((e: TouchEvent) => {
-          if (e.type === TouchType.Down || e.type === TouchType.Up) { this.closeFloat() }
+          e.stopPropagation()
+          if (e.type === TouchType.Down) { this.closeFloat() }
         })
         .onClick(() => { this.closeFloat() })
       // The float card: bottom edge pinned 8vp above the anchor cap.
@@ -641,14 +713,14 @@ export struct ImeKey {
         onClose: () => { this.closeFloat() },
         onResize: () => { this.closeFloat(); this.onResizeKeyboard() }
       })
-      .width(this.modeFloatWidth()).height(this.modeFloatHeight())
+      .width(this.modeFloatWidth()).height(this.modeCardHeight())
       .backgroundColor(ImeTheme.elevated)
-      .borderRadius(14)
+      .borderRadius(10)
       .border({ width: 0.5, color: ImeTheme.separator })
-      // Flat card: explicitly no shadow anywhere on the float.
-      .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      // 小艺模式浮层阴影极淡：只有一层很轻的投影，避免厚重黑边。
+      .shadow({ radius: 6, color: '#14000000', offsetX: 0, offsetY: 1 })
       .hitTestBehavior(HitTestMode.Default)
-      .position({ x: this.modeFloatX(), y: this.anchorTop - this.modeFloatHeight() - 8 })
+      .position({ x: this.modeFloatX(), y: this.modeCardY(this.modeCardHeight()) })
     }
     // HM-S1: the layer itself spans the whole IME window (translated to the
     // window origin) so both the card and the backdrop sit inside their
@@ -659,7 +731,7 @@ export struct ImeKey {
   }
 
   private ink(): ResourceColor {
-    return this.color === '#1CC58E' || this.numericEnter ? $r('app.color.ime_accent_foreground') : ImeTheme.label
+    return this.color === '#1CC58E' || this.numericEnter ? $r('app.color.ime_accent_foreground') : $r('app.color.ime_key_foreground')
   }
 
   private secondaryInk(): ResourceColor {
@@ -669,22 +741,40 @@ export struct ImeKey {
   private centeredHint(): boolean {
     return !!this.code && !this.legend && (this.compactHint() || this.glyphScale >= 0.85)
   }
+  @State clearHint: boolean = false
+  @State clearArmed: boolean = false
+  private clearScope: number = 0
   @State deleteSteps: number = -1
+  private deleteUp: boolean = false
+  private deleteRecall: boolean = false
+  private draftRevision: number = -1
+  private liveDelete: boolean = false
   private dragging: boolean = false
   private startX: number = 0
   private owner: number = -1
   private repeatDelete(): void {
-    if (!this.pressed || this.owner !== session.bindingVersion() || !session.ownsDeletePress(this.deleteToken)) {
+    if (!this.pressed || this.owner !== session.bindingVersion() || !session.ownsDeletePress(this.deleteToken) ||
+      (this.deleteStillCurrent && !this.deleteStillCurrent())) {
       this.finish(true)
       return
     }
     this.consumed = true
+    this.clearHint = this.clearScope > 0
     session.backspace(true)
-    this.armHold(75, () => this.repeatDelete())
+    this.armHold(50, () => this.repeatDelete())
   }
   private holdEpoch: number = 0
   private deleteToken: number = -1
+  private deleteStillCurrent?: () => boolean
   private voiceToken: number = -1
+  private voiceTarget: string = ''
+  private voiceEpoch: number = -1
+  private computerHold: boolean = false
+  private voiceRouteCurrent(): boolean {
+    return (imeStorage.get<string>('computerTarget') || '') === this.voiceTarget &&
+      (!this.voiceTarget || (imeStorage.get<number>('computerChoiceEpoch') === this.voiceEpoch &&
+        !imeStorage.get<boolean>('computerPaused')))
+  }
   private cancelPeerHold: () => void = () => { this.finish(true) }
   private holdHeight: number = 0
   private disarmHold(): void {
@@ -717,30 +807,67 @@ export struct ImeKey {
     this.capPressed = false
     this.sliding = false
     if (this.deleteToken >= 0) {
+      const scope = this.clearArmed ? this.clearScope : 0
+      this.clearHint = false
+      this.clearArmed = false
       const owned = session.ownsDeletePress(this.deleteToken)
       this.deleteToken = -1
+      if (this.deleteStillCurrent && !this.deleteStillCurrent()) cancel = true
+      this.clearScope = 0
+      this.deleteStillCurrent = undefined
       if (!owned) { this.deleteSteps = -1; return }
-      session.endDeletePress()
+      session.endDeletePress(!scope && !cancel && !this.live && !this.deleteUp && this.deleteSteps > 0 &&
+        this.live === this.liveDelete && this.owner === session.bindingVersion() && imeStorage.get<boolean>('editorVerified') === true)
+      if (scope > 0) {
+        if (!cancel && this.owner === session.bindingVersion() && !imeStorage.get<string>('computerTarget') &&
+          imeStorage.get<boolean>('editorVerified') === true) session.releaseClearScope(scope, this.owner)
+        return
+      }
     }
     if (this.deleteSteps >= 0) {
-      if (!cancel && this.deleteSteps > 0 && this.live && imeStorage.get<boolean>('editorVerified') === true &&
+      if (!cancel && this.deleteSteps > 0 && this.live === this.liveDelete && imeStorage.get<boolean>('editorVerified') === true &&
         this.owner === session.bindingVersion()) {
-        session.actorDeleteGesture(this.deleteSteps, true, false)
+        if (this.live) session.actorDeleteGesture(this.deleteRecall ? 0 : this.deleteSteps, true, this.deleteRecall)
+        else if (this.deleteUp) session.swipeDraft(this.draftRevision, this.deleteSteps, true)
+        else session.releaseSwipeDelete(this.deleteSteps, this.deleteRecall, this.owner)
       }
       this.deleteSteps = -1
       return
+    }
+    if (this.hold === 'voice') {
+      const current = this.voiceRouteCurrent() && this.owner === session.bindingVersion()
+      if (this.computerHold) {
+        this.computerHold = false
+        const phase = imeStorage.get<string>('computerVoicePhase')
+        if (cancel || !current) session.cancelComputerVoice(this.voiceEpoch)
+        else if (phase === 'starting' || phase === 'recording') session.releaseComputerHold(this.voiceEpoch)
+        return
+      }
+      if (!current && !this.consumed) return
+      if (!current) cancel = true
+      if (this.voiceTarget && this.consumed) return
     }
     if (this.dragging || this.owner !== session.bindingVersion()) return
     if (this.consumed && this.hold === 'voice') {
       if (!session.ownsVoiceHold(this.voiceToken)) return
       if (cancel) session.cancelVoiceHold()
       else session.releaseVoiceHold()
-    } else if (!cancel && !this.consumed) { this.tapKey() }
+    } else if (!cancel && !this.consumed) {
+      // 浮层打开期间的 Raised/底行手势一律不 dispatch（258: 翻译预览点键盘键
+      // 后窗口隐藏，正是同手势 Up 落到下方键的 tap）。
+      if (this.modeTap && (this.modeOpen || imeStorage.get<boolean>('modeFloatOpen') === true ||
+        Date.now() < this.modeGuardUntil)) return
+      if (this.punctuation && this.swipe && this.alternate && this.alternate === this.hint) {
+        if (this.onAlternateMark) this.onAlternateMark(this.alternate)
+        else session.insertSymbol(this.alternate)
+      } else { this.tapKey() }
+    }
   }
 
   aboutToDisappear(): void {
     this.cancelChoice()
-    this.hideModeOverlay()
+    if (this.modeOpen) this.closeFloat()
+    else this.hideModeOverlay()
     // The voice overlay preserves the original space key. A real unmount
     // invalidates its pointer; never treat that as consent to insert.
     if (this.arbiter) this.arbiter.unregister(this.regId())
@@ -767,36 +894,90 @@ export struct ImeKey {
     // cap press/tap state machine. Without this the bubbled Down/Up could
     // re-open or toggle the float and light the cap behind the card.
     if (e.type === TouchType.Down) {
-      this.ignoreGesture = this.modeOpen || Date.now() < this.modeGuardUntil
+      this.ignoreGesture = this.modeOpen || Date.now() < this.modeGuardUntil || imeStorage.get<boolean>('modeFloatOpen') === true
       if (this.ignoreGesture) return
+      // Key touches stop propagation before the panel can dismiss stale suffixes.
+      if (imeStorage.get<boolean>('imeMailHint') === true) imeStorage.setOrCreate('imeMailHint', false)
     } else if (this.ignoreGesture) {
       if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+        // 258 真因之一：浮层关闭时 closeFloat() 已设 modeGuardUntil，
+        // 但这里把 guard 清零会放行同手势剩余 Up 到 tapKey()，
+        // 下方键盘键于是执行 tap: panel='' -> 一路收起整窗。
+        // 改为只清 ignoreGesture 本身，guard 留给时间窗自然过期。
         this.ignoreGesture = false
-        this.modeGuardUntil = 0
       }
       return
     }
     e.stopPropagation()
     if (e.type === TouchType.Cancel) { this.finish(true); return }
-    if (e.touches.length > 1 && (this.hold === 'voice' || this.label === '⌫')) {
+    if (this.punctuation && e.touches.length > 1) { this.finish(true); return }
+    if ((e.touches.length > 1 || e.changedTouches.length > 1) && (this.hold === 'voice' || this.label === '⌫')) {
       activeHoldCancels.forEach((cancel: () => void) => cancel())
       return
     }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer)
     if (!point) {
-      if (this.pressed && this.label === '⌫') this.finish(true)
+      if (this.pressed && (this.label === '⌫' || (e.type === TouchType.Up && !e.touches.length))) this.finish(true)
       return
+    }
+    if (!Number.isFinite(point.windowX) || !Number.isFinite(point.windowY)) {
+      if (this.pressed && point.id === this.pointer) this.finish(true)
+      return
+    }
+    if (this.pressed && this.punctuation && (e.type === TouchType.Move || e.type === TouchType.Up)) {
+      this.alternate = this.swipe && punctuationSwipe(point.windowX - this.startX,
+        this.start - point.windowY, this.swipeDistance) ? this.hint : ''
     }
     if (this.pressed && this.label === '⌫' && (e.type === TouchType.Move || e.type === TouchType.Up)) {
       const x = point.windowX - this.startX
       const y = point.windowY - this.start
-      // A swipe can only finish a recognized, verified left drag. In
-      // particular, a displaced Up alone must never become a backspace.
-      if ((this.deleteSteps >= 0 && (x > -20 || y > 48)) ||
-        (Math.abs(x) >= 20 && (x > 0 || !this.live || this.consumed ||
-          imeStorage.get<boolean>('editorVerified') !== true ||
-          (e.type === TouchType.Up && this.deleteSteps < 0)))) {
-        this.finish(true)
+      // Long-press owns this stream before the short syllable-swipe path.
+      // Only a Move may arm clear; an Up by itself can only disarm it.
+      if (this.consumed && this.clearHint) {
+        if (imeStorage.get<string>('computerTarget') || imeStorage.get<boolean>('editorVerified') !== true ||
+          this.owner !== session.bindingVersion() || !session.ownsDeletePress(this.deleteToken) ||
+          (Math.abs(x) >= 20 && Math.abs(x) > -y) || y > 18) {
+          this.finish(true)
+          return
+        }
+        if (y < -18) this.disarmHold()
+        const above = y <= -32 && -y >= Math.abs(x)
+        if (e.type === TouchType.Move) this.clearArmed = above
+        else this.finish(!this.clearArmed || !above)
+        return
+      }
+      // Lock the direction on Move. A displaced Up alone must never delete.
+      if (!imeStorage.get<string>('computerTarget') && (this.deleteUp || (this.deleteSteps < 0 && y < -18 && -y >= Math.abs(x)))) {
+        if (this.live !== this.liveDelete || (!this.live && this.draftRevision < 0) || this.consumed || imeStorage.get<boolean>('editorVerified') !== true ||
+          this.owner !== session.bindingVersion() || (e.type === TouchType.Up && !this.deleteUp)) {
+          this.finish(true)
+          return
+        }
+        this.disarmHold()
+        this.deleteUp = true
+        this.deleteSteps = y <= -20 && -y >= Math.abs(x) ? Math.min(128, Math.floor(-y / 20)) : 0
+        if (!this.live && !session.swipeDraft(this.draftRevision, this.deleteSteps, false)) this.deleteSteps = 0
+        if (e.type === TouchType.Up) this.finish(false)
+        return
+      }
+      // The backspace key touches the right screen edge. Only shorten rightward
+      // travel for an actual local receipt, never the destructive threshold.
+      const recallDistance = !this.live && x > 0 && session.hasSwipeUndo?.() ? 12 : 20
+      if (this.deleteSteps >= 0 || x <= -20 || x >= recallDistance) {
+        if (this.consumed || this.live !== this.liveDelete || this.owner !== session.bindingVersion() ||
+          imeStorage.get<string>('computerTarget') || imeStorage.get<boolean>('editorVerified') !== true ||
+          !session.ownsDeletePress(this.deleteToken) || Math.abs(y) > 48 ||
+          (this.deleteSteps < 0 && (e.type !== TouchType.Move || Math.abs(x) <= Math.abs(y) * 1.3))) {
+          this.finish(true)
+          return
+        }
+        this.disarmHold()
+        // Lock direction until release. Returning to the origin cancels, never reverses the edit.
+        if (this.deleteSteps < 0) this.deleteRecall = x > 0
+        const distance = this.deleteRecall ? x : -x
+        this.deleteSteps = distance < (this.deleteRecall ? recallDistance : 20) ? 0 :
+          this.deleteRecall ? 1 : Math.min(128, Math.floor(distance / 20))
+        if (e.type === TouchType.Up) this.finish(false)
         return
       }
     }
@@ -822,13 +1003,40 @@ export struct ImeKey {
       this.consumed = false
       if (this.label === '⌫' || this.hold === 'voice') activeHoldCancels.add(this.cancelPeerHold)
       if (this.label === '⌫') {
+        this.deleteUp = false
+        this.deleteRecall = false
+        this.liveDelete = this.live
+        this.draftRevision = this.live ? -1 : session.draftSwipeRevision()
         this.deleteToken = session.beginDeletePress()
+        // Pin one press to the same editor and deletion layer. A drained
+        // composition must never turn a held key into a remote backspace.
+        const target = imeStorage.get<string>('computerTarget') || ''
+        this.clearScope = !target && imeStorage.get<boolean>('editorVerified') === true ? (session.beginClearScope?.() ?? 0) : 0
+        const epoch = imeStorage.get<number>('computerChoiceEpoch')
+        const realtime = imeStorage.get<boolean>('computerRealtime') !== false
+        const composing = imeStorage.get<boolean>('computerComposing') === true
+        this.deleteStillCurrent = (): boolean => {
+          if ((imeStorage.get<string>('computerTarget') || '') !== target) return false
+          // A repeat may drain the preedit before the next timer or Up.
+          if (!target) return !this.clearScope || session.beginClearScope() === this.clearScope
+          return !imeStorage.get<boolean>('computerPaused') && imeStorage.get<number>('computerChoiceEpoch') === epoch &&
+            (imeStorage.get<boolean>('computerRealtime') !== false) === realtime &&
+            (imeStorage.get<boolean>('computerComposing') === true) === composing
+        }
         this.armHold(this.delay, () => this.repeatDelete())
       } else if (this.hold === 'voice') {
+        this.voiceTarget = imeStorage.get<string>('computerTarget') || ''
+        this.voiceEpoch = imeStorage.get<number>('computerChoiceEpoch') ?? -1
         this.voiceToken = -1
-        this.armHold(this.delay, () => {
-          if (this.owner !== session.bindingVersion()) { this.finish(true); return }
+        this.armHold(this.voiceDelay, () => {
+          if (this.owner !== session.bindingVersion() || !this.voiceRouteCurrent()) { this.finish(true); return }
           this.consumed = true
+          if (this.voiceTarget) {
+            if (imeStorage.get<string>('computerVoicePhase')) return
+            session.computerVoice(this.voiceEpoch)
+            this.computerHold = !!imeStorage.get<string>('computerVoicePhase')
+            return
+          }
           this.voiceToken = session.beginVoiceHold()
         })
       }
@@ -836,15 +1044,11 @@ export struct ImeKey {
       if (this.owner !== session.bindingVersion()) { this.finish(true); return }
       const dx = point.windowX - this.startX
       const dy = point.windowY - this.start
-      if (this.label === '⌫' && !this.consumed && this.live &&
-        (this.deleteSteps >= 0 || (dx <= -20 && -dx > Math.abs(dy) * 1.3))) {
-        this.disarmHold()
-        this.deleteSteps = dy > 48 || dx > -20 ? 0 : Math.min(128, Math.floor(-dx / 20))
-        return
-      }
-      if (this.hold === 'voice' && this.consumed && !this.dragging && session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(dy)
+      if (this.hold === 'voice' && !this.voiceRouteCurrent()) { this.finish(true); return }
+      if (this.computerHold) session.moveComputerHold(this.voiceEpoch, dy, point.windowX, point.windowY)
+      if (this.hold === 'voice' && this.consumed && !this.dragging && !this.voiceTarget && session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(dy, point.windowX, point.windowY)
       // A live overlay stroke owns the surface: the space row keeps its drag disabled.
-      if (this.hold === 'voice' && !this.consumed && !this.inkStroke && Math.abs(dx) > 18 &&
+      if (!imeStorage.get<string>('computerTarget') && this.hold === 'voice' && !this.consumed && !this.inkStroke && Math.abs(dx) > 18 &&
         Math.abs(dx) > Math.abs(dy) * 1.2) {
         this.dragging = true
         this.consumed = true
@@ -867,10 +1071,14 @@ export struct ImeKey {
       // Sub-pixel jitter on a held space must not cancel the long-press.
       if (this.hold === 'voice' && !this.consumed) {
         if (Math.abs(dx) > 18 || Math.abs(dy) > 18) this.disarmHold()
+      } else if (this.label === '⌫') {
+        // Delete has its own swipe thresholds above. Do not drop repeats on finger jitter.
+        if (Math.abs(dx) >= 20 || Math.abs(dy) > 18) this.disarmHold()
       } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) this.disarmHold()
     } else if (e.type === TouchType.Up) {
       if (this.owner !== session.bindingVersion()) { this.finish(true); return }
-      if (this.hold === 'voice' && this.consumed && !this.dragging && session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(point.windowY - this.start)
+      if (this.computerHold) session.moveComputerHold(this.voiceEpoch, point.windowY - this.start, point.windowX, point.windowY)
+      if (this.hold === 'voice' && this.consumed && !this.dragging && !this.voiceTarget && session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(point.windowY - this.start, point.windowX, point.windowY)
       this.finish(false)
     }
   }
@@ -880,19 +1088,17 @@ export struct ImeKey {
       // HM-R5: explicit centre alignment so the delete-count label sits
       // strictly mid-cap both axes (not dependent on the outer Stack default).
       Stack({ alignContent: Alignment.Center }) {
-        Text(this.deleteSteps ? `删${this.deleteSteps}词` : '取消').fontColor(this.ink()).maxLines(1)
+        Text(!this.deleteSteps ? '取消' : this.deleteRecall ? '恢复' : `删${this.deleteSteps}${this.live ? '词' : this.deleteUp ? '音节' : '字'}`).fontColor(this.ink()).maxLines(1)
           .fontFamily(IME_FONT)
           .minFontSize('9vp').maxFontSize('14vp').textAlign(TextAlign.Center)
       }.width('100%').height('100%')
     } else if (this.shiftState >= 0) {
       Stack({ alignContent: Alignment.Center }) {
         Column({ space: 2 }) {
-          // HM-X2: 26x24 shift arrow (was 22x20) so the modifier reads at
-          // the same weight as the enlarged arrow keys.
-          Polygon().width(26).height(24).points([[13, 1], [25, 13], [19, 13], [19, 23], [7, 23], [7, 13], [1, 13]])
-            .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.9)
-            .fill(this.shiftState ? '#1CC58E' : Color.Transparent)
-          if (this.shiftState === 2) { Rect().width(15).height(2.2).fill('#1CC58E') }
+          Polygon().width(23).height(23).points([[11.5, 1], [21.5, 11], [16.5, 11], [16.5, 22], [6.5, 22], [6.5, 11], [1.5, 11]])
+            .stroke(this.shiftState ? $r('app.color.c_accent_sky') : this.ink()).strokeWidth(1.55).strokeLineJoin(LineJoinStyle.Round)
+            .fill(this.shiftState ? $r('app.color.c_accent_sky') : Color.Transparent)
+          if (this.shiftState === 2) { Rect().width(15).height(2.2).fill($r('app.color.c_accent_sky')) }
         }.alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
       }.width('100%').height('100%')
     } else if (this.emojiGlyph) {
@@ -900,26 +1106,49 @@ export struct ImeKey {
         ImeToolIcon({ glyph: 'kaomoji', iconSize: this.commandSize(), accent: true })
       }.width('100%').height('100%').accessibilityLevel('no')
     } else if (this.modeTap) {
-      Image($r('app.media.ime_keyboard')).width(23).height(23).objectFit(ImageFit.Contain)
-        .fillColor(this.ink()).hitTestBehavior(HitTestMode.None)
+      Path().width(22).height(22)
+        .commands(scalePathCommands('M13 2 A11 11 0 1 1 13 24 A11 11 0 1 1 13 2 Z ' +
+          'M13 2 A5 11 0 1 1 13 24 A5 11 0 1 1 13 2 Z M2 13 H24 M4 7.5 H22 M4 18.5 H22',
+          this.getUIContext().vp2px(22 / 26)))
+        .stroke(this.ink()).strokeWidth(1.45).fill(Color.Transparent).hitTestBehavior(HitTestMode.None)
     } else if (this.language) {
       // Android renders 中/英 (never "EN"): the target language is named in Chinese.
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
         Text() {
-          Span(this.label === '中' ? '中' : '英').fontFamily(IME_FONT).fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
-          Span(this.label === '中' ? '/英' : '/中').fontFamily(IME_FONT).fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
+          Span(this.label === '中' ? '中' : '英').fontFamily(IME_FONT).fontWeight(FontWeight.Normal).fontColor(this.ink()).fontSize(`${ImeMetrics.languageSize(ImeMetrics.LANGUAGE, this.glyphScale, this.keyWidth)}vp`)
+          Span(this.label === '中' ? '/英' : '/中').fontFamily(IME_FONT).fontColor(this.secondaryInk()).fontSize(`${ImeMetrics.languageSize(ImeMetrics.LANGUAGE_SMALL, this.glyphScale, this.keyWidth)}vp`)
         }.maxLines(1)
       }.width('100%').height('100%')
+    } else if (this.label === '工具') {
+      ImeToolIcon({ glyph: 'quickTools', iconSize: this.commandSize(), foreground: this.ink() })
     } else if (this.label === '空格' && this.micSpace) {
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
         if (this.sliding) {
           Text('◀ 移动光标 ▶').fontSize('12vp').fontFamily(IME_FONT).maxLines(1).fontColor(ImeTheme.accent)
         } else {
-          Column({ space: 2 }) {
-            SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.commandSize() - 2}vp`).fontColor([this.secondaryInk()])
-            Row().width(28).height(2).borderRadius(1).backgroundColor(this.secondaryInk())
+          Column({ space: this.spaceLayout === 't9' ? 0 : 2 }) {
+            if (this.spaceLayout === 't9' && this.swipe && this.showHint) {
+              Text('0').fontSize('10vp').lineHeight(11).fontColor(this.secondaryInk())
+            }
+            if (this.spaceLayout === 'standard' || this.spaceLayout === 'split') {
+              Stack({ alignContent: Alignment.Center }) {
+                Path().width(16).height(16)
+                  .commands(scalePathCommands('M5.5 3 Q5.5 0.5 8 0.5 Q10.5 0.5 10.5 3 V7 Q10.5 9.5 8 9.5 Q5.5 9.5 5.5 7 Z', this.getUIContext().vp2px(1)))
+                  .fill(this.secondaryInk())
+                Path().width(16).height(16)
+                  .commands(scalePathCommands('M3 7 Q3 12 8 12 Q13 12 13 7 M8 12 V15', this.getUIContext().vp2px(1)))
+                  .fill(Color.Transparent).stroke(this.secondaryInk()).strokeWidth(1.2).strokeLineCap(LineCapStyle.Round)
+              }.width(16).height(this.commandSize() - 2)
+            } else {
+              SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.spaceLayout === 't9' ? 15 : this.commandSize() - 2}vp`).fontColor([this.secondaryInk()])
+            }
+            Path().width(this.micSlotWidth()).height(8)
+              .commands(scalePathCommands('M1 1 V6 H' + Math.max(2, this.micSlotWidth() - 1) + ' V1',
+                this.getUIContext().vp2px(1)))
+              .stroke(this.ink()).strokeWidth(1.9).strokeLineCap(LineCapStyle.Round)
+              .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
           }.alignItems(HorizontalAlign.Center).hitTestBehavior(HitTestMode.None)
         }
       }.width('100%').height('100%')
@@ -933,16 +1162,25 @@ export struct ImeKey {
         // 2.4vp stroke) so the icons really render at the demanded size.
         Path().width(this.spaceTroughWidth()).height(this.spaceTroughHeight())
           .commands(scalePathCommands(SPACE_PATH_COMMANDS, this.getUIContext().vp2px(this.spaceTroughScale())))
-          .stroke(this.ink()).strokeWidth(2.4 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
+          .stroke(this.ink()).strokeWidth(1.9 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')
+    } else if (this.label === '锁定' || this.label === '解锁') {
+      Stack({ alignContent: Alignment.Center }) {
+        Path().width(26).height(26)
+          .commands(scalePathCommands((this.label === '锁定' ? 'M8 11 V8 A5 5 0 0 1 18 8 V11 ' : 'M4 8 A5 5 0 0 1 14 8 V11 ') +
+            'M7 11 H19 A2 2 0 0 1 21 13 V21 A2 2 0 0 1 19 23 H7 A2 2 0 0 1 5 21 V13 A2 2 0 0 1 7 11 Z M13 16 V18',
+            this.getUIContext().vp2px(1)))
+          .stroke(this.ink()).strokeWidth(1.7).strokeLineCap(LineCapStyle.Round).fill(Color.Transparent)
+      }.width('100%').height('100%').accessibilityLevel('no')
     } else if (this.enterGlyph || this.label === '⌫') {
       Stack({ alignContent: Alignment.Center }) {
         if (!this.enterGlyph) {
-          SymbolGlyph($r('sys.symbol.delete_left')).fontSize(`${this.commandSize()}vp`).fontColor([this.ink()])
+          SymbolGlyph($r('sys.symbol.delete_left')).fontSize(`${Math.min(28, this.commandSize() * 1.5)}vp`).fontColor([this.ink()])
         } else if (this.actionLabel === '搜索') {
-          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(`${this.commandSize()}vp`).fontColor([this.ink()])
+          Text(this.actionLabel).fontFamily(IME_FONT).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink())
+            .maxLines(1).minFontSize('10vp').maxFontSize(`${this.glyphSize()}vp`).textAlign(TextAlign.Center).width('96%')
         } else {
           SymbolGlyph($r('sys.symbol.return_down_left')).fontSize(`${this.commandSize()}vp`).fontColor([this.ink()])
         }
@@ -962,6 +1200,11 @@ export struct ImeKey {
             .width(this.punctuationBox())
             .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
         }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+        if (this.showSecondary()) {
+          Text(this.hint).fontFamily(IME_FONT).fontSize(`${this.isCjkPunctuation() ? 9 : this.hintSize()}vp`).fontColor(ImeTheme.secondary)
+            .position({ x: '50%', y: '15%' }).translate({ x: '-50%' })
+            .offset({ x: this.isCjkPunctuation() ? 1.5 : 0 }).hitTestBehavior(HitTestMode.None)
+        }
       }.width('100%').height('100%')
     } else {
       Stack({ alignContent: Alignment.Center }) {
@@ -971,10 +1214,12 @@ export struct ImeKey {
           // baseline rule, so the top-row ×/÷ and the ; : ? row sit on
           // the cap centre instead of floating by font metrics, and a
           // 中/英 flip cannot shift them.
-          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontWeight(FontWeight.Normal).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
             .lineHeight(this.glyphSize() * 1.2)
             .minFontSize(this.glyphScale > 0 ? `${Math.max(9, this.glyphSize() * 0.55)}vp` : '9vp').maxFontSize(`${this.glyphSize()}vp`).width('100%')
-            .translate({ y: this.showSecondary() ? (this.compactHint() ? 5 : this.centeredHint() ? 4 * this.glyphScale : 2.2) : 0 })
+            // A separate digit row hides the Q–P hints, not their shared alphabet baseline.
+            .translate({ y: (this.showSecondary() || (this.hideHint && this.showHint && this.swipe)) ?
+              (this.compactHint() ? 5 : this.centeredHint() ? 4 * this.glyphScale : 2.2) : 0 })
         }.width('100%').height('100%')
         if (this.showSecondary()) {
           Text(this.hintText()).fontSize(`${this.hintSize()}vp`).fontFamily(IME_FONT).maxLines(1)
@@ -995,24 +1240,23 @@ export struct ImeKey {
     // centred above the key, with the active cell on the accent pill.
     Row() {
       ForEach(this.choiceItems, (item: string, i: number) => {
-        Text(item).fontSize('18vp')
+        Text(item).fontSize('25vp')
           .fontFamily(IME_FONT)
           .fontWeight(i === this.choiceSelect ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(i === this.choiceSelect ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .textAlign(TextAlign.Center).maxLines(1)
-          .minFontSize('12vp').maxFontSize('18vp')
-          .width(this.choiceCellWidth()).height(44)
-          .backgroundColor(i === this.choiceSelect ? ImeTheme.accent : Color.Transparent)
-          .borderRadius(10)
+          .minFontSize('12vp').maxFontSize('25vp')
+          .width(this.choiceCellWidth() * 0.92).height(43)
+          .backgroundColor(i === this.choiceSelect ? $r('app.color.ime_choice_highlight') : Color.Transparent)
+          .borderRadius(4).margin({ left: this.choiceCellWidth() * 0.04, right: this.choiceCellWidth() * 0.04 })
       }, (item: string, i: number) => `${i}-${item}`)
     }
-    .width(this.choiceItems.length * this.choiceCellWidth()).height(44)
+    .width(this.choiceItems.length * this.choiceCellWidth()).height(50)
     .backgroundColor($r('app.color.ime_key_popup_background'))
-    .borderRadius(14)
-    .border({ width: 0.5, color: ImeTheme.separator })
-    .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
+    .borderRadius(4)
+    .shadow({ radius: 10, color: '#33000000', offsetY: 3 })
     .position({ x: '50%', y: 0 })
-    .translate({ x: this.choiceShiftX(), y: -52 })
+    .translate({ x: this.choiceShiftX(), y: -this.choiceRise() })
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -1026,24 +1270,40 @@ export struct ImeKey {
       }.width('100%').height('100%').borderRadius(this.capRadius()).backgroundColor(this.cap())
       .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
       .shadow(this.capShadowOptions())
-      .translate({ y: this.pressed && !this.flat ? 1 : 0 })
+      .translate({ y: this.pressed && !this.flat && !imeStorage.get<boolean>('imeReducedMotion') ? 1 : 0 })
       .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.capPressed = true })
       // HM-W2: tighter numeric cap inset (was 2 x 1.5vp), keeping the same
       // untouched hit box.
       .padding(this.numeric ? { left: 1, right: 1, top: 1, bottom: 1 } : { left: 0, right: 0, top: 0, bottom: 0 })
-      if (this.preview && this.popup && this.pressed && !this.choiceOpen) {
-        Text(this.alternate || this.label).fontSize(this.popupSize())
+      if (this.label === '⌫' && this.pressed && this.clearHint) {
+        Stack() {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.trash')).fontSize('22vp')
+              .fontColor([this.clearArmed ? Color.White : '#242424'])
+            Text('上滑清空').fontSize('19vp').maxLines(1)
+              .fontColor(this.clearArmed ? Color.White : '#242424')
+          }.width(186).height(40).justifyContent(FlexAlign.Center)
+            .backgroundColor(this.clearArmed ? '#DB503B' : Color.White).borderRadius(8)
+        }.width(194).height(48)
+          .backgroundColor(Color.White).borderRadius(12).shadow({ radius: 8, color: '#33000000', offsetY: 3 })
+          .position({ x: 0, y: 0 })
+          .translate({ x: Math.max(4 - this.anchorLeft, Math.min((this.anchorWidth - 194) / 2,
+            this.windowSize()[0] - this.anchorLeft - 218)), y: -53 })
+          .hitTestBehavior(HitTestMode.None)
+      }
+      if (this.preview && this.popup && this.pressed && !this.choiceOpen && !this.inkStroke && (!this.suppressTapPreview || !!this.alternate)) {
+        Text(this.alternate || this.previewLetter || this.label).fontSize(this.popupSize())
           .fontFamily(IME_FONT)
-          .fontColor(this.alternate ? $r('app.color.ime_popup_accent_foreground') : this.ink())
+          .fontColor(this.alternate || this.previewLetter ? $r('app.color.ime_choice_highlight') : this.ink())
           .fontWeight(this.alternate ? FontWeight.Medium : FontWeight.Normal)
           .textAlign(TextAlign.Center).maxLines(1).minFontSize('12vp').maxFontSize(this.popupSize())
-          .width(this.popupWidth()).height(32)
-          .backgroundColor(this.alternate ? ImeTheme.accent : $r('app.color.ime_key_popup_background'))
-          .borderRadius(this.alternate ? 11 : 5)
+          .width(this.popupWidth()).height(this.alternate ? 60 : (this.previewLetter ? 53 : 32))
+          .backgroundColor($r('app.color.ime_key_popup_background'))
+          .borderRadius(this.previewLetter && !this.alternate ? 10 : 5)
           .border({ width: 0.5, color: ImeTheme.separator })
           .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
           .position({ x: '50%', y: 0 })
-          .translate({ x: -this.popupWidth() / 2 + this.edge * 14, y: -45 })
+          .translate({ x: this.popupShiftX(), y: -this.popupRise() })
           .hitTestBehavior(HitTestMode.None)
       }
       if (this.choiceOpen && this.choiceItems.length > 1) {
@@ -1088,7 +1348,45 @@ export struct ImeKey {
 }
 
 @Component
+export struct ImeQuickToolKey {
+  @LocalStorageProp('computerTarget') computerTarget: string = ''
+  @Link panel: string
+  @Prop iconScale: number = 1
+  onAssistant: (name: string) => void = (_name: string) => {}
+
+  @Builder quickLabel(icon: string, title: string) {
+    Row({ space: 8 }) {
+      ImeToolIcon({ glyph: icon, iconSize: 21, foreground: ImeTheme.label })
+      Text(title).fontSize('15vp').fontColor(ImeTheme.label).maxLines(1)
+        .minFontSize('12vp').maxFontSize('15vp').layoutWeight(1)
+    }.width('100%').height(44).padding({ left: 8, right: 8 }).accessibilityText(title)
+  }
+
+  @Builder quickMenu() {
+    Menu() {
+      MenuItem() { this.quickLabel('translation', '快捷翻译') }.onChange(() => this.onAssistant('翻译'))
+      MenuItem() { this.quickLabel('polish', '文字润色') }.onChange(() => this.onAssistant('润色'))
+      MenuItem() { this.quickLabel('photo', '拍照输入') }.onChange(() => {
+        session.openPhotoCapture(false, true)
+        this.panel = '拍照输入'
+      })
+      MenuItem() { this.quickLabel('voice', '语音键盘') }.onChange(() => { this.panel = '语音' })
+    }.width(200)
+  }
+
+  build() {
+    Stack() {
+      ImeToolIcon({ glyph: 'quickTools', iconSize: 24 * this.iconScale, foreground: ImeTheme.label })
+    }.width('100%').height('100%').borderRadius(ImeMetrics.RADIUS)
+      .backgroundColor(ImeTheme.functionKey).accessibilityText('快捷工具').enabled(!this.computerTarget)
+      .bindMenu(this.quickMenu())
+  }
+}
+
+@Component
 export struct ImeBottomRow {
+  onMark: (mark: string) => void = (mark: string) => session.insertSymbol(mark)
+  onAssistant: (name: string) => void = (_name: string) => {}
   @Link panel: string
   @Link keyboard: string
   onResizeKeyboard: () => void = () => {}
@@ -1099,13 +1397,17 @@ export struct ImeBottomRow {
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
   @Prop wide: boolean = false
+  @Prop compactTools: boolean = false
+  @LocalStorageProp('keyboardLayout') bottomLayout: string = 'standard'
   // Kept for source compatibility with callers (ImeInk passes it): the
   // bottom-row enter cap is green on every surface now (HM-S1), so this prop
   // no longer changes the paint.
   @Prop enterAccent: boolean = false
   // HM-Fix-4: bottom-row glyphs scale with the keyboard height too.
-  private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
-
+  private keyScale(): number {
+    const scale = ImeMetrics.scaleFor(this.h)
+    return this.compactTools ? Math.min(scale, 0.9) : scale
+  }
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
     if (outcome.notice) {
@@ -1121,40 +1423,38 @@ export struct ImeBottomRow {
     // 小艺 bottom line: 符号 → 中/英 → 键盘MODE on the left of the space bar,
     // then 123 sits immediately left of 回车 on the right. Symbols stay full
     // words (never abbreviated 符) so left and right keep the same cap scale.
-    Row({ space: this.wide ? 8 : ImeMetrics.GAP }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: this.wide ? 1.75 : 1.25, glyphScale: this.keyScale(),
+    Row({ space: this.bottomLayout === 'floating' ? 5 : (this.wide && !this.compactTools ? 8 : ImeMetrics.GAP) }) {
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: this.wide ? 1.9 : 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
       // The target language is named in Chinese (Android ImeKeyLabels): 中/英,
       // on the same grey function cap as 符号/键盘/123 (never the white letter cap).
       // HM-R5: tap-only language toggle — no long-press mode float here;
       // the adjacent 键盘 cap (modeTap) owns the mode switcher.
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(),
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: this.wide ? 1 : 1.1, glyphScale: this.keyScale(),
         tap: () => session.toggleLanguage() })
-      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeTap: true,
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: this.wide ? 1 : 1.1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard,
         chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
-        tap: () => { this.panel = '' } })
-      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
-        tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: this.wide ? 2.65 : 2.8, glyphScale: this.keyScale(), hold: 'voice',
-        tap: () => session.space() })
-      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
-        tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      // Tablet (wide) non-split full keyboard only: this row has 4 keys left
-      // of the space bar but only 3 on the right, so the bar sat right of
-      // centre. Insert the existing emoji entry (same kaomoji glyph and
-      // '表情' panel route as the toolbar) between 。 and 123. Its weight
-      // is exactly left-minus-right (4.95 - 4.0 = 0.95) at wide weights, so
-      // the space bar recentres. Phone / split / T9 rows never pass wide
-      // here, so they are unchanged.
+        // modeTap 的真实点击走 tapKey()->openMode()，这里的 tap 不应再触发：
+        // 此前 tap: panel='' 会在 float 打开/关闭时误清 panel，而 panelChanged
+        // 又会连带 syncRaisedCard()->endCardInput()，配合 Raised 卡打开时
+        // 的浮层就变成「点键盘键直接收起整窗」。改为 no-op。
+        tap: () => { this.panel = this.panel } })
+      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, weight: this.wide ? 1.1 : 1, hint: this.zh ? '！' : '!', preview: true, glyphScale: this.keyScale(),
+        onAlternateMark: (mark: string) => this.onMark(mark), tap: () => this.onMark(this.zh ? '，' : ',') })
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: this.wide ? 1.82 : 2.8, glyphScale: this.keyScale(), hold: 'voice',
+        spaceLayout: this.bottomLayout, tap: () => session.space() })
+      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, weight: this.wide ? 1.1 : 1, hint: this.zh ? '？' : '?', preview: true, glyphScale: this.keyScale(),
+        onAlternateMark: (mark: string) => this.onMark(mark), tap: () => this.onMark(this.zh ? '。' : '.') })
+      // Balance the left-hand caps without moving the centred space bar.
       if (this.wide) {
-        ImeKey({ label: '表情', emojiGlyph: true, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
-          tap: () => { this.panel = '表情' } })
+        ImeQuickToolKey({ panel: $panel, iconScale: this.keyScale(), onAssistant: (name: string) => this.onAssistant(name) })
+          .layoutWeight(1)
       }
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: this.wide ? 1 : 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       // Same neutral command cap as the split keyboard.
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: this.wide ? 1.75 : 1.9, glyphScale: this.keyScale(), enterGlyph: true,
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.9, glyphScale: this.keyScale(), enterGlyph: true,
         color: '#BEC1C6',
         tap: () => session.enter() })
     }.width('100%').height(this.h)

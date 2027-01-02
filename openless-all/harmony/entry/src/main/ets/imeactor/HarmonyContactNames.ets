@@ -34,12 +34,23 @@ export class HarmonyContactNames {
   static names(context:common.Context):string[]{return normalizeContactNames(HarmonyContactNames.group(context)?.names||[]);}
   static async queryNames(context:common.Context):Promise<string[]>{
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_denied');
-    const rows=await contact.selectContacts();
+    // Multi-select picker: users tick many contacts at once; the 256-name
+    // cap below still bounds the stored group (whole-group replace).
+    const rows=await contact.selectContacts({ isMultiSelect: true, maxSelectable: 256 });
     if(rows.length===0)return [];
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_revoked');
     return normalizeContactNames(rows.slice(0,2048).map((row:contact.Contact):string=>row.name?.fullName||''));
   }
   static clear(context:common.Context):void{const path=HarmonyContactNames.path(context);for(const name of [path,path+'.tmp'])if(exists(name))fs.unlinkSync(name);}
+  // Multi-select import merges into the existing group instead of replacing
+  // it, so ticking a few more contacts never drops names imported earlier.
+  // Existing order is kept first; the 256-name cap applies to the union.
+  static saveMerged(context:common.Context,names:string[]):number{
+    const merged=normalizeContactNames(HarmonyContactNames.names(context).concat(names));
+    if(!merged.length)throw new Error('contact_names_empty');
+    HarmonyContactNames.save(context,merged);
+    return merged.length;
+  }
   static save(context:common.Context,names:string[]):void{
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_revoked');
     const validNames = normalizeContactNames(names);

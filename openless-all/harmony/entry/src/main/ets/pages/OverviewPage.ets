@@ -1,9 +1,10 @@
 import { cardShadow, HomeDesign, Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { PressFeedback, ErrorNote, SectionTitle } from '../components/Kit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
 import { Api } from '../data/Api';
-import { ActivityDay, HistoryEntry } from '../data/Types';
+import { OverviewSnapshot } from '../data/OverviewSnapshot';
 
 interface HomeHero {
   illustration: number;
@@ -31,10 +32,18 @@ const HOME_SHORTCUTS: HomeShortcut[] = [
   { title: '语音设置', symbol: 'mic', route: 'settings-models' },
   { title: '键盘设置', symbol: 'keyboard', route: 'settings-keyboard' },
   { title: '输入习惯', symbol: 'edit', route: 'settings-ime-assist' },
-  { title: '添加键盘', symbol: 'add', route: 'settings-installation' }
+  { title: '历史', symbol: 'history', route: Nav.HISTORY }
 ];
+// Half-fold ridge clearance, from ios-adaptive-preview.css data-layout=half:
+// --column is 50vw - 12px and the ridge wash spans 50vw +/- 12px, leaving a
+// 24vp gutter centred on the fold. The right rail (86vp) is already deducted
+// by the outer shell, so the ridge sits 43vp right of this pane's centre.
+const FOLD_RAIL_WIDTH: number = 86;
+const FOLD_RIDGE_CLEARANCE: number = 12;
+const HALF_LEFT_MIN: number = 280;
+const HALF_RIGHT_MIN: number = 240;
 
-/** Final mobile home: three horizontal Hero pages, three metrics, 2×2 shortcuts.
+/** Final mobile home: three horizontal Hero pages, two metrics, 2×2 shortcuts.
  * Hero visuals are illustrations, never a fake recording or authorization UI.
  * Core owns all data; no microphone, subwindow or local preference writer here.
  */
@@ -44,12 +53,12 @@ export struct OverviewPage {
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private press: PressFeedback = new PressFeedback();
   @StorageLink('portrait') portrait: boolean = true;
+  @StorageLink('foldHalf') foldHalf: boolean = false;
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('backendRevision') @Watch('onRevision') revision: number = 0;
-  @State private totalChars: number = 0;
-  @State private totalRecords: number = 0;
-  @State private savedMinutes: number = 0;
+  @State private snapshot: OverviewSnapshot = new OverviewSnapshot([]);
+  @State private hasSnapshot: boolean = false;
   @State private loading: boolean = true;
   @State private error: string = '';
   private viewActive: boolean = false;
@@ -70,31 +79,14 @@ export struct OverviewPage {
     if (this.viewActive) this.reload();
   }
 
-  private nonnegative(value: number | undefined): number {
-    return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : 0;
-  }
-
-  private updateMetrics(activity: ActivityDay[], history: HistoryEntry[]): void {
-    let chars: number = 0;
-    let durationMs: number = 0;
-    for (let index: number = 0; index < activity.length; index++) {
-      chars += this.nonnegative(activity[index].chars);
-      durationMs += this.nonnegative(activity[index].durationMs);
-    }
-    this.totalChars = Math.floor(chars);
-    this.totalRecords = history.length;
-    // Explicit estimate, not a fabricated backend metric: 40 typed chars/minute.
-    this.savedMinutes = Math.max(0, Math.floor(chars / 40 - durationMs / 60000));
-  }
-
   private async reload(): Promise<void> {
-    const generation: number = ++this.readGeneration;
-    this.loading = true;
+    const generation = ++this.readGeneration;
+    this.loading = !this.hasSnapshot;
     try {
-      const activity: ActivityDay[] = await Api.activity();
-      const history: HistoryEntry[] = await Api.history();
+      const next = new OverviewSnapshot(await Api.activity());
       if (!this.viewActive || generation !== this.readGeneration) return;
-      this.updateMetrics(activity, history);
+      this.snapshot = next;
+      this.hasSnapshot = true;
       this.error = '';
     } catch (error) {
       if (this.viewActive && generation === this.readGeneration) this.error = (error as Error).message;
@@ -105,6 +97,32 @@ export struct OverviewPage {
 
   private homeScroller: Scroller = new Scroller();
   @State private homeScrolled: boolean = false;
+  @State private roomForColumns: boolean = false;
+  @State private homeWidth: number = 0;
+
+  private splitHome(): boolean {
+    return !this.portrait && this.roomForColumns;
+  }
+
+  // Physical fold line, in this pane's coordinates. The outer shell already
+  // removed the 86vp right rail, so the full-window midpoint (50vw) is half
+  // the rail width to the right of this pane's own centre.
+  private ridgeCenter(): number {
+    return this.homeWidth / 2 + FOLD_RAIL_WIDTH / 2;
+  }
+
+  private halfLeftWidth(): number {
+    return this.ridgeCenter() - FOLD_RIDGE_CLEARANCE - Space.md;
+  }
+
+  private halfRightWidth(): number {
+    return this.homeWidth - this.ridgeCenter() - FOLD_RIDGE_CLEARANCE - Space.md;
+  }
+
+  private halfColumns(): boolean {
+    return this.foldHalf && this.splitHome() &&
+      this.halfLeftWidth() >= HALF_LEFT_MIN && this.halfRightWidth() >= HALF_RIGHT_MIN;
+  }
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
@@ -125,25 +143,41 @@ export struct OverviewPage {
         .hitTestBehavior(HitTestMode.None)
       Scroll(this.homeScroller) {
         Column({ space: Space.md }) {
-          this.heroCarousel()
+          if (this.splitHome()) {
+            Row({ space: this.halfColumns() ? Space.lg : Space.md }) {
+              Column() { this.heroCarousel() }.layoutWeight(this.halfColumns() ? this.halfLeftWidth() : 320)
+              Column({ space: Space.md }) {
+                SectionTitle({ title: '快捷入口' })
+                this.shortcuts()
+              }.layoutWeight(this.halfColumns() ? this.halfRightWidth() : 304)
+            }.width('100%').alignItems(VerticalAlign.Top)
+          } else {
+            this.heroCarousel()
+          }
           if (this.error.length > 0) {
             ErrorNote({ message: this.error, onRetry: () => this.reload() })
           }
-          if (!this.loading && !this.error && this.totalRecords === 0 && this.totalChars === 0) {
-            Column({ space: Space.sm }) {
-              Text('还没有输入数据').fontColor(Palette.text2())
-              Button('开始使用').onClick(() => Nav.go('settings-installation'))
-            }.width('100%').padding(Space.md).backgroundColor(Palette.card()).borderRadius(Radius.card)
-          } else {
+          if (this.hasSnapshot || this.loading) {
             this.statistics()
           }
-          SectionTitle({ title: Layout.isWide(this.bp) ? '快捷入口' : '设置' })
-          this.shortcuts()
+          if (deviceInfo.deviceType !== '2in1') {
+            this.keyboardSetup()
+          }
+          if (!this.splitHome()) {
+            SectionTitle({ title: '快捷入口' })
+            this.shortcuts()
+          }
         }
         .width('100%')
         .padding({ top: 52, left: Space.md, right: Space.md, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }
       .width('100%').height('100%').align(Alignment.Top)
+      .onAreaChange((_old: Area, area: Area) => {
+        const width: number = Number(area.width);
+        if (Math.abs(width - this.homeWidth) > 0.5) this.homeWidth = width;
+        const fits = Layout.splitOverview(width);
+        if (fits !== this.roomForColumns) this.roomForColumns = fits;
+      })
       .onDidScroll(() => { this.homeScrolled = this.homeScroller.currentOffset().yOffset > 0; })
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
     }
@@ -207,47 +241,65 @@ export struct OverviewPage {
     .hitTestBehavior(HitTestMode.None)
   }
 
+  private statDetail(isCount: boolean): string {
+    return isCount ? '共 ' + this.snapshot.chars.toLocaleString() + ' 字' : '按每分钟 40 字估算';
+  }
+
   @Builder
-  statistic(label: string, value: number, unit: string) {
+  statistic(label: string, unit: string, isCount: boolean) {
     Button({ type: ButtonType.Normal }) {
-      Column({ space: 6 }) {
-        Text(label).fontSize(HomeDesign.statLabel).fontColor(Palette.text2()).maxLines(1)
-        Row({ space: 3 }) {
-          Text(this.loading ? '—' : value.toLocaleString()).fontSize(HomeDesign.statValue)
+      Column({ space: Space.xs }) {
+        Text(label).fontSize(Type.label).fontColor(Palette.text2()).maxLines(2)
+        Row({ space: 4 }) {
+          Text(this.loading ? '—' : (isCount ? this.snapshot.count : this.snapshot.minutes).toLocaleString()).fontSize(HomeDesign.statValue)
             .fontWeight(FontWeight.Bold).fontColor(Palette.text1()).maxLines(1)
-            .minFontSize(16).maxFontSize(HomeDesign.statValue).flexShrink(1).heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
+            .minFontSize(14).maxFontSize(HomeDesign.statValue).flexShrink(1)
+            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
           Text(unit).fontSize(HomeDesign.statLabel).fontColor(Palette.text2())
-        }.justifyContent(FlexAlign.Center)
-      }.width('100%')
+        }
+        Text(this.loading ? ' ' : this.statDetail(isCount)).fontSize(Type.caption2).fontColor(Palette.text2()).maxLines(2)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(Space.md)
     }
-    .layoutWeight(1).padding(0).backgroundColor(Color.Transparent)
-    .accessibilityText(label + ' ' + value.toString() + unit + '，查看历史')
-    .scale({ x: this.press.value('history'), y: this.press.value('history') })
-    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'history'))
+    .layoutWeight(1).padding(0).backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
+    .borderWidth(1).borderColor(Palette.surfaceEdge()).shadow(cardShadow())
+    .accessibilityText(this.loading ? label + '，加载中' : label + ' ' + (isCount ? this.snapshot.count : this.snapshot.minutes).toString() + unit + '，' + this.statDetail(isCount) + '，查看历史')
+    .scale({ x: this.press.value(label), y: this.press.value(label) })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, label))
     .onClick(() => Nav.go(Nav.HISTORY))
   }
 
   @Builder
   statistics() {
-    Stack() {
-      Row({ space: Space.xs }) {
-        this.statistic('输入总字数', this.totalChars, '字')
-        this.statistic('累计记录', this.totalRecords, '条')
-        this.statistic('节省时间', this.savedMinutes, '分钟')
-      }
-      .width('100%').padding({ left: 14, right: 14, top: 18, bottom: 18 })
-      .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
-      .borderWidth(1).borderColor(Palette.surfaceEdge()).clip(true)
-    }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
-  }
-
-  private iconScale(title: string): number {
-    if (this.reduceMotion) return 1;
-    return this.press.value(title) < 1 ? 0.84 : this.hoveredShortcut === title ? 1.12 : 1;
+    Row({ space: 12 }) {
+      this.statistic('总输入次数', '次', true)
+      this.statistic('预计节省时间', '分钟', false)
+    }.width('100%').alignItems(VerticalAlign.Top)
   }
 
   @Builder
-  shortcutIcon(symbol: string, title: string) {
+  keyboardSetup() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Image($r('app.media.home_keyboard_plus')).width(26).height(26).accessibilityLevel('no')
+        Text('添加 OpenLess 键盘').fontSize(Type.body).fontWeight(FontWeight.Medium)
+          .fontColor(Palette.text1()).layoutWeight(1).maxLines(2)
+        SymbolGlyph(symbolOf('chevron_right')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
+      }.width('100%').padding(Space.md)
+    }
+    .id('home-keyboard-setup').width('100%').padding(0).backgroundColor(Palette.card())
+    .borderRadius(HomeDesign.surfaceRadius).borderWidth(1).borderColor(Palette.surfaceEdge()).shadow(cardShadow())
+    .accessibilityText('添加 OpenLess 键盘').onClick(() => Nav.openDeepLink('settings-installation'))
+  }
+
+
+  private shortcutScale(title: string): number {
+    if (this.reduceMotion) return 1;
+    const pressed = this.press.value(title);
+    return pressed < 1 ? pressed : this.hoveredShortcut === title ? 1.015 : 1;
+  }
+
+  @Builder
+  shortcutIcon(symbol: string) {
     Stack() {
       if (symbol === 'mic' || symbol === 'keyboard' || symbol === 'edit' || symbol === 'add') {
         Image(symbol === 'mic' ? $r('app.media.home_shortcut_voice') :
@@ -257,19 +309,19 @@ export struct OverviewPage {
       } else {
         SymbolGlyph(symbolOf(symbol)).fontSize(24).fontColor([Palette.text1()])
       }
-    }.scale({ x: this.iconScale(title), y: this.iconScale(title) }).accessibilityLevel('no')
+    }.accessibilityLevel('no')
   }
 
   @Builder
   shortcuts() {
-    GridRow({ columns: this.portrait || this.bp === Layout.SM ? 2 : 4, gutter: this.portrait ? 12 : Layout.columnGap(this.bp) }) {
-      ForEach(Layout.isWide(this.bp) ? WIDE_SHORTCUTS : HOME_SHORTCUTS,
+    GridRow({ columns: 2, gutter: this.portrait ? 12 : Layout.columnGap(this.bp) }) {
+      ForEach(Layout.isWide(this.bp) && deviceInfo.deviceType === '2in1' ? WIDE_SHORTCUTS : HOME_SHORTCUTS,
         (shortcut: HomeShortcut) => {
         GridCol() {
           Stack() {
             Button({ type: ButtonType.Normal }) {
               Column({ space: 18 }) {
-                this.shortcutIcon(shortcut.symbol, shortcut.title)
+                this.shortcutIcon(shortcut.symbol)
                 Row({ space: Space.xxs }) {
                   Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
                     .fontWeight(500).flexShrink(1).maxLines(2)
@@ -281,15 +333,15 @@ export struct OverviewPage {
             .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
             .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
             .borderWidth(1).borderColor(Palette.surfaceEdge()).clip(true).hoverEffect(HoverEffect.Highlight)
-            .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
             .onHover((inside: boolean) => {
               this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
                 this.hoveredShortcut = inside ? shortcut.title : '';
               });
             })
             .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.975))
-            .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
+            .accessibilityText(shortcut.title).onClick(() => { Nav.openDeepLink(shortcut.route); })
           }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
+            .scale({ x: this.shortcutScale(shortcut.title), y: this.shortcutScale(shortcut.title) })
         }
       }, (shortcut: HomeShortcut) => shortcut.title)
     }.width('100%')

@@ -1,176 +1,20 @@
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
-import { connectComputer, disconnectComputer, remoteComputers, savedPairing, sendComputerText, validComputerText } from '../../imeactor/RemoteComputerStore'
+import { computerConnected, computerConnectionNotice, connectComputer, disconnectComputer, remoteComputers, savedPairing, sendComputerText, validComputerText } from '../../imeactor/RemoteComputerStore'
 import { panelLayout, MAX_BOTTOM_OFFSET_VP, raisedExtensionHeight } from '../../inputmethod/PanelLayout'
-import { DEFAULT_HEIGHT, HEADER_HEIGHT, KEYBOARD_CHROME, PILL_RAISE_VP, ROW_GAP, KEY_GAP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from '../../inputmethod/KeyboardMetrics'
-import type { LiveStudio } from '../../imeactor/ImeLiveController'
+import { DEFAULT_HEIGHT, HEADER_HEIGHT, KEYBOARD_CHROME, PILL_RAISE_VP, ROW_GAP, KEY_GAP, RAISED_COMPUTER_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import { ImeClipboard } from './ImeClipboard'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeInk } from './ImeInk'
 import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
-import { switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
+import { IME_MODES, IME_MODE_FULL_LABELS, currentKeyboardModeId, IME_FORM_IDS, IME_FORM_LABELS, switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
 import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
-
 import { ImeVoice } from './ImeVoicePanel'
-export { ImeVoice }
+import { AssistantPanel } from './panels/AssistantPanel'
+import { PhotoInputPanel, ContainRect, containRect, photoDragHits, photoHit, photoRegionKey, photoBox, photoPreviewHeight } from './panels/PhotoInputPanel'
 
-@Component
-export struct AssistantPanel {
-  @Link panel: string
-  @Prop polish: boolean = false
-  @State private style: string = '标准'
-  private styles: string[] = ['原文', '轻度润色', '标准', '清晰结构', '正式表达']
-  private langCodes: string[] = ['zh', 'en', 'ja', 'ko']
-  @LocalStorageProp('actorStudio') studio: LiveStudio = { raw: '', source: 'zh', target: 'en', preview: '', status: '', ink: [] }
-  @LocalStorageProp('actorActive') live: boolean = false
-  @LocalStorageProp('fullAccess') access: boolean = false
-  @LocalStorageProp('actorPro') config: string = '{}'
-  aboutToDisappear(): void {
-    // HM-R3: 仅当确实有进行中的生成/已生成的预览时才取消并清状态；
-    // 无输入未操作时面板卸载绝不写「已取消，原文保留」之类文案——那正是
-    // 旧版取消翻译面板就莫名冒出该提示、且下次打开仍残留的根源。
-    // 翻译/润色面板本身不再随工具页展开而卸载（见 InputMethodPanel
-    // raised 卡常驻），这里只是最后的卸载兜底，静默清理不落文案。
-    if (this.polish) {
-      if (this.studio.aiBusy) session.actorAiCancel()
-    } else if (this.studio.aiBusy || this.studio.preview) {
-      session.actorTranslationCancel()
-    }
-  }
-  private featureEnabled(): boolean {
-    const pro = session.actorProConfig()
-    return this.polish ? pro.ai_panel !== false : pro.translation !== false
-  }
-  private engineReady(): boolean {
-    return this.access && this.featureEnabled()
-  }
-  /** One-tap enable: turns the live engine and this feature on, then retries. */
-  private enableFeature(): void {
-    session.enableAssistantFeature(this.polish ? 'ai_panel' : 'translation')
-  }
-  private langLabel(code: string): string {
-    return code === 'en' ? '英语' : code === 'ja' ? '日语' : code === 'ko' ? '韩语' : '中文'
-  }
-  private selectorLabel(): string {
-    // HM-P1-G: 翻译语言选择器直接显示语言名（英语/日语/韩语/中文），去掉「译为」二字。
-    return this.polish ? this.style : this.langLabel(this.studio.target || 'en')
-  }
-  /** HM-R3: 幻影文案过滤——取消语义的残留 status 永不显示（无输入未操作
-   * 时绝不莫名出现「已取消，原文保留」）；其余真实状态原样透出。 */
-  private displayText(): string {
-    const text: string = this.polish ? (this.studio.aiPreview || this.studio.raw || this.studio.aiStatus || '')
-      : (this.studio.preview || this.studio.raw || this.studio.status || '')
-    if (text.indexOf('已取消') >= 0) return this.studio.raw || ''
-    return text
-  }
-  private selectStyle(item: string): void {
-    this.style = item
-  }
-  private selectLanguage(code: string): void {
-    session.setTranslationLanguage(code)
-  }
-  @Builder closeButton() {
-    Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
-      .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
-      .onClick(() => { this.panel = '' })
-  }
-  /** HM-S4: 翻译目标语言 / 润色风格选择改用鸿蒙原生 bindMenu——系统
-   *  浮层自动位于最顶层（绝不被下方工具栏遮挡）、自动与触发按钮对齐、
-   *  原生白底无灰底；选中项由 MenuItem.selected 标记。 */
-  @Builder selectorMenu() {
-    Menu() {
-      if (this.polish) {
-        ForEach(this.styles, (item: string) => {
-          MenuItem({ content: item })
-            .selected(item === this.style)
-            .onChange(() => this.selectStyle(item))
-        }, (item: string) => 'polish-' + item)
-      } else {
-        ForEach(this.langCodes, (code: string) => {
-          MenuItem({ content: this.langLabel(code) })
-            .selected(code === this.studio.target)
-            .onChange(() => this.selectLanguage(code))
-        }, (code: string) => 'lang-' + code)
-      }
-    }
-  }
-  @Builder topSelector() {
-    Text(this.selectorLabel() + ' ▾').fontSize('12vp').fontColor(ImeTheme.label)
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-      .accessibilityText(this.polish ? '润色风格选择器' : '翻译目标语言选择器')
-      .bindMenu(this.selectorMenu())
-  }
-  /** HM-R3 右侧动作为发送箭头图标（不显示「上屏」两字）：翻译 = 把译文
-   * 发送上屏；润色有预览时发送替换/插入，每步沿用既有链路。 */
-  @Builder sendArrowButton() {
-    Stack({ alignContent: Alignment.Center }) {
-      ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
-    }.width(44).height(40).borderRadius(12).backgroundColor(ImeTheme.accent)
-    .opacity(this.sendEnabled() ? 1 : 0.35)
-    .enabled(this.sendEnabled())
-    .accessibilityText(this.sendHelpText() + (this.sendEnabled() ? '' : '，不可用'))
-    .onClick(() => this.sendAction())
-  }
-  private sendEnabled(): boolean {
-    if (this.polish) return !this.studio.aiBusy
-    return !!this.studio.preview
-  }
-  private sendHelpText(): string {
-    if (this.polish) {
-      return this.studio.aiPreview ? (!!this.studio.aiSelection ? '替换选中文字' : '插入润色结果') : '生成润色预览'
-    }
-    return '把译文上屏'
-  }
-  private sendAction(): void {
-    if (this.polish) {
-      if (this.studio.aiBusy) return
-      if (this.studio.aiPreview) {
-        session.actorAiApply(!!this.studio.aiSelection)
-        this.panel = ''
-      } else {
-        session.actorAiGenerate('polish')
-      }
-      return
-    }
-    if (!this.studio.preview) return
-    session.actorTranslationCommit()
-  }
-  build() {
-    // HM-V2: 卡片固定高度（与 raised 占位同源）+ 两行固定槽高，任何预览/
-    // 状态文案刷新都不会改变卡片自身高度或引起内部重排跳动。
-    Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        this.topSelector()
-        Blank()
-        this.closeButton()
-      }.width('100%').height(36).alignItems(VerticalAlign.Center)
-      // 固定 44vp 内容槽：引擎未就绪/已就绪两态切换也不改变槽高。
-      Row({ space: 8 }) {
-        if (!this.engineReady()) {
-          Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
-            .layoutWeight(1).maxLines(1)
-          Button(this.live ? '启用' : '启用增强模式').height(34).fontSize('12vp')
-            .onClick(() => this.enableFeature())
-          Button('设置').height(34).fontSize('12vp').backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
-            .onClick(() => session.settings())
-        } else {
-          Scroll() {
-            Text(this.displayText()).fontSize('13vp').width('100%')
-          }.layoutWeight(1).height(44).scrollBar(BarState.Off)
-            .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .accessibilityText(this.polish ? '润色预览' : '译文预览')
-          this.sendArrowButton()
-        }
-      }.width('100%').height(44).alignItems(VerticalAlign.Center)
-    }
-    .width('100%').height(RAISED_ASSISTANT_HEIGHT).padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .justifyContent(FlexAlign.Center)
-    // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
-    .backgroundColor(ImeTheme.keyboard)
-    .borderRadius(14).clip(false)
-  }
-}
+export { ImeVoice, AssistantPanel, PhotoInputPanel, ContainRect, containRect, photoDragHits, photoHit, photoRegionKey, photoBox, photoPreviewHeight }
 
 @Component
 export struct RemoteComputerPanel {
@@ -183,25 +27,69 @@ export struct RemoteComputerPanel {
   @State private busy: boolean = false
   private fingerprint: string = ''
   private confirmation: number = 0
-  aboutToAppear(): void { this.refreshDevices() }
-  aboutToDisappear(): void { this.closeConnection() }
-  private closeConnection(): void {
+  private hidden: boolean = false
+  @State private opening: boolean = true
+  private openEpoch: number = 0
+  aboutToAppear(): void { this.openDevices() }
+  private async openDevices(): Promise<void> {
+    // An empty list is not a pairing decision until lookup and automatic handoff settle.
+    const epoch = ++this.openEpoch
+    this.opening = true
+    this.hidden = false
+    const choose = imeStorage.get<boolean>('computerChooseDevice') === true
+    if (choose) imeStorage.setOrCreate('computerChooseDevice', false)
+    try {
+      await this.refreshDevices(!choose, imeStorage.get<string>('computerLastTarget') || '')
+    } finally {
+      if (epoch === this.openEpoch) this.opening = false
+    }
+  }
+  private visibilityChanged(visible: boolean): void {
+    // Initial visibility must not invalidate the pending default-device lookup.
+    if (!visible) {
+      this.openEpoch++
+      this.hidden = true
+      this.closeConnection()
+    } else if (this.hidden) {
+      this.openDevices()
+    }
+  }
+  aboutToDisappear(): void { this.openEpoch++; this.closeConnection() }
+  private closeConnection(handedOff: boolean = false): void {
+    if (handedOff) this.openEpoch++
     this.revision++
-    if (this.connected || this.busy) disconnectComputer().catch(() => {})
+    if (!handedOff && (this.connected || this.busy)) disconnectComputer().catch(() => {})
     this.connected = false
     this.busy = false
     this.fingerprint = ''
   }
-  private async refreshDevices(): Promise<void> {
+  private hideRestrictedDevices(): boolean {
+    if (!session.privacyRestricted()) return false
+    this.devices = []
+    this.device = '选择目标电脑'
+    this.notice = '请先开启完全访问'
+    return true
+  }
+  private async refreshDevices(auto: boolean = false, preferred: string = ''): Promise<void> {
+    if (this.busy || this.connected) return
     const revision = ++this.revision
+    if (this.hideRestrictedDevices()) return
+    const binding = session.bindingVersion()
+    this.notice = '正在读取电脑列表'
     try {
       const devices = await remoteComputers()
-      if (revision !== this.revision) return
+      if (revision !== this.revision || this.hideRestrictedDevices()) return
       this.devices = devices
-      if (!devices.includes(this.device)) this.device = devices[0] || '选择目标电脑'
-      this.notice = devices.length ? '未连接 · 点按连接' : '点按添加电脑'
+      const target = devices.includes(preferred) ? preferred : this.onlyDevice()
+      this.device = target || '选择目标电脑'
+      this.notice = devices.length ? '请选择要输入的电脑' : '暂无历史电脑 · 点按刷新'
+      if (auto && target && binding === session.bindingVersion()) await this.connectAndBegin(target)
     } catch (_) {
-      if (revision === this.revision) this.notice = '读取失败，点按重试'
+      if (revision === this.revision && !this.hideRestrictedDevices()) {
+        this.devices = []
+        this.device = '选择目标电脑'
+        this.notice = '读取失败，点按重试'
+      }
     }
   }
   private onlyDevice(): string {
@@ -211,7 +99,7 @@ export struct RemoteComputerPanel {
     if (this.busy) return
     this.closeConnection()
     if (!item) { session.openComputerPairing(''); return }
-    if (session.privacyRestricted()) { this.notice = '请先开启完全访问'; return }
+    if (this.hideRestrictedDevices()) return
     this.device = item
     const revision = this.revision
     this.busy = true
@@ -219,14 +107,75 @@ export struct RemoteComputerPanel {
     try {
       const pairing = await savedPairing(item)
       if (revision !== this.revision) return
-      if (session.privacyRestricted()) { this.notice = '请先开启完全访问'; return }
+      if (this.hideRestrictedDevices()) return
       await connectComputer(pairing)
       if (revision !== this.revision) return
+      if (this.hideRestrictedDevices()) {
+        this.closeConnection()
+        return
+      }
       this.connected = true
       this.fingerprint = pairing.cert_sha256 || ''
-      this.notice = '已连接 · 选中文字后发送'
+      this.notice = '已连接 · 实时仅发送本键盘确认的文字'
+    } catch (error) {
+      if (revision === this.revision && !this.hideRestrictedDevices()) this.notice = computerConnectionNotice(error as Error)
+    } finally { if (revision === this.revision) this.busy = false }
+  }
+  private async connectAndBegin(item: string): Promise<void> {
+    if (this.busy || !this.devices.includes(item)) return
+    const binding = session.bindingVersion()
+    const pending = this.pickDevice(item)
+    const revision = this.revision
+    await pending
+    if (revision !== this.revision || !this.connected) return
+    if (binding !== session.bindingVersion()) { this.notice = '输入框已切换，请重新选择'; return }
+    await this.checkOrBegin(false)
+  }
+  private tapConnection(): void {
+    if (this.busy) return
+    if (this.connected) { this.checkOrBegin(); return }
+    if (!this.devices.length) { this.refreshDevices(); return }
+    if (this.devices.includes(this.device)) this.connectAndBegin(this.device)
+  }
+  private async verifyTarget(revision: number): Promise<boolean> {
+    if (this.hideRestrictedDevices()) { this.closeConnection(); return false }
+    const pairing = await savedPairing(this.device)
+    if (revision !== this.revision) return false
+    if (this.hideRestrictedDevices()) { this.closeConnection(); return false }
+    if (pairing.cert_sha256 !== this.fingerprint) throw new Error('changed_device')
+    const online = await computerConnected(this.device, this.fingerprint)
+    if (revision !== this.revision) return false
+    if (this.hideRestrictedDevices()) { this.closeConnection(); return false }
+    if (!online) {
+      this.closeConnection()
+      this.notice = '连接已断开 · 点按重连'
+    }
+    return online
+  }
+  private async checkOrBegin(live?: boolean): Promise<void> {
+    if (this.busy || !this.connected) return
+    const revision = this.revision
+    const binding = session.bindingVersion()
+    this.busy = true
+    try {
+      if (!await this.verifyTarget(revision) || revision !== this.revision) return
+      if (live === undefined) {
+        this.notice = '已连接 · 实时仅发送本键盘确认的文字'
+        return
+      }
+      if (binding !== session.bindingVersion()) { this.notice = '输入框已切换，请重新选择'; return }
+      if (!session.beginComputerInput(this.device, this.fingerprint, live)) {
+        this.notice = '暂时无法开始电脑输入，请重试'
+        return
+      }
+      imeStorage.setOrCreate('computerLastTarget', this.device)
+      // Session now owns the connection. Clear both flags before either hide callback runs.
+      this.closeConnection(true)
+      this.panel = ''
     } catch (_) {
-      if (revision === this.revision) this.notice = '连接失败 · 点按重新扫码'
+      if (revision !== this.revision) return
+      this.closeConnection()
+      this.notice = '请检查电脑配对信息并重连'
     } finally { if (revision === this.revision) this.busy = false }
   }
   private confirmSend(): void {
@@ -250,27 +199,34 @@ export struct RemoteComputerPanel {
     if (revision !== this.revision || this.busy || !this.connected) return
     if (binding !== session.bindingVersion()) { this.notice = '输入框已切换，请重新确认'; return }
     this.busy = true
+    let attempted = false
     try {
-      const pairing = await savedPairing(this.device)
-      if (revision !== this.revision) return
-      if (pairing.cert_sha256 !== this.fingerprint) throw new Error('changed_device')
+      if (!await this.verifyTarget(revision) || revision !== this.revision) return
       if (binding !== session.bindingVersion() || session.remoteSelectionText() !== text) {
         this.notice = '选区有变化，请重新确认'; return
       }
       this.notice = '发送中…'
+      attempted = true
       await sendComputerText(text, this.device, this.fingerprint)
-      if (revision === this.revision) this.notice = '电脑已确认上屏'
-    } catch (_) {
+      if (revision === this.revision) this.notice = '已连接 · 实时仅发送本键盘确认的文字'
+    } catch (error) {
       if (revision === this.revision) {
+        const reason = (error as Error).message
+        if (attempted && reason === 'computer_rejected') {
+          this.notice = '已连接 · 实时仅发送本键盘确认的文字'
+          return
+        }
         this.closeConnection()
-        this.notice = '未确认上屏，请先检查电脑'
+        if (!attempted || reason === 'changed_device') this.notice = '未发送，请检查电脑配对和连接'
+        else if (reason === 'invalid_text') this.notice = '未发送，请检查文字格式'
+        else this.notice = '未确认上屏，请先核对电脑，勿重复发送'
       }
     } finally { if (revision === this.revision) this.busy = false }
   }
   @Builder closeButton() {
     Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
       .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
-      .onClick(() => { this.panel = '' })
+      .onClick(() => { this.openEpoch++; this.closeConnection(); this.panel = '' })
   }
   /** HM-S4: 多设备列表由系统原生 bindMenu 弹出（顶层原生浮层、自动对齐）。 */
   @Builder deviceMenu() {
@@ -278,12 +234,12 @@ export struct RemoteComputerPanel {
       ForEach(this.devices, (item: string) => {
         MenuItem({ content: item })
           .selected(item === this.device)
-          .onClick(() => this.pickDevice(item))
+          .onClick(() => this.connectAndBegin(item))
       }, (item: string) => 'pc-' + item)
     }
   }
   @Builder topSelector() {
-    // 无设备时提供添加入口；仅 1 台时直接点按连接（无选择框）；
+    // 主动切换时保留单台设备的选择入口。
     // 多台时用原生 bindMenu 选择，不再自绘被遮挡的浮层。
     if (this.devices.length === 0) {
       Text('＋ 添加电脑').fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
@@ -294,8 +250,8 @@ export struct RemoteComputerPanel {
       Text(this.onlyDevice()).fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-        .accessibilityText('目标电脑，点按连接')
-        .onClick(() => this.pickDevice(this.onlyDevice()))
+        .accessibilityText('选择目标电脑：' + this.onlyDevice())
+        .onClick(() => this.connectAndBegin(this.onlyDevice()))
     } else {
       Text(this.device + ' ▾').fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -304,24 +260,34 @@ export struct RemoteComputerPanel {
         .bindMenu(this.deviceMenu())
     }
   }
-  build() {
-    // HM-V2: 固定卡片高度（与 raised 占位同源）+ 两行固定槽高，连接态/
-    // 设备名刷新不改变卡片自身高度，不产生跳动。
-    Column({ space: 6 }) {
+  @Builder private deviceControls() {
       Row({ space: 6 }) {
-        this.topSelector()
-        Blank()
+        Row() { this.topSelector() }.layoutWeight(1)
+        if (!this.connected) {
+          Text('刷新').fontSize('13vp').fontColor(ImeTheme.label).width(40).height(36)
+            .textAlign(TextAlign.Center).enabled(!this.busy).accessibilityText('刷新历史电脑')
+            .onClick(() => this.refreshDevices())
+          if (this.devices.length > 0) {
+            Text('配对').fontSize('13vp').fontColor(ImeTheme.label).width(40).height(36)
+              .textAlign(TextAlign.Center).enabled(!this.busy).accessibilityText('打开电脑配对页面')
+              .onClick(() => { if (!this.busy && !this.connected) session.openComputerPairing(this.devices.includes(this.device) ? this.device : '') })
+          }
+        } else {
+          Text('编辑后发送').fontSize('12vp').fontColor(ImeTheme.label).width(72).height(36)
+            .textAlign(TextAlign.Center).enabled(!this.busy).backgroundColor(ImeTheme.key).borderRadius(8)
+            .onClick(() => this.checkOrBegin(false))
+          Text('实时发送').fontSize('12vp').fontColor(ImeTheme.label).width(60).height(36)
+            .textAlign(TextAlign.Center).enabled(!this.busy).backgroundColor(ImeTheme.key).borderRadius(8)
+            .accessibilityText('实时发送，仅发送本键盘确认的文字').onClick(() => this.checkOrBegin(true))
+        }
         this.closeButton()
       }.width('100%').height(36).alignItems(VerticalAlign.Center)
       Row({ space: 8 }) {
         Text(this.notice)
           .fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
-          .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 10, bottom: 10 })
-          .accessibilityText('连接状态').onClick(() => {
-            if (this.notice.includes('重试')) this.refreshDevices()
-            else if (this.notice.includes('扫码')) session.openComputerPairing(this.device)
-            else if (!this.connected) this.pickDevice(this.devices.length ? this.device : '')
-          })
+          .height(40).lineHeight('18vp')
+          .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 2, bottom: 2 })
+          .accessibilityText('连接状态：' + this.notice).onClick(() => this.tapConnection())
         Stack({ alignContent: Alignment.Center }) {
           ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
         }.width(44).height(40).borderRadius(12).backgroundColor(ImeTheme.accent)
@@ -331,138 +297,28 @@ export struct RemoteComputerPanel {
             (this.busy ? '正在连接或发送，暂时不可用' : '未连接电脑，发送不可用'))
           .onClick(() => this.confirmSend())
       }.width('100%').height(44).alignItems(VerticalAlign.Center)
+  }
+  build() {
+    // Keep one fixed-height host through lookup, connection and explicit device selection.
+    Column({ space: 6 }) {
+      if (this.opening) {
+        Row({ space: 8 }) {
+          Text(this.busy || this.connected ? '正在连接电脑…' : '正在读取电脑列表…')
+            .fontSize('14vp').fontColor(ImeTheme.label).layoutWeight(1).textAlign(TextAlign.Center)
+          this.closeButton()
+        }.width('100%').height(44)
+      } else {
+        this.deviceControls()
+      }
     }.width('100%').height(RAISED_COMPUTER_HEIGHT).padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .onVisibleAreaChange([0], (visible: boolean) => {
-      if (!visible) this.closeConnection()
-      else if (!this.busy && !this.connected) this.refreshDevices()
+      this.visibilityChanged(visible)
     })
     .justifyContent(FlexAlign.Center)
     // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
     .backgroundColor(ImeTheme.keyboard)
     .borderRadius(14).clip(false)
   }
-}
-
-/**
- * Photo input (Android ImeCameraOcrOverlay parity). Flow:
- *  header(拍照输入 + ✕) → status line → preview-or-placeholder frame with a
- *  big shutter when idle → capture starts the REAL system camera through
- *  ImePhotoCaptureAbility (InputSession.openPhotoCapture) → the captured
- *  JPEG returns via the shared group dir, InputSession.refreshPhotoResult
- *  runs the native ime_ocr pass, and each recognised line renders as a
- *  toggle row (✓ = selected) with 全选, then:
- *    直接上屏   — selected lines verbatim
- *    润色后上屏 — local polish of the selection first (photoPolish)
- *  Re-entering the panel re-checks for a fresh capture automatically.
- */
-@Component
-struct PhotoInputPanel {
-  @Link panel: string
-  @LocalStorageProp('photoPhase') phase: string = 'idle'
-  @LocalStorageProp('photoPath') photoPath: string = ''
-  @LocalStorageProp('photoStatus') photoStatus: string = ''
-  @LocalStorageProp('photoBlocks') blocks: string[] = []
-  @LocalStorageProp('photoSelected') selected: number[] = []
-  @LocalStorageProp('photoPolished') polished: string = ''
-  @LocalStorageProp('photoBusy') busy: boolean = false
-  aboutToAppear(): void {
-    session.refreshPhotoResult()
-  }
-  private selectedCount(): number { return this.selected.length }
-  private hasResult(): boolean { return this.blocks.length > 0 && (this.phase === 'result' || this.polished !== '') }
-  private allSelected(): boolean { return this.blocks.length > 0 && this.selected.length === this.blocks.length }
-  private previewUri(): string {
-    return this.photoPath ? fileUriOf(this.photoPath) : '';
-  }
-  build() {
-    Column({ space: 6 }) {
-      Row() {
-        ImeToolIcon({ glyph: 'photo', iconSize: 20, accent: true })
-        Text('拍照输入').fontSize('15vp').fontWeight(FontWeight.Medium).layoutWeight(1).margin({ left: 8 })
-        Text('✕').fontSize('16vp').fontColor(ImeTheme.secondary).width(36).height(36)
-          .textAlign(TextAlign.Center).accessibilityText('关闭')
-          .onClick(() => { this.panel = '工具' })
-      }.width('100%').height(36).alignItems(VerticalAlign.Center)
-      Text(this.photoStatus || '点“拍照”打开系统相机，把文字放进画面后拍摄')
-        .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(2).width('100%')
-      // Preview frame (HM-Fix-7): the captured photo, clearly rounded and
-      // larger once a result exists; an honest placeholder otherwise
-      // (never a fake viewfinder). The shutter only shows pre-result.
-      Stack({ alignContent: Alignment.Center }) {
-        if (this.photoPath) {
-          Image(this.previewUri()).width('100%').height('100%')
-            .objectFit(ImageFit.Contain).borderRadius(14).clip(true)
-        } else {
-          Column({ space: 6 }) {
-            ImeToolIcon({ glyph: 'photo', iconSize: 34, accent: true })
-            Text(this.phase === 'capturing' ? '正在拍照…' : '把要识别的文字放进画面')
-              .fontSize('13vp').fontColor(ImeTheme.secondary)
-          }.justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-        }
-        if (!this.hasResult()) {
-          Button(this.phase === 'capturing' ? '…' : '拍照', { type: ButtonType.Circle })
-            .width(60).height(60).fontSize('15vp')
-            .backgroundColor(this.busy ? ImeTheme.secondary : ImeTheme.accent)
-            .enabled(!this.busy)
-            .position({ x: '50%', y: '100%' }).translate({ x: -30, y: -72 })
-            .accessibilityText('拍照')
-            .onClick(() => session.openPhotoCapture())
-        }
-      }.width('100%').height(this.hasResult() ? 120 : 150)
-        .backgroundColor(ImeTheme.key).borderRadius(14).clip(true)
-      if (this.hasResult()) {
-        Row() {
-          Text(`已识别 ${this.blocks.length} 行 · 已选 ${this.selectedCount()}`)
-            .fontSize('12vp').fontColor(ImeTheme.secondary).layoutWeight(1)
-          Text(this.allSelected() ? '全不选' : '全选').fontSize('13vp').fontColor(ImeTheme.accent).width(52).height(30)
-            .textAlign(TextAlign.Center).accessibilityText('全选或全不选')
-            .onClick(() => session.photoSelectAll())
-        }.width('100%').alignItems(VerticalAlign.Center)
-        Scroll() {
-          Column({ space: 4 }) {
-            ForEach(this.blocks, (line: string, index: number) => {
-              // Tappable text line: ✓ in a tinted chip when selected (row
-              // tint follows), ○ when not — tap anywhere on the row toggles.
-              Row({ space: 8 }) {
-                Text(this.selected.includes(index) ? '✓' : '○').fontSize('14vp')
-                  .fontColor(this.selected.includes(index) ? Color.White : ImeTheme.secondary)
-                  .width(22).height(22).borderRadius(11).textAlign(TextAlign.Center)
-                  .backgroundColor(this.selected.includes(index) ? ImeTheme.accent : ImeTheme.panel)
-                Text(line).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
-              }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor(this.selected.includes(index) ? ImeTheme.selected : ImeTheme.key)
-                .borderRadius(8).accessibilityText(line + (this.selected.includes(index) ? '，已选' : '，未选'))
-                .onClick(() => session.photoToggleBlock(index))
-            }, (_line: string, index: number) => `ocr-${index}`)
-            if (this.polished) {
-              Text('润色预览：' + this.polished).fontSize('13vp').fontColor(ImeTheme.accent)
-                .width('100%').padding(8).backgroundColor(ImeTheme.selected).borderRadius(8)
-            }
-          }.width('100%')
-        }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
-        Row({ space: 8 }) {
-          Button('重拍').layoutWeight(0.8).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
-            .enabled(!this.busy).onClick(() => session.openPhotoCapture())
-          Button('直接上屏').layoutWeight(1.2).enabled(this.selectedCount() > 0)
-            .onClick(() => session.photoCommit(false))
-          Button('润色后上屏').layoutWeight(1.2)
-            .enabled(this.selectedCount() > 0)
-            .onClick(() => session.photoPolishCommit())
-        }.width('100%')
-      } else if (this.phase === 'blocked') {
-        Row({ space: 8 }) {
-          Button('重试检测').layoutWeight(1).onClick(() => session.refreshPhotoResult())
-          Button('打开设置').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
-            .onClick(() => session.settings())
-        }.width('100%')
-      }
-    }.width('100%').height('100%').padding({ left: 10, right: 10, top: 4, bottom: 6 })
-  }
-}
-
-/** photoPath is a sandbox filesystem path; Image() needs its file:// URI. */
-function fileUriOf(path: string): string {
-  return path.startsWith('file://') ? path : 'file://' + path;
 }
 
 /**
@@ -593,7 +449,7 @@ export struct ImeKeyboardResizeOverlay {
   }
   private initFromLayout(): void {
     this.sideInset = this.clamp(Number(imeStorage.get<number>('keyboardSideInset') || 0), 0, this.maxSideInset())
-    this.boxBottom = panelLayout.panelBottomOffsetVp()
+    this.boxBottom = imeStorage.get<number>('keyboardBottomOffset') ?? panelLayout.panelBottomOffsetVp()
     if (this.floating()) {
       this.syncFloatingActual()
       return
@@ -606,15 +462,18 @@ export struct ImeKeyboardResizeOverlay {
   private clamp(value: number, min: number, max: number): number {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
   }
-  /** Fixed height uses the same display cap as the native panel. */
+  // The height cap applies to keys; the bottom gap uses remaining screen space.
   private maxFixedHeight(): number {
-    const screen: number[] = panelLayout.screenSizeVp()
     const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
-    const fitted = Math.floor(screen[1] * 0.85) - inset - PILL_RAISE_VP
-    return Math.max(180, Math.min(720, fitted, screen[1] - this.startBottom - inset - PILL_RAISE_VP))
+    const fitted = Math.min(panelLayout.fixedCapVp(), panelLayout.fixedTravelVp() - this.boxBottom) - inset - PILL_RAISE_VP
+    return Math.max(180, Math.min(720, fitted))
   }
   /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
   private maxBottomOffset(heightVp: number): number {
+    if (!this.floating()) {
+      const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
+      return this.clamp(panelLayout.fixedTravelVp() - heightVp - inset - PILL_RAISE_VP, 0, MAX_BOTTOM_OFFSET_VP)
+    }
     const screen: number[] = panelLayout.screenSizeVp()
     return Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - heightVp - 96))
   }
@@ -627,7 +486,7 @@ export struct ImeKeyboardResizeOverlay {
     if ((edge === 'top' || edge === 'bottom') && (this.boxH !== this.startH || this.boxBottom !== this.startBottom)) {
       panelLayout.setFixedBounds(this.boxH, this.boxBottom)
     } else if (edge === 'move' && this.boxBottom !== this.startBottom) {
-      panelLayout.setPanelBottomOffset(this.boxBottom)
+      panelLayout.setFixedPosition(this.boxBottom)
     }
   }
   private reset(): void {
@@ -644,7 +503,7 @@ export struct ImeKeyboardResizeOverlay {
     }
     if (this.voice()) return
     panelLayout.resetPanelHeight()
-    panelLayout.setPanelBottomOffset(0)
+    panelLayout.setFixedPosition(0)
     this.boxH = DEFAULT_HEIGHT
     this.boxBottom = 0
     // The editor transaction keeps reset in preview until confirmation.
@@ -658,7 +517,8 @@ export struct ImeKeyboardResizeOverlay {
     e.stopPropagation()
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.dragPointer)
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-      if (this.dragEdge !== edge || (e.type === TouchType.Up && !point && e.changedTouches.length > 0)) return
+      if (this.dragEdge !== edge || (e.type === TouchType.Up && !point &&
+        (e.touches?.length ?? e.changedTouches.length) > 0)) return
       // Up may have the only displacement, or no coordinates at all.
       if (e.type === TouchType.Up && point) this.moveEdge(edge, point.displayX, point.displayY)
       if (e.type === TouchType.Cancel) {
@@ -668,12 +528,17 @@ export struct ImeKeyboardResizeOverlay {
       this.dragEdge = ''; this.dragPointer = -1; this.activeEdge = ''; this.dragging = false
       const vertical = edge === 'top' || edge === 'bottom' || edge === 'move'
       if (e.type === TouchType.Up || this.floating()) this.persist(edge)
-      if (vertical && !this.floating()) this.onPreview(-1, -1, 0)
+      // Negative headroom signals release without discarding the last preview.
+      if (vertical && !this.floating()) {
+        if (e.type === TouchType.Cancel) this.onPreview(-1, -1, 0)
+        else this.onPreview(this.startBody + this.boxH - this.startH, this.boxBottom, -1)
+      }
       return
     }
     if (!point) return
     const tx: number = point.displayX
     const ty: number = point.displayY
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) return
     if (e.type === TouchType.Down) {
       if (this.dragging) return
       this.dragPointer = point.id
@@ -700,6 +565,7 @@ export struct ImeKeyboardResizeOverlay {
     if (e.type === TouchType.Move && this.dragEdge === edge) this.moveEdge(edge, tx, ty)
   }
   private moveEdge(edge: string, tx: number, ty: number): void {
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) return
     const dx: number = tx - this.startTx
     const dy: number = ty - this.startTy
     if (!this.floating()) {
@@ -716,6 +582,7 @@ export struct ImeKeyboardResizeOverlay {
         this.boxH = this.startH - delta
         this.boxBottom = this.startBottom + delta
       } else this.boxBottom = this.clamp(this.startBottom - dy, 0, limit)
+      // Reserve the entire upward range once, independently of any raised card.
       const room = !bottom && !this.reserved && dy < 0 ? Math.max(0, limit - (top ? this.startH : this.startBottom)) : 0
       if (room > 0) this.reserved = true
       this.onPreview(this.startBody + (this.boxH - this.startH), this.boxBottom, room)
@@ -740,10 +607,7 @@ export struct ImeKeyboardResizeOverlay {
       .width(edge === 'top' || edge === 'bottom' ? '55%' : 18)
       .height(edge === 'top' || edge === 'bottom' ? 18 : '55%')
       .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-      .backgroundColor(this.activeEdge === edge ? ImeTheme.accent : ImeTheme.key)
-      .opacity(this.voice() ? 0.4 : 1)
-      .borderRadius(9)
-      .border({ width: 1, color: this.activeEdge === edge ? ImeTheme.accent : ImeTheme.secondary })
+      .backgroundColor(Color.Transparent)
       // 手柄贴边，触摸热区向键区扩展。
       .responseRegion({ x: edge === 'right' ? -12 : 0, y: edge === 'bottom' ? -12 : 0,
         width: edge === 'left' || edge === 'right' ? 30 : '100%', height: edge === 'top' || edge === 'bottom' ? 30 : '100%' })
@@ -751,31 +615,35 @@ export struct ImeKeyboardResizeOverlay {
       .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边高度' : edge === 'bottom' ? '底边高度' : edge === 'left' ? '左边' : '右边'}`)
       .onTouch((e: TouchEvent) => this.edgeTouch(edge, e))
     if (edge === 'top' || edge === 'bottom') {
-      Row().width(18).height(4).borderRadius(2)
-        .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
-        .hitTestBehavior(HitTestMode.None)
+      Column({ space: 4 }) {
+        Row().width(20).height(1.5).borderRadius(1).backgroundColor(Color.White)
+        Row().width(20).height(1.5).borderRadius(1).backgroundColor(Color.White)
+      }.hitTestBehavior(HitTestMode.None).opacity(this.activeEdge === edge ? 1 : 0.85)
     } else {
-      Row().width(4).height(12).borderRadius(2)
-        .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
-        .hitTestBehavior(HitTestMode.None)
+      Row({ space: 4 }) {
+        Column().height(20).width(1.5).borderRadius(1).backgroundColor(Color.White)
+        Column().height(20).width(1.5).borderRadius(1).backgroundColor(Color.White)
+      }.hitTestBehavior(HitTestMode.None).opacity(this.activeEdge === edge ? 1 : 0.85)
     }
+  }
+  @Builder resizeAction(mark: string, label: string) {
+    Column({ space: 4 }) {
+      Stack() {
+        ImeToolIcon({ glyph: mark, iconSize: 18, foreground: Color.Black })
+      }.width(34).height(34).borderRadius(17).backgroundColor(Color.White)
+      Text(label).fontSize('11vp').fontColor(Color.White).maxLines(1)
+    }.width(this.actionKeyW()).height(this.actionKeyH() + 8).justifyContent(FlexAlign.Center)
+      .accessibilityGroup(true).accessibilityText(label)
   }
   build() {
     Stack() {
       Column()
         .width('100%').height('100%')
-        .backgroundColor(ImeTheme.accent).opacity(0.08)
+        .backgroundColor(Color.Black).opacity(0.59)
         // The real keyboard remains mounted underneath. Blank space in the
         // resize overlay must not type keys or start a long press.
         .hitTestBehavior(HitTestMode.Block).borderRadius(this.floating() ? 16 : 12)
         .onTouch((e: TouchEvent) => e.stopPropagation())
-      // 真实键盘边界描边（四边条带贴在边界上直接拖）。
-      Column()
-        .width('100%').height('100%')
-        .backgroundColor(Color.Transparent)
-        .border({ width: this.activeEdge !== '' ? 2.5 : 1.5,
-          color: this.activeEdge !== '' ? ImeTheme.accent : ImeTheme.secondary })
-        .borderRadius(this.floating() ? 16 : 12).hitTestBehavior(HitTestMode.Transparent)
       Stack() { this.edgeBar('top') }
         .width('100%').height(18).position({ x: 0, y: 0 })
       Stack() { this.edgeBar('bottom') }
@@ -785,24 +653,15 @@ export struct ImeKeyboardResizeOverlay {
       Stack() { this.edgeBar('right') }
         .width(18).height('100%').position({ x: this.areaW - 18, y: 0 })
       Row({ space: this.actionGap() }) {
-        Text('取消').fontSize('12vp').fontColor(ImeTheme.label).width(this.actionKeyW()).height(this.actionKeyH())
-          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
-          .accessibilityText('取消并恢复原大小与位置').onClick(() => this.closeEditor(false))
-        Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(this.actionKeyW()).height(this.actionKeyH())
-          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
-          .accessibilityText('恢复默认大小与位置').onClick(() => this.reset())
-        Text('移动').fontSize('12vp').fontColor(ImeTheme.label).width(this.actionKeyW()).height(this.actionKeyH())
-          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
-          .accessibilityText(this.floating() ? '拖动移动键盘' : '上下拖动移动键盘')
-          .onTouch((e: TouchEvent) => this.edgeTouch('move', e))
-        Text('确定').fontSize('12vp').fontColor(ImeTheme.accent).width(this.actionKeyW()).height(this.actionKeyH())
-          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.selected).borderRadius(14)
-          .border({ width: 1, color: ImeTheme.accent })
-          .accessibilityText('确定并保存大小与位置').onClick(() => this.closeEditor(true))
+        Stack() { this.resizeAction('close', '取消') }
+          .hitTestBehavior(HitTestMode.Block).onClick(() => this.closeEditor(false))
+        Stack() { this.resizeAction('resizeReset', '重置') }
+          .hitTestBehavior(HitTestMode.Block).onClick(() => this.reset())
+        Stack() { this.resizeAction('resizeMove', '移动') }
+          .hitTestBehavior(HitTestMode.Block).onTouch((e: TouchEvent) => this.edgeTouch('move', e))
+        Stack() { this.resizeAction('resizeDone', '确定') }
+          .hitTestBehavior(HitTestMode.Block).onClick(() => this.closeEditor(true))
       }.width(this.actionBarW()).height(this.actionKeyH() + 8).justifyContent(FlexAlign.Center)
-      .backgroundColor(ImeTheme.panel).borderRadius(16)
-      .border({ width: 1, color: ImeTheme.separator })
-      .shadow({ radius: 8, color: ImeTheme.shadow, offsetY: 2 })
     }.width('100%').height('100%').zIndex(10)
     .onAreaChange((_old: Area, area: Area) => {
       const w: number = Number(area.width)
@@ -845,6 +704,7 @@ export struct ImeToolbarEditor {
   onCancel: () => void = () => {}
   onConfirm: () => void = () => {}
   @State selected: string = ''
+  @State private catalogueColumns: number = 5
   @LocalStorageProp('toolbarActions') slots: string[] = []
 
   aboutToAppear(): void {
@@ -854,7 +714,7 @@ export struct ImeToolbarEditor {
     // 草稿深拷贝：取消必须能完全回退（Android updateDraft 只改本地 visible，
     // confirm() 才写 prefs 的 ime_toolbar_order/hidden）。
     // 含空串占位的 <4 槽位是合法编辑态（删槽后为空槽），原样带入草稿，
-    // slotCell 对空 id 只渲染「＋」、不渲染「−」角标，与 HeaderBar 一致。
+    // 空槽显示和移除操作均由顶部 HeaderBar 负责。
     if ((this.draftSlots || []).length === 0 && (this.draftTools || []).length === 0) {
       this.draftSlots = (this.slots || []).slice()
       this.draftTools = session.imeToolOrder()
@@ -873,39 +733,17 @@ export struct ImeToolbarEditor {
     return this.draftSlots.includes(id)
   }
 
-  private reducedMotion(): boolean {
-    return imeStorage.get<boolean>('imeReducedMotion') === true
-  }
-
-  /** HM-Q5：下方可选区只显示「还没上顶部」的项——已在顶部工具栏的工具
-   *  直接隐藏（不再标「已添加/移除」）；顶部点掉后重新出现在下方。 */
-  private catalogueVisible(): ImeToolSpec[] {
-    const out: ImeToolSpec[] = []
-    for (const spec of this.catalogue()) {
-      if (!this.slotVisible(spec.id)) out.push(spec)
-    }
-    return out
-  }
-
-  /** HM-Q5：每行 4 个整齐成行（手动分行，保证不满行/隐藏项时列数稳定）。 */
-  private catalogueRows(): ImeToolSpec[][] {
-    const all: ImeToolSpec[] = this.catalogueVisible()
-    const rows: ImeToolSpec[][] = []
-    for (let i = 0; i < all.length; i += 4) rows.push(all.slice(i, i + 4))
-    return rows
-  }
-
   private slotCount(): number {
     return this.draftSlots.filter((id: string) => id !== '').length
   }
 
   private addToToolbar(id: string): void {
-    // HM-Q5：点下方任意工具平滑加入顶部工具栏；已满 4 项只提示不改状态。
+    if (this.slotVisible(id)) return
     if (this.slotCount() >= 4) {
       session.setKeyboardNotice('工具栏已满，请先移除一项')
       return
     }
-    this.getUIContext().animateTo({ duration: this.reducedMotion() ? 0 : 220, curve: Curve.EaseOut }, () => {
+    this.getUIContext().animateTo({ duration: imeStorage.get<boolean>('imeReducedMotion') ? 0 : 220, curve: Curve.EaseOut }, () => {
       const next = this.draftSlots.slice()
       const empty = next.indexOf('')
       if (empty < 0) next.push(id)
@@ -941,16 +779,6 @@ export struct ImeToolbarEditor {
     return out
   }
 
-  private removeSlot(id: string): void {
-    // 草稿只有一份（Panel 的 @Link 链路）：回调已经删过一遍时本地再删同 id
-    // 是幂等的（filter 不命中即 no-op），保留 selected 同步即可。切勿在这里
-    // 改成「回调负责删、本地只同步」之外的双删语义 —— 重复 filter 无害。
-    this.onRemoveSlot(id)
-    if (this.selected === id) {
-      this.selected = this.draftSlots.length > 0 ? this.draftSlots[0] : ''
-    }
-  }
-
   // HM-R4: 「键盘选择」(modes) 与「切换输入法」(system) 从展开工具页目录
   // 删除——底部模式浮框 (ImeModeSwitcher) 已覆盖这两项的切换能力。过滤在
   // catalogue() 入口收口，工具栏编辑可选区与展开工具页都不再出现。
@@ -958,80 +786,36 @@ export struct ImeToolbarEditor {
     return id === 'modes' || id === 'system'
   }
 
-  private toggleCatalogue(id: string): void {
-    // HM-Q5：下方网格只剩「未添加」项（已添加的已隐藏），点按一律走加入
-    // 路径（满 4 时只提示）。已添加项的移除改由顶部预览条「−」角标承担，
-    // 这里保留分支仅作防御（正常路径走不到）：走 removeSlot 同语义。
-    if (this.slotVisible(id)) {
-      this.selected = id
-      this.removeSlot(id)
-      return
-    }
-    this.selected = id
-    this.addToToolbar(id)
-  }
-
-
-
   @Builder catalogueTile(spec: ImeToolSpec) {
-    // HM-R4：可选工具改为圆形预览（38vp 圆钮 + 25vp 图标，与顶部真实
-    // 圆形工具栏 ImeHeaderBar / 预览条完全一致），去掉原来的方角边框
-    // 卡片；图标含义文字写在圆圈外下方，不进圆内。整项仍可点加入顶部。
-    Column({ space: 6 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        ImeToolIcon({ glyph: spec.id, iconSize: ImeMetrics.TOOLBAR_ICON })
-      }.width(38).height(38)
-      Text(spec.label).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
-        .minFontSize('8vp').maxFontSize('11vp').textAlign(TextAlign.Center)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.width('100%').height(76).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-    .padding({ left: 4, right: 4 })
-    .opacity(this.slotCount() < 4 ? 1 : 0.45)
-    .enabled(this.slotCount() < 4 || this.slotVisible(spec.id))
-    .accessibilityText(spec.label + (this.slotCount() < 4 ? '，点按添加到工具栏' :
-      (this.slotVisible(spec.id) ? '，点按移除' : '，工具栏已满，移除一项后可添加')))
-    .onClick(() => this.toggleCatalogue(spec.id))
+    Column({ space: 4 }) {
+      Stack() {
+        ImeToolIcon({ glyph: spec.id, iconSize: ImeMetrics.TOOLBAR_ICON,
+          foreground: this.slotVisible(spec.id) ? $r('app.color.ime_choice_highlight') : ImeTheme.label })
+      }.width(44).height(44).borderRadius(9)
+        .backgroundColor(this.slotVisible(spec.id) ? $r('app.color.ime_panel_selected') : ImeTheme.key)
+      Text(spec.label).fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
+        .minFontSize('8vp').maxFontSize('12vp').textAlign(TextAlign.Center)
+    }.width('100%').alignItems(HorizontalAlign.Center)
+      .enabled(!this.slotVisible(spec.id))
+      .accessibilityText(spec.label + (this.slotVisible(spec.id) ? '，已添加' : '，点按添加到工具栏'))
+      .onClick(() => this.addToToolbar(spec.id))
   }
-  @Builder catalogueRow(row: ImeToolSpec[]) {
-    Row({ space: 8 }) {
-      ForEach(row, (spec: ImeToolSpec) => {
-        Column() { this.catalogueTile(spec) }.layoutWeight(1)
-          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.7, y: 0.7 })))
-      }, (spec: ImeToolSpec) => spec.id)
-      if (row.length < 4) {
-        // 补齐空位保持列宽稳定，编辑区看起来整齐。
-        ForEach([0, 1, 2, 3], (index: number) => {
-          if (index >= row.length) {
-            Column().layoutWeight(1).height(76).opacity(0)
-          }
-        }, (index: number) => `pad-${index}`)
-      }
-    }.width('100%')
-  }
+
   build() {
-    // HM-Fix-6 / HM-Q5 下方可选区：每行 4 个的网格、圆角边框卡片；已经在
-    // 顶部工具栏的项直接隐藏（catalogueVisible 过滤），点任意项平滑加入
-    // 顶部（addToToolbar 带 animateTo + .transition，满 4 提示）。顶部
-    // 预览条（InputMethodPanel.toolbarPreviewBar）承担删除（「−」角标）。
-    Column({ space: 6 }) {
-      Text(this.slotCount() >= 4 ? '工具栏已满（4/4），点顶部图标的「−」移除一项后可再添加' :
-        `可选工具 · 已添加 ${this.slotCount()}/4，点按加入顶部工具栏`)
-        .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1).width('100%')
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Scroll() {
-        Column({ space: 8 }) {
-          ForEach(this.catalogueRows(), (row: ImeToolSpec[], rowIndex: number) => {
-            this.catalogueRow(row)
-          }, (_row: ImeToolSpec[], rowIndex: number) => `row-${rowIndex}`)
-          if (this.catalogueVisible().length === 0) {
-            Text('全部工具都已在顶部工具栏')
-              .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%').textAlign(TextAlign.Center)
-          }
-        }.width('100%')
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
-    }.width('100%').layoutWeight(1).padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .backgroundColor(ImeTheme.panel).borderRadius(14)
-    .border({ width: 1, color: ImeTheme.separator })
+    Grid() {
+      ForEach(this.catalogue(), (spec: ImeToolSpec) => {
+        GridItem() {
+          this.catalogueTile(spec)
+        }.height(66)
+      }, (spec: ImeToolSpec) => spec.id)
+    }.columnsTemplate('1fr '.repeat(this.catalogueColumns).trim()).rowsGap(8)
+      .onAreaChange((_old: Area, area: Area) => {
+        const width = Number(area.width)
+        if (width > 0) this.catalogueColumns = Math.max(1, Math.min(5, Math.floor(width / 50)))
+      })
+      .width('86%').constraintSize({ maxWidth: 360 }).layoutWeight(1)
+      .padding({ top: 10, bottom: 10 }).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
+      .backgroundColor($r('app.color.ime_panel_surface')).borderRadius(16)
   }
 }
 
@@ -1040,6 +824,7 @@ export struct ImeFunctionPanels {
   @Link panel: string
   @Link raisedPanel: string
   @Link keyboard: string
+  @Prop shortVoice: boolean = false
   // 工具栏编辑草稿归本组件持有（与 InputMethodPanel 的顶部预览条共享同一链路）：
   // HeaderBar 的预览条经 InputMethodPanel 的 toolbarDraft* 链路读写同一份草稿。
   @Link draftSlots: string[]
@@ -1065,9 +850,11 @@ export struct ImeFunctionPanels {
   @LocalStorageProp('actorBlocked') actorBlocked: boolean = false
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State private toolPageIndex: number = 0
-  @State private toolColumns: number = 4
-  private toolSwiper: SwiperController = new SwiperController()
-  private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
+  @State private toolIndicator: number = 0
+  toolSwiper: SwiperController = new SwiperController()
+  onToolPage: (section: number, count: number) => void = () => {}
+  @LocalStorageProp('imeReducedMotion') toolReducedMotion: boolean = false
+  @LocalStorageProp('letterGestureMode') inkMode: string = 'NormalTap'
 
   /** 进入「定制工具栏」时初始化草稿（深拷贝，取消可完全回退）。
    *  草稿所有权在 InputMethodPanel 的 toolbarPreviewBar 链路：Panel 在其
@@ -1102,26 +889,30 @@ export struct ImeFunctionPanels {
     // expanded page can never lose its only route to the toolbar editor.
     // HM-R4: 「键盘选择」/「切换输入法」已从展开工具页目录删除（底部模式
     // 浮框覆盖），这里把持久化旧顺序里可能残留的这两项一并过滤掉。
-    return session.imeToolOrder().filter((id: string) => id !== 'modes' && id !== 'system')
+    return session.imeToolOrder().filter((id: string) => id !== 'modes' && id !== 'system').concat(['keyboardInk'])
   }
 
-  private sizeTools(width: number): void {
-    if (!Number.isFinite(width) || width <= 0) return
-    // Two 4vp insets, three 8vp gaps and four 44vp touch targets.
-    const columns = width < 208 ? 3 : 4
-    if (columns === this.toolColumns) return
-    const first = this.toolPageIndex * this.toolColumns * 2
-    this.toolColumns = columns
-    this.toolPageIndex = Math.min(this.pages().length - 1, Math.floor(first / (columns * 2)))
+  private showToolPage(index: number): void {
+    const count = this.pages().length - 2
+    this.toolPageIndex = Math.max(0, Math.min(index, count + 1))
+    this.indicateToolPage(this.toolPageIndex)
+  }
+
+  private indicateToolPage(index: number): void {
+    const count = this.pages().length - 2
+    this.toolIndicator = Math.max(0, Math.min(index, count + 1))
+    this.onToolPage(Math.max(0, this.toolIndicator - count + 1), count)
   }
 
   /** Two rows per page, preserving the stored order across width changes. */
   private pages(): string[][] {
     const all = this.tools()
     const pages: string[][] = []
-    const count = this.toolColumns * 2
+    const count = 4 * 2
     for (let i = 0; i < all.length; i += count) pages.push(all.slice(i, i + count))
-    return pages.length ? pages : [[]]
+    if (!pages.length) pages.push([])
+    pages.push(IME_MODES, IME_FORM_IDS)
+    return pages
   }
 
   private runLayout(name: string): void {
@@ -1138,7 +929,7 @@ export struct ImeFunctionPanels {
 
   private runAction(action: string): void {
     switch (action) {
-      case 'handwriting': this.keyboard = '手写'; this.panel = ''; break
+      case 'handwriting': this.runLayout('手写'); break
       case 'floating': panelLayout.select(this.layout === 'floating' ? 'standard' : 'floating'); this.panel = ''; break
       case 'onehand': panelLayout.select('onehand'); this.panel = ''; break
       case 'system': this.panel = '键盘'; break
@@ -1165,14 +956,11 @@ export struct ImeFunctionPanels {
     if (spec.panel) { this.panel = spec.panel; return }
   }
 
-  // HM-Q8: 工具页点「拍照输入」必须像工具栏槽位一样直达拍照面板并立刻拉起
-  // 系统相机，而不是先切到空面板等用户再点一次「拍照」圆钮（此前表现为
-  // 「点击没反应」）。面板 aboutToAppear 的 refreshPhotoResult 已在运行，
-  // 这里再显式 openPhotoCapture()：其 capturing 重入守卫保证不会重复拉起。
+  // Consume the tap once when the panel has bound its local storage.
   private selectTool(id: string): void {
     if (id === 'photo') {
+      session.openPhotoCapture(false, true)
       this.panel = '拍照输入'
-      session.openPhotoCapture()
       return
     }
     this.select(id)
@@ -1185,13 +973,15 @@ export struct ImeFunctionPanels {
   }
 
   @Builder tile(id: string) {
-    Column({ space: 3 }) {
-      ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TILE_ICON })
-      Text(this.tileLabel(id)).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
-        .minFontSize('8vp').maxFontSize('11vp').textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width('100%').height('100%').justifyContent(FlexAlign.Center).padding({ left: 2, right: 2 })
-    .backgroundColor(ImeTheme.key).borderRadius(14)
+    Stack({ alignContent: Alignment.Center }) {
+      Column({ space: 4 }) {
+        ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON })
+        Text(this.tileLabel(id)).fontSize('13vp').fontColor(ImeTheme.label).maxLines(1)
+          .minFontSize('10vp').maxFontSize('13vp').textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%').height('100%').constraintSize({ maxWidth: 76, maxHeight: 76 })
+        .justifyContent(FlexAlign.Center).padding({ left: 2, right: 2 })
+        .backgroundColor(ImeTheme.key).borderRadius(16)
+    }.width('100%').height('100%')
     .accessibilityText(imeToolLabel(id))
     .onClick(() => this.selectTool(id))
   }
@@ -1231,24 +1021,57 @@ export struct ImeFunctionPanels {
   @Builder toolPage(items: string[]) {
     Grid() {
       ForEach(items, (id: string) => {
-        GridItem() { this.tile(id) }
+        GridItem() {
+          if (id === 'keyboardInk') { this.keyboardInkTile() }
+          else { this.tile(id) }
+        }
       }, (id: string) => id)
     }
-    .columnsTemplate(this.toolColumns === 3 ? '1fr 1fr 1fr' : '1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
-    .columnsGap(8).rowsGap(8).width('100%').layoutWeight(1)
+    .columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
+    .columnsGap(8).rowsGap(8).width('100%').constraintSize({ maxWidth: 520 }).layoutWeight(1)
   }
 
-  @Builder layoutGrid(items: string[], cols: number) {
+  @Builder keyboardInkTile() {
+    Column({ space: 4 }) {
+      ImeToolIcon({ glyph: 'handwriting', iconSize: ImeMetrics.TOOLBAR_ICON,
+        foreground: this.inkMode === 'OverlayHandwriting' ? ImeTheme.candidatePrimary : ImeTheme.label })
+      Text('键盘手写').fontSize('13vp').minFontSize('10vp').maxFontSize('13vp').maxLines(1)
+        .fontColor(this.inkMode === 'OverlayHandwriting' ? ImeTheme.candidatePrimary : ImeTheme.label)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 76, maxHeight: 76 })
+      .justifyContent(FlexAlign.Center).borderRadius(16)
+      .backgroundColor(this.inkMode === 'OverlayHandwriting' ? $r('app.color.ime_panel_selected') : ImeTheme.key)
+      .accessibilityGroup(true).accessibilityText(this.inkMode === 'OverlayHandwriting' ? '键盘手写，已开启' : '键盘手写，已关闭')
+      .enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.confirmPending && !this.writing)
+      .onClick(() => session.toggleKeyboardInk())
+  }
+  private choiceSelected(id: string, forms: boolean): boolean {
+    return forms ? this.layout === id : this.zh && currentKeyboardModeId(this.keyboard) === id
+  }
+
+  @Builder choicePage(items: string[], forms: boolean) {
     Grid() {
-      ForEach(items, (item: string) => {
+      ForEach(items, (id: string, index: number) => {
         GridItem() {
-          Text(item === '数字行' ? (this.digits ? '数字行 ✓' : '数字行') : item).fontSize('15vp')
-            .fontColor(ImeTheme.label).maxLines(1).minFontSize('10vp').maxFontSize('15vp')
-            .width('100%').height('100%').textAlign(TextAlign.Center).onClick(() => this.runLayout(item))
-        }.backgroundColor(ImeTheme.key).borderRadius(10)
-      }, (item: string) => item)
-    }.columnsTemplate(cols === 3 ? '1fr 1fr 1fr' : '1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
-    .columnsGap(6).rowsGap(6).layoutWeight(1).width('100%')
+          Stack({ alignContent: Alignment.Center }) {
+            Column({ space: 4 }) {
+              ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON,
+                foreground: this.choiceSelected(id, forms) ? ImeTheme.candidatePrimary : ImeTheme.secondary })
+              Text(forms ? IME_FORM_LABELS[index] : IME_MODE_FULL_LABELS[index])
+                .fontSize('14vp').minFontSize('10vp').maxFontSize('14vp').maxLines(1)
+                .fontColor(this.choiceSelected(id, forms) ? ImeTheme.candidatePrimary : ImeTheme.label)
+            }.width('100%').height('100%').constraintSize({ maxWidth: 88, maxHeight: 88 })
+              .justifyContent(FlexAlign.Center).backgroundColor(ImeTheme.key).borderRadius(16)
+          }.width('100%').height('100%').accessibilityGroup(true)
+            .accessibilityText((forms ? IME_FORM_LABELS[index] : IME_MODE_FULL_LABELS[index]) +
+              (this.choiceSelected(id, forms) ? '，已选中' : '，点击切换'))
+            .onClick(() => {
+              if (forms) { panelLayout.select(id); this.panel = '' }
+              else this.runLayout(id)
+            })
+        }
+      }, (id: string) => id)
+    }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
+      .columnsGap(8).rowsGap(8).width('100%').constraintSize({ maxWidth: 520 }).layoutWeight(1)
   }
 
   build() {
@@ -1262,32 +1085,42 @@ export struct ImeFunctionPanels {
           Swiper(this.toolSwiper) {
             ForEach(this.pages(), (items: string[]) => {
               Column() {
-                this.toolPage(items)
+                if (items[0] === IME_MODES[0]) {
+                  this.choicePage(items, false)
+                } else if (items[0] === IME_FORM_IDS[0]) {
+                  this.choicePage(items, true)
+                } else {
+                  this.toolPage(items)
+                }
               }.padding({ left: 4, right: 4, top: 4, bottom: 0 }).layoutWeight(1).width('100%')
             }, (items: string[]) => items.join(','))
           }.loop(false).indicator(false).index(this.toolPageIndex).layoutWeight(1).width('100%')
-            .onAreaChange((_old: Area, area: Area) => { this.sizeTools(Number(area.width)) })
-            .onChange((index: number) => { this.toolPageIndex = index })
+            .duration(this.toolReducedMotion ? 0 : 200).curve(Curve.EaseOut)
+            .onAppear(() => { this.showToolPage(this.toolPageIndex) })
+            .onAnimationStart((_from: number, target: number) => { this.indicateToolPage(target) })
+            .onAnimationEnd((index: number) => { this.indicateToolPage(index) })
+            .onChange((index: number) => { this.showToolPage(index) })
           Row({ space: 0 }) {
             Blank().layoutWeight(1)
-            if (this.toolColumns === 4) { Blank().width(64) }
             ForEach(this.pages(), (_items: string[], index: number) => {
               Stack() {
-                Text('').width(5).height(5).borderRadius(3)
-                  .backgroundColor(index === this.toolPageIndex ? ImeTheme.accent : ImeTheme.secondary)
-                  .opacity(index === this.toolPageIndex ? 1 : 0.25)
+                Text('').width(index === this.toolIndicator ? 16 : 5).height(5).borderRadius(3)
+                  .backgroundColor(index === this.toolIndicator ? $r('app.color.ime_choice_highlight') : ImeTheme.secondary)
+                  .opacity(index === this.toolIndicator ? 1 : 0.25)
+                  .animation({ duration: this.toolReducedMotion ? 0 : 200, curve: Curve.EaseOut })
               }.width(24).height(24)
                 .accessibilityText(`第 ${index + 1} 页，共 ${this.pages().length} 页`)
-                .onClick(() => { this.toolPageIndex = index; this.toolSwiper.changeIndex(index) })
+                .onClick(() => { this.toolSwiper.changeIndex(index, !this.toolReducedMotion) })
             }, (_items: string[], index: number) => `dot${index}`)
             Blank().layoutWeight(1)
-            Text('文本编辑').fontSize('13vp').fontColor(ImeTheme.label).width(64).height(24)
-              .textAlign(TextAlign.Center).onClick(() => { this.panel = '文本编辑' })
           }.height(ImeMetrics.PAGE_DOT_BAR_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
             .padding({ top: ImeMetrics.PAGE_DOT_TOP_CLEARANCE })
+            .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 24 })
+              .onActionEnd((event: GestureEvent) => {
+                if (event.offsetX < -24) this.toolSwiper.showNext()
+                else if (event.offsetX > 24) this.toolSwiper.showPrevious()
+              }))
         }.height('100%').width('100%')
-      } else if (this.panel === '文本编辑') {
-        this.editorPanel()
       } else if (this.panel === '键盘') {
         Column({ space: 4 }) {
           if (this.notice) {
@@ -1304,7 +1137,7 @@ export struct ImeFunctionPanels {
           })
         }.padding(10).backgroundColor(ImeTheme.panel).borderRadius(14).width('100%').layoutWeight(1)
       }
-      else if (this.panel === '语音') { ImeVoice({ panel: $panel }) }
+      else if (this.panel === '语音') { ImeVoice({ panel: $panel, shortSurface: this.shortVoice }) }
       else if (this.panel === '剪贴板') { ImeClipboard({ panel: $panel }) }
       else if (this.panel === '拍照输入') { PhotoInputPanel({ panel: $panel }) }
       else if (this.panel === '定制工具栏') {

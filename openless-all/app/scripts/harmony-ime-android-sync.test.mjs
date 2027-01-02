@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
 
 const panel = fs.readFileSync(new URL('../../harmony/entry/src/main/ets/pages/InputMethodPanel.ets', import.meta.url), 'utf8');
 const session = fs.readFileSync(new URL('../../harmony/entry/src/main/ets/inputmethod/InputSession.ets', import.meta.url), 'utf8');
@@ -17,11 +19,35 @@ test('opening tools resets the exposed page and replaces phrase tile with input-
 });
 
 test('translation controls expose only target language and explicit send', () => {
-  const translation = between('translationInput(){', 'handwritingInput(){');
-  assert.match(translation, /actorTranslationLanguage\(false\)/);
-  assert.doesNotMatch(translation, /actorTranslationLanguage\(true\)/);
-  assert.match(translation, /Button\('发送'\).*enabled\(this.actorStudio.preview.length>0\)/);
-  assert.match(translation, /actorTranslationCommit\(\)/);
+  const source = fs.readFileSync(new URL('../../harmony/entry/src/main/ets/components/ime/panels/AssistantPanel.ets', import.meta.url), 'utf8');
+  const section = (from, to) => {
+    const start = source.indexOf(from), end = source.indexOf(to, start);
+    assert.ok(start >= 0 && end > start, from);
+    return source.slice(start, end);
+  };
+  const menu = section('@Builder selectorMenu()', '@Builder sendArrowButton()');
+  assert.match(menu, /selected\(code === this\.studio\.target\)/);
+  assert.match(menu, /onChange\(\(\) => this\.selectLanguage\(code\)\)/);
+  assert.doesNotMatch(menu, /studio\.source|actorTranslationLanguage\(true\)/);
+  const arrow = section('@Builder sendArrowButton()', 'private sendEnabled()');
+  assert.match(arrow, /enabled\(this\.sendEnabled\(\)\)/);
+  assert.match(arrow, /onClick\(\(\) => this\.sendAction\(\)\)/);
+  const methods = section('private selectLanguage(', '@Builder closeButton()') + section('private sendEnabled()', '@Builder private draftEditor()');
+  const calls = [], exports = {};
+  vm.runInNewContext(ts.transpileModule(`export class Card { ${methods} }`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { exports, session: {
+    setTranslationLanguage: code => calls.push(code), actorTranslationCommit: () => calls.push('send'),
+  } });
+  const card = Object.assign(new exports.Card(), { polish: false, studio: { raw: '原文', preview: '' } });
+  card.selectLanguage('en');
+  assert.equal(card.sendEnabled(), false);
+  card.sendAction();
+  card.studio.preview = 'Translation';
+  assert.equal(card.sendEnabled(), true);
+  assert.deepEqual(calls, ['en']);
+  card.sendAction();
+  assert.deepEqual(calls, ['en', 'send']);
 });
 
 test('content capsule is in native row flow and uses the existing leased clipboard writer', () => {

@@ -31,6 +31,7 @@ const failingEndpoints = new Set();
 let failedDisconnects = 0;
 const nativeHost = { invokeAsync(command, args) {
   assert.equal(command, 'remote_text'); const parsed = JSON.parse(args); calls.push(parsed);
+  if (parsed.action === 'status') return JSON.stringify({ ok: true, value: { connected: true } });
   if (parsed.action === 'connect' && failingEndpoints.has(parsed.endpoint)) return JSON.stringify({ ok: false, value: {} });
   if (parsed.action === 'disconnect' && failedDisconnects > 0) {
     failedDisconnects--;
@@ -41,7 +42,7 @@ const nativeHost = { invokeAsync(command, args) {
 const util = { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } },
   TextDecoder: { create: () => ({ decodeWithStream: decode }) } };
 function processView() {
-  return Function('asset', 'util', 'nativeHost', source + '\nreturn { parseRemoteQr, remoteComputers, saveComputer, savedPairing, forgetComputer, connectComputer, disconnectComputer, sendComputerText, validComputerText };')(asset, util, nativeHost);
+  return Function('asset', 'util', 'nativeHost', source + '\nreturn { parseRemoteQr, remoteComputers, saveComputer, savedPairing, forgetComputer, connectComputer, computerConnected, disconnectComputer, sendComputerText, validComputerText };')(asset, util, nativeHost);
 }
 (async () => {
   const page = processView(), ime = processView();
@@ -115,11 +116,28 @@ function processView() {
   assert.deepEqual(multiAddress.endpoints, [second, endpoint], 'connection keeps the full address list for later sends');
   assert.equal(calls.at(-1).pin, '012345');
   for (const invalid of ['', '   ', 'a\nb', 'a\u2028b', '汉'.repeat(1366)]) assert.equal(ime.validComputerText(invalid), false);
-  await assert.rejects(ime.sendComputerText('试发', endpoint, fp));
+  const missingAck = calls.length;
+  await assert.rejects(ime.sendComputerText('试发', endpoint, fp), /missing_ack/);
+  assert.deepEqual(calls.slice(missingAck).map(c => c.action), ['send', 'disconnect']);
+  await assert.rejects(ime.sendComputerText('断开后不发送', endpoint, fp), /changed_device/);
+  assert.equal(calls.length, missingAck + 2, 'no native send while unbound');
+  await ime.connectComputer(multiAddress);
+  assert.deepEqual(calls.slice(missingAck).map(c => c.action), ['send', 'disconnect', 'connect']);
+  assert.equal(calls.at(-1).endpoint, endpoint);
   assert.equal(calls.filter(item => item.action === 'send').length, 1);
   reply = { ok: true, value: { ack: true } };
   await ime.sendComputerText('确认上屏', endpoint, fp);
   assert.deepEqual(calls.at(-1), { action: 'send', endpoint, fingerprint: fp, text: '确认上屏' });
+  const limit = '\u{1F600}'.repeat(1024);
+  for (const text of [' ', ' 中文 ', limit]) {
+    await ime.sendComputerText(text, endpoint, fp);
+    assert.equal(calls.at(-1).text, text);
+  }
+  const beforeInvalid = calls.length;
+  for (const text of ['  ', '\u3000', limit + 'a']) {
+    await assert.rejects(ime.sendComputerText(text, endpoint, fp), /invalid_text/);
+  }
+  assert.equal(calls.length, beforeInvalid);
   await page.forgetComputer(endpoint);
   assert.deepEqual(await ime.remoteComputers(), ['10.1.1.2:8443']);
   await assert.rejects(ime.savedPairing(endpoint));
@@ -156,7 +174,7 @@ function processView() {
   let selected = '本次选择', dialog;
   let binding = 1;
   const session = { privacyRestricted: () => false, remoteSelectionText: () => selected, bindingVersion: () => binding };
-  const Panel = Function('session', 'store', `const { remoteComputers, savedPairing, connectComputer, sendComputerText, validComputerText, disconnectComputer } = store; ${body}; return Panel;`)(session, ime);
+  const Panel = Function('session', 'store', `const { remoteComputers, savedPairing, connectComputer, computerConnected, sendComputerText, validComputerText, disconnectComputer } = store; ${body}; return Panel;`)(session, ime);
   const keyboard = new Panel();
   keyboard.getUIContext = () => ({ showAlertDialog: args => { dialog = args; } });
   await page.saveComputer(pair, true);
@@ -184,24 +202,54 @@ function processView() {
   selected = '已切换选区';
   dialog.secondaryButton.action();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls.length, before);
+  const probe = { action: 'status', endpoint, fingerprint: fp };
+  assert.deepEqual(calls.slice(before), [probe], 'selection change after verification must not send');
   keyboard.confirmSend();
   reply = { ok: true, value: { ack: true } };
   dialog.secondaryButton.action();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.at(-1).text, selected);
-  assert.equal(calls.length, before + 1);
+  const send = { action: 'send', endpoint, fingerprint: fp, text: selected };
+  const confirmed = [probe, probe, send];
+  assert.deepEqual(calls.slice(before), confirmed);
   dialog.secondaryButton.action();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls.length, before + 1, 'completed confirmation cannot send twice');
+  assert.deepEqual(calls.slice(before), confirmed, 'completed confirmation cannot send twice');
+  assert.equal(keyboard.notice,'已连接 · 实时仅发送本键盘确认的文字');
+  for (const [value, notice] of [
+    [{ ack: false, rejected: true }, /^已连接/],
+    [{ ack: false, rejected: 'true' }, /未确认上屏/],
+    [{ ack: true, rejected: true }, /未确认上屏/],
+    [{ ack: false }, /未确认上屏/]
+  ]) {
+    const start = calls.length;
+    keyboard.confirmSend();
+    reply = { ok: true, value };
+    dialog.secondaryButton.action();
+    await new Promise(resolve => setImmediate(resolve));
+    const definite = value.ack === false && value.rejected === true;
+    assert.match(keyboard.notice, notice);
+    assert.equal(keyboard.connected,definite);assert.equal(keyboard.busy,false);
+    dialog.secondaryButton.action();
+    await new Promise(resolve => setImmediate(resolve));
+    if (definite) {assert.deepEqual(calls.slice(start),[probe,send]);continue;}
+    assert.deepEqual(calls.slice(start), [probe, send, { action: 'disconnect' }, { action: 'disconnect' }]);
+    reply = { ok: true, value: { connected: true } };
+    await keyboard.pickDevice(endpoint);
+    assert.equal(keyboard.connected, true);
+  }
+  const beforeForgetSend = calls.length;
   keyboard.confirmSend();
   await page.forgetComputer(endpoint);
   dialog.secondaryButton.action();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(keyboard.connected, false);
   assert.equal(calls.at(-1).action, 'disconnect');
+  assert.equal(keyboard.notice, '未发送，请检查电脑配对和连接');
+  assert.deepEqual(calls.slice(beforeForgetSend).map(call => call.action), ['disconnect']);
   assert.match(panel, /Text\('＋ 添加电脑'\)/);
-  const pageBody = stripTypeScriptTypes('class Page {' + ui.split('struct RemoteMicrophonePage {')[1].split('  build()')[0].replace(/@State /g, '') + '}');
+  const pageBody = stripTypeScriptTypes('class Page {' + ui.split('struct RemoteMicrophonePage {')[1].split('  build()')[0].replace(/@State /g, '')
+    .replace(/@StorageProp\([^)]*\)\s*/g, '') + '}');
   const Page = Function('store', `const { remoteComputers, saveComputer, savedPairing, forgetComputer, connectComputer, sendComputerText, validComputerText, disconnectComputer } = store; ${pageBody}; return Page;`)(page);
   const screen = new Page();
   screen.getUIContext = () => ({ getRouter: () => ({ getParams: () => ({}) }) });
@@ -278,13 +326,65 @@ function processView() {
   assert.equal(screen.target, '');
   assert.equal(calls.at(-1).action, 'disconnect');
   await connect(endpoint);
+  screen.draft = '明确拒绝';
+  reply = { ok: true, value: { ack: false, rejected: true } };
+  await screen.sendDraft();
+  assert.equal(screen.state,'已连接到电脑');assert.equal(screen.target,endpoint);
+  assert.equal(screen.busy,false);assert.equal(screen.retryDraft,'');assert.equal(screen.draft,'明确拒绝');
+  screen.draft='新输入';reply={ok:true,value:{ack:true}};await screen.sendDraft();
+  assert.equal(screen.state,'已连接到电脑');assert.equal(screen.busy,false);assert.equal(screen.draft,'');
+  assert.equal(calls.filter(c=>c.text==='明确拒绝').length,1);
+  assert.equal(calls.filter(c=>c.text==='新输入').length,1);
+  screen.draft = '冲突回执';
+  reply = { ok: true, value: { ack: true, rejected: true } };
+  await screen.sendDraft();
+  assert.match(screen.state, /未确认上屏/);
+  assert.equal(screen.target, '');
+  reply = { ok: true, value: { connected: true } };
+  await screen.reconnect(endpoint);
+  assert.equal(screen.draft, '冲突回执');
+  assert.equal(calls.filter(c => c.text === '冲突回执').length, 1);
   screen.draft = '没有确认';
   reply = { ok: true, value: { ack: false } };
   await screen.sendDraft();
   assert.equal(screen.target, '');
   assert.equal(screen.draft, '');
   assert.match(screen.state, /未确认上屏/);
+  assert.doesNotMatch(screen.state, /拼音|拒绝/);
+  await ime.saveComputer({ ...pair, cert_sha256: 'b'.repeat(64) });
+  reply = { ok: true, value: { connected: true } };
+  await screen.reconnect(endpoint);
+  assert.equal(screen.target, endpoint);
+  assert.equal(screen.draft, '');
+  assert.equal(screen.retryDraft, '');
+  assert.equal(calls.filter(c => c.text === '没有确认').length, 1);
+  await screen.disconnectText();
   await connect(endpoint);
+  for (const value of [{ ack: true }, { ack: false, rejected: true }]) {
+    const invoke = nativeHost.invokeAsync;
+    const pending = Promise.withResolvers();
+    const start = calls.length;
+    nativeHost.invokeAsync = (command, args) => {
+      const result = invoke(command, args);
+      return JSON.parse(args).action === 'send' ? pending.promise : result;
+    };
+    try {
+      screen.draft = '回执前离页';
+      const sending = screen.sendDraft();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(calls.at(-1).action, 'send');
+      screen.onPageHide();
+      const status = screen.state;
+      pending.resolve(JSON.stringify({ ok: true, value }));
+      await sending;
+      assert.equal(screen.state, status);
+      assert.equal(screen.draft, '');
+      assert.equal(screen.retryDraft, '');
+      assert.equal(screen.busy, false);
+      assert.deepEqual(calls.slice(start).map(c => c.action), ['send', 'disconnect']);
+    } finally { nativeHost.invokeAsync = invoke; }
+    await connect(endpoint);
+  }
   screen.draft = '读取时离页';
   const checking = screen.sendDraft();
   screen.onPageHide();

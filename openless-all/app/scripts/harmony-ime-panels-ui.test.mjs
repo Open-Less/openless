@@ -6,12 +6,13 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 const ts = createRequire(import.meta.url)('typescript');
 
 const source = readFileSync(new URL('../../harmony/entry/src/main/ets/pages/InputMethodPanel.ets', import.meta.url), 'utf8');
 function member(name, text = source) {
-  const start = text.search(new RegExp(`\\n  (?:private )?${name}\\(`));
+  const start = text.search(new RegExp(`\\n  (?:private )?(?:async )?${name}\\(`));
   assert.ok(start >= 0, `${name} exists`);
   let index = text.indexOf('{', start);
   let depth = 0;
@@ -30,6 +31,832 @@ function componentProbe(text, names, globals = {}) {
   }).outputText, { exports, ...globals });
   return new exports.Probe();
 }
+
+test('local assistant waits for editor acknowledgement and never pre-deletes a draft', async () => {
+  for (const polish of [true, false]) for (const mode of ['ok','false','reject','timeout','blur','changed','selection','different']) {
+    const imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+    const gate = Promise.withResolvers(); let writes = 0, deletes = 0, closed = 0, timer;
+    const p = componentProbe(read('inputmethod/InputSession'), ['applyAssistantText','actorTranslationCommit','actorAiApply',
+      'reserveEdit','publishStudio','restrictedGrant','grantValid'], { imeStorage,
+      setTimeout: cb => { timer = cb; return 1; }, clearTimeout() {} });
+    const selected = ['selection','different'].includes(mode);
+    Object.assign(p, { generation: 1, translationRevision: 0, pendingEdits: 0, queue: Promise.resolve(),
+      assistantDraft: '原文', assistantSelection: selected, assistantSource: '原文', selectionBegin: 0,
+      selectionEnd: selected ? 2 : 0, observedText: mode === 'different' ? '别处' : '原文',
+      privacyRestricted: () => false, fullAccess: () => true, canWriteInk: () => true,
+      client: { getTextIndexAtCursorSync: () => 2, getForwardSync: () => '原文', deleteForwardSync: () => deletes++,
+        insertTextSync() { throw Error('failed'); }, insertText() { writes++; return gate.promise; } } });
+    const key = polish ? 'aiPreview' : 'preview'; imeStorage.set('actorStudio', { [key]: '结果' });
+    const send = () => polish ? p.actorAiApply(selected, () => closed++) : p.actorTranslationCommit();
+    send(); send(); await new Promise(setImmediate);
+    assert.equal(deletes, 0); assert.equal(writes, mode === 'different' ? 0 : 1);
+    assert.equal(imeStorage.get('actorStudio')[key], '结果'); assert.equal(closed, 0);
+    if (mode === 'blur') p.generation++;
+    if (mode === 'changed') imeStorage.set('actorStudio', { [key]: '新结果' });
+    if (mode === 'timeout') timer();
+    else if (mode === 'reject') gate.reject(Error('failed')); else gate.resolve(mode !== 'false');
+    await p.queue; gate.resolve(true); await new Promise(setImmediate);
+    const ok = ['ok','selection'].includes(mode);
+    assert.equal(imeStorage.get('actorStudio')[key], ok ? '' : mode === 'changed' ? '新结果' : '结果');
+    assert.equal(closed, Number(ok && polish)); assert.equal(p.pendingEdits, 0);
+    const panel = componentProbe(read('components/ime/panels/AssistantPanel'), ['writeNotice', 'displayText'], {});
+    Object.assign(panel, { studio: imeStorage.get('actorStudio'), polish, cardEditing: true, cardText: '草稿' });
+    const feedback = { false: '未写入，输入框拒绝', reject: '未确认，请核对输入框',
+      timeout: '未确认，请核对输入框', different: '未写入，请检查选区' };
+    assert.equal(panel.writeNotice(), ok ? '已上屏' : feedback[mode] || '', mode);
+    if (feedback[mode]) assert.equal(panel.displayText(), '结果');
+    panel.live = true; assert.equal(panel.writeNotice(), '');
+  }
+});
+
+test('late polish success and failure cannot overwrite a new draft or release another request', async () => {
+  for (const action of ['edit', 'cancel', 'focus', 'private', 'translation']) for (const reject of [false, true]) {
+    const requests = [], imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+    const p = componentProbe(read('inputmethod/InputSession'), ['actorAiGenerate', 'actorAiCancel', 'publishStudio',
+      'setCardText', 'actorTranslationSource'], { imeStorage, AssistantFrame: class {}, AssistantFrameCommand: class {},
+      InputSession: { ASSISTANT_LANGS: ['zh','en'] }, nativeHost: { invokeAsync() {
+        const gate = Promise.withResolvers(); requests.push(gate); return gate.promise;
+      } } });
+    Object.assign(p, { generation: 1, polishRevision: 0, translationRevision: 0, context: {},
+      privacyRestricted: () => !!p.private, assistantSourceText: () => p.cardText, localPolishText: () => '',
+      localTranslateText: () => '译文' });
+    imeStorage.set('actorStudio', { source: 'zh', target: 'en' });
+    p.setCardText('旧'); p.actorAiGenerate('polish');
+    if (action === 'edit') p.setCardText('新');
+    if (action === 'cancel') p.actorAiCancel();
+    if (action === 'focus') p.generation++;
+    if (action === 'private') p.private = true;
+    if (action === 'translation') p.actorTranslationSource();
+    if (action === 'edit' || action === 'cancel') { p.actorAiGenerate('polish'); assert.equal(requests.length, 2); }
+    if (action === 'cancel') { requests[1].resolve('{"ok":true,"value":"新结果"}'); await new Promise(setImmediate); }
+    const before = imeStorage.get('actorStudio');
+    if (reject) requests[0].reject(Error('failed')); else requests[0].resolve('{"ok":true,"value":"旧结果"}');
+    await new Promise(setImmediate); assert.equal(imeStorage.get('actorStudio'), before, action);
+    if (action === 'edit') {
+      assert.equal(p.assistantBusy, true); requests[1].resolve('{"ok":true,"value":"新结果"}'); await new Promise(setImmediate);
+    }
+    if (requests.length === 2) assert.equal(imeStorage.get('actorStudio').aiPreview, '新结果');
+    if (action === 'translation') assert.equal(before.preview, '译文');
+  }
+});
+
+test('native scrolling appends stable selectable handles once and drops superseded pages', async () => {
+  const imeStorage = new Map([['hasNext',true], ['voicePhase','idle'], ['expandedFilterPrefix','yi']]);
+  imeStorage.setOrCreate = imeStorage.set;
+  const rows = Array.from({length:135}, (_,i) => String.fromCodePoint(0x4e00+i));
+  const offsets = [], picks = [];
+  let gate;
+  const p = componentProbe(read('inputmethod/InputSession'), ['loadMoreCandidates','reserveEdit','presentCandidates','selectCandidateHandle'], {
+    imeStorage, candidateContentKey: JSON.stringify.bind(JSON), medicalFirstWordSync: () => '', sameStrings: () => false,
+    candidateAuthorized: (handle, handles) => handles.includes(handle),
+    async rimeRequest(op, session, arg) {
+      assert.equal(op, 'candidates'); const offset = Number(arg.split('@')[0]); offsets.push(offset);
+      if (gate) await gate.promise;
+      return { session, revision:7, input:'yihao', candidateOffset:offset, candidates:rows.slice(offset,offset+32), candidateHasNext:offset+32<rows.length };
+    }
+  });
+  Object.assign(p, {client:{}, generation:1, queueEpoch:1, queue:Promise.resolve(), pendingEdits:0, encoding:'yihao',
+    rimeSession:'native:test', candidateRevision:7, nativeRailRevision:7, candidateBase:0, candidateLease:1,
+    localCandidates:rows.slice(0,32), exposedCandidates:[], cloudChoices:[], nativeRail:()=>true,
+    presentation:{offer: fn=>fn()}, playKeySound(){}, rimeOperation:(op,arg)=>picks.push([op,arg])});
+  p.presentCandidates(p.localCandidates);
+  const first = imeStorage.get('candidateHandles')[0];
+  gate = Promise.withResolvers(); p.loadMoreCandidates(); await new Promise(setImmediate);
+  p.candidateLease++; gate.resolve(); await p.queue; gate = undefined;
+  assert.equal(p.localCandidates.length,32);
+  p.exposedCandidates=[]; p.presentCandidates(p.localCandidates);
+  const current = imeStorage.get('candidateHandles')[0];
+  for (let i=0;i<5;i++) { p.loadMoreCandidates(); p.loadMoreCandidates(); await p.queue; }
+  assert.deepEqual(offsets,[32,32,64,96,128]); assert.equal(imeStorage.get('hasNext'),false);
+  assert.deepEqual(Array.from(imeStorage.get('expandedFilterCandidates')),rows);
+  const handles=imeStorage.get('candidateHandles'); assert.equal(handles[0],current);
+  assert.deepEqual(Array.from(handles,h=>h.text),rows);
+  p.selectCandidateHandle(first); p.selectCandidateHandle(handles.at(-1));
+  assert.deepEqual(picks,[['select_absolute','134@7']]);
+});
+
+test('native middle edit queries only the final spelling and preserves the prior draft on failure', async () => {
+  const { NativePinyin } = await import('../../harmony/entry/src/main/ets/inputmethod/NativePinyin.ts');
+  const calls = []; let fail = false;
+  const decoder = new NativePinyin('native:test', async frame => {
+    const { request, command } = JSON.parse(frame); calls.push(command.request.raw);
+    if (fail) throw new Error('offline');
+    return JSON.stringify({ok:true,response:JSON.stringify({request,events:[{event:'text_candidates',
+      reply:{status:null,generation:'1',revision:'1',candidates:[]}}]})});
+  },false,()=>false);
+  const raw = 'womenzaibeijing'; let state;
+  for (const ch of raw) state = await decoder.request('key',String(ch.charCodeAt(0)));
+  calls.length=0;
+  const imeStorage = new Map([['preedit',raw]]); imeStorage.setOrCreate=imeStorage.set;
+  const p = componentProbe(read('inputmethod/InputSession'), ['rebuildEncoding','reserveEdit','finishPublish','rawFromEncodingCursor',
+    'movePreeditCursor','preeditCursor','insertAtPreeditCursor'],
+    {imeStorage, clearTimeout(){}, rimeRequest:(op,session,arg)=>decoder.request(op,arg)});
+  Object.assign(p,{client:{},rimeSession:state.session,queue:Promise.resolve(),pendingEdits:0,encoding:raw,
+    candidateRevision:state.revision,compositionDigits:'',prefetchCandidates:async s=>s.candidates,
+    presentCandidates(){},nativeRail:()=>false,scheduleCloud(){}});
+  const next = "women'zaibeijing";
+  p.rebuildEncoding(next,6); await p.queue;
+  assert.deepEqual(calls,[next]); assert.equal(p.encoding,next);
+  await assert.rejects(decoder.request('replace_encoding',`${state.revision}@${raw}`));
+  const before = await decoder.request('state'); fail=true;
+  p.rebuildEncoding(raw,5); await p.queue;
+  assert.equal(p.encoding,next); assert.deepEqual(await decoder.request('state'),before);
+  assert.deepEqual(calls,[next,raw]);
+  fail = false;
+  for (const at of [5,6]) {
+    p.movePreeditCursor(at);
+    p.insertAtPreeditCursor('X');
+    p.insertAtPreeditCursor('y');
+    await p.queue;
+    const expected = next.slice(0,at) + 'xy' + next.slice(at);
+    assert.equal(p.encoding, expected);
+    assert.equal(p.preeditCursor(), at + 2);
+    assert.equal((await decoder.request('state')).input, expected);
+    p.rebuildEncoding(next,at);
+    await p.queue;
+    assert.equal(p.encoding, next);
+  }
+  p.movePreeditCursor(6);
+  p.rebuildEncoding(raw,5,'');
+  await p.queue;
+  assert.equal(p.encoding, raw);
+  assert.equal(p.preeditCursor(),5);
+  assert.equal(p.pendingEdits,0);
+});
+
+test('every displayed pinyin boundary round-trips through spaces and literal apostrophes', () => {
+  const imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+  const p = componentProbe(read('inputmethod/InputSession'),
+    ['movePreeditCursor','preeditCursor','rawFromEncodingCursor'], { imeStorage });
+  for (const display of ["xi'an", "wo men'zai bei jing", 'ni hao', "chang'an da jie", '']) {
+    p.encoding = display.replaceAll(' ', '');
+    imeStorage.set('preedit', display);
+    for (let i = 0; i <= display.length; i++) {
+      p.movePreeditCursor(i);
+      const prefix = display.slice(0,i).replaceAll(' ', '');
+      const at = p.preeditCursor();
+      assert.equal(at, i === display.length ? -1 : prefix.length);
+      assert.equal(imeStorage.get('draftCursor'), i === display.length ? -1 : i);
+      const back = p.rawFromEncodingCursor(at);
+      assert.equal(display.slice(0, back < 0 ? display.length : back).replaceAll(' ', ''), prefix);
+    }
+  }
+});
+
+test('rapid middle edits follow the previous successful edit, not the last painted draft', async () => {
+  const imeStorage = new Map([['preedit','ni hao']]); imeStorage.setOrCreate = imeStorage.set;
+  const gate = Promise.withResolvers(); let input = '', revision = 0;
+  const p = componentProbe(read('inputmethod/InputSession'), ['insertAtPreeditCursor','preeditCursor','rebuildEncoding',
+    'finishPublish','rawFromEncodingCursor','reserveEdit'], { imeStorage, clearTimeout() {},
+    async rimeRequest(op, session, code) {
+      input = op === 'clear' ? '' : input + String.fromCharCode(Number(code));
+      return { input, preedit:input, revision:++revision, candidates:[] };
+    } });
+  Object.assign(p,{client:{}, rimeSession:'fixture', queue:Promise.resolve(), pendingEdits:0, encoding:'nihao',
+    rimeCursorFor:2, compositionDigits:'', prefetchCandidates:()=>gate.promise, presentCandidates(){},
+    nativeRail:()=>false, scheduleCloud(){} });
+  p.insertAtPreeditCursor('m'); await new Promise(setImmediate);
+  for (const ch of 'en') p.insertAtPreeditCursor(ch);
+  gate.resolve([]); await p.queue;
+  assert.equal(p.encoding,'nimenhao'); assert.equal(p.rimeCursorFor,5);
+  p.rebuildEncoding('nimehao',4,''); p.rebuildEncoding('nimehao',4,''); p.insertAtPreeditCursor('a');
+  await p.queue; assert.equal(p.encoding,'nimahao'); assert.equal(p.rimeCursorFor,4); assert.equal(p.pendingEdits,0);
+  const previous = revision;
+  p.insertAtPreeditCursor('x'); p.insertAtPreeditCursor('y'); p.queueEpoch = 1;
+  await p.queue; assert.equal(revision,previous); assert.equal(p.encoding,'nimahao');
+  assert.equal(p.middleTail,undefined); assert.equal(p.middleTarget,''); assert.equal(p.pendingEdits,0);
+});
+
+test('pinyin edits publish encoding and cursor together; partial picks discard old offsets', async () => {
+  const imeStorage = new Map([['preedit','ni hao'], ['draftCursor', 3]]); imeStorage.setOrCreate = imeStorage.set;
+  const gate = Promise.withResolvers();
+  const edited = { input: 'niehao', preedit: 'nie hao', revision: 2 };
+  const p = componentProbe(read('inputmethod/InputSession'), ['rebuildEncoding','finishPublish','rawFromEncodingCursor',
+    'movePreeditCursor','reserveEdit'], { imeStorage, clearTimeout() {}, rimeRequest: async () => edited });
+  Object.assign(p, { client: {}, rimeSession: 'fixture', pendingEdits: 0, queue: Promise.resolve(),
+    encoding: 'nihao', rimeCursorFor: 2, compositionDigits: '', prefetchCandidates: () => gate.promise,
+    presentCandidates() {}, nativeRail: () => false, scheduleCloud() {} });
+  p.rebuildEncoding('niehao', 3); await new Promise(setImmediate);
+  assert.equal(imeStorage.get('preedit'), 'ni hao'); assert.equal(p.encoding, 'nihao');
+  gate.resolve([]); await p.queue;
+  assert.equal(p.encoding, 'niehao'); assert.equal(imeStorage.get('preedit'), 'nie hao');
+  assert.equal(imeStorage.get('draftCursor'), 3);
+  p.movePreeditCursor(4); p.finishPublish(edited, [], 1, false);
+  assert.equal(imeStorage.get('draftCursor'), 4); assert.equal(p.rimeCursorFor, 3);
+  p.finishPublish({ ...edited, preedit: 'ni e hao' }, [], 0, false);
+  assert.equal(imeStorage.get('draftCursor'), 4);
+  p.finishPublish({ input: 'hao', preedit: 'hao', revision: 3 }, [], 0, false);
+  assert.equal(p.rimeCursorFor, -1); assert.equal(imeStorage.get('draftCursor'), -1);
+});
+
+test('pinyin width cache rejects stale layout callbacks after draft and font-mode changes', () => {
+  const source = read('components/ime/ImeHeaderBar');
+  const presentation = readFileSync(new URL('../../harmony/entry/src/main/ets/inputmethod/PanelPresentation.ts', import.meta.url), 'utf8');
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(presentation, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports });
+  const probe = componentProbe(source.slice(source.indexOf('export struct ImeHeaderBar')), ['compositionChanged', 'measureChar', 'boundaries', 'charAdvance'], { areaWidthVp: exports.areaWidthVp });
+  Object.assign(probe, { draft: 'nihao', panel: '', editing: false, cursor: 5, tappedBoundary: -1,
+    charWidths: [20,20,20,20,20], pillViewport: 40, pillScroll: 0, charWidthRevision: 4,
+    displayMap: () => ({ display: 'ni\'hao', displayToRaw: [0,1,2,3,3,4,5], rawToDisplay: [0,1,2,3,5,6] }),
+    followCaret() {} });
+  probe.compositionChanged();
+  assert.equal(probe.charWidthRevision, 5); assert.equal(probe.charWidths[0], 0);
+  probe.measureChar(4, 'n', 0, { width: 28 }); assert.equal(probe.charWidths[0], 0);
+  probe.measureChar(5, 'n', 0, { width: 28 }); assert.equal(probe.charWidths[0], 28);
+});
+
+test('dictionary search finds primary and learned spellings without hiding disabled words', () => {
+  const p = componentProbe(read('components/library/MemorySections'), ['filtered', 'spellingHint'], {});
+  const words = [{ text: '吴老师', code: 'wulaoshi', alternateCodes: ['wlsh'], enabled: false },
+    { text: '林老师', code: 'llsh', enabled: true }, { text: 'OpenLess', code: 'openless', enabled: true }];
+  assert.equal(p.spellingHint(words[0]), '已记录拼音：wulaoshi、wlsh');
+  assert.equal(p.spellingHint(words[1]), '已记录拼音：llsh');
+  assert.equal(p.spellingHint({ code: '' }), '');
+  for (const [query, expected] of [[' WLSh ', [0]], ["wu'lao shi", [0]], ['w’lsh', [0]], ['吴', [0]],
+    ['老师', [0,1]], ['OPEN', [2]], ['llsh', [1]], ['  ', [0,1,2]], ["'", []], ['wxsh', []]]) {
+    p.query = query;
+    assert.deepEqual(p.filtered(words), expected.map(i => words[i]), query);
+  }
+});
+
+test('local translation respects all twelve directed language pairs', () => {
+  const langs = ['zh', 'en', 'ja', 'ko'], row = ['你好', 'hello', 'こんにちは', '안녕하세요'];
+  const imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+  const p = componentProbe(read('inputmethod/InputSession'), ['actorTranslationSource', 'localTranslateText', 'publishStudio'],
+    { imeStorage, InputSession: { ASSISTANT_LANGS: langs, ASSISTANT_LOCAL: [row] } });
+  p.translationRevision = 0;
+  for (const [i, source] of langs.entries()) for (const [j, target] of langs.entries()) {
+    if (i === j) continue;
+    imeStorage.set('actorStudio', { source, target }); p.assistantSourceText = () => row[i];
+    p.actorTranslationSource();
+    assert.equal(imeStorage.get('actorStudio').preview, row[j], `${source} to ${target}`);
+  }
+});
+
+test('changing translation language clears stale preview and ignores superseded replies', async () => {
+  const imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+  const gate = Promise.withResolvers();
+  const p = componentProbe(read('inputmethod/InputSession'), ['actorTranslationSource', 'setTranslationLanguage',
+    'resetTranslationPair', 'publishStudio', 'setCardText', 'actorTranslationCancel'], { imeStorage,
+    InputSession: { ASSISTANT_LANGS: ['zh', 'en', 'ja', 'ko'] }, AssistantFrame: class {}, AssistantFrameCommand: class {},
+    nativeHost: { invokeAsync: () => gate.promise } });
+  Object.assign(p, { generation: 1, translationRevision: 0, assistantBusy: false, context: {}, privacyRestricted: () => false,
+    actorProConfig: () => ({ translation_cloud: true }), assistantSourceText: () => 'fixture', localTranslateText: () => '' });
+  p.translateViaTicket = () => gate.promise.then(raw => JSON.parse(raw).value);
+  imeStorage.set('actorStudio', { source: 'zh', target: 'en', preview: 'old' });
+  p.setTranslationLanguage('en'); assert.equal(imeStorage.get('actorStudio').preview, 'old');
+  p.setTranslationLanguage('ja'); assert.equal(imeStorage.get('actorStudio').preview, '');
+  p.actorTranslationSource(); p.setTranslationLanguage('ko'); p.setTranslationLanguage('ja');
+  gate.resolve(JSON.stringify({ ok: true, value: 'late' })); await new Promise(setImmediate);
+  assert.equal(imeStorage.get('actorStudio').preview, ''); assert.equal(imeStorage.get('actorStudio').aiBusy, false);
+});
+
+test('direct assistant switches retire the previous panel and reject its delayed close', () => {
+  const page = read('pages/InputMethodPanel');
+  assert.match(page, /else if \(this\.raisedPanel === '润色'\) \{[^{}]*AssistantPanel\(\{ panel: \$raisedPanel, polish: true \}\)\s*\} else \{\s*AssistantPanel\(\{ panel: \$raisedPanel, polish: false \}\)/);
+  let close;
+  const session = { actorAiApply: (_, callback) => { close = callback; }, endCardInput() {}, actorAiCancel() {} };
+  const source = read('components/ime/panels/AssistantPanel').split('export struct AssistantPanel')[1];
+  const panel = componentProbe(source, ['sendAction','aboutToDisappear'], { session });
+  Object.assign(panel, { polish:true, panel:'润色', assistantInstance:0, studio:{aiPreview:'fixture'} });
+  panel.sendAction();
+  panel.panel = '翻译'; panel.aboutToDisappear();
+  panel.panel = '润色'; close();
+  assert.equal(panel.panel, '润色');
+  panel.sendAction(); close(); assert.equal(panel.panel, '');
+});
+
+test('assistant dismissal clears completed previews silently and leaves idle panels alone', () => {
+  for (const polish of [true,false]) for (const phase of ['idle','busy','preview']) {
+    const imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+    const session = componentProbe(read('inputmethod/InputSession'), ['actorAiCancel','actorTranslationCancel','publishStudio'], { imeStorage });
+    Object.assign(session, { endCardInput() {}, polishRevision:0, translationRevision:0, assistantBusy:polish && phase === 'busy' });
+    const studio = { aiBusy:phase === 'busy', aiPreview:polish && phase === 'preview' ? 'old' : '',
+      preview:!polish && phase === 'preview' ? 'old' : '', source:'zh', target:'ja' };
+    imeStorage.set('actorStudio', studio);
+    const panel = componentProbe(read('components/ime/panels/AssistantPanel').split('export struct AssistantPanel')[1], ['aboutToDisappear'], { session });
+    Object.assign(panel, { polish, studio, assistantInstance:0 });
+    panel.aboutToDisappear();
+    const next = imeStorage.get('actorStudio');
+    if (phase === 'idle') { assert.equal(next, studio); continue; }
+    assert.equal(next.aiBusy,false); assert.equal(next.preview,''); assert.equal(next.aiPreview,'');
+    assert.equal(next.target,'ja'); assert.equal(imeStorage.get('status'),'');
+    assert.equal(polish ? session.polishRevision : session.translationRevision,1);
+    if (!polish && phase === 'preview') {
+      imeStorage.set('actorStudio', studio); session.actorTranslationCancel();
+      assert.equal(imeStorage.get('status'),'已取消，原文保留');
+    }
+  }
+});
+
+test('security refresh releases pending studio work and stale completion cannot stop retry', async () => {
+  for (const polish of [false,true]) {
+    const imeStorage = new Map(); imeStorage.setOrCreate = imeStorage.set;
+    const requests = [];
+    const p = componentProbe(read('inputmethod/InputSession'), ['actorTranslationSource','actorAiGenerate','setSecurityMode','publishStudio'], {
+      imeStorage, InputSession: { ASSISTANT_LANGS: ['zh','en'] }, AssistantFrame: class {}, AssistantFrameCommand: class {},
+      ImeSecurityPolicy: { normalize:v=>v, isFullAccess:()=>true, status:()=>'' },
+      nativeHost: { invokeAsync() { const gate = Promise.withResolvers(); requests.push(gate); return gate.promise; } } });
+    Object.assign(p, { context:{}, client:{}, modeEpoch:1, generation:1, translationRevision:0, polishRevision:0,
+      fullAccess:()=>true, privacyRestricted:()=>false, assistantSourceText:()=> 'fixture', actorProConfig:()=>({ translation_cloud:true }),
+      localTranslateText:()=>'', localPolishText:()=>'' });
+    p.translateViaTicket = () => {
+      const gate = Promise.withResolvers(); requests.push(gate);
+      return gate.promise.then(raw => JSON.parse(raw).value);
+    };
+    const start = () => polish ? p.actorAiGenerate('polish') : p.actorTranslationSource();
+    start(); assert.equal(imeStorage.get('actorStudio').aiBusy, true);
+    p.setSecurityMode(1);
+    assert.equal(imeStorage.get('actorStudio').aiBusy, false);
+    assert.equal(p.assistantBusy, false);
+    start(); assert.equal(requests.length, 2);
+    requests[0].resolve(JSON.stringify({ok:true,value:'old'})); await new Promise(setImmediate);
+    assert.equal(imeStorage.get('actorStudio').aiBusy, true);
+    requests[1].resolve(JSON.stringify({ok:true,value:'new'})); await new Promise(setImmediate);
+    assert.equal(imeStorage.get('actorStudio')[polish ? 'aiPreview' : 'preview'], 'new');
+    assert.equal(imeStorage.get('actorStudio').aiBusy, false);
+  }
+});
+
+test('translation and polish replies stay with their original editor and mode', async () => {
+  for (const polish of [false,true]) for (const failure of [false,true]) for (const change of ['client','context','modeEpoch','liveQuarantined','none']) {
+    const imeStorage = new Map(), gate = Promise.withResolvers();
+    const results = [];
+    const p = componentProbe(read('inputmethod/InputSession'), ['actorTranslationSource','actorAiGenerate'], {
+      imeStorage, InputSession: { ASSISTANT_LANGS: ['zh','en'] }, AssistantFrame: class {}, AssistantFrameCommand: class {},
+      nativeHost: { invokeAsync: () => gate.promise } });
+    Object.assign(p, { context:{}, client:{}, modeEpoch:1, generation:1, translationRevision:0, polishRevision:0,
+      privacyRestricted:()=>false, assistantSourceText:()=> 'fixture', actorProConfig:()=>({ translation_cloud:true }),
+      localTranslateText:()=>'', localPolishText:()=>'', publishStudio:(...args)=>results.push(args) });
+    p.translateViaTicket = () => gate.promise.then(raw => JSON.parse(raw).value);
+    if (polish) p.actorAiGenerate('polish'); else p.actorTranslationSource();
+    assert.equal(results.at(-1)[2], true);
+    results.length = 0;
+    if (change !== 'none') p[change] = change === 'modeEpoch' ? 2 : change === 'liveQuarantined' ? true : {};
+    if (failure) gate.reject(Error('offline')); else gate.resolve(JSON.stringify({ok:true,value:'result'}));
+    await new Promise(setImmediate);
+    assert.equal(results.length, change === 'none' ? 1 : 0, change);
+    if (change === 'none') assert.equal(results[0][polish ? 0 : 3], failure ? '' : 'result');
+  }
+});
+
+test('computer history refresh clears stale rows without rewriting scans, microphone or send status', async () => {
+  const pending = [];
+  const p = componentProbe(read('pages/RemoteMicrophonePage'), ['loadDevices'], {
+    remoteComputers() { const gate = Promise.withResolvers(); pending.push(gate); return gate.promise; },
+  });
+  Object.assign(p, { alive: true, listRevision: 0, state: 'delivery status', endpoint: '',
+    getUIContext: () => ({ getRouter: () => ({ getParams: () => ({ endpoint: 'B' }) }) }) });
+  const first = p.loadDevices(), latest = p.loadDevices();
+  pending[1].resolve(['B']); assert.equal(await latest, true);
+  pending[0].reject(Error('old')); assert.equal(await first, false);
+  assert.equal(p.endpoint, 'B'); assert.deepEqual(p.devices, ['B']);
+  const failed = p.loadDevices(); pending[2].reject(Error('locked')); await failed;
+  assert.equal(p.devices.length, 0); assert.equal(p.endpoint, ''); assert.match(p.historyNotice, /刷新/);
+  const retry = p.loadDevices(); pending[3].resolve([]); await retry;
+  assert.equal(p.historyNotice, ''); assert.equal(p.state, 'delivery status');
+  for (const flag of ['scanned', 'scanning', 'microphone', 'busy', 'target']) {
+    const read = p.loadDevices(); p[flag] = true; p.endpoint = '';
+    pending.at(-1).resolve(['B']); await read;
+    assert.equal(p.endpoint, '', flag); p[flag] = false;
+  }
+  const stale = p.loadDevices(), fresh = p.loadDevices();
+  pending.at(-1).resolve(['C']); await fresh;
+  pending.at(-2).resolve(['B']); await stale;
+  assert.deepEqual(p.devices, ['C']); assert.equal(p.state, 'delivery status');
+});
+
+test('unacknowledged computer draft stays page-local and never resends on reconnect', async () => {
+  for (const mode of ['same', 'offline', 'locked', 'other', 'changed', 'leave', 'forget', 'unsaved', 'ack', 'preflight']) {
+    let sends = 0, fingerprint = mode === 'preflight' ? 'new' : 'old', blocked = false;
+    const page = componentProbe(read('pages/RemoteMicrophonePage'), ['sendDraft', 'disconnectText', 'reconnect',
+      'clearRetry', 'resetForm', 'close', 'forget'], {
+      validComputerText: Boolean, disconnectComputer: async () => {}, forgetComputer: async () => {},
+      savedPairing: async () => { if (blocked && mode === 'locked') throw Error(); return { cert_sha256: fingerprint }; },
+      connectComputer: async () => { if (blocked && mode === 'offline') throw Error(); },
+      sendComputerText: async () => { sends++; if (mode !== 'ack') throw Error(); },
+    });
+    Object.assign(page, { alive: true, lifecycle: 1, listRevision: 0, target: 'A', devices: ['A'],
+      draft: 'fixture', fingerprint: 'old', savedTarget: mode !== 'unsaved', canPair: () => true });
+    page.clearRetry();
+    await page.sendDraft();
+    assert.equal(page.draft, '', mode);
+    if (mode === 'ack') await page.disconnectText();
+    if (mode === 'leave') { page.close(); page.alive = true; }
+    if (mode === 'forget') await page.forget('A');
+    if (mode === 'changed') fingerprint = 'new';
+    if (mode === 'offline' || mode === 'locked') {
+      blocked = true; await page.reconnect('A'); blocked = false;
+      assert.match(page.state, mode === 'locked' ? /解锁/ : /局域网/);
+    }
+    await page.reconnect(mode === 'other' ? 'B' : 'A');
+    assert.equal(page.draft, ['same', 'offline', 'locked'].includes(mode) ? 'fixture' : '', mode);
+    assert.equal(page.retryDraft, '', mode);
+    assert.equal(sends, mode === 'preflight' ? 0 : 1, mode);
+  }
+});
+
+test('computer status refreshes empty history and retries an offline target without pairing or sending', async () => {
+  const panelSource = read('components/ime/ImeFunctionPanels').split('struct RemoteComputerPanel')[1];
+  const events = [];
+  let devices = [], offline = true, locked = false;
+  const globals = { session: { privacyRestricted: () => false, openComputerPairing: () => events.push('pair') },
+    remoteComputers: async () => { if (locked) throw Error('locked'); return devices; },
+    savedPairing: async endpoint => ({ endpoint, cert_sha256: 'fixture' }),
+    connectComputer: async p => { events.push(p.endpoint); if (offline) throw Error('offline'); },
+    sendComputerText: () => events.push('send'), disconnectComputer: async () => {} };
+  const p = componentProbe(panelSource, ['hideRestrictedDevices', 'refreshDevices', 'pickDevice', 'closeConnection', 'tapConnection'], globals);
+  Object.assign(p, { revision: 0, devices: [], device: '' });
+  await p.refreshDevices();
+  devices = ['demo.local:8080'];
+  const tap = async () => { p.tapConnection(); await new Promise(setImmediate); };
+  await tap();
+  assert.equal(p.device, devices[0]);
+  assert.deepEqual(events, []);
+  await tap();
+  assert.match(p.notice, /重连/);
+  offline = false;
+  await tap();
+  assert.equal(p.connected, true);
+  await tap(); await p.refreshDevices();
+  assert.deepEqual(events, [devices[0], devices[0]]);
+  p.closeConnection(); locked = true; await p.refreshDevices();
+  assert.equal(p.devices.length, 0);
+  assert.match(p.notice, /读取失败/);
+  locked = false; await tap();
+  assert.equal(p.device, devices[0]);
+  assert.equal(events.length, 2);
+});
+
+test('photo recognition drops late results and errors after editor or permission changes', async () => {
+  for (const mode of ['before', 'switch', 'password', 'revoked', 'restore', 'error']) {
+    const store = new Map([['editorVerified', true]]);
+    store.setOrCreate = store.set;
+    let access = true, calls = 0;
+    const p = componentProbe(read('inputmethod/InputSession'), ['refreshPhotoResult', 'recognizeCapture'], {
+      imeStorage: store, imeGroupDir: async () => '/fixture', photoMarkerPath: () => 'pending',
+      photoStatusPath: () => 'status', fileIo: { statSync(path) {
+        if (path === 'pending') throw Error(); return { size: 32 };
+      }, readTextSync: () => '' },
+      imeOcrReadiness: async () => { if (mode === 'before') p.generation++; return { ready: true }; },
+      recognizePhotoFile: async () => {
+        calls++;
+        if (mode === 'switch') p.client = {};
+        if (mode === 'password') store.set('password', true);
+        if (mode === 'revoked') access = false;
+        if (mode === 'restore') p.modeEpoch += 2;
+        if (mode === 'error') { p.generation++; throw Error('obsolete'); }
+        return [{ text: 'obsolete' }];
+      }
+    });
+    Object.assign(p, { context: {}, client: {}, generation: 1, modeEpoch: 1, photoSequence: 1, fullAccess: () => access });
+    await p.refreshPhotoResult();
+    assert.equal(calls, mode === 'before' ? 0 : 1, mode);
+    assert.equal(store.get('photoBusy'), false, mode);
+    assert.equal(store.get('photoPhase'), 'idle', mode);
+    assert.equal(store.has('photoBlocks'), false, mode);
+    assert.doesNotMatch(store.get('photoStatus'), /obsolete/);
+  }
+});
+
+test('finished camera waits for a usable editor and recognizes once without panel remount', async () => {
+  const store = new Map([['photoPhase', 'capturing']]);
+  store.setOrCreate = store.set;
+  const timers = [];
+  let reads = 0, access = false;
+  const p = componentProbe(read('inputmethod/InputSession'), ['watchPhotoCapture', 'refreshPhotoResult', 'recognizeCapture'], {
+    imeStorage: store, setTimeout: fn => timers.push(fn), imeGroupDir: async () => '/fixture',
+    photoMarkerPath: () => 'pending', photoStatusPath: () => 'status',
+    fileIo: { statSync(path) { if (path === 'pending') throw Error(); return { size: 32 }; }, readTextSync: () => '' },
+    imeOcrReadiness: async () => ({ ready: true }), recognizePhotoFile: async () => { reads++; return [{ text: '测试' }]; }
+  });
+  Object.assign(p, { photoSequence: 1, fullAccess: () => access });
+  p.watchPhotoCapture('/fixture');
+  const tick = async () => { assert.equal(timers.length, 1); timers.shift()(); await new Promise(setImmediate); };
+  await tick();
+  p.context = {}; p.client = {};
+  await tick(); access = true;
+  await tick(); store.set('editorVerified', true); store.set('password', true);
+  await tick(); store.set('password', false);
+  assert.equal(reads, 0);
+  await tick();
+  assert.equal(reads, 1);
+  assert.equal(store.get('photoPhase'), 'result');
+  assert.equal(store.get('photoBlocks')[0], '测试');
+  assert.equal(timers.length, 0);
+  await p.refreshPhotoResult();
+  assert.equal(reads, 1);
+});
+
+test('photo select-all invalidates partial polish and deselect-all cannot commit stale text', () => {
+  const store = new Map([['photoSelected', [0]], ['photoBlocks', ['甲', '乙']]]);
+  store.setOrCreate = store.set;
+  const p = componentProbe(read('inputmethod/InputSession'), ['photoBlockTexts', 'photoSelectedText',
+    'photoSelectAll', 'photoPolish', 'photoPolishCommit', 'photoCommit'], { imeStorage: store });
+  Object.assign(p, { photoBlocksData: [], localPolishText: text => text + '。',
+    restrictedGrant: () => assert.fail('empty selection must stop before requesting a write') });
+  p.photoPolish();
+  assert.equal(store.get('photoPolished'), '甲。');
+  p.photoSelectAll();
+  assert.equal(store.get('photoPolished'), '');
+  p.photoPolish();
+  assert.equal(store.get('photoPolished'), '甲\n乙。');
+  p.photoSelectAll();
+  p.photoPolishCommit(() => true, () => assert.fail('empty selection closed panel'));
+  assert.equal(store.get('photoPolished'), '');
+  assert.match(store.get('photoStatus'), /没有可上屏/);
+});
+
+test('computer history is not read or exposed after access is revoked', async () => {
+  const source = read('components/ime/ImeFunctionPanels').split('struct RemoteComputerPanel')[1];
+  for (const mode of ['before', 'success', 'failure']) {
+    let restricted = mode === 'before', calls = 0;
+    const p = componentProbe(source, ['hideRestrictedDevices', 'refreshDevices'], {
+      session: { privacyRestricted: () => restricted },
+      remoteComputers: async () => { calls++; if (mode === 'failure') throw Error(); return ['new']; }
+    });
+    Object.assign(p, { revision: 0, devices: ['old'], device: 'old' });
+    const refresh = p.refreshDevices();
+    restricted = true;
+    await refresh;
+    assert.equal(calls, mode === 'before' ? 0 : 1);
+    assert.equal(p.devices.length, 0);
+    assert.equal(p.device, '选择目标电脑');
+    assert.match(p.notice, /完全访问/);
+  }
+});
+
+test('late computer connection respects revoked access without closing a replacement', async () => {
+  const source = read('components/ime/ImeFunctionPanels').split('struct RemoteComputerPanel')[1];
+  for (const replace of [false, true]) {
+    let restricted = false, finish, closes = 0;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const p = componentProbe(source, ['hideRestrictedDevices', 'pickDevice', 'closeConnection'], {
+      session: { privacyRestricted: () => restricted },
+      savedPairing: async endpoint => ({ endpoint, cert_sha256: endpoint }),
+      connectComputer: async pair => { if (pair.endpoint === 'A') await pending; },
+      disconnectComputer: async () => { closes++; }
+    });
+    Object.assign(p, { revision: 0, busy: false, connected: false });
+    const first = p.pickDevice('A');
+    await new Promise(setImmediate);
+    assert.equal(p.busy, true);
+    if (replace) { p.closeConnection(); await p.pickDevice('B'); }
+    restricted = true;
+    finish();
+    await first;
+    assert.equal(closes, 1);
+    assert.equal(p.busy, false);
+    assert.equal(p.connected, replace);
+    assert.equal(p.fingerprint, replace ? 'B' : '');
+    if (!replace) assert.match(p.notice, /完全访问/);
+  }
+});
+
+test('computer aliases fit 256 bytes and preserve distinct maximum-length hosts on cold read', async () => {
+  const code = ts.transpileModule(read('imeactor/RemoteComputerStore'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const db = new Map(), key = m => Buffer.from(m.get('ALIAS')).toString('hex');
+  const asset = { Tag: new Proxy({}, { get: (_, k) => k }), Accessibility: { DEVICE_UNLOCKED: 1 },
+    ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 1, ATTRIBUTES: 2 },
+    async add(m) { assert.ok(m.get('ALIAS').length <= 256); db.set(key(m), structuredClone(m)); },
+    async remove(m) { assert.ok(db.delete(key(m))); },
+    async query(m) { return m.has('ALIAS') ? [db.get(key(m))] :
+      [...db.values()].map(r => new Map([['ALIAS', r.get('ALIAS')]])); } };
+  const util = { TextEncoder: class { encodeInto(s) { return new TextEncoder().encode(s); } },
+    TextDecoder: { create: () => ({ decodeWithStream: b => Buffer.from(b).toString() }) } };
+  const boot = () => {
+    const store = {}; vm.runInNewContext(code, { exports: store, require: () => ({ asset, util }) });
+    return store;
+  };
+  const prefix = ('Ab-123'.repeat(10) + 'XYZ.').repeat(3);
+  const hosts = Array.from({ length: 35 }, (_, i) => prefix + 'q'.repeat(26 + i) + 'A:00080');
+  hosts.push(prefix + 'q'.repeat(60) + 'B:00080', prefix + 'q'.repeat(60) + 'A:80');
+  for (const endpoint of hosts) {
+    await boot().saveComputer({ endpoint, pair_code: '123456', cert_sha256: 'a'.repeat(64) });
+    const old = Buffer.from('openless.remote.computer.v1/' + endpoint);
+    if (old.length <= 256) assert.ok(db.has(old.toString('hex')));
+  }
+  assert.deepEqual(await boot().remoteComputers(), [...hosts].sort());
+  for (const endpoint of hosts) assert.equal((await boot().savedPairing(endpoint)).endpoint, endpoint);
+  await boot().forgetComputer(hosts.splice(34, 1)[0]);
+  assert.deepEqual(await boot().remoteComputers(), hosts.sort());
+});
+
+test('computer vault fits 1024-byte secrets without losing fallback addresses on cold read', async () => {
+  const code = ts.transpileModule(read('imeactor/RemoteComputerStore'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  let row;
+  const asset = { Tag: new Proxy({}, { get: (_, k) => k }), Accessibility: { DEVICE_UNLOCKED: 1 },
+    ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 1 },
+    async add(m) { assert.ok(m.get('SECRET').length <= 1024); row = structuredClone(m); },
+    async query() { return [structuredClone(row)]; } };
+  const util = { TextEncoder: class { encodeInto(s) { return new TextEncoder().encode(s); } },
+    TextDecoder: { create: () => ({ decodeWithStream: b => Buffer.from(b).toString() }) } };
+  const run = fn => async (dest, src, len) => {
+    const data = fn(Buffer.from(src, 0, len)); new Uint8Array(dest).set(data);
+    return { status: 0, destLen: data.length };
+  };
+  const zlib = { createZip: async () => ({ compressBound: n => n + 64,
+    compress: run(deflateSync), uncompress: run(inflateSync) }) };
+  const boot = () => {
+    const store = {}; vm.runInNewContext(code, { exports: store, require: () => ({ asset, util, zlib }) });
+    return store;
+  };
+  const p = { endpoint: 'demo.local:8080', pair_code: '123456', cert_sha256: 'a'.repeat(64) };
+  await boot().saveComputer(p); assert.equal(row.get('SECRET')[0], 123);
+  assert.equal(JSON.stringify(await boot().savedPairing(p.endpoint)), JSON.stringify(p));
+  p.endpoints = Array.from({ length: 53 }, (_, i) => `${i}${'x'.repeat(58)}.local:8080`);
+  await boot().saveComputer(p); assert.equal(row.get('SECRET')[0], 0);
+  assert.equal(JSON.stringify(await boot().savedPairing(p.endpoint)), JSON.stringify(p));
+  const before = row;
+  zlib.createZip = async () => ({ compressBound: n => n + 64, compress: async () => ({ status: 0, destLen: 1024 }) });
+  await assert.rejects(boot().saveComputer(p), /record_too_large/); assert.equal(row, before);
+});
+
+test('reopened computer history waits for pending saves and removals, including after a failed write', async () => {
+  const code = ts.transpileModule(read('imeactor/RemoteComputerStore'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const store = {}, events = [];
+  let row, gate = Promise.withResolvers();
+  const asset = {
+    Tag: new Proxy({}, { get: (_, k) => k }), Accessibility: { DEVICE_UNLOCKED: 1 },
+    ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 1, ATTRIBUTES: 2 },
+    async add(value) { events.push('add'); await gate.promise; row = value; },
+    async remove() { events.push('remove'); await gate.promise; row = undefined; },
+    async query(q) {
+      events.push('query');
+      if (!row) throw { code: 24000002 };
+      return q.has('ALIAS') ? [row] : [new Map([['ALIAS', row.get('ALIAS')]])];
+    },
+  };
+  const util = { TextEncoder: class { encodeInto(s) { return Buffer.from(s); } },
+    TextDecoder: { create: () => ({ decodeWithStream: b => b.toString() }) } };
+  vm.runInNewContext(code, { exports: store, require: () => ({ asset, util }) });
+  const endpoint = 'demo.local:8080';
+  const pairing = { endpoint, pair_code: '123456', cert_sha256: 'a'.repeat(64) };
+  const saving = store.saveComputer(pairing);
+  const listing = store.remoteComputers();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['add']);
+  gate.resolve(); await saving;
+  assert.deepEqual(Array.from(await listing), [endpoint]);
+  gate = Promise.withResolvers();
+  const failed = assert.rejects(store.saveComputer({ ...pairing, pair_code: '654321' }), /locked/);
+  const restored = store.savedPairing(endpoint);
+  await new Promise(setImmediate);
+  assert.equal(events.at(-1), 'add');
+  gate.reject(Error('locked')); await failed;
+  assert.equal((await restored).pair_code, pairing.pair_code);
+  gate = Promise.withResolvers();
+  const removing = store.forgetComputer(endpoint);
+  const reopened = store.remoteComputers();
+  await new Promise(setImmediate);
+  assert.equal(events.at(-1), 'remove');
+  gate.resolve(); await removing;
+  assert.equal((await reopened).length, 0);
+});
+
+test('offline history survives a cold reopen and a tap reconnects via the recovered backup', async () => {
+  const code = ts.transpileModule(read('imeactor/RemoteComputerStore'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+  }).outputText;
+  const endpoint = 'desktop.local:8080', backup = 'backup.local:8080', calls = [];
+  let row, online = false, writes = 0;
+  const asset = { Tag: new Proxy({}, { get: (_, k) => k }), Accessibility: { DEVICE_UNLOCKED: 1 },
+    ConflictResolution: { OVERWRITE: 1 }, ReturnType: { ALL: 1, ATTRIBUTES: 2 },
+    async add(value) { writes++; row = value; },
+    async query(q) { return q.has('ALIAS') ? [row] : [new Map([['ALIAS', row.get('ALIAS')]])]; } };
+  const util = { TextEncoder: class { encodeInto(s) { return Buffer.from(s); } },
+    TextDecoder: { create: () => ({ decodeWithStream: b => b.toString() }) } };
+  const native = { async invokeAsync(_, raw) {
+    const req = JSON.parse(raw);
+    calls.push(req.action === 'connect' ? req.endpoint : req.action);
+    return JSON.stringify({ ok: true, value: { connected: online && req.endpoint === backup } });
+  } };
+  const boot = () => {
+    const store = {};
+    vm.runInNewContext(code, { exports: store, require: () => ({ asset, util, default: native }) });
+    return store;
+  };
+  await boot().saveComputer({ endpoint, endpoints: [endpoint, backup], pair_code: '123456', cert_sha256: 'a'.repeat(64) });
+  const source = read('components/ime/ImeFunctionPanels').split('export struct RemoteComputerPanel')[1];
+  const open = async () => {
+    const p = componentProbe(source, ['refreshDevices', 'hideRestrictedDevices', 'pickDevice', 'closeConnection', 'tapConnection'],
+      { ...boot(), session: { privacyRestricted: () => false } });
+    Object.assign(p, { revision: 0, busy: false, connected: false, device: '' });
+    await p.refreshDevices();
+    assert.deepEqual(Array.from(p.devices), [endpoint]);
+    p.tapConnection(); p.tapConnection();
+    await new Promise(setImmediate);
+    assert.equal(p.busy, false);
+    return p;
+  };
+  const failed = await open();
+  assert.equal(failed.connected, false);
+  assert.match(failed.notice, /重连/);
+  assert.deepEqual(calls, [endpoint, 'disconnect', backup, 'disconnect']);
+  calls.length = 0; online = true;
+  const recovered = await open();
+  assert.equal(recovered.connected, true);
+  assert.equal(recovered.device, endpoint);
+  assert.deepEqual(calls, [endpoint, 'disconnect', backup]);
+  assert.equal(writes, 1);
+  assert.deepEqual(Array.from(await boot().remoteComputers()), [endpoint]);
+});
+
+test('late computer connection cannot revive a closed panel or displace its replacement', async () => {
+  const code = ts.transpileModule(read('imeactor/RemoteComputerStore'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  for (const replace of [true, false, 'reopen']) for (const success of [true, false]) {
+    const calls = [], store = {};
+    const started = Promise.withResolvers(), delayed = Promise.withResolvers();
+    const first = 'first.local:8080', second = 'second.local:8080';
+    const pair = endpoint => ({ endpoint, endpoints: [endpoint, 'backup.local:8080'],
+      cert_sha256: 'a'.repeat(64), pair_code: '123456' });
+    const native = { async invokeAsync(_, raw) {
+      const { action, endpoint } = JSON.parse(raw);
+      calls.push(action === 'connect' ? endpoint : action);
+      if (endpoint === first) { started.resolve(); await delayed.promise; }
+      return JSON.stringify({ ok: true, value: { connected: endpoint !== first || success } });
+    } };
+    const util = { TextEncoder: class { encodeInto(s) { return Buffer.from(s); } } };
+    vm.runInNewContext(code, { exports: store, require: () => ({ default: native, util }) });
+    if (replace === 'reopen') {
+      const source = read('components/ime/ImeFunctionPanels').split('export struct RemoteComputerPanel')[1];
+      const panel = componentProbe(source, ['pickDevice', 'closeConnection', 'hideRestrictedDevices', 'aboutToDisappear'], {
+        session: { privacyRestricted: () => false }, savedPairing: async name => pair(name),
+        connectComputer: store.connectComputer, disconnectComputer: store.disconnectComputer
+      });
+      Object.assign(panel, { revision: 0, busy: false, connected: false });
+      const oldPick = panel.pickDevice(first);
+      await started.promise;
+      panel.aboutToDisappear();
+      const newPick = panel.pickDevice(second);
+      await Promise.resolve();
+      assert.equal(panel.busy, true);
+      delayed.resolve();
+      await Promise.all([oldPick, newPick]);
+      assert.deepEqual(calls, [first, 'disconnect', second]);
+      assert.equal(panel.device, second);
+      assert.equal(panel.connected, true);
+      assert.equal(panel.busy, false);
+      assert.match(panel.notice, /^已连接/);
+      continue;
+    }
+    const old = store.connectComputer(pair(first));
+    await started.promise;
+    const next = replace ? store.connectComputer(pair(second)) : store.disconnectComputer();
+    delayed.resolve();
+    const [a, b] = await Promise.allSettled([old, next]);
+    assert.equal(a.status, 'rejected');
+    assert.equal(b.status, 'fulfilled');
+    await assert.rejects(store.sendComputerText('fixture', first, 'a'.repeat(64)), /changed_device/);
+    assert.deepEqual(calls, replace ? [first, 'disconnect', second] : [first, 'disconnect']);
+  }
+});
+
+test('photo insert waits for acknowledgement and closes only its original panel', async () => {
+  for (const mode of ['ok', 'polish', 'reject', 'false', 'timeout', 'detach', 'leave', 'late', 'rebind', 'pending']) {
+    const store = new Map([['photoPhase', 'result'], ['editorVerified', true], ['pendingCommit', mode === 'pending']]);
+    store.setOrCreate = store.set;
+    const writes = [];
+    let expire, resolve;
+    const session = componentProbe(read('inputmethod/InputSession'), ['photoWritable', 'canWriteInk', 'photoCommit',
+      'photoPolishCommit', 'restrictedGrant', 'grantValid', 'reserveEdit'], { imeStorage: store,
+      setTimeout: fn => { expire = fn; return 1; }, clearTimeout() {} });
+    Object.assign(session, { queue: Promise.resolve(), pendingEdits: 0, generation: 1, photoSequence: 1,
+      fullAccess: () => true, voiceAllowed: () => true, photoSelectedText: () => 'original',
+      photoPolish: () => store.set('photoPolished', 'polished'), client: { insertText(text) {
+        writes.push(text);
+        if (mode === 'reject') throw Error('write');
+        return new Promise(r => { resolve = r; });
+      } } });
+    const panel = componentProbe(read('components/ime/panels/PhotoInputPanel'), ['commitPhoto'], { session });
+    Object.assign(panel, { appearance: 1, panel: '拍照输入' });
+    panel.commitPhoto(mode === 'polish'); panel.commitPhoto(false);
+    if (mode === 'detach') session.generation++;
+    if (mode === 'leave') panel.appearance++;
+    await Promise.resolve();
+    assert.equal(panel.panel, '拍照输入');
+    if (mode === 'late') panel.appearance++;
+    if (mode === 'rebind') session.generation++;
+    if (mode === 'timeout') expire();
+    resolve?.(mode !== 'false');
+    await session.queue;
+    assert.deepEqual(writes, ['detach', 'leave', 'pending'].includes(mode) ? [] : [mode === 'polish' ? 'polished' : 'original'], mode);
+    assert.equal(panel.panel === '', ['ok', 'polish'].includes(mode), mode);
+    assert.equal(store.get('photoStatus') === '已上屏', ['ok', 'polish', 'late'].includes(mode), mode);
+    assert.equal(session.pendingEdits, 0);
+    assert.ok(!store.get('photoBusy'));
+  }
+});
 
 test('current: emoji has a single vertical grid, category-specific columns and fixed footer', () => {
   const text = read('components/ime/ImeEmojiPanel');
@@ -151,7 +978,7 @@ test('current: compact voice routes review, copy-only, recording and busy phases
 // Keep the unresolved monolithic contracts visible in unfiltered runs.
 function keyboardComponents() {
   const dir = new URL('../../harmony/entry/src/main/ets/components/ime/', import.meta.url);
-  return [['InputMethodPanel.ets', source], ...readdirSync(dir).filter(name => name.endsWith('.ets'))
+  return [['InputMethodPanel.ets', source], ...readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.ets'))
     .map(name => [name, readFileSync(new URL(name, dir), 'utf8')])];
 }
 
@@ -161,7 +988,7 @@ test('current: cards use ordinary ArkUI surfaces and expanded rows stay flat', (
   }
   const panels = read('components/ime/ImeFunctionPanels');
   assert.match(panels, /\.backgroundColor\(ImeTheme\.panel\)\.borderRadius\(16\)\s*[^;]{0,160}\.shadow\(\{ radius: 8, color: ImeTheme\.shadow, offsetY: 2 \}\)/);
-  assert.match(panels, /\.width\(44\)\.height\(40\)\.borderRadius\(12\)\.backgroundColor\(ImeTheme\.accent\)/);
+  assert.match(read('components/ime/panels/AssistantPanel'), /\.width\(44\)\.height\(40\)\.borderRadius\(12\)\.backgroundColor\(ImeTheme\.accent\)/);
   assert.match(panels, /\.padding\(10\)\.backgroundColor\(ImeTheme\.panel\)\.borderRadius\(14\)/);
   const header = read('components/ime/ImeHeaderBar');
   const items = header.slice(header.indexOf('@Builder items()'), header.indexOf('Scroll(this.expanded ?'));
@@ -186,7 +1013,8 @@ test('current: Blank is only a linear spacer, never a Stack decoration or thumb'
       }
     }
   }
-  assert.deepEqual(counts, { 'ImeClipboard.ets': 2, 'ImeFunctionPanels.ets': 5, 'ImeHeaderBar.ets': 2 });
+  assert.match(read('components/ime/ImeFunctionPanels'), /Row\(\) \{ this\.topSelector\(\) \}\.layoutWeight\(1\)/);
+  assert.deepEqual(counts, { 'ImeFunctionPanels.ets': 3, 'ImeHeaderBar.ets': 2 });
 });
 
 test('current: toolbar brand, pinned actions and hide control fit every supported width', () => {
@@ -226,7 +1054,9 @@ test('current: soft keycaps retain neutral functions, action enter and centered 
     Object.assign(cap, { color, pressed: false, flat: false, numeric: false });
     assert.equal(cap.cap(), normal);
     assert.equal(cap.capShadowOptions().color, shadow);
-    assert.equal(cap.capShadowOptions().offsetY, 1);
+    // task-18：对照小艺全键图，阴影改为极淡投影（offsetY 0.4、radius 0.6）。
+    assert.equal(cap.capShadowOptions().offsetY, 0.4);
+    assert.equal(cap.capShadowOptions().radius, 0.6);
     assert.equal(cap.capStroke(), normal === 'fn' ? 'app.color.ime_function_stroke' : 'stroke');
     cap.pressed = true;
     assert.equal(cap.cap(), down);
@@ -247,9 +1077,10 @@ test('current: soft keycaps retain neutral functions, action enter and centered 
 
 test('current: toolbar catalogue, editing, previews and clipboard each own one bounded scroll region', () => {
   const panels = read('components/ime/ImeFunctionPanels');
-  for (const [start, end] of [['struct AssistantPanel', 'struct RemoteComputerPanel'],
-    ['struct ImeToolbarEditor', 'struct ImeFunctionPanels'], ['@Builder editorPanel()', '@Builder toolPage(']]) {
-    const body = panels.slice(panels.indexOf(start), panels.indexOf(end));
+  const assistant = read('components/ime/panels/AssistantPanel');
+  for (const [start, body] of [['struct AssistantPanel', assistant],
+    ['struct ImeToolbarEditor', panels.slice(panels.indexOf('struct ImeToolbarEditor'), panels.indexOf('struct ImeFunctionPanels'))],
+    ['@Builder editorPanel()', panels.slice(panels.indexOf('@Builder editorPanel()'), panels.indexOf('@Builder toolPage('))]]) {
     assert.equal(body.match(/\bScroll\(/g)?.length, 1, start);
     assert.match(body, /Scroll\(\)[\s\S]*?\.layoutWeight\(1\)/);
     assert.doesNotMatch(body, /\.height\((220|300|360|420)\)/);
@@ -258,7 +1089,7 @@ test('current: toolbar catalogue, editing, previews and clipboard each own one b
   assert.equal(clip.match(/\b(?:List|Scroll)\(/g)?.length, 1);
   assert.match(clip, /List\([\s\S]*?\.scrollBar\(BarState.Off\)\.layoutWeight\(1\)/);
   assert.match(panels, /\.rowsTemplate\('1fr 1fr'\)[\s\S]*?\.layoutWeight\(1\)/);
-  assert.match(panels, /Text\(this.displayText\(\)\)\.fontSize\('13vp'\)\.width\('100%'\)\s*\}\.layoutWeight\(1\)\.height\(44\)/);
+  assert.match(assistant, /Text\(this.displayText\(\)\)\.fontSize\('13vp'\)\.width\('100%'\)\s*\}\.layoutWeight\(1\)\.height\(44\)/);
 });
 
 test('current: font persistence, phrase insertion, assistant review and toolbar confirmation use real actions', async () => {
@@ -277,14 +1108,14 @@ test('current: font persistence, phrase insertion, assistant review and toolbar 
   const panels = read('components/ime/ImeFunctionPanels');
   assert.ok(panels.includes('session.confirmToolbarEditor(this.draftSlots.slice(), this.draftTools.slice())'));
   const effects = [];
-  const p = componentProbe(panels, ['sendAction', 'sendEnabled'], { session: {
-    actorAiGenerate: mode => effects.push(mode), actorAiApply: replace => effects.push(replace),
+  const p = componentProbe(read('components/ime/panels/AssistantPanel'), ['sendAction', 'sendEnabled'], { session: {
+    actorAiGenerate: mode => effects.push(mode), actorAiApply: (replace, close) => { effects.push(replace); if (replace) close(); },
     actorTranslationCommit: () => effects.push('translation') } });
   Object.assign(p, { polish: true, studio: { aiBusy: true }, panel: '润色' });
   assert.equal(p.sendEnabled(), false); p.sendAction(); assert.deepEqual(effects, []);
   p.studio = {}; p.sendAction(); assert.equal(p.panel, '润色');
-  p.studio.aiPreview = '预览'; p.sendAction(); assert.equal(p.panel, '');
-  p.studio.aiSelection = '选区'; p.sendAction();
+  p.studio.aiPreview = '预览'; p.sendAction(); assert.equal(p.panel, '润色');
+  p.studio.aiSelection = true; p.sendAction(); assert.equal(p.panel, '');
   p.polish = false; p.sendAction(); p.studio.preview = '译文'; p.sendAction();
   assert.deepEqual(effects, ['polish', false, true, 'translation']);
 });
@@ -430,7 +1261,8 @@ test('current: stale live labels leave the expanded panel and next tap intact', 
 test('current: four-column expanded paging follows clamped scroll offsets and viewport changes', () => {
   const header = read('components/ime/ImeHeaderBar');
   const rail = header.slice(header.indexOf('export struct ImeExpandedCandidates'));
-  const p = componentProbe(rail, ['page']);
+  let loads = 0;
+  const p = componentProbe(rail, ['page'], { session: { loadMoreCandidates: () => loads++ } });
   const strip = componentProbe(header, ['cell']);
   for (const width of [192, 320, 430, 768]) {
     strip.trackWidth = width;
@@ -441,10 +1273,73 @@ test('current: four-column expanded paging follows clamped scroll offsets and vi
     [144, 221, -1, 83], [40, 1, 1, 47]]) {
     const requests = [];
     p.viewportHeight = viewportHeight;
-    p.scroller = { currentOffset: () => ({ yOffset }), scrollTo: r => requests.push([r.xOffset, r.yOffset]) };
+    p.scroller = { isAtEnd: () => false, currentOffset: () => ({ yOffset }), scrollTo: r => requests.push([r.xOffset, r.yOffset]) };
     p.page(direction);
     assert.deepEqual(requests, [[0, target]]);
   }
+  assert.equal(loads, 0);
+  p.scroller = { isAtEnd: () => true, scrollTo: () => assert.fail('must not scroll past the end') };
+  p.page(1);
+  assert.equal(loads, 1);
+});
+
+test('manual paste works without an automatic clipboard subscription or poll', () => {
+  const state = { editorVerified: true, clipboardAutoRead: false };
+  const effects = [];
+  const p = componentProbe(read('inputmethod/InputSession'), ['grantClipboardFromPasteButton',
+    'ensureClipboardListener', 'clipboardAutoReadEnabled', 'startClipboardPoll'], {
+    imeStorage: { get: k => state[k], setOrCreate: (k,v) => { state[k] = v; } },
+    pasteboard: { getSystemPasteboard: () => ({ on: name => effects.push(name) }) },
+    setInterval: () => { effects.push('poll'); return 1; }
+  });
+  Object.assign(p, { client: {}, fullAccess: () => true, clipboardLongTermGranted: () => false,
+    clipboardPollTimer: -1, readClipboard: manual => effects.push(manual) });
+  p.startClipboardPoll();
+  p.grantClipboardFromPasteButton(true);
+  assert.deepEqual(effects, [true]);
+  state.clipboardAutoRead = true;
+  for (let i = 0; i < 2; i++) { p.ensureClipboardListener(); p.startClipboardPoll(); }
+  assert.deepEqual(effects, [true, 'update', 'poll']);
+});
+
+test('ungranted clipboard open and polling never request permission or start a read', () => {
+  const state = { editorVerified: true, clipboardAutoRead: true };
+  const timers = new Map(); let seq = 0, listeners = 0, checks = 0;
+  const p = componentProbe(read('inputmethod/InputSession'), ['setClipboardPanelVisible', 'watchClipboard',
+    'ensureClipboardListener', 'clipboardAutoReadEnabled', 'startClipboardPoll', 'stopClipboardPoll',
+    'refreshClipboard', 'readClipboard'], {
+    imeStorage: { get: k => state[k], setOrCreate: (k,v) => { state[k] = v; } },
+    pasteboard: { getSystemPasteboard: () => ({ on: () => listeners++ }) },
+    setInterval(fn) { timers.set(++seq, fn); return seq; }, clearInterval: id => timers.delete(id)
+  });
+  Object.assign(p, { client: {}, context: {}, clipboardLoaded: true, clipboardPollTimer: -1,
+    fullAccess: () => true, clipboardLongTermGranted() { checks++; return false; },
+    prepareClipboardHistory() {}, clearClipboardSuggestions() {},
+    authorizeClipboard: () => assert.fail('permission UI'), refreshClipboardTask: () => assert.fail('system read') });
+  for (let i = 0; i < 10; i++) {
+    p.setClipboardPanelVisible(true);
+    assert.equal(state.clipboardGranted, false);
+    assert.equal(timers.size, 1);
+    const tick = timers.get(seq), before = checks;
+    tick(); assert.ok(checks > before);
+    p.setClipboardPanelVisible(false);
+    assert.equal(timers.size, 0);
+    const closed = checks; tick(); assert.equal(checks, closed);
+  }
+  assert.equal(listeners, 1);
+});
+
+test('opening the clipboard never starts the permission ability or steals editor focus', () => {
+  const panel = read('components/ime/ImeClipboard');
+  const events = [];
+  const session = { setClipboardPanelVisible: v => events.push(v), authorizeClipboard: () => events.push('launch') };
+  const p = componentProbe(panel, ['aboutToAppear'], { session, clipboardPermissionRequested: false,
+    imeStorage: { get: key => key === 'fullAccess' } });
+  p.autoRead = true;
+  p.aboutToAppear(); p.aboutToAppear();
+  assert.deepEqual(events, [true, true]);
+  assert.equal(panel.match(/session\.authorizeClipboard\(/g)?.length, 1);
+  assert.ok(panel.includes('.onClick(() => session.authorizeClipboard())'));
 });
 
 test('current: native clipboard grant checks editor privacy and pending writes at callback time', () => {
@@ -486,7 +1381,16 @@ test('current: clipboard deletion is single-use and scoped to the original edito
   const p = componentProbe(read('components/ime/ImeClipboard'),
     ['confirmClipboardRemoval', 'consumePendingRemoval', 'settlePendingRemoval'], { session });
   Object.assign(p, { frontendEpoch: 1, panel: '剪贴板', clipboardHistoryReady: true,
-    entries: [{ id: 'a', text: 'private text' }], getUIContext: () => ({ showAlertDialog: d => { dialog = d; } }) });
+    entries: [{ id: 'a', text: 'private text' }] });
+  let visible;
+  Object.defineProperty(p, 'removalPrompt', { set(value) { visible = value; if (value) dialog = value; } });
+  p.confirmClipboardRemoval();
+  const stale = visible;
+  p.confirmClipboardRemoval('a');
+  stale.cancel(); stale.secondaryButton.action();
+  assert.equal(visible, dialog);
+  visible.cancel();
+  assert.equal(visible, undefined);
   for (const invalidate of [() => editor++, () => history++, () => p.frontendEpoch++, () => dialog.cancel(),
     () => { p.phrases = true; }, () => p.confirmClipboardRemoval('a')]) {
     p.confirmClipboardRemoval('a');
@@ -708,6 +1612,44 @@ test('current: floating handle shares the layout budget and ends each drag exact
     assert.equal(p.movePointer, -1, end);
     touch(1, 70); touch(3); p.aboutToDisappear();
     assert.deepEqual(effects, ['begin', [30, -30], 'end'], end);
+  }
+});
+
+test('floating release uses the final valid screen point or retains the last valid bounds', () => {
+  const TouchType = { Down: 0, Move: 1, Up: 2, Cancel: 3 };
+  const event = (type, x) => ({ type, touches: type === 2 ? [] : [{}], stopPropagation() {},
+    changedTouches: [{ id: 7, displayX: x, displayY: 200 - x }] });
+  const moves = [];
+  const drag = componentProbe(source, ['floatMoveTouch', 'finishFloatMove'], { TouchType,
+    panelLayout: { beginMove() {}, drag: (x, y) => moves.push([x, y]), endMove: () => moves.push('end') } });
+  Object.assign(drag, { mode: 'floating', cornerId: -1, movePointer: -1 });
+  for (const e of [event(0, 10), event(1, 25), event(2, 33)]) drag.floatMoveTouch(e);
+  assert.deepEqual(moves, [[15, -15], [23, -23], 'end']);
+  for (const edge of ['top-left', 'top-right', 'bottom-left', 'bottom-right']) {
+    const bounds = [];
+    const p = componentProbe(source, ['cornerTouch'], { TouchType, panelLayout: {
+      floatingOffset: () => [0.5, 20], floatingResize: (_, w, h, x, y, dx, dy) => [w+dx, h+dy, x, y],
+      setFloatingBounds: (w, h, x, y, commit = true) => bounds.push([w, h, x, y, commit]) } });
+    Object.assign(p, { cornerId: -1, movePointer: -1, keyboardWidth: 388, heightVp: 320, extensionVp: 0, lastCorner: [] });
+    for (const e of [event(0, NaN), event(0, 10), event(1, 25), event(2, Infinity)]) p.cornerTouch(edge, e);
+    assert.deepEqual(bounds, [[415, 305, 0.5, 20, false], [415, 305, 0.5, 20, true]], edge);
+    assert.equal(p.cornerId, -1);
+    bounds.length = 0;
+    p.cornerTouch(edge, event(0, 10));
+    p.cornerTouch(edge, event(1, 25));
+    const other = event(2, 900);
+    other.changedTouches[0].id = 8;
+    p.cornerTouch(edge, { ...other, touches: [{ id: 7 }] });
+    p.cornerTouch(edge, { ...other, touches: [{ id: 7 }], changedTouches: [] });
+    assert.equal(p.cornerId, 7, edge);
+    assert.equal(bounds.length, 1);
+    p.cornerTouch(edge, other);
+    assert.equal(p.cornerId, -1, edge);
+    assert.deepEqual(bounds, [[415, 305, 0.5, 20, false], [415, 305, 0.5, 20, true]], edge);
+    p.cornerTouch(edge, event(0, 10));
+    p.cornerTouch(edge, { ...event(3, 10), changedTouches: [] });
+    assert.equal(p.cornerId, -1);
+    assert.deepEqual(bounds.at(-1), [400, 320, 0.5, 20, true]);
   }
 });
 

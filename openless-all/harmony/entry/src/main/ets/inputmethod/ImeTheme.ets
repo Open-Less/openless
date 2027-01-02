@@ -13,6 +13,7 @@ export class ImeTheme {
   static readonly shadow: Resource = $r('app.color.ime_key_shadow');
   static readonly stroke: Resource = $r('app.color.ime_key_stroke');
   static readonly action: Resource = $r('app.color.ime_key_action');
+  static readonly enterPressed: Resource = $r('app.color.ime_enter_pressed');
   static readonly ready: Resource = $r('app.color.ime_status_ready');
   static readonly local: Resource = $r('app.color.ime_status_local');
   static readonly separator: Resource = $r('app.color.ime_separator');

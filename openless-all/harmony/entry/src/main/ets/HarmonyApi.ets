@@ -530,11 +530,18 @@ export class HarmonyApi {
   private async requestMicrophone(): Promise<string> {
     if (!this.context) throw new Error('应用上下文未就绪');
     const result = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, ['ohos.permission.MICROPHONE']);
-    return result.authResults[0] === 0 ? 'granted' : 'denied';
+    if (result.permissions.length !== 1 || result.permissions[0] !== 'ohos.permission.MICROPHONE' ||
+        result.authResults.length !== 1) throw new Error('麦克风权限结果无效');
+    const status = result.authResults[0];
+    if (status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) return 'granted';
+    if (status === abilityAccessCtrl.GrantStatus.PERMISSION_DENIED) return 'denied';
+    throw new Error('麦克风权限请求无效');
   }
 
   private async stopMonitor(): Promise<void> {
     this.monitorEpoch++;
+    this.lastLevelEvent = 0;
+    AppStorage.setOrCreate<number>('micLevel', 0);
     AppStorage.setOrCreate<boolean>('microphoneMonitorBusy', false);
     const capturer = this.capturer;
     this.capturer = undefined;
@@ -546,11 +553,13 @@ export class HarmonyApi {
   private async startMonitor(name: string): Promise<void> {
     if (this.voicePhase !== 'idle') throw new Error('请先结束当前录音');
     if (AppStorage.get<boolean>('systemSpeechBusy') === true) throw new Error('请先结束端侧语音试用');
-    await this.stopMonitor();
+    const stopping = this.stopMonitor();
+    const epoch: number = this.monitorEpoch;
+    await stopping;
+    if (epoch !== this.monitorEpoch) throw new Error('麦克风测试已取消');
     if (this.voicePhase !== 'idle' || AppStorage.get<boolean>('systemSpeechBusy') === true) {
       throw new Error('麦克风正在使用中');
     }
-    const epoch: number = ++this.monitorEpoch;
     AppStorage.setOrCreate<boolean>('microphoneMonitorBusy', true);
     try {
       if (this.microphoneStatus() !== 'granted' && await this.requestMicrophone() !== 'granted') {
@@ -584,6 +593,7 @@ export class HarmonyApi {
         AppStorage.setOrCreate<number>('micLevel', level);
       });
       await capturer.start();
+      if (epoch !== this.monitorEpoch) throw new Error('麦克风测试已取消');
       console.info('[OpenLess Audio] microphone monitor started');
     } catch (error) {
       if (epoch === this.monitorEpoch) await this.stopMonitor();

@@ -3,8 +3,39 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 import zipfile
+
+
+def character_tail(directory: Path, rows: dict[str, dict[str, int]]) -> list[list[str]]:
+    path = directory / 'characters.olx'
+    if not path.exists():
+        return []
+    data = path.read_bytes()
+    manifest = json.loads((directory / 'native-olx-sources.json').read_bytes())
+    if hashlib.sha256(data).hexdigest() != manifest['characters']['output_sha256'] or data[:5] != b'OLX1\x00':
+        raise ValueError('invalid characters OLX')
+    count, = struct.unpack_from('<I', data, 5)
+    start = 9 + 4 * (count + 1)
+    if start > len(data):
+        raise ValueError('truncated characters OLX')
+    offsets = struct.unpack_from(f'<{count + 1}I', data, 9)
+    if offsets[0] or offsets[-1] != len(data) - start:
+        raise ValueError('invalid characters OLX size')
+    extra: dict[str, dict[str, int]] = {}
+    for left, right in zip(offsets, offsets[1:]):
+        key, payload = data[start + left:start + right].split(b'\0', 1)
+        raw = key.decode('ascii')
+        weight, = struct.unpack_from('<I', payload)
+        word = payload[4:].decode()
+        if not re.fullmatch('[a-z]{1,6}', raw) or len(word) != 1:
+            raise ValueError('invalid character posting')
+        if word not in rows.get(raw, {}):
+            group = extra.setdefault(raw, {})
+            group[word] = max(weight, group.get(word, 0))
+    # Separate exact-only postings: never alter the eight ranking priors.
+    return [['+' + key] + sorted(group, key=lambda w: (-group[w], w)) for key, group in sorted(extra.items())]
 
 
 def stage_priors(project: Path, required: bool = False) -> None:
@@ -18,6 +49,7 @@ def stage_priors(project: Path, required: bool = False) -> None:
             raise ValueError('missing Rime frequency source or license; cannot stage pinyin priors')
         return  # standalone OLX-only build
     rows: dict[str, dict[str, int]] = {}
+    t9_weights: dict[str, int] = {}
     for size, name in enumerate(inputs[:2], 1):
         with (rime / name).open(encoding='utf-8') as source:
             for line in source:
@@ -32,6 +64,12 @@ def stage_priors(project: Path, required: bool = False) -> None:
                     continue
                 key = parts[0] if size == 1 else ''.join(part[0] for part in parts)
                 if size == 2:
+                    # Ranking evidence only, never synthesize a choice or a boundary.
+                    if int(weight) >= 5000:
+                        path = "'".join(parts)
+                        t9_weights[path] = max(t9_weights.get(path, 0), int(weight))
+                        whole = rows.setdefault('=' + ''.join(parts), {})
+                        whole[text] = max(whole.get(text, 0), int(weight))
                     if not re.fullmatch('[bpmfdtnlgkhjqxrzcsyw]{2}', key) or key in ('zh', 'ch', 'sh'):
                         continue
                     key = ':' + key
@@ -44,7 +82,10 @@ def stage_priors(project: Path, required: bool = False) -> None:
             # Store the lead rescue plus high-frequency native defaults worth
             # protecting (e.g. common place names). Never inject a new phrase.
             ordered = ordered[:1] + [word for word in ordered[1:] if words[word] >= 40000]
-        index.append([key] + ordered[:8])
+        index.append([key] + (ordered[:8] if key.startswith(':') else ordered))
+    # Keep explicit boundaries, e.g. xi'an and xian must never share a score.
+    index.extend(['#' + path, str(weight)] for path, weight in sorted(t9_weights.items()))
+    index.extend(character_tail(target.parent, rows))
     target.parent.mkdir(parents=True, exist_ok=True)
     data = json.dumps(index, ensure_ascii=False, separators=(',', ':')).encode()
     if not target.exists() or target.read_bytes() != data:

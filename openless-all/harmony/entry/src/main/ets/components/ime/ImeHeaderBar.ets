@@ -1,12 +1,12 @@
 import { curves } from '@kit.ArkUI'
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
-import { raisedExtensionHeight } from '../../inputmethod/PanelLayout'
+import { raisedExtensionHeight, panelLayout } from '../../inputmethod/PanelLayout'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
 import { IME_TOOLBAR_SLOTS, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 import { pinyinBoundaries, pinyinRemainder } from '../../inputmethod/PinyinSyllables'
-import { pinyinDisplayMap, PinyinDisplayMap } from '../../inputmethod/PanelPresentation'
+import { areaWidthVp, clampCaretX, pinyinAdvance, pinyinDisplayMap, lockedPinyinMap, PinyinDisplayMap } from '../../inputmethod/PanelPresentation'
 import { CANDIDATE_HEIGHT, HEADER_HEIGHT, PREEDIT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveRow } from '../../imeactor/ImeLiveController'
 import { InputMethodExtensionContext } from '@kit.IMEKit'
@@ -15,6 +15,7 @@ import { HarmonyImeLiveDecoder } from '../../imeactor/HarmonyImeLiveDecoder'
 interface CandidateItem {
   text: string
   index: number
+  columns?: number
 }
 
 /** Path.commands is px while the authored chevron grid and Path box are vp. */
@@ -41,6 +42,7 @@ struct Candidates {
   private lastComposition: string = ''
   @Link panel: string
   expanded: boolean = false
+  @Prop expandedRowHeight: number = 46
   scroller?: Scroller
   @LocalStorageProp('actorActive') @Watch('candidateSourceChanged') live: boolean = false
   @LocalStorageLink('actorRows') @Watch('candidateSourceChanged') rows: LiveRow[] = []
@@ -53,7 +55,7 @@ struct Candidates {
   @LocalStorageProp('imeReducedMotion') reducedMotion: boolean = false
   @LocalStorageProp('expandedFilterPrefix') lockedPrefix: string = ''
   @LocalStorageProp('expandedFilterCandidates') lockedRows: string[] = []
-  @LocalStorageProp('expandedSingleOnly') singleOnly: boolean = false
+  @LocalStorageProp('expandedSingleOnly') @Watch('singleModeChanged') singleOnly: boolean = false
   @State private trackWidth: number = 0
   @State private pressedIndex: number = -1
   // Touch-up selection: a plain tap picks the candidate. Keep a short movement
@@ -171,6 +173,14 @@ struct Candidates {
     // The expanded grid scrolls on the injected scroller, not the strip one:
     // reset it too, or the last composition's offset survives a source change.
     if (this.expanded && this.scroller) this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
+  }
+  private singleModeChanged(): void {
+    if (!this.expanded || !this.chinese) return
+    // The filtered grid has new hit targets even when the source is unchanged.
+    this.resetStrip()
+    if (this.loading) return
+    this.previousStripLabels = this.snapshotLabels(this.visibleLabels())
+    this.previousBaseCount = this.baseLabels().length
   }
   private snapshotLabels(items: CandidateItem[]): CandidateItem[] {
     return items.map((item: CandidateItem): CandidateItem => ({ text: item.text, index: item.index }))
@@ -304,6 +314,7 @@ struct Candidates {
           if (!this.activeIds.includes(id)) this.activeIds.push(id)
         }
         this.roundCancelled = true
+        this.pressedIndex = -1
         this.downId = -1
         this.dragged = false
         // Do not overwrite the first finger's identity snapshot here; the
@@ -479,13 +490,48 @@ struct Candidates {
   private natural(text: string): number {
     let units = 0
     for (let i = 0; i < text.length; i++) units += text.charCodeAt(i) >= 0x2E80 ? 1 : 0.55
-    return units * this.fontVp() + 20
+    return units * this.fontVp() + (this.expanded ? 12 : 20)
   }
   private cell(): number {
-    return this.trackWidth > 0 ? Math.max(48, this.trackWidth / 4) : 72
+    if (this.trackWidth <= 0) return 72
+    // A single Han character sets the minimum; longer words already span cells.
+    const minimum = Math.max(40, this.fontVp() + 16)
+    const columns = Math.max(1, Math.min(6, Math.floor(this.trackWidth / minimum)))
+    return this.trackWidth / columns
+  }
+  private spanWidth(text: string): number {
+    const unit = this.cell()
+    const span = Math.ceil((this.natural(text) + 4) / unit)
+    return this.trackWidth > 0 ? Math.min(this.trackWidth, unit * span) : unit
+  }
+  // On tall panels, give short lists room without adding another page.
+  private compactColumns(items: CandidateItem[]): number {
+    const count = items.length
+    if (this.expandedRowHeight < 60 || this.trackWidth <= 0 || count < 3 || count > 24) return 0
+    const columns = Math.max(3, Math.ceil(count / 6))
+    const limit = Math.round(this.trackWidth / this.cell())
+    if (columns >= limit || items.some((item: CandidateItem): boolean => this.spanWidth(item.text) > this.cell())) return 0
+    return count % columns === 1 && count % (columns + 1) !== 1 ? columns + 1 : columns
+  }
+  private gridItems(): CandidateItem[] {
+    const items = this.visibleLabels()
+    const columns = this.compactColumns(items)
+    if (columns) {
+      for (const item of items) item.columns = columns
+    }
+    return items
+  }
+  private gridWidth(item: CandidateItem): number {
+    return item.columns ? this.trackWidth / item.columns : this.spanWidth(item.text)
+  }
+  private gridMaxWidth(item: CandidateItem): number {
+    const base = this.gridWidth(item)
+    // A neighbour needs at least one cell. Allow half the remaining
+    // space so a pair of unequal spans can still fill the entire row.
+    return base + Math.max(0, this.trackWidth - base - this.cell()) / 2
   }
   private wide(text: string): boolean {
-    return this.trackWidth > 0 && this.natural(text) > this.cell() - 4
+    return this.trackWidth > 0 && this.natural(text) > this.trackWidth - 4
   }
   // Let each label keep its natural width with no viewport ceiling: an
   // over-long sentence candidate keeps its full natural width and the
@@ -493,50 +539,52 @@ struct Candidates {
   // clamped to the viewport and ellipsized. Selection still uses the
   // original candidate index/text (identity is in choose(), not display).
   private chipWidth(item: CandidateItem): number {
-    const width = Math.ceil(this.natural(item.text)) + (item.index === 0 ? 14 : 6)
+    const width = Math.ceil(this.natural(item.text)) + (item.index === 0 ? 14 : 2)
     return Math.max(42, width)
   }
   @Builder chip(item: CandidateItem) {
-    Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
+    Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? $r('app.color.ime_choice_highlight') : ImeTheme.label)
       .textAlign(TextAlign.Center).accessibilityText(item.text)
       .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
       .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
       .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
       .height(34).width(this.chipWidth(item)).flexShrink(0).padding({ left: 10, right: 10 })
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      .backgroundColor(item.index === 0 || this.pressedIndex === item.index ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
-      .shadow(item.index === 0 || this.pressedIndex === item.index
-        ? { radius: this.pressedIndex === item.index ? 5 : 3, color: ImeTheme.shadow, offsetX: 0, offsetY: this.pressedIndex === item.index ? 2 : 1 }
+      .backgroundColor(item.index === 0 || this.pressedIndex === item.index ? ImeTheme.key : Color.Transparent).borderRadius(8)
+      .shadow(this.pressedIndex === item.index
+        ? { radius: 5, color: ImeTheme.shadow, offsetX: 0, offsetY: 2 }
         : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
       .scale({ x: this.pressedIndex === item.index && !this.reducedMotion ? 0.97 : 1, y: this.pressedIndex === item.index && !this.reducedMotion ? 0.97 : 1 })
       .animation({ duration: this.reducedMotion ? 0 : 180,
         curve: this.pressedIndex === item.index ? Curve.EaseOut : curves.springMotion(0.36, 0.78) })
   }
   @Builder items() {
-    ForEach(this.visibleLabels(), (item: CandidateItem) => {
+    ForEach(this.gridItems(), (item: CandidateItem) => {
       if (this.expanded) {
         if (this.wide(item.text)) {
           // A long sentence owns its whole row: no ellipsis, wraps onto as many lines as needed.
-          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.candidatePrimary : ImeTheme.label)
-            .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(ImeTheme.label)
+            .border({ width: { right: 0.5, bottom: 0.5 }, color: ImeTheme.separator })
             .textAlign(TextAlign.Center).accessibilityText(item.text)
             .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
             .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
-            .width('100%').constraintSize({ minHeight: 46 })
+            .width('100%').constraintSize({ minHeight: this.expandedRowHeight })
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
         } else {
-          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.candidatePrimary : ImeTheme.label)
-            .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(ImeTheme.label)
+            .border({ width: { right: 0.5, bottom: 0.5 }, color: ImeTheme.separator })
             .textAlign(TextAlign.Center).accessibilityText(item.text)
             .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
             .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
-            .width(this.cell()).height(46).padding({ left: 5, right: 5 })
+            .width(this.gridWidth(item)).flexGrow(1)
+            .constraintSize({ maxWidth: this.gridMaxWidth(item) })
+            .height(this.expandedRowHeight).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }
-    }, (item: CandidateItem) => `${item.index}:${item.text}`)
+    }, (item: CandidateItem) => `${item.columns || 0}:${item.index}:${item.text}`)
   }
   build() {
     Scroll(this.expanded ? this.scroller : this.stripScroller) {
@@ -557,7 +605,9 @@ struct Candidates {
     .enablePaging(false)
     .edgeEffect(EdgeEffect.Spring)
     .align(Alignment.TopStart).scrollBar(BarState.Off).width('100%').height('100%')
-    .onAreaChange((_previous: Area, current: Area) => { this.trackWidth = Number(current.width) })
+      .onAreaChange((_previous: Area, current: Area) => {
+        this.trackWidth = areaWidthVp(current.width, (px: number): number => this.getUIContext().px2vp(px))
+      })
     .onReachEnd(() => { if (!this.live) session.loadMoreCandidates() })
   }
 }
@@ -565,6 +615,7 @@ struct Candidates {
 @Component
 export struct ImeExpandedCandidates {
   @Link panel: string
+  @LocalStorageProp('imeReducedMotion') reducedMotion: boolean = false
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
   @LocalStorageProp('expandedFilterPrefix') locked: string = ''
   @LocalStorageProp('actorActive') live: boolean = false
@@ -574,6 +625,7 @@ export struct ImeExpandedCandidates {
   @LocalStorageProp('expandedSingleOnly') singleOnly: boolean = false
   @LocalStorageProp('chinese') chinese: boolean = true
   private scroller: Scroller = new Scroller()
+  private syllableScroller: Scroller = new Scroller()
   private probe?: HarmonyImeLiveDecoder
   private filterRevision: number = 0
   aboutToDisappear(): void {
@@ -582,6 +634,7 @@ export struct ImeExpandedCandidates {
     if (this.locked || this.singleOnly) session.expandedFilter(this.draft, null)
   }
   private filter(prefix: string | null): void {
+    if (this.locked || prefix) this.syllableScroller.scrollTo({ xOffset: 0, yOffset: 0 })
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
     // Don't offer the previous probe's rows while the next decode is pending.
     imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
@@ -624,148 +677,184 @@ export struct ImeExpandedCandidates {
     session.selectActorCandidate(row)
   }
   private remaining(): string {
+    return this.afterPath(this.locked)
+  }
+  private afterPath(path: string): string {
     // Rime displays syllable gaps as spaces. Normalize only for the rail;
     // the decoder verifies the original preedit against its live source.
     const spelling = this.draft.toLowerCase().replace(/^[\u3400-\u9fff\s’']+/, '').replace(/[\s’']+/g, "'").replace(/ü/g, 'v')
-    if (!this.locked) return spelling
-    const rest = pinyinRemainder(spelling, this.locked)
+    if (!path) return spelling
+    const rest = pinyinRemainder(spelling, path, session.nativeRail())
     return rest === null ? spelling : rest
   }
+  private parentPath(): string {
+    return this.locked.slice(0, Math.max(0, this.locked.lastIndexOf("'")))
+  }
+  // At the end, keep the final syllable editable instead of hiding its list.
   private prefixes(): string[] {
-    return pinyinBoundaries(this.remaining())
+    const spelling = this.remaining() || this.afterPath(this.parentPath())
+    return pinyinBoundaries(spelling, session.nativeRail())
+  }
+  private selectedPrefix(prefix: string): boolean {
+    return !!this.locked && !this.remaining() && this.locked.slice(this.locked.lastIndexOf("'") + 1) === prefix
   }
   private showLeftRail(): boolean {
-    return this.t9Options().length > 0 || !!this.locked || this.prefixes().length > 0
+    return this.t9Options().length > 0 || this.prefixes().length > 0
   }
   private choosePrefix(prefix: string): void {
-    const next = this.locked ? `${this.locked}'${prefix}` : prefix
-    this.filter(next)
+    if (session.nativeRail() && imeStorage.get<boolean>('pendingCommit')) return
+    const base = this.remaining() ? this.locked : this.parentPath()
+    const next = base ? `${base}'${prefix}` : prefix
+    if (next !== this.locked || session.canRetryRail(next)) this.filter(next)
   }
   private undoPrefix(): void {
-    const cut = this.locked.lastIndexOf("'")
-    const parent = cut >= 0 ? this.locked.slice(0, cut) : ''
+    if (session.nativeRail() && imeStorage.get<boolean>('pendingCommit')) return
+    const parent = this.parentPath()
     this.filter(parent ? parent : null)
   }
-  private viewportHeight: number = 184
+  private railBackspace(): void {
+    if (this.locked) this.undoPrefix()
+    else session.backspace()
+  }
+  @State private viewportHeight: number = 276
+  private candidatePitch(): number {
+    return Math.max(40, this.viewportHeight / 6)
+  }
   private page(direction: number): void {
+    // A filtered grid can already fit on screen. A clamped scroll then emits
+    // no new reach-end event. The session guards loading, scope and exhaustion.
+    if (direction > 0 && this.scroller.isAtEnd()) {
+      session.loadMoreCandidates()
+      return
+    }
     // Read the clamped viewport after swipes and edge hits, not the last request.
     const current = this.scroller.currentOffset()?.yOffset ?? 0
-    const rows = Math.max(1, Math.floor(this.viewportHeight / 46))
-    this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, current + direction * 46 * rows) })
+    const pitch = this.candidatePitch()
+    const rows = Math.max(1, Math.floor(this.viewportHeight / pitch + 0.000001))
+    this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, current + direction * pitch * rows),
+      animation: this.reducedMotion ? false : { duration: 160, curve: Curve.EaseOut } })
   }
-  private lastLocked(): string {
-    return this.locked.slice(this.locked.lastIndexOf("'") + 1)
-  }
-  @Builder railButton(text: string, selected: boolean, action: () => void) {
-    Text(text).fontSize('13vp').fontColor(selected ? ImeTheme.accent : ImeTheme.label)
-      .textAlign(TextAlign.Center).width('100%').layoutWeight(1).maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .backgroundColor(selected ? ImeTheme.separator : Color.Transparent)
-      .onClick(() => action())
+  @Builder railIcon(icon: Resource, name: string, action: () => void) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph(icon).fontSize('24vp').fontColor([ImeTheme.label]).accessibilityLevel('no')
+    }.width('100%').layoutWeight(1).backgroundColor(ImeTheme.functionKey).borderRadius(8)
+      .accessibilityGroup(true).accessibilityText(name).onClick(() => action())
   }
   // Only the action rail should stretch. A short spelling list stays at the top.
   @Builder spellingButton(text: string, selected: boolean, action: () => void) {
-    Text(text).fontSize('13vp').fontColor(selected ? ImeTheme.accent : ImeTheme.label)
-      .textAlign(TextAlign.Center).width('100%').height(40).maxLines(1)
+    Text(text).fontSize('19vp').minFontSize('12vp').maxFontSize('19vp').fontColor(selected ? $r('app.color.ime_choice_highlight') : ImeTheme.label)
+      .textAlign(TextAlign.Center).width('100%').height(this.candidatePitch()).maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .backgroundColor(selected ? ImeTheme.separator : Color.Transparent)
       .onClick(() => action())
   }
   @Builder leftRail() {
-    Scroll() {
+    Scroll(this.syllableScroller) {
       Column() {
         if (this.t9Options().length > 0) {
           ForEach(this.t9Options(), (text: string) => {
             this.spellingButton(text, this.live ? this.t9Lock === text : this.draft === text, () => this.chooseT9(text))
           }, (text: string) => `t9:${text}`)
         } else {
-          if (this.locked) {
-            // HM-W2: after locking a syllable the already-chosen syllable is
-            // NOT highlighted any more; only the NEXT pending syllable is.
-            this.spellingButton(this.lastLocked(), false, () => this.undoPrefix())
-          }
-          ForEach(this.prefixes(), (prefix: string, index: number) => {
-            this.spellingButton(prefix, !!this.locked && index === 0, () => this.choosePrefix(prefix))
-          }, (prefix: string) => `prefix:${prefix}`)
+          ForEach(this.prefixes(), (prefix: string) => {
+            this.spellingButton(prefix, this.selectedPrefix(prefix), () => this.choosePrefix(prefix))
+          }, (prefix: string) => `prefix:${this.locked}:${prefix}`)
         }
       }.width('100%')
-    }.width(60).height('100%').scrollable(ScrollDirection.Vertical)
-      .align(Alignment.TopStart).scrollBar(BarState.Off).backgroundColor(ImeTheme.panel)
+    }.width('15%').constraintSize({ minWidth: 48 }).height('100%').scrollable(ScrollDirection.Vertical)
+      .align(Alignment.TopStart).scrollBar(BarState.Off).backgroundColor(ImeTheme.functionKey).borderRadius(8).clip(true)
   }
   @Builder rightRail() {
-    Column() {
-      this.railButton(this.chinese ? '返回' : 'Back', false, () => { this.panel = '' })
-      this.railButton(this.chinese ? '删除' : 'Del', false, () => session.backspace())
+    Column({ space: 6 }) {
+      Text(this.chinese ? '返回' : 'Back').fontSize('18vp').fontColor(ImeTheme.label)
+        .textAlign(TextAlign.Center).width('100%').layoutWeight(1).maxLines(1)
+        .backgroundColor(ImeTheme.functionKey).borderRadius(8).onClick(() => { this.panel = '' })
+      this.railIcon($r('sys.symbol.delete_left'), this.chinese ? '退格' : 'Delete', () => this.railBackspace())
       if (this.chinese) {
-        this.railButton(this.singleOnly ? '单字' : '全部', this.singleOnly, () => session.expandedToggleMode())
+        Row() {
+          Text('全').fontSize(this.singleOnly ? '13vp' : '19vp').fontColor(this.singleOnly ? ImeTheme.secondary : ImeTheme.label)
+          Text('/').fontSize('13vp').fontColor(ImeTheme.secondary)
+          Text('单').fontSize(this.singleOnly ? '19vp' : '13vp').fontColor(this.singleOnly ? ImeTheme.label : ImeTheme.secondary)
+        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).backgroundColor(ImeTheme.functionKey).borderRadius(8)
+          .accessibilityGroup(true).accessibilityText(this.singleOnly ? '当前仅单字，切换至全部候选' : '当前全部候选，切换至仅单字')
+          .onClick(() => session.expandedToggleMode())
       }
-      this.railButton(this.chinese ? '上翻' : 'Up', false, () => this.page(-1))
-      this.railButton(this.chinese ? '下翻' : 'Down', false, () => this.page(1))
-    }.width(52).height('100%').backgroundColor(ImeTheme.panel)
+      Column({ space: 6 }) {
+        this.railIcon($r('sys.symbol.arrow_up'), this.chinese ? '上翻' : 'Page up', () => this.page(-1))
+        this.railIcon($r('sys.symbol.arrow_down'), this.chinese ? '下翻' : 'Page down', () => this.page(1))
+      }.width('100%').layoutWeight(2)
+    }.width('15%').constraintSize({ minWidth: 48 }).height('100%')
   }
   build() {
-    Row() {
+    Row({ space: 6 }) {
       if (this.showLeftRail()) this.leftRail()
-      Column() { Candidates({ panel: $panel, expanded: true, scroller: this.scroller }) }
-        .layoutWeight(1).height('100%')
+      Column() { Candidates({ panel: $panel, expanded: true, expandedRowHeight: this.candidatePitch(), scroller: this.scroller }) }
+        .layoutWeight(1).height('100%').backgroundColor(ImeTheme.key).borderRadius(8).clip(true)
         .onAreaChange((_old: Area, area: Area) => {
-          const height = Number(area.height)
+          const height = areaWidthVp(area.height, (px: number): number => this.getUIContext().px2vp(px))
           if (height > 0) this.viewportHeight = height
         })
       this.rightRail()
-    }.width('100%').height('100%').backgroundColor(ImeTheme.panel)
+    }.width('100%').height('100%').padding({ top: 4 }).backgroundColor(ImeTheme.keyboard)
   }
 }
 
 @Component
 export struct ImeHeaderBar {
+  @Prop toolSection: number = 0
+  @LocalStorageProp('imeReducedMotion') toolReducedMotion: boolean = false
+  openToolSection: (index: number) => void = () => {}
   @Link panel: string
   @Link raisedPanel: string
   @Prop raiseHeight: number = 0
-  private headerHeight(): number { return this.panel === '候选' ? PREEDIT_HEIGHT : HEADER_HEIGHT }
+  private headerHeight(): number { return this.panel === '候选' ? 0 : HEADER_HEIGHT }
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
-  @LocalStorageProp('preeditCandidates') inlinePreedit: boolean = false
   @LocalStorageProp('draftCursor') @Watch('cursorChanged') cursor: number = -1
+  @LocalStorageProp('expandedFilterPrefix') @Watch('compositionChanged') manualPath: string = ''
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('candidates') words: string[] = []
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
   @LocalStorageProp('otpSuggestion') otp: string = ''
-  // Android ImeKeyboardHeader.onModeStep: left/right swipe steps the input mode,
-  // a downward drag dismisses the keyboard.
+  // Only the open tool pager accepts horizontal steps. Keyboard modes and
+  // pinned actions require explicit taps; a downward drag still dismisses.
   onStep: (direction: number) => void = (direction: number) => {}
+  @Builder
+  private collapseMark(tint: Resource, size: number) {
+    // Centre 16 × 8 vp of ink without shrinking the surrounding hit area.
+    Path().width(24).height(24)
+      .commands(scaleHeaderPathCommands('M4 8 L12 16 L20 8', this.getUIContext().vp2px(1)))
+      .stroke(tint).strokeWidth(2).strokeLineCap(LineCapStyle.Round)
+      .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
+      .scale({ x: size / 38, y: size / 38 })
+  }
+
   @Builder brand() {
     if (this.panel === '剪贴板') {
-      // HM-R4 剪贴板极简顶栏：左侧只留一个简洁返回按钮（左向 chevron，
-      // 与展开态向下 chevron 同为 30x30vp 描边 Path、同粗细）。点按回键盘。
+      // Clipboard only needs a back button.
       Path().width(30).height(30)
         .commands(scaleHeaderPathCommands('M19.7 5.8 L10.5 15 L19.7 24.2', this.getUIContext().vp2px(1)))
         .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-    } else if (this.panel === '工具') {
-      // Expanded (Android setPanelExpanded on the ⌘ button): the same slot
-      // draws a downward chevron, and tapping it collapses the tool page.
-      // A drawn Path, not a font glyph: the font's small ⌄ ink sits low in its
-      // line box, which is exactly why it read as vertically off-centre. The
-      // chevron is centred in its 24-unit box and uses the toolbar accent,
-      // matching the pinned tool slots.
-      // HM-Q4: enlarged to 30x30vp inside the 38vp slot (was 26vp in 36vp)
-      // so the expanded chevron reads at the same weight as the brand mark.
-      // Commands are re-centred for the 30-unit box (5.8/19.7 -> 24.2/19.7
-      // ink spans 5.8..24.2 horizontally around centre 15).
-      // Ink spans y 8.9..21.1 (endpoint caps + round join, r=1.5) around
-      // centre 15.0 in the 30-unit box — strictly centred in the 38vp slot.
-      // HM-X2: 34x34 chevron (was 30x30 with an 18.4-unit ink span) so the
-      // expanded/collapsed mark reads at the same weight as the brand tile.
-      Path().width(34).height(34)
-        .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
-        .stroke(ImeTheme.accent).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
-        .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
-      // HM-Q4: enlarged to fill the 38vp slot (was 36vp in 36vp with only
-      // 7vp corner radius) so the mark itself is larger and crisper.
+      // Both marks share one fixed target. Only the artwork animates.
       Image($r('app.media.openless_icon')).width(38).height(38).borderRadius(8).objectFit(ImageFit.Contain)
+        .opacity(this.panel === '工具' ? 0 : 1)
+        .scale({ x: this.panel === '工具' ? 0.78 : 1, y: this.panel === '工具' ? 0.78 : 1 })
+        .animation({ duration: this.toolReducedMotion ? 0 : 200, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
+      Stack({ alignContent: Alignment.Center }) {
+        Circle().width(34).height(34).fill(ImeTheme.label).opacity(0.06)
+        Path().width(24).height(24)
+          .commands(scaleHeaderPathCommands('M5 15.5 L12 8.5 L19 15.5', this.getUIContext().vp2px(1)))
+          .stroke(ImeTheme.label).strokeWidth(1.7).strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
+      }.width(38).height(38)
+        .opacity(this.panel === '工具' ? 1 : 0)
+        .scale({ x: this.panel === '工具' ? 1 : 0.78, y: this.panel === '工具' ? 1 : 0.78 })
+        .animation({ duration: this.toolReducedMotion ? 0 : 200, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
     }
   }
   private toolbarSize(): number {
@@ -780,7 +869,8 @@ export struct ImeHeaderBar {
     Stack({ alignContent: Alignment.Center }) {
       Stack() { this.brand() }.width(38).height(38).scale({ x: size / 38, y: size / 38 })
     }
-      .width(size).height(38).borderRadius(8).backgroundColor(ImeTheme.key)
+      .width(size).height(38).borderRadius(8)
+      .backgroundColor(this.panel === '剪贴板' ? ImeTheme.key : Color.Transparent)
       .accessibilityText(this.panel === '剪贴板' ? '返回键盘' : (this.panel === '工具' ? '收起面板' : 'OpenLess 工具'))
       // HM-R4: on the clipboard page the left slot is a plain back button
       // (back to the keyboard), not the tool-page toggle.
@@ -819,8 +909,8 @@ export struct ImeHeaderBar {
       // 相机，不再要求用户在空面板里再点一次「拍照」（已在面板内时点槽位
       // 不重复拉起，避免把正在进行的拍照关掉）。
       if (id === 'photo' && this.panel !== spec.panel) {
+        session.openPhotoCapture(false, true)
         this.panel = spec.panel
-        session.openPhotoCapture()
         return
       }
       this.panel = this.panel === spec.panel ? '' : spec.panel
@@ -828,6 +918,12 @@ export struct ImeHeaderBar {
   }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
+    this.pillDownX = -1 // A pending tap belongs to the previous spelling.
+    this.charWidthRevision++
+    const previous = Array.from(this.mapCache?.display || '')
+    if (!this.draft) this.clearPillArea()
+    const current = Array.from(this.displayMap().display)
+    this.charWidths = current.map((ch: string, i: number): number => previous[i] === ch ? this.charWidths[i] || 0 : 0)
     this.tappedBoundary = -1
     if (!this.draft) {
       this.editing = false
@@ -843,9 +939,8 @@ export struct ImeHeaderBar {
   @State private editing: boolean = false
   @State private tappedBoundary: number = -1
   private editHeight(): number {
-    if (this.inlinePill()) return CANDIDATE_HEIGHT
-    // Only borrow the gap above the centred strip, never the strip itself.
-    if (this.editing && this.raiseHeight > 0) return this.raiseHeight + (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2
+    // The entire header, including the margin above its first chip, belongs to candidates.
+    if (this.editing && this.raiseHeight > 0) return this.raiseHeight
     return PREEDIT_HEIGHT
   }
   private hasCandidates(): boolean {
@@ -859,9 +954,11 @@ export struct ImeHeaderBar {
   // Display text with ' separators (never spaces) plus the caret translation
   // between the raw preedit and the display string. Cached per draft.
   private displayMap(): PinyinDisplayMap {
-    if (!this.mapCache || this.mapFor !== this.draft) {
-      this.mapFor = this.draft
-      this.mapCache = pinyinDisplayMap(this.draft)
+    const path = this.manualPath && session.nativeRail() ? this.manualPath : ''
+    const key = `${path}:${this.draft}`
+    if (!this.mapCache || this.mapFor !== key) {
+      this.mapFor = key
+      this.mapCache = path ? lockedPinyinMap(this.draft, path) : pinyinDisplayMap(this.draft)
     }
     return this.mapCache as PinyinDisplayMap
   }
@@ -875,8 +972,18 @@ export struct ImeHeaderBar {
   }
   @State private charWidths: number[] = []
   @State private pillViewport: number = 0
-  private measureChar(ch: string, index: number, area: Area): void {
-    const w = Number(area.width)
+  // Laid-out width (vp) of the pinyin Row incl. its 2/3vp padding. The
+  // caret is clamped to it so an estimate overshoot can never draw the
+  // caret past the white background (device: 32 meaningless letters put
+  // the estimated end caret 112px beyond the last glyph).
+  @State private rowWidth: number = 0
+  @State private charWidthRevision: number = 0
+  private measureChar(revision: number, ch: string, index: number, area: Area): void {
+    if (revision !== this.charWidthRevision) return
+    // Area lengths are strings ("21.00vp"/"42.00px"); Number(area.width)
+    // was NaN for every glyph, so no measured width ever landed and the
+    // flat 11vp estimate drew the caret for the whole string.
+    const w = areaWidthVp(area.width, (px: number): number => this.getUIContext().px2vp(px))
     if (!Number.isFinite(w) || w <= 0) return
     const chars = Array.from(this.displayMap().display)
     if (index < 0 || index >= chars.length || chars[index] !== ch) return
@@ -889,8 +996,12 @@ export struct ImeHeaderBar {
     this.followCaret()
   }
   private charAdvance(ch: string): number {
-    // Includes the 1.5vp padding on each side of the glyph box.
-    return ch === "'" ? 7.5 : 11
+    // Estimate only until the glyph's real width lands (see pinyinAdvance).
+    return pinyinAdvance(ch) - (3 - 2 * this.glyphInset(ch))
+  }
+  private glyphInset(ch: string): number {
+    if (ch === "'") return 2
+    return this.editing ? 1.5 : 0.5
   }
   private boundaries(): number[] {
     const chars = Array.from(this.displayMap().display)
@@ -899,21 +1010,41 @@ export struct ImeHeaderBar {
       const measured = this.charWidths[i]
       bounds.push(bounds[i] + (measured > 0 ? measured : this.charAdvance(chars[i])))
     }
+    // Reconcile estimates and glyph rounding with the actual padded row.
+    const width = bounds[bounds.length - 1] - 2
+    if (this.rowWidth > 5 && width > 0) {
+      const scale = (this.rowWidth - 5) / width
+      for (let i = 1; i < bounds.length; i++) bounds[i] = 2 + (bounds[i] - 2) * scale
+    }
     return bounds
   }
-  private caretX(): number { return this.boundaries()[this.caretAt()] }
+  private caretX(): number {
+    const raw: number = this.boundaries()[this.caretAt()]
+    // Never draw past the laid-out row (white background ends at rowWidth);
+    // before the Row has laid out, rowWidth is 0 and the raw value stands.
+    return this.rowWidth > 0 ? clampCaretX(raw, this.rowWidth) : raw
+  }
   private contentWidth(): number {
     const bounds = this.boundaries()
     return bounds[bounds.length - 1] + 3
   }
   private pillDownX: number = -1
   private pillDownY: number = -1
+  private pillFinger: number = -1
   private pillTouch(e: TouchEvent): void {
     const first = e.changedTouches[0]
-    if (!first) return
-    if (e.type === TouchType.Down) { this.pillDownX = first.x; this.pillDownY = first.y; return }
+    if (!first || e.type === TouchType.Cancel || e.changedTouches.length > 1 || (e.touches?.length ?? 0) > 1) {
+      this.pillDownX = -1
+      return
+    }
+    if (e.type === TouchType.Down) {
+      this.pillFinger = first.id
+      this.pillDownX = first.x
+      this.pillDownY = first.y
+      return
+    }
     if (this.pillDownX < 0) return
-    if (e.type === TouchType.Cancel || Math.abs(first.x - this.pillDownX) > 10 || Math.abs(first.y - this.pillDownY) > 10) {
+    if (first.id !== this.pillFinger || Math.abs(first.x - this.pillDownX) > 10 || Math.abs(first.y - this.pillDownY) > 10) {
       this.pillDownX = -1
       return
     }
@@ -930,7 +1061,12 @@ export struct ImeHeaderBar {
     const map = this.displayMap()
     const raw = best >= 0 && best < map.displayToRaw.length ? map.displayToRaw[best] : Array.from(this.draft).length
     this.tappedBoundary = best
-    this.editing = true
+    if (!this.editing) {
+      this.editing = true
+      this.charWidthRevision++
+      this.charWidths = []
+    }
+    if (this.blinkTimer !== -1) this.restartBlink()
     session.movePreeditCursor(raw)
   }
   private followCaret(): void {
@@ -946,57 +1082,87 @@ export struct ImeHeaderBar {
     this.pinyinScroller.scrollTo({ xOffset: target, yOffset: 0 })
   }
   private pinyinScroller: Scroller = new Scroller()
-  private editFontSize(): string {
-    return this.editing && this.editHeight() >= 30 ? '17vp' : '13vp'
+  private pillLeftVp: number = 0
+  private pillTopVp: number = 0
+  private pillHeightVp: number = 0
+  private syncPillArea(): void {
+    if (!this.draft || this.raiseHeight <= 0 || this.pillHeightVp <= 0) return
+    panelLayout.setPillArea(this.pillLeftVp, this.pillTopVp, Math.min(this.rowWidth, this.pillViewport), this.pillHeightVp)
   }
-  @Builder pinyinBar() {
+  private clearPillArea(): void {
+    this.pillHeightVp = 0
+    panelLayout.setPillArea(0, 0, 0, 0)
+  }
+  @State private caretVisible: boolean = true
+  private blinkTimer: number = -1
+  private stopBlink(): void {
+    if (this.blinkTimer !== -1) clearInterval(this.blinkTimer)
+    this.blinkTimer = -1
+  }
+  private restartBlink(): void {
+    this.stopBlink()
+    this.caretVisible = true
+    this.blinkTimer = setInterval(() => { this.caretVisible = !this.caretVisible }, 500)
+  }
+  aboutToDisappear(): void {
+    this.stopBlink()
+    this.clearPillArea()
+  }
+  private editFontSize(): string {
+    return this.editing && this.editHeight() >= 24 ? '17vp' : '13vp'
+  }
+  @Builder pinyinBar(widthRevision: number) {
     Scroll(this.pinyinScroller) {
       Stack({ alignContent: Alignment.Start }) {
         Row() {
           ForEach(Array.from(this.displayMap().display), (ch: string, index: number) => {
             Text(ch).fontSize(this.editFontSize()).fontWeight(FontWeight.Medium)
-              .fontColor(ImeTheme.label)
-              // Tight opposing shadows follow glyph contours, not the text box.
-              // The surface resource is light in day mode and dark at night.
-              .textShadow([
-                { radius: 0.5, offsetX: -0.8, offsetY: 0, color: ImeTheme.panel },
-                { radius: 0.5, offsetX: 0.8, offsetY: 0, color: ImeTheme.panel },
-                { radius: 0.5, offsetX: 0, offsetY: -0.8, color: ImeTheme.panel },
-                { radius: 0.5, offsetX: 0, offsetY: 0.8, color: ImeTheme.panel }
-              ])
-              .maxLines(1).padding({ left: 1.5, right: 1.5 })
-              .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
+              .fontColor(index < (this.displayMap().lockedEnd ?? 0) ? $r('app.color.ime_choice_highlight') : ImeTheme.label)
+              .decoration({ type: index < (this.displayMap().lockedEnd ?? 0) ? TextDecorationType.Underline : TextDecorationType.None })
+              .maxLines(1).padding({ left: this.glyphInset(ch), right: this.glyphInset(ch) })
+              .onAreaChange((_previous: Area, current: Area) => this.measureChar(widthRevision, ch, index, current))
               .accessibilityText(`拼音字符 ${index + 1}`)
-          }, (ch: string, index: number) => `pc:${index}:${ch}`)
+          }, (ch: string, index: number) => `pc:${widthRevision}:${index}:${ch}`)
         }.padding({ left: 2, right: 3 }).height(this.editHeight())
+          .backgroundColor($r('app.color.ime_preedit_surface')).borderRadius(4)
           .onAreaChange((_previous: Area, current: Area) => {
-            if (current.width !== _previous.width) this.followCaret()
+            const w = areaWidthVp(current.width, (px: number): number => this.getUIContext().px2vp(px))
+            if (w > 0 && Math.abs(w - this.rowWidth) > 0.5) {
+              this.rowWidth = w
+              this.syncPillArea()
+              this.followCaret()
+            }
           })
         // Keep the only caret inside the scroll content so it moves with the ink.
-        Rect().width(2).height(Math.min(24, this.editHeight() - 4))
-          .fill(ImeTheme.accent).stroke(ImeTheme.label).strokeWidth('0.6vp')
-          .offset({ x: this.caretX() - 1 })
-          .hitTestBehavior(HitTestMode.None).accessibilityText('拼音光标')
+        if (this.editing) {
+          Rect().width(2).height(Math.min(24, this.editHeight() - 4))
+            .fill($r('app.color.ime_choice_highlight')).stroke(Color.Transparent).strokeWidth(0)
+            .opacity(this.caretVisible ? 1 : 0)
+            .offset({ x: this.caretX() - 1 })
+            .hitTestBehavior(HitTestMode.None).accessibilityText('拼音光标')
+            .onAppear(() => this.restartBlink())
+            .onDisAppear(() => this.stopBlink())
+        }
       }
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
       .width(this.pillWidth()).height(this.editHeight())
       .onDidScroll(() => { this.pillScroll = this.pinyinScroller.currentOffset().xOffset })
       .onAreaChange((_previous: Area, current: Area) => {
-        const w = Number(current.width)
+        const w = areaWidthVp(current.width, (px: number): number => this.getUIContext().px2vp(px))
         if (Number.isFinite(w) && w > 0 && Math.abs(w - this.pillViewport) > 0.5) {
           this.pillViewport = w
           this.followCaret()
         }
+        this.pillLeftVp = areaWidthVp(current.globalPosition.x, (px: number): number => this.getUIContext().px2vp(px))
+        this.pillTopVp = areaWidthVp(current.globalPosition.y, (px: number): number => this.getUIContext().px2vp(px))
+        this.pillHeightVp = areaWidthVp(current.height, (px: number): number => this.getUIContext().px2vp(px))
+        this.syncPillArea()
       })
       .onTouch((e: TouchEvent) => this.pillTouch(e))
   }
   @State private headerWidth: number = 0
-  private inlinePill(): boolean {
-    return this.inlinePreedit && this.draft.length > 0 && !this.panel && !this.otp && this.headerWidth >= 320
-  }
   private pillWidth(): number {
-    if (!this.inlinePill()) return this.headerWidth > 0 ? Math.max(1, this.headerWidth - 8) : 320
-    return Math.min(320, this.headerWidth * 0.35 - 12, Math.max(48, this.contentWidth() + 8))
+    return this.headerWidth > 0 ? Math.max(1, this.headerWidth - 8) : 320
   }
   @Builder otpChip() {
     // 验证码一键条：候选栏首位，点按逐字上屏并自动消费（见 InputSession.useOtpSuggestion）。
@@ -1026,27 +1192,26 @@ export struct ImeHeaderBar {
             }
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else if (this.panel === '候选') {
-          // Only the editable pill stays; the grid takes the entire strip.
-          Row().width('100%').height(PREEDIT_HEIGHT)
+          // Keep composition watchers mounted, but leave the entire header to the grid.
+          Row().width('100%').height(0)
         } else if (this.draft && !this.panel) {
           // In inline mode the strip is centred in the full header. Keep the
           // panel height stable so the key hit targets do not move while typing.
-          if (!this.raiseHeight && !this.inlinePill()) { Row().width('100%').height(PREEDIT_HEIGHT) }
+          if (!this.raiseHeight) { Row().width('100%').height(PREEDIT_HEIGHT) }
           Row() {
             if (!this.hasCandidates()) this.brandSlot(38)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
             if (this.hasCandidates()) {
-              Divider().vertical(true).height(22).color(ImeTheme.separator)
+              Divider().vertical(true).height(22).strokeWidth(0.6).color(ImeTheme.separator)
               Stack({ alignContent: Alignment.Center }) {
                 Path().width(24).height(24)
                   .commands(scaleHeaderPathCommands('M9 5 L16 12 L9 19', this.getUIContext().vp2px(1)))
                   .stroke(ImeTheme.secondary).strokeWidth(2).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-              }.width(44).height(CANDIDATE_HEIGHT).accessibilityText('展开候选')
+              }.width('12%').constraintSize({ minWidth: 44, maxWidth: 72 }).height(CANDIDATE_HEIGHT).accessibilityText('展开候选')
                 .onClick(() => { this.panel = '候选' })
             }
           }.height(CANDIDATE_HEIGHT).width('100%')
-            .padding({ left: this.inlinePill() ? this.pillWidth() + 12 : 0 })
         } else if (!this.panel && (this.hasCandidates() || this.otp)) {
           // Candidates own the row: the brand icon (Android updateControls)
           // is hidden so every horizontal vp goes to the strip.
@@ -1078,45 +1243,68 @@ export struct ImeHeaderBar {
                 }, (id: string, index: number) => `pinned:${index}:${id}`)
               }.layoutWeight(IME_TOOLBAR_SLOTS)
               Stack({ alignContent: Alignment.Center }) {
-                // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
-                // slot like brand(). Ink centred on 15.0 as in brand().
-                // HM-X2: same enlarged 34x34 chevron as the brand slot.
-                Path().width(34).height(34)
-                  .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
-                  .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
-                  .scale({ x: this.toolbarSize() / 38, y: this.toolbarSize() / 38 })
-                  .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
+                Row() {
+                  Divider().vertical(true).height(26).strokeWidth(0.6).color(ImeTheme.separator)
+                  Blank()
+                }.width('100%').hitTestBehavior(HitTestMode.None)
+                this.collapseMark(ImeTheme.secondary, this.toolbarSize())
               }.layoutWeight(1).height(38)
                 .accessibilityText('收起键盘').onClick(() => session.hide())
+            } else if (this.panel === '工具') {
+              Stack() {
+                Stack({ alignContent: Alignment.Start }) {
+                  Row().width('33.333%').height(34).borderRadius(17).backgroundColor(ImeTheme.key)
+                    .translate({ x: `${this.toolSection * 100}%` })
+                    .animation({ duration: this.toolReducedMotion ? 0 : 200, curve: Curve.EaseOut })
+                    .hitTestBehavior(HitTestMode.None)
+                  Row() {
+                    ForEach(['常用功能', '输入方式', '键盘模式'], (name: string, index: number) => {
+                      Text(name).fontSize('14vp').maxFontSize('14vp').minFontSize('9vp').maxLines(1)
+                        .fontWeight(this.toolSection === index ? FontWeight.Medium : FontWeight.Regular)
+                        .fontColor(this.toolSection === index ? ImeTheme.label : ImeTheme.secondary)
+                        .layoutWeight(1).height(38).textAlign(TextAlign.Center)
+                        .accessibilityText(name + (this.toolSection === index ? '，已选中' : ''))
+                        .onClick(() => this.openToolSection(index))
+                    }, (name: string) => name)
+                  }.width('100%')
+                }.width('100%').constraintSize({ maxWidth: 328 }).height(38).padding({ left: 2, right: 2 })
+                  .borderRadius(19).backgroundColor(ImeTheme.separator).clip(true)
+              }.layoutWeight(IME_TOOLBAR_SLOTS)
+              Blank().layoutWeight(1)
             } else {
               Blank().layoutWeight(IME_TOOLBAR_SLOTS + 1)
             }
-          }.height(40).width('100%').padding({ left: 1, right: 1 }).translate({ y: 3 })
+          }.height(40).width('100%').padding({ left: 1, right: 1 })
         }
       }.height(this.headerHeight()).width('100%').justifyContent(FlexAlign.Center)
-        .position({ x: 0, y: this.raiseHeight })
-      if (this.draft && (!this.panel || this.panel === '候选')) {
+        .position({ x: 0, y: this.panel === '候选' ? 0 : this.raiseHeight })
+      if (this.draft && !this.panel) {
         Row() {
-          this.pinyinBar()
-        }.position({ x: 4, y: this.inlinePill() ? this.raiseHeight + (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 :
-          (this.editing ? 0 : Math.max(0, this.raiseHeight - PREEDIT_HEIGHT)) })
+          this.pinyinBar(this.charWidthRevision)
+        }.position({ x: -5, y: this.editing ? 0 : Math.max(0, this.raiseHeight - PREEDIT_HEIGHT) })
           .width(this.pillWidth()).height(this.editHeight())
-          .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Default)
+          .backgroundColor(Color.Transparent)
+          .onDisAppear(() => this.clearPillArea())
+          .hitTestBehavior(HitTestMode.Default)
       }
       // Invisible full-height swipe strip above the header row: owns the
       // header PanGesture so candidate taps/scrolls underneath are never
       // intercepted by gesture arbitration.
       Row().width('100%').height(this.panel === '候选' ? 0 : (this.editing ? CANDIDATE_HEIGHT : HEADER_HEIGHT))
         .position({ x: 0, y: this.raiseHeight + (this.editing ? (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 : 0) })
-        .hitTestBehavior(this.inlinePill() ? HitTestMode.None : HitTestMode.Transparent)
+        .hitTestBehavior(HitTestMode.Transparent)
         .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
           .onActionEnd((event: GestureEvent) => {
             const dx = event.offsetX
             const dy = event.offsetY
             if (dy > 100 && dy > Math.abs(dx) * 1.2) session.hide()
-            else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
+            else if (this.panel === '工具' && Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              this.onStep(dx < 0 ? 1 : -1)
+            }
           }))
-    }.height(this.headerHeight() + this.raiseHeight).width('100%')
-      .onAreaChange((_old: Area, area: Area) => { this.headerWidth = Number(area.width) })
+    }.height(this.headerHeight() + (this.panel === '候选' ? 0 : this.raiseHeight)).width('100%')
+    .onAreaChange((_old: Area, area: Area) => {
+      this.headerWidth = areaWidthVp(area.width, (px: number): number => this.getUIContext().px2vp(px))
+    })
   }
 }

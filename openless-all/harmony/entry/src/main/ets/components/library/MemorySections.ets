@@ -539,9 +539,22 @@ export struct MemorySections {
     if (ok && action === 'toggle' && editingKey) this.editing = editingKey;
   }
 
+  private spellingHint(word: LocalWord): string {
+    const codes = [word.code].concat(word.alternateCodes ?? []).filter((code: string) => code.length > 0);
+    return codes.length ? '已记录拼音：' + codes.join('、') : '';
+  }
+
   private filtered(words: LocalWord[]): LocalWord[] {
     const needle = this.query.trim().toLowerCase();
-    return words.filter((word: LocalWord) => word.text.toLowerCase().includes(needle));
+    if (!needle) return words;
+    const spelling = needle.replace(/[\s'’]/g, '');
+    const byCode = /^[a-z0-9]+$/.test(spelling);
+    return words.filter((word: LocalWord) => {
+      if (word.text.toLowerCase().includes(needle)) return true;
+      if (!byCode) return false;
+      if (word.code.toLowerCase().includes(spelling)) return true;
+      return word.alternateCodes?.some((code: string) => code.toLowerCase().includes(spelling)) ?? false;
+    });
   }
 
   @Builder
@@ -611,6 +624,13 @@ export struct MemorySections {
           value: this.draft,
           onInput: (value: string) => { this.draft = value; }
         })
+        if (!id && this.spellingHint(word)) {
+          Text(this.spellingHint(word)).fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+          if (this.draft.trim() !== word.text && !this.confirming) {
+            Text('改名保存后将重新生成拼音，原有简拼和使用次数会重置。')
+              .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+          }
+        }
         if (this.draftError(id, word).length > 0) {
           Text(this.draftError(id, word)).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
         }
@@ -696,7 +716,7 @@ export struct MemorySections {
       }
       ForEach(words.slice(0, this.limit), (word: LocalWord) => {
         this.wordRow(id, word)
-      }, (word: LocalWord) => JSON.stringify([id, word.text, word.enabled]))
+      }, (word: LocalWord) => JSON.stringify([id, word.text, word.enabled, word.code, word.alternateCodes]))
       if (words.length > this.limit) {
         Button('显示更多').backgroundColor(Color.Transparent).fontColor(Palette.accent()).onClick(() => { this.limit += 40; })
       }
@@ -707,9 +727,14 @@ export struct MemorySections {
     Column({ space: Space.sm }) {
       Group() {
         Row() {
-          this.heading('learn', '输入法自动学习词库', this.data.learned.length + ' / 500 词 · 自动学习中')
+          this.heading('learn', '输入法自动学习词库', this.data.learned.length + ' / ' + ImeVocabulary.learnedLimit +
+            (this.data.learned.length >= ImeVocabulary.learnedLimit ? ' 词 · 已满，暂停新增' : ' 词 · 自动学习中'))
         }.width('100%')
         if (this.expanded.includes('learn') || this.query.trim().length > 0) {
+          if (this.data.learned.length >= ImeVocabulary.learnedLimit) {
+            Text('删除不需要的词条后，可继续学习新词。停用词条仍占用容量。')
+              .fontSize(13).fontColor(Palette.text2()).width('100%').padding({ left: 14, right: 14, top: 8, bottom: 4 })
+          }
           this.rows('', this.filtered(this.data.learned))
         }
       }

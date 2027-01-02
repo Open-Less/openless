@@ -24,6 +24,7 @@ function fixture(inferenceError){
  mocks['../common/ImeSharing']={IME_CLIPBOARD_EPOCH_KEY:'epoch',IME_CLIPBOARD_HISTORY_KEY:'hist',imeGroupDir:async()=>'',imeVocabularyDir:async()=>'',openImePreferences:async()=>({get:async()=>undefined,put:async()=>{}})};
  mocks['./FrontendPolicy']=load('inputmethod/FrontendPolicy.ts');
  mocks['./ImeSecurityPolicy']=load('inputmethod/ImeSecurityPolicy.ets');
+ mocks['./ImeInkTemplates']=load('inputmethod/ImeInkTemplates.ets');
  mocks['../imeactor/ImeWriterOwner']=load('imeactor/ImeWriterOwner.ts');
  const {inputSession:s,imeStorage:store}=load('inputmethod/InputSession.ets');
  s.setSecurityMode(1);
@@ -35,7 +36,25 @@ function fixture(inferenceError){
  return {s,store,load,native,lose:()=>{lose=true;},missing:()=>{readbackMissing=true;},restrict:()=>{security=0;},timeout:()=>timer?.(),counts:()=>({reads,writes,network,clipReads}),doc:()=>doc};
 }
 (async()=>{
- // Ordinary editors have no semantic proof provider and must still support local handwriting.
+ // Neither recognizer may wait for its peer to finish before starting.
+ {
+  const {s,native}=fixture();
+  let releaseLocal,releaseNative;
+  const ink=[[{x:0,y:0},{x:1,y:1}]];
+  s.localInference={handwriting:()=>new Promise(resolve=>{releaseLocal=resolve;})};
+  native.imeActorLiveCall=op=>{assert.equal(op,'ink_candidates');return new Promise(resolve=>{releaseNative=resolve;});};
+  const pending=s.inkReader(ink);
+  assert.equal(typeof releaseLocal,'function');assert.equal(typeof releaseNative,'function');
+  releaseNative('["八","人"]');releaseLocal(['人']);
+  assert.deepEqual([...await pending],['人','八']);
+  const fallback=fixture(new Error('model unavailable'));
+  fallback.native.imeActorLiveCall=async()=>'["人","八"]';
+  assert.deepEqual([...await fallback.s.inkCandidates({strokes:ink})],['人','八']);
+  native.imeActorLiveCall=async()=>{throw new Error('native unavailable');};
+  s.localInference={handwriting:async()=>['人']};
+  assert.deepEqual([...await s.inkReader(ink)],['人']);
+ }
+// Ordinary editors have no semantic proof provider and must still support local handwriting.
  {
   const {s,store,native}=fixture();
   store.setOrCreate('voicePhase','idle');
@@ -48,7 +67,7 @@ function fixture(inferenceError){
    insertText:async text=>{s.client.insertTextSync(text);return true;}
   });
   const write=()=>s.commitInk([[{x:0,y:0},{x:1,y:1}]],()=>true,rows=>{choices=rows;});
-  write();await s.queue;assert.equal(doc,'base人');assert.deepEqual(choices,['人','八']);
+  write();await s.queue;assert.equal(doc,'base人');assert.deepEqual([...choices],['人','八']);
   s.replaceInk('八');await s.queue;assert.equal(doc,'base八');
   write();await s.queue;assert.equal(doc,'base八人');
   cursor=5;s.replaceInk('八');await s.queue;assert.equal(doc,'base八人');

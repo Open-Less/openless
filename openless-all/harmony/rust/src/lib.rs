@@ -5,6 +5,7 @@ mod credentials;
 mod encrypted_sync;
 mod history;
 pub mod ime_actor;
+mod ime_style_catalog;
 mod native_candidate_filesystem;
 mod omni_channels;
 #[path = "../../../app/shared/remote_tls/mobile_host.rs"]
@@ -292,6 +293,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     let value = match command {
         "__export_voice_configuration" => voice_configuration::export(host)?,
         "__import_voice_configuration" => voice_configuration::import(host, args)?,
+        "__import_ime_styles" => ime_style_catalog::import(host, args)?,
+        "ime_list_style_packs" => ime_style_catalog::list(host)?,
+        "ime_repolish" => ime_style_catalog::repolish(host, &args)?,
         "ime_dictionary_select" => json!(openless_core::ime_dictionary::select(
             &ime_dictionary_base(host)
         )),
@@ -478,7 +482,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 Some(serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?),
                 openless_core::DictationStopOptions {
                     translation_requested: args["translate"].as_bool(),
-                    raw_requested: if args["translate"].is_boolean() {
+                    raw_requested: if args["rawRequested"].as_bool() == Some(true)
+                        && args["translate"].as_bool() == Some(false)
+                    {
+                        Some(true)
+                    } else if args["translate"].is_boolean() {
                         Some(false)
                     } else {
                         args["streaming"].as_bool().filter(|v| *v)
@@ -1238,7 +1246,10 @@ pub unsafe extern "C" fn openless_invoke(
             }
             let _voice_control = if matches!(
                 command.as_str(),
-                "__reload_voice_backend" | "__import_voice_configuration" | "start_dictation"
+                "__reload_voice_backend"
+                    | "__import_voice_configuration"
+                    | "__import_ime_styles"
+                    | "start_dictation"
             ) {
                 Some(
                     VOICE_CONTROL

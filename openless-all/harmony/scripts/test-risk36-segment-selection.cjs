@@ -24,7 +24,9 @@ const { ImeLiveController } = load('imeactor/ImeLiveController.ts', {
 });
 
 let nativeRows = [];
+let dispatchCount = 0;
 function nativeReply(request) {
+  dispatchCount++;
   const reply = { status: null, generation: '1', revision: '7', candidates: nativeRows };
   return JSON.stringify({ ok: true, response: JSON.stringify({ request, events: [{ event: 'text_candidates', reply }] }) });
 }
@@ -58,9 +60,9 @@ async function decoderTest() {
   console.log('decoder: partial rows exposed with consume_end tails; full rows unchanged; invalid rows fail closed');
 }
 
-function makeController(pack = false) {
+function makeController(pack = false, query = null, words = ['你好啊']) {
   const calls = [];
-  let writes = 0;
+  const written = [];
   let revision = '42';
   let raw = 'nihaon';
   const host = async (op, handle, payload) => {
@@ -68,32 +70,37 @@ function makeController(pack = false) {
     if (op === 'dispatch') {
       const body = JSON.parse(payload).command;
       const events = [];
+      if (body.command === 'refresh_context') raw = body.composition;
+      if (body.command === 'edit_composition') {
+        raw = raw.slice(0, body.position - body.delete_before) + body.text + raw.slice(body.position);
+        events.push({ event: 'state', snapshot: { revision, raw: { id: '0', text: raw }, preferred: '0', candidates: [] } });
+      }
       if (body.command === 'plan_pro') {
         raw = body.input;
-        events.push({ event: 'pro_planned', ticket: 'plan-1', queries: pack ? [raw] : [], syllables: [] });
+        events.push({ event: 'pro_planned', ticket: 'plan-1', queries: pack || query === true ? [raw] : query ? [query] : [], syllables: [] });
       }
       if (body.command === 'publish_pro') {
         if (pack) assert.deepEqual(body.results, [['你好啊']]);
-        events.push({ event: 'state', snapshot: { revision, raw: { id: '0', text: raw }, preferred: '1', candidates: [{ id: '70', text: '你好啊' }] } });
+        events.push({ event: 'state', snapshot: { revision, raw: { id: '0', text: raw }, preferred: '1', candidates: (words ?? body.results[0]).map((text, i) => ({ id: String(70 + i), text })) } });
       }
       if (body.command === 'take') return JSON.stringify({ ok: true, response: JSON.stringify({ events: [] }), write: { token: { session: 's', transaction: 't', attempt: '1' }, scope: { session: 's', generation: '1', revision }, kind: 'commit', expected: {}, replace: { start: 0, end: 0 }, text: 'x', consume_end: 0 } });
       return JSON.stringify({ ok: true, response: JSON.stringify({ events }) });
     }
     if (op === 'create') return JSON.stringify({ ok: true, handle: 'h1' });
-    if (op === 'take') return JSON.stringify({ ok: true, write: { token: { session: 's', transaction: 't', attempt: '1' }, scope: { session: 's', generation: '1', revision }, kind: 'commit', expected: {}, replace: { start: 0, end: 0 }, text: '你好', consume_end: 0 } });
+    if (op === 'take') return JSON.stringify({ ok: true, write: { token: { session: 's', transaction: 't', attempt: '1' }, scope: { session: 's', generation: '1', revision }, kind: 'commit', expected: {}, replace: { start: 0, end: 0 }, text: raw, consume_end: Array.from(raw).length } });
     if (op === 'claim') return JSON.stringify({ ok: true });
     return JSON.stringify({ ok: true });
   };
   const port = {
     capture: async () => ({ state: { editor: 'e', document_revision: 'd1', selection: { start: 0, end: 0 }, field: 'normal', verified: true, composing_region: false, document: '' }, before: '', after: '' }),
-    execute: async (grant, claim) => { writes++; const accepted = await claim({ state: { editor: 'e', document_revision: 'd1', selection: { start: 0, end: 0 }, field: 'normal', verified: true, composing_region: false, document: '' }, before: '', after: '' }); assert.equal(accepted, true); return { outcome: 'applied', snapshot: { state: { editor: 'e', document_revision: 'd2', selection: { start: 0, end: 0 }, field: 'normal', verified: true, composing_region: false, document: '' }, before: '', after: '' }, replaced: '' }; },
+    execute: async (grant, claim) => { written.push(grant.text); const accepted = await claim({ state: { editor: 'e', document_revision: 'd1', selection: { start: 0, end: 0 }, field: 'normal', verified: true, composing_region: false, document: '' }, before: '', after: '' }); assert.equal(accepted, true); return { outcome: 'applied', snapshot: { state: { editor: 'e', document_revision: 'd2', selection: { start: 0, end: 0 }, field: 'normal', verified: true, composing_region: false, document: '' }, before: '', after: '' }, replaced: '' }; },
     backspace: async () => {}
   };
   const renders = [];
   const controller = new ImeLiveController(host, port, async () => [], (r, rows, hint) => renders.push({ r, rows, hint }), () => {});
   controller.pinyinComplete = syllables.pinyinComplete;
   controller.segmentDecoder = async () => new Map([['你好', 'n'], ['你', 'haon']]);
-  return { controller, calls, renders, get writes() { return writes; } };
+  return { controller, calls, renders, written, get writes() { return written.length; } };
 }
 
 async function controllerTest() {
@@ -137,7 +144,201 @@ function presentation(controller) {
   return Object.assign(keyboard, { live: controller, segmentHandles: new Map(), exposedLiveRows: [], playKeySound() {} });
 }
 
+async function burstInput() {
+  const raw = 'woxiangqubeijing';
+  const h = makeController(false, true, null); const c = h.controller;
+  c.knownDocumentRevision = 'd1';
+  const decoded = [];
+  const deferred = Promise.withResolvers();
+  c.decoder = async (s, sink) => {
+    decoded.push(s);
+    if (s === 'w') return deferred.promise;
+    sink.set('我想去北京', ''); sink.set('我想去背景', ''); sink.set('我想', 'qubeijing');
+    return ['我想去北京', '我想去背景'];
+  };
+  c.input('w'); await c.tail;
+  for (const key of raw.slice(1)) c.input(key);
+  await c.tail; await new Promise(resolve => setImmediate(resolve)); await c.tail;
+  assert.equal(c.raw, raw);
+  assert.deepEqual(decoded, ['w', raw]);
+  assert.deepEqual(c.rows.slice(0, 2).map(r => r.text), ['我想去北京', '我想']);
+  const current = c.rows;
+  deferred.resolve(['晚到']); await new Promise(resolve => setImmediate(resolve)); await c.tail;
+  assert.equal(c.rows, current); assert.equal(h.writes, 0);
+  const commands = h.calls.filter(([op]) => op === 'dispatch').map(([, , p]) => JSON.parse(p).command);
+  assert.equal(commands.filter(b => b.command === 'edit_composition').length, raw.length);
+  assert.equal(commands.filter(b => b.command === 'publish_pro').length, 1);
+  assert.deepEqual(commands.filter(b => b.command === 'plan_pro').map(b => b.input), ['w', raw]);
+}
+
+async function continuousPrefixes(useSpace = false, splitAgain = false) {
+  const replay = process.env.IME_LIVE_REPLAY;
+  const frames = new Map();
+  if (replay) {
+    nativePinyin.loadPinyinPriors(JSON.parse(fs.readFileSync(process.env.IME_LIVE_PRIORS, 'utf8')));
+    const files = [replay, process.env.IME_TAIL_REPLAY].filter(Boolean);
+    for (const line of files.flatMap(file => fs.readFileSync(file, 'utf8').split('\n'))) {
+      if (!line.startsWith('replay\t')) continue;
+      const frame = JSON.parse(line.slice(7));
+      frames.set(frame.raw, frame.choices.map(r => ({ ...r, id: String(r.id) })));
+    }
+  }
+  for (const [raw, top, other, word, tail, short] of [
+    ['woxiangqubeijing', '我想去北京', '我想去背景', '我想去', 'beijing', '我想'],
+    ['jintiantianqihenhao', '今天天气很好', '今天天气很号', '今天天气', 'henhao', '今天天']
+  ]) {
+    const fixture = makeController(false, true, null);
+    const c = fixture.controller;
+    const d = new HarmonyImeLiveDecoder({}, true, 'full', 'assets'); d.candidateHandle = 'test';
+    c.decoder = (s, sink) => d.decode(s, sink); c.segmentDecoder = s => d.decodeSegmentRows(s);
+    c.revision = '42'; c.knownDocumentRevision = 'd1';
+    if (process.env.IME_BURST_REPLAY) {
+      const last = fs.readFileSync(process.env.IME_BURST_REPLAY, 'utf8').split('\n')
+        .filter(s => s.startsWith('replay\t')).map(s => JSON.parse(s.slice(7))).find(r => r.raw === raw);
+      nativeRows = last.choices.map(r => ({ ...r, id: String(r.id) }));
+      const beforeBurst = dispatchCount;
+      for (const key of raw) c.input(key);
+      await c.tail; await new Promise(resolve => setImmediate(resolve)); await c.tail;
+      assert.equal(dispatchCount - beforeBurst, 1);
+      assert.deepEqual(c.rows.slice(0, 3).map(r => r.text), [top, word, short]);
+      c.choose(c.rows[1]); await c.tail;
+      assert.equal(c.raw, word + tail); assert.equal(fixture.writes, 0);
+      c.observe(); await c.tail;
+    }
+    const step = async s => {
+      const labels = s === raw ? [top, other] : s.length === raw.length - tail.length ? [word] :
+        s.length === (raw.startsWith('wo') ? 7 : 11) ? [short] : ['我'];
+      nativeRows = replay ? frames.get(s) : labels.map((text, i) => ({ text, id: String(i+1), consume_end: s.length }));
+      assert.ok(nativeRows);
+      c.input(s.slice(c.raw.length)); await c.tail; await new Promise(resolve => setImmediate(resolve)); await c.tail;
+      assert.equal(c.raw, s);
+    };
+    const before = dispatchCount;
+    for (let i = 1; i <= raw.length; i++) await step(raw.slice(0, i));
+    const nativePrefixes = process.env.IME_NATIVE_PREFIXES === '1';
+    if (nativePrefixes) {
+      assert.ok(nativeRows.some(r => r.text === word && !r.completion && r.consume_start === 0 && raw.slice(r.consume_end) === tail));
+    } else {
+      assert.ok(!nativeRows.some(r => r.text === word));
+    }
+    assert.deepEqual(c.rows.slice(0, 3).map(r => r.text), [top, word, short]);
+    assert.equal(dispatchCount - before, raw.length);
+    if (nativePrefixes) {
+      const previous = c.rows.slice(1, 3);
+      nativeRows = frames.get(raw.slice(0, -1));
+      c.backspace(); await c.tail; await new Promise(resolve => setImmediate(resolve)); await c.tail;
+      assert.equal(c.raw, raw.slice(0, -1));
+      await step(raw);
+      for (const [i, old] of previous.entries()) {
+        const current = c.rows[i + 1];
+        assert.equal(current.text, old.text);
+        assert.notEqual(current, old);
+        c.choose(old); await c.tail;
+        assert.equal(c.raw, raw);
+        assert.equal(fixture.writes, 0);
+      }
+    }
+    const replayTails = !!process.env.IME_TAIL_REPLAY;
+    if (replayTails) {
+      assert.ok(frames.has(tail));
+      nativeRows = frames.get(tail);
+    }
+    c.choose(c.rows[1]); await c.tail;
+    assert.equal(c.raw, word + tail); assert.equal(fixture.writes, 0);
+    if (replayTails) assert.equal(c.rows[1].text, top.slice(word.length));
+    assert.equal(c.prefixLeaders.size, 0);
+    const finish = async () => {
+      const last = c.rows[1];
+      const before = fixture.writes;
+      if (useSpace) c.space();
+      else { c.choose(last); c.choose(last); }
+      await c.tail;
+      assert.deepEqual(fixture.written.slice(before), [top]);
+      assert.equal(c.raw, '');
+    };
+    if (replayTails) await finish();
+    c.observe(); await c.tail; await step(raw);
+    if (nativePrefixes) {
+      assert.deepEqual(c.rows.slice(0, 3).map(r => r.text), [top, word, short]);
+      const shortTail = raw.startsWith('wo') ? 'qubeijing' : 'qihenhao';
+      const row = c.rows[2];
+      assert.deepEqual(c.segments.get(row), { source: raw, tail: shortTail });
+      const expected = top.slice(short.length);
+      if (replayTails) {
+        assert.ok(frames.has(shortTail));
+        nativeRows = frames.get(shortTail);
+      } else {
+        c.segmentDecoder = async s => {
+          assert.equal(s, shortTail);
+          return new Map([[short === '今天天' ? '期很好' : '去背景', ''], [expected, '']]);
+        };
+      }
+      const staleLong = c.rows[1];
+      c.choose(row);
+      if (splitAgain) c.choose(staleLong);
+      await c.tail;
+      assert.equal(c.raw, short + shortTail);
+      assert.equal(fixture.writes, replayTails ? 1 : 0);
+      assert.equal(c.rows[1].text, expected);
+      assert.equal(c.segments.get(c.rows[1]).tail, '');
+      const hasMiddle = c.rows.some(r => r.text === word.slice(short.length));
+      if (splitAgain && short === '今天天') {
+        const qiBoundary = frames.get(shortTail).some(r => r.consume_end === 2 && ['其', '期', '气'].includes(r.text));
+        assert.equal(hasMiddle, qiBoundary, '气 must follow the attested qi boundary');
+      } else if (splitAgain) assert.ok(hasMiddle, word);
+      if (splitAgain && hasMiddle) {
+        const middle = c.rows.find(r => r.text === word.slice(short.length));
+        assert.ok(middle, word);
+        assert.equal(c.segments.get(middle).tail, tail);
+        nativeRows = frames.get(tail).slice();
+        [nativeRows[0], nativeRows[1]] = [nativeRows[1], nativeRows[0]];
+        const staleWhole = c.rows[1];
+        c.choose(middle);
+        c.choose(staleWhole);
+        await c.tail;
+        assert.equal(c.raw, word + tail);
+        assert.equal(fixture.writes, 1);
+        assert.equal(c.rows[1].text, top.slice(word.length));
+      }
+      if (replayTails) await finish();
+    } else assert.ok(!c.rows.some(r => r.text === word));
+  }
+}
+
 async function productionPathTest(useSpace = false) {
+  for (const [raw, top, other, word, tail, shorter] of [
+    ['woxiangqubeijing', '我想去北京', '我想去背景', '我想去', 'beijing', '我想'],
+    ['jintiantianqihenhao', '今天天气很好', '今天天气很号', '今天天气', 'henhao', '今天天']
+  ]) {
+    const fixture = makeController(false, null, [top, other]);
+    const c = fixture.controller; c.pinyinComplete = syllables.pinyinComplete;
+    c.raw = raw; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;
+    c.segmentDecoder = async s => s === raw ? new Map([
+      [top, ''], [other, ''], [shorter, raw.slice(raw.startsWith('wo') ? 7 : 11)],
+      [top.slice(0, -1), raw.slice(-3)], [word, tail]
+    ]) : new Map();
+    await c.query(0, false); await new Promise(resolve => setImmediate(resolve)); await c.tail;
+    assert.deepEqual(c.rows.slice(0, 4).map(r => r.text), [top, word, shorter, other]);
+    assert.deepEqual(c.rows.filter(r => !r.id.startsWith('segment:')).map(r => r.id), ['70', '71', '0']);
+    const row = c.rows[1];
+    assert.deepEqual(c.segments.get(row), { source: raw, tail });
+    c.choose(row); await c.tail;
+    assert.equal(c.raw, word + tail); assert.equal(fixture.writes, 0);
+  }
+  for (const query of ["nihaon", "nihao"]) {
+    const { controller: c } = makeController(false, query);
+    const d = new HarmonyImeLiveDecoder({}, true, "full", "assets");
+    d.candidateHandle = "test";
+    nativeRows = [{ id: "7", text: "你", consume_end: 2 }];
+    c.decoder = (s, segments) => d.decode(s, segments);
+    c.segmentDecoder = s => d.decodeSegmentRows(s);
+    c.raw = "nihaon"; c.revision = "42"; c.knownDocumentRevision = "d1"; c.sequence = 0;
+    const before = dispatchCount;
+    await c.query(0, false); await new Promise(resolve => setImmediate(resolve)); await c.tail;
+    const partial = c.rows.find(r => r.text === "你");
+    assert.deepEqual(c.segments.get(partial), { source: "nihaon", tail: "haon" });
+    assert.equal(dispatchCount - before, query === "nihaon" ? 1 : 2);
+  }
   for (const action of ['choose', 'space']) {
     const fixture = makeController(true);
     const live = fixture.controller;
@@ -278,7 +479,96 @@ async function missingRailPhraseTest() {
   assert.deepEqual(queries, ["d'e", 'd', "e'hao", 'hao']);
 }
 
+async function t9LifetimeTest() {
+  for (const phase of ['capture', 'state', 'normal']) {
+    const c = makeController().controller;
+    c.raw = c.t9Source = '64'; c.revision = '42'; c.sequence = 0;
+    const commands = [];
+    c.capture = async () => { if (phase === 'capture') c.sequence++; return {state:{}}; };
+    c.call = async () => { if (phase === 'state') c.focus++; };
+    c.command = async body => commands.push(body.command);
+    c.query = async () => commands.push('query');
+    c.selectT9({id:'t9:ni', text:'ni', revision:'42'});
+    await c.tail;
+    assert.deepEqual(commands, phase === 'normal' ? ['select_t9','query'] : [], phase);
+  }
+}
+
+async function queuedSegmentsTest() {
+  for (const space of [true, false]) {
+    const h = makeController(false, true, null), c = h.controller, requested = [];
+    c.raw = '我xiangqubeijing'; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;
+    c.segmentDecoder = async suffix => {
+      requested.push(suffix);
+      if (suffix === 'xiangqubeijing') return new Map([['想', 'qubeijing']]);
+      if (suffix === 'qubeijing') return new Map([['去', 'beijing']]);
+      return new Map([['北京', '']]);
+    };
+    await c.query(0, false);
+    if (space) c.space(); else c.choose(c.rows[1]);
+    c.space(); await c.tail;
+    assert.equal(c.raw, '我想去beijing');
+    assert.deepEqual(requested, ['xiangqubeijing', 'qubeijing', 'beijing']);
+    assert.equal(c.rows[1].text, '北京');
+    assert.equal(h.writes, 0);
+    c.space(); await c.tail;
+    assert.deepEqual(h.written, ['我想去北京']);
+  }
+}
+
 async function backspaceInvalidationTest() {
+  for (const stage of ['tap', 'held', 'released', 'duringCapture']) for (const space of [false, true]) {
+    const h = makeController(), c = h.controller, requested = [];
+    c.raw = '我想qubeijing'; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;
+    c.segmentDecoder = async suffix => {
+      requested.push(suffix);
+      if (suffix === 'qubeijing') return new Map([['去', 'beijing']]);
+      return suffix === 'beijin' ? new Map([['北', 'jin']]) : new Map([['北京', '']]);
+    };
+    await c.query(0, false);
+    if (space) c.space(); else c.choose(c.rows[1]);
+    let checks = 0;
+    if (stage === 'tap') c.backspace();
+    else c.backspace(() => stage === 'held' || (stage === 'duringCapture' && ++checks === 1), false);
+    await c.tail;
+    assert.equal(c.repeatDeletePending, false);
+    if (stage === 'released' || stage === 'duringCapture') {
+      assert.equal(c.raw, '我想去beijing');
+      assert.deepEqual(requested, ['qubeijing', 'beijing']);
+      assert.equal(c.rows[1].text, '北京');
+      assert.ok(c.segments.has(c.rows[1]));
+      assert.equal(h.writes, 0);
+      continue;
+    }
+    assert.equal(c.raw, '我想去beijin');
+    assert.deepEqual(requested, stage === 'held' ? ['qubeijing', 'beijing', 'beijin'] : ['qubeijing', 'beijin']);
+    assert.equal(c.rows[1].text, '北');
+    assert.equal(h.writes, 0);
+  }
+  for (const fail of [false, true]) {
+    const h = makeController(), c = h.controller;
+    const pending = Promise.withResolvers();
+    let started = false;
+    c.raw = '我想去beijing'; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;
+    c.segmentDecoder = async suffix => {
+      if (suffix === 'beijing') { started = true; return pending.promise; }
+      return new Map([['北', 'jin']]);
+    };
+    const old = c.query(0, false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started, true);
+    c.backspace(); await c.tail;
+    assert.equal(c.raw, '我想去beijin');
+    assert.equal(c.rows[1].text, '北');
+    const rows = c.rows, renders = h.renders.length;
+    if (fail) pending.reject(new Error('offline'));
+    else pending.resolve(new Map([['北京', '']]));
+    await old;
+    assert.equal(h.renders.length, renders);
+    assert.equal(c.rows, rows);
+    assert.equal(c.raw, '我想去beijin');
+    assert.equal(h.writes, 0);
+  }
   const h = makeController();
   const c = h.controller;
   c.segmentDecoder = async () => new Map([['好', 'n']]);
@@ -300,9 +590,39 @@ async function backspaceInvalidationTest() {
   await decoderTest();
   await controllerTest();
   await productionPathTest();
+  await continuousPrefixes();
+  if (process.env.IME_TAIL_REPLAY) {
+    await continuousPrefixes(true);
+    await continuousPrefixes(false, true);
+  }
+  await burstInput();
   await productionPathTest(true);
   await lockedRailTest();
   await missingRailPhraseTest();
+  for (const phase of ['normal', 'focus', 'input', 'unknown']) {
+    const c = makeController().controller;
+    c.raw = c.t9Source = '64'; c.revision = '42'; c.sequence = 0;
+    let queries = 0, sent = 0;
+    c.query = async () => { queries++; };
+    c.call = async op => {
+      if (op !== 'dispatch') return {};
+      sent++;
+      if (phase === 'focus') c.focus++;
+      if (phase === 'input' || phase === 'unknown') c.sequence++;
+      if (phase !== 'normal') c.raw = '647';
+      return {response: JSON.stringify({events:[{event:'state', phase:phase === 'unknown' ? 'outcome_unknown' : 'ready',
+        snapshot:{revision:'43', raw:{text:'64'}, candidates:[]}}]})};
+    };
+    c.selectT9({id:'t9:ni', text:'ni', revision:'42'});
+    await c.tail;
+    assert.equal(sent, 1);
+    assert.equal(c.raw, phase === 'normal' ? '64' : '647', phase);
+    assert.equal(c.revision, phase === 'normal' ? '43' : '42', phase);
+    assert.equal(queries, phase === 'normal' ? 1 : 0, phase);
+    assert.equal(c.blocked, phase === 'unknown', phase);
+  }
+  await t9LifetimeTest();
+  await queuedSegmentsTest();
   await backspaceInvalidationTest();
   console.log('risk36 segment selection: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

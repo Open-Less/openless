@@ -80,6 +80,12 @@ class Probe {
   frontendEpoch: number = 0;
   removalSeq: number = 0;
   pendingRemovalSeq: number = 0;
+  _prompt: any = undefined;
+  // The confirm UI is the component's own overlay, not a system dialog:
+  // record every prompt it publishes so callbacks stay addressable after
+  // the component settles and clears the visible prompt.
+  get removalPrompt(): any { return this._prompt; }
+  set removalPrompt(value: any) { this._prompt = value; if (value) dialogs.push(value); }
   status: string = '';
   preview: string = '';
   lease: number = 0;

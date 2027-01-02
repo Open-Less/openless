@@ -69,9 +69,16 @@ function dayLabel(date: Date): string {
   return date.getFullYear().toString() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
 }
 
+interface HistoryListRow {
+  key: string;
+  entry: HistoryEntry;
+  count: number;
+  first: boolean;
+}
+
 /** Native history workspace: date-grouped cards, pinned search and a readable
  * mobile document detail (right column in wide windows). Core owns persistence;
- * confirmed deletion fades/collapses stable-ID rows before removing them.
+ * confirmed snapshots drive a separate, non-blocking list transition.
  * `detailId` remains shared with system back; 速记 drafts stay local.
  */
 @Component
@@ -86,7 +93,8 @@ export struct HistoryPage {
 
   @State private presentedDetailId: string = '';
   @State private tab: number = 0;
-  @State private entries: HistoryEntry[] = [];
+  @State @Watch('presentSnapshot') private entries: HistoryEntry[] = [];
+  @State private listSnapshot: HistoryEntry[] = [];
   @State private styles: StylePack[] = [];
   @State private query: string = '';
   @State private searchExpanded: boolean = false;
@@ -220,7 +228,7 @@ export struct HistoryPage {
     try {
       const entries: HistoryEntry[] = await Api.history();
       if (!this.pageActive || generation !== this.readGeneration) return;
-      this.entries = entries.sort((a: HistoryEntry, b: HistoryEntry) => this.entryTime(b) - this.entryTime(a));
+      this.entries = entries.slice().sort((a: HistoryEntry, b: HistoryEntry) => this.entryTime(b) - this.entryTime(a));
       if (this.selecting) {
         const visible = new Set(this.filteredEntries().map((item: HistoryEntry) => item.id));
         this.selectedIds = this.selectedIds.filter((id: string) => visible.has(id));
@@ -258,12 +266,29 @@ export struct HistoryPage {
     return '更早';
   }
 
-  private groupCount(entries: HistoryEntry[], index: number): number {
-    if (index > 0 && this.dateGroup(entries[index - 1]) === this.dateGroup(entries[index])) return 0;
-    const label = this.dateGroup(entries[index]);
-    let end = index + 1;
-    while (end < entries.length && this.dateGroup(entries[end]) === label) end++;
-    return end - index;
+  // Only the presentation layer animates. Core commits never depend on frame callbacks.
+  private presentSnapshot(): void {
+    const next = this.entries.slice();
+    if (this.reduceMotion || !this.mutationBusy || !this.pageActive) {
+      this.listSnapshot = next;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({ duration: Motion.base, curve: Curve.Friction }, () => {
+        this.listSnapshot = next;
+      });
+    } catch {
+      // A detached render context cannot invalidate a confirmed operation.
+      this.listSnapshot = next;
+    }
+  }
+
+  private cardExit(): TransitionEffect {
+    if (this.reduceMotion) return TransitionEffect.IDENTITY;
+    return TransitionEffect.asymmetric(TransitionEffect.IDENTITY,
+      TransitionEffect.rotate({ x: 1, y: 0, z: 0, angle: -70, centerY: '0%' })
+        .combine(TransitionEffect.translate({ y: -18 })).combine(TransitionEffect.OPACITY)
+        .animation({ duration: Motion.base, curve: Curve.Friction }));
   }
 
   private entryClock(entry: HistoryEntry): string {
@@ -346,12 +371,11 @@ export struct HistoryPage {
 
   // ── Local filtering ────────────────────────────────────────────────────────
 
-  private filteredEntries(): HistoryEntry[] {
+  private filteredEntries(entries: HistoryEntry[] = this.entries): HistoryEntry[] {
     const needle: string = this.appliedQuery.trim().toLowerCase();
     const from: number = this.rangeStart();
     const to: number = this.rangeEnd();
     const result: HistoryEntry[] = [];
-    const entries: HistoryEntry[] = this.entries;
     const dateFilter: boolean = this.dateFilter;
     for (let index = 0; index < entries.length; index++) {
       const entry: HistoryEntry = entries[index];
@@ -528,6 +552,7 @@ export struct HistoryPage {
   private async confirmDelete(): Promise<void> {
     if (!this.deleteOpen || this.busy || this.mutationBusy || !this.pageActive) return;
     // Snapshot the confirmed target before closing the modal or awaiting Core.
+    const generation = this.pageGeneration;
     const clear: boolean = this.clearTarget;
     const ids: string[] = this.deleteIds.slice();
     if (ids.some((target: string) => !this.entries.some((entry: HistoryEntry) => entry.id === target))) {
@@ -541,6 +566,7 @@ export struct HistoryPage {
     this.dismissConfirm();
     const confirmedIds: string[] = [];
     let cleanupFailed = false;
+    let snapshot: HistoryEntry[] | undefined = undefined;
     let reconcile = false;
     this.playbackGeneration++;
     try {
@@ -550,9 +576,10 @@ export struct HistoryPage {
         const result = await Api.clearHistory();
         cleanupFailed = result.cleanupFailed;
         if (result.remaining) {
-          const remaining = result.remaining;
-          confirmedIds.push(...this.entries.filter((entry: HistoryEntry) =>
-            !remaining.some((row: HistoryEntry) => row.id === entry.id)).map((entry: HistoryEntry) => entry.id));
+          snapshot = result.remaining.slice().sort((a: HistoryEntry, b: HistoryEntry) => this.entryTime(b) - this.entryTime(a));
+          const retained = new Set(snapshot.map((row: HistoryEntry) => row.id));
+          confirmedIds.push(...this.entries.filter((entry: HistoryEntry) => !retained.has(entry.id))
+            .map((entry: HistoryEntry) => entry.id));
         } else reconcile = true;
       } else {
         for (const target of ids) {
@@ -561,33 +588,37 @@ export struct HistoryPage {
           confirmedIds.push(target);
         }
       }
-      if (!this.pageActive) return;
+      if (!this.pageActive || generation !== this.pageGeneration) return;
+      this.error = '';
       this.selectedIds = [];
       this.selecting = false;
       if (!cleanupFailed) notify(clear ? '已清空识别历史' : '已删除');
     } catch (error) {
-      if (this.pageActive) {
+      if (this.pageActive && generation === this.pageGeneration) {
         this.error = (error as Error).message;
-        this.detailError = this.error;
+        if (clear || ids.indexOf(this.detailId) >= 0) this.detailError = this.error;
       }
     } finally {
       // Even a partially failed batch removes only Core-confirmed IDs, in one exit.
-      if (this.pageActive && confirmedIds.length > 0) {
+      const current = this.pageActive && generation === this.pageGeneration;
+      if (current && (confirmedIds.length > 0 || snapshot !== undefined)) {
         if (confirmedIds.indexOf(this.detailId) >= 0) Store.put<string>('detailId', '');
-        this.applyConfirmedRemoval(confirmedIds);
+        if (snapshot !== undefined) this.entries = snapshot;
+        else this.applyConfirmedRemoval(confirmedIds);
         this.selectedIds = this.selectedIds.filter((target: string) => confirmedIds.indexOf(target) < 0);
       }
       this.mutationBusy = false;
+      this.busy = false;
       if (this.pageActive) {
-        this.busy = false;
-        if (reconcile) await this.reload();
-        if (cleanupFailed) notify('记录已删除，但部分录音文件未能清理');
+        if (reconcile || !current) await this.reload();
+        if (current && cleanupFailed) notify('记录已删除，但部分录音文件未能清理');
       }
     }
   }
 
   private finishRemoval(ids: string[]): void {
-    this.entries = this.entries.filter((entry: HistoryEntry) => ids.indexOf(entry.id) < 0);
+    const removed = new Set(ids);
+    this.entries = this.entries.filter((entry: HistoryEntry) => !removed.has(entry.id));
   }
 
   private applyConfirmedRemoval(ids: string[]): void {
@@ -1081,13 +1112,13 @@ export struct HistoryPage {
 
   @Builder
   listPane() {
-    if (this.filteredEntries().length === 0) {
+    if (this.filteredEntries(this.listSnapshot).length === 0) {
       this.historyTitle()
       if (this.dateFilter) this.filterArea()
     }
-    if (this.loading && this.entries.length === 0) {
+    if (this.loading && this.listSnapshot.length === 0) {
       Skeleton({ rows: 4 })
-    } else if (this.entries.length === 0) {
+    } else if (this.listSnapshot.length === 0) {
       Scroll() {
         Column() {
           EmptyHint({
@@ -1101,7 +1132,7 @@ export struct HistoryPage {
           PrimaryButton({ label: '前往添加键盘', onTap: () => Nav.go('settings-installation') })
         }.width('100%').padding({ left: 24, right: 24, bottom: 48 })
       }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
-    } else if (this.filteredEntries().length === 0) {
+    } else if (this.filteredEntries(this.listSnapshot).length === 0) {
       Column() {
         EmptyHint({ symbol: 'search', title: this.appliedQuery.trim() ? '未找到「' + this.appliedQuery.trim() + '」相关记录' : '「' + this.filterLabel() + '」暂无记录',
           hint: '检查关键词拼写，或放宽日期范围查看全部历史。' })
@@ -1119,8 +1150,49 @@ export struct HistoryPage {
         }
       }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
     } else {
-      this.recordList(this.filteredEntries())
+      this.recordList(this.filteredEntries(this.listSnapshot))
     }
+  }
+
+  // Headers have their own identity: a changed count must not recreate a surviving card.
+  private historyRows(entries: HistoryEntry[]): HistoryListRow[] {
+    const rows: HistoryListRow[] = [];
+    let start = 0;
+    while (start < entries.length) {
+      const label = this.dateGroup(entries[start]);
+      let end = start + 1;
+      while (end < entries.length && this.dateGroup(entries[end]) === label) end++;
+      if (!this.selecting) {
+        rows.push({ key: 'group:' + label + ':' + (end - start).toString() + ':' + entries[start].id,
+          entry: entries[start], count: end - start, first: start === 0 });
+      }
+      for (let i = start; i < end; i++) {
+        rows.push({ key: 'card:' + entries[i].id, entry: entries[i], count: 0, first: false });
+      }
+      start = end;
+    }
+    return rows;
+  }
+
+  @Builder
+  recordCard(entry: HistoryEntry) {
+    HistoryPreviewCard({
+      timestamp: this.entryClock(entry),
+      appName: entry.appName ?? '',
+      styleName: this.styleName(entry),
+      selecting: this.selecting,
+      usable: !this.mutationBusy,
+      onCopy: () => this.copy(this.displayText(entry), '已复制文本'),
+      onDelete: () => this.requestDelete(entry.id),
+      onLongPress: () => this.beginSelection(entry.id),
+      hasAudio: this.hasAudio(entry),
+      duration: durationText(entry.durationMs) || '时长未知',
+      text: this.displayText(entry),
+      status: this.statusTitle(entry),
+      failed: this.hasError(entry),
+      selected: this.selecting ? this.selectedIds.indexOf(entry.id) >= 0 : this.detailId === entry.id,
+      onSelect: () => this.selectEntry(entry)
+    })
   }
 
   @Builder
@@ -1130,39 +1202,22 @@ export struct HistoryPage {
         if (this.dateFilter) {
           ListItem() { this.filterArea() }.padding({ bottom: 4 })
         }
-        ForEach(entries, (entry: HistoryEntry, index: number) => {
-          ListItem() {
-            Column({ space: 10 }) {
-              if (!this.selecting && this.groupCount(entries, index) > 0) {
-                Row() {
-                  Text(this.dateGroup(entry)).fontSize(13).fontWeight(600)
-                    .fontColor($r('app.color.subpage_secondary')).layoutWeight(1)
-                  Text(this.groupCount(entries, index).toString() + ' 条').fontSize(11)
-                    .fontColor($r('app.color.subpage_secondary')).fontFeature('"tnum" 1')
-                }.width('100%').padding({ top: index === 0 ? 2 : 6, left: 6, right: 6, bottom: 2 })
-              }
-            HistoryPreviewCard({
-              timestamp: this.entryClock(entry),
-              appName: entry.appName ?? '',
-              styleName: this.styleName(entry),
-              selecting: this.selecting,
-              usable: !this.mutationBusy,
-              onCopy: () => this.copy(this.displayText(entry), '已复制文本'),
-              onDelete: () => this.requestDelete(entry.id),
-              onLongPress: () => this.beginSelection(entry.id),
-              hasAudio: this.hasAudio(entry),
-              duration: durationText(entry.durationMs) || '时长未知',
-              text: this.displayText(entry),
-              status: this.statusTitle(entry),
-              failed: this.hasError(entry),
-              selected: this.selecting ? this.selectedIds.indexOf(entry.id) >= 0 : this.detailId === entry.id,
-              onSelect: () => this.selectEntry(entry)
-            })
-            }.width('100%')
+        ForEach(this.historyRows(entries), (row: HistoryListRow) => {
+          if (row.count > 0) {
+            ListItem() {
+              Row() {
+                Text(this.dateGroup(row.entry)).fontSize(13).fontWeight(600)
+                  .fontColor($r('app.color.subpage_secondary')).layoutWeight(1)
+                Text(row.count.toString() + ' 条').fontSize(11)
+                  .fontColor($r('app.color.subpage_secondary')).fontFeature('"tnum" 1')
+              }.width('100%').padding({ top: row.first ? 2 : 6, left: 6, right: 6, bottom: 2 })
+            }
+          } else {
+            ListItem() { this.recordCard(row.entry) }
+              .renderGroup(true)
+              .transition(this.cardExit())
           }
-          .clip(true)
-          .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick }))
-        }, (entry: HistoryEntry, index: number) => entry.id + ':' + this.dateGroup(entry) + ':' + this.groupCount(entries, index))
+        }, (row: HistoryListRow) => row.key)
       }
       .width('100%')
       .layoutWeight(1)

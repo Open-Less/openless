@@ -194,7 +194,7 @@ function createHarness() {
     medicalFirstWordSync: () => '', medicalShardCachedForQuery: () => true, idiomWordsSync: () => [], idiomShardCachedForQuery: () => true,
     initIdiomCache() {}, initMedicalCache() {}, imeVocabularyDir: async () => '',
     maybeSyncContactsVocabulary: async () => {}, IME_CLIPBOARD_HISTORY_KEY: 'clipboard_history', IME_CLIPBOARD_EPOCH_KEY: 'clipboard_history_epoch',
-    ImeVocabulary: class { matches() { return []; } },
+    ImeVocabulary: class { matches() { return []; } clearChain() {} },
     ...loadModule(ets('ImeFuzzyPinyin.ts')),
     openImePreferences: async () => settings,
     idiomFocusChanged() {}, medicalFocusChanged() {},

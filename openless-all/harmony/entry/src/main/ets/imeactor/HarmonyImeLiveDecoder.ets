@@ -7,7 +7,7 @@ import { hanCount, initialWords, selectionRows, SelectionRow } from '../inputmet
 import { pinyinComplete } from '../inputmethod/PinyinSyllables';
 
 interface PredictionKey { ok: boolean; key?: string; }
-interface DecodeJob { raw: string; resolve: (rows: string[]) => void; }
+interface DecodeJob { raw: string; segments?: Map<string, string>; resolve: (rows: string[]) => void; }
 interface QueryBody { raw: string; context: string; scheme: string; }
 interface QueryCommand { command: string; request: QueryBody; }
 interface CandidateOuter { ok: boolean; error?: string; handle?: string; response?: string; }
@@ -52,12 +52,12 @@ export class HarmonyImeLiveDecoder {
     this.isWubi = scheme === 'wubi86' || scheme === 'wubi98';
   }
 
-  decode(raw: string): Promise<string[]> {
+  decode(raw: string, segments?: Map<string, string>): Promise<string[]> {
     if (!this.pinyin || this.closed || !/^[a-z'][a-z']{0,127}$/.test(raw) ||
       (this.isWubi && !/^[a-z]{1,4}$/.test(raw))) return Promise.resolve([]);
     return new Promise<string[]>((resolve: (rows: string[]) => void): void => {
       this.pending?.resolve([]);
-      this.pending = { raw: raw, resolve: resolve };
+      this.pending = { raw: raw, resolve: resolve, segments: segments };
       this.run();
     });
   }
@@ -149,17 +149,22 @@ export class HarmonyImeLiveDecoder {
   async decodeSegmentRows(raw: string): Promise<Map<string, string>> {
     const choices: Map<string, string> = new Map<string, string>();
     if (!this.pinyin || this.closed || this.isWubi || !/^[a-z'][a-z']{0,127}$/.test(raw)) return choices;
-    const rows = await this.decodeNativeRows(raw);
+    this.collectSegments(raw, await this.decodeNativeRows(raw), choices);
+    return choices;
+  }
+
+  private collectSegments(raw: string, rows: SelectionRow[], choices: Map<string, string>): void {
     for (const row of rows) {
       if (!hanCount(row.text) || choices.has(row.text)) continue;
       choices.set(row.text, raw.slice(row.consume_end));
     }
-    return choices;
   }
 
-  private async decodeNative(raw: string): Promise<string[]> {
+  private async decodeNative(raw: string, segments?: Map<string, string>): Promise<string[]> {
     try {
-      const ordered = (await this.decodeNativeRows(raw)).filter((row: SelectionRow): boolean =>
+      const rows = await this.decodeNativeRows(raw);
+      if (segments) this.collectSegments(raw, rows, segments);
+      const ordered = rows.filter((row: SelectionRow): boolean =>
         row.consume_end === raw.length);
       const candidates: string[] = [];
       // publish_pro accepts only full-draft strings, not partial-consumption handles.
@@ -225,7 +230,7 @@ export class HarmonyImeLiveDecoder {
       while (this.pending && !this.closed) {
         const job = this.pending;
         this.pending = undefined;
-        const rows = this.isWubi ? await this.decodeWubi(job.raw) : await this.decodeNative(job.raw);
+        const rows = this.isWubi ? await this.decodeWubi(job.raw) : await this.decodeNative(job.raw, job.segments);
         job.resolve(this.closed ? [] : rows);
       }
     } finally {

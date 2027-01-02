@@ -178,7 +178,14 @@ async fn exchange(socket: &mut Socket, request: Value) -> ResultOf<Value> {
     }
 }
 fn check_ack(reply: &Value, id: &str) -> ResultOf<()> {
-    if reply["type"] != "commit_text_ack" || reply["id"] != id || reply["ok"] != true {
+    if reply["type"] != "commit_text_ack" || reply["id"] != id {
+        return Err("text not confirmed");
+    }
+    if reply["ok"] == false && matches!(reply["reason"].as_str(),
+        Some("target-unavailable" | "not-authorized" | "busy" | "invalid-request")) {
+        return Err("text rejected");
+    }
+    if reply["ok"] != true || !reply["reason"].is_null() {
         return Err("text not confirmed");
     }
     Ok(())
@@ -209,7 +216,7 @@ async fn serve(mut socket: Socket, mut requests: mpsc::Receiver<Request>) {
 }
 fn valid_text(s: &str) -> bool {
     s.len() <= 4096
-        && !s.trim().is_empty()
+        && (s == " " || !s.trim().is_empty())
         && !s
             .chars()
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
@@ -222,6 +229,16 @@ struct Session {
 impl Session {
     fn matches(&self, args: &Value) -> bool {
         args["endpoint"] == self.endpoint && args["fingerprint"] == self.fingerprint
+    }
+}
+fn operation_payload(args: &Value) -> ResultOf<&str> {
+    match args["action"].as_str() {
+        Some("backspace") if args.get("text").is_none() => Ok("\u{8}"),
+        Some("send") => args["text"]
+            .as_str()
+            .filter(|s| valid_text(s))
+            .ok_or("invalid text"),
+        _ => Err("invalid remote text action"),
     }
 }
 async fn invoke(args: Value) -> ResultOf<Value> {
@@ -243,11 +260,8 @@ async fn invoke(args: Value) -> ResultOf<Value> {
         }
         Some("disconnect") => *session = None,
         Some("status") => {}
-        Some("send") => {
-            let text = args["text"]
-                .as_str()
-                .filter(|s| valid_text(s))
-                .ok_or("invalid text")?;
+        Some("send" | "backspace") => {
+            let text = operation_payload(&args)?;
             if !session.as_ref().is_some_and(|s| s.matches(&args)) {
                 return Err("not connected to target");
             }
@@ -257,10 +271,14 @@ async fn invoke(args: Value) -> ResultOf<Value> {
                 .tx
                 .try_send((text.to_owned(), reply))
                 .map_err(|_| "not connected")?;
-            timeout(LIMIT + Duration::from_secs(1), ack)
+            let result = timeout(LIMIT + Duration::from_secs(1), ack)
                 .await
                 .map_err(|_| "ACK timeout")?
-                .map_err(|_| "connection lost")??;
+                .map_err(|_| "connection lost")?;
+            if result == Err("text rejected") {
+                return Ok(json!({"ack":false,"rejected":true}));
+            }
+            result?;
             *session = Some(current);
             return Ok(json!({"ack":true}));
         }
@@ -291,6 +309,17 @@ pub fn call(args: Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     #[test]
+    fn backspace_is_a_separate_operation() {
+        let op = json!({"action":"backspace"});
+        assert_eq!(operation_payload(&op), Ok("\u{8}"));
+        for text in [json!(null), json!(""), json!("abc"), json!("\u{8}")] {
+            assert!(operation_payload(&json!({"action":"backspace","text":text})).is_err());
+        }
+        for text in ["\u{8}", "a\u{8}", "\n"] {
+            assert!(operation_payload(&json!({"action":"send","text":text})).is_err());
+        }
+    }
+    #[test]
     fn pairing_and_target_are_mandatory() {
         let mut args = json!({"endpoint":"192.168.1.2:1234","pin":"012345"});
         assert!(pairing(&args).is_err());
@@ -320,14 +349,42 @@ mod tests {
         ] {
             assert!(check_ack(&value, "1").is_err());
         }
+        let mut success = json!({"type":"commit_text_ack","ok":true,"id":"1"});
+        assert_eq!(check_ack(&success, "1"), Ok(()));
+        success["reason"] = Value::Null;
+        assert_eq!(check_ack(&success, "1"), Ok(()));
+        for reason in [json!("target-unavailable"), json!("duplicate"), json!("outcome-unknown"), json!(false)] {
+            success["reason"] = reason;
+            assert_eq!(check_ack(&success, "1"), Err("text not confirmed"));
+        }
+        let mut ack = json!({"type":"commit_text_ack","ok":false,"id":"1","reason":"target-unavailable"});
+        assert_eq!(check_ack(&ack, "1"), Err("text rejected"));
+        assert_eq!(check_ack(&ack, "2"), Err("text not confirmed"));
+        for reason in ["duplicate", "outcome-unknown", "other"] {
+            ack["reason"] = json!(reason);
+            assert_eq!(check_ack(&ack, "1"), Err("text not confirmed"));
+        }
         assert!(valid_text(&"字".repeat(1365)));
         assert!(!valid_text(&"字".repeat(1366)));
-        for text in [" ", "a\nb", "a\0b", "a\u{2028}b"] {
+        assert!(valid_text(" "));
+        assert!(valid_text(&"😀".repeat(1024)));
+        assert!(!valid_text(&format!("{}a", "😀".repeat(1024))));
+        for text in ["", "  ", "\t", "\u{3000}", "a\nb", "a\0b", "a\u{2028}b"] {
             assert!(!valid_text(text));
         }
     }
     #[tokio::test]
     async fn pinned_loopback_websocket_auth_and_explicit_commit() {
+        run_loopback(false).await;
+    }
+
+    #[tokio::test]
+    async fn lost_ack_after_edited_commit() {
+        run_loopback(true).await;
+    }
+
+    async fn run_loopback(drop_ack: bool) {
+        const COMMITS: [&str; 5] = ["你", " ", "A", "🙂", "  你 A"];
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::default();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
@@ -403,6 +460,38 @@ mod tests {
             ))
             .await
             .unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for expected in COMMITS.into_iter().chain(["旧输入框"]) {
+                let Message::Text(frame) = peer.next().await.unwrap().unwrap() else {
+                    panic!("expected a text commit");
+                };
+                let message: Value = serde_json::from_str(&frame).unwrap();
+                assert_eq!(message["type"], "commit_text");
+                assert_eq!(message["text"], expected);
+                let id = message["id"].as_str().unwrap();
+                assert_eq!(id.len(), 32);
+                assert!(seen.insert(id.to_owned()));
+                let mut ack = if expected == "旧输入框" {
+                    json!({"type":"commit_text_ack","id":id,"ok":false,"reason":"target-unavailable"})
+                } else {
+                    json!({"type":"commit_text_ack","id":id,"ok":true})
+                };
+                #[cfg(target_os = "linux")]
+                if let Some(path) = std::env::var_os("OPENLESS_TEST_COMMIT_SOCKET") {
+                    use std::io::{BufRead, BufReader, Write};
+                    let mut pipe = std::os::unix::net::UnixStream::connect(path).unwrap();
+                    pipe.set_read_timeout(Some(LIMIT)).unwrap();
+                    writeln!(pipe, "{message}").unwrap();
+                    let mut line = String::new();
+                    BufReader::new(pipe).read_line(&mut line).unwrap();
+                    ack = serde_json::from_str(&line).unwrap();
+                }
+                if drop_ack && expected == COMMITS[4] {
+                    assert_eq!(check_ack(&ack, id), Ok(()));
+                    return; // Drop the socket after successful delivery, before forwarding the ACK.
+                }
+                peer.send(Message::Text(ack.to_string().into())).await.unwrap();
+            }
         });
         timeout(LIMIT, async {
             assert!(
@@ -414,10 +503,24 @@ mod tests {
                 .await
                 .unwrap();
             let (tx, rx) = mpsc::channel(1);
-            tokio::spawn(serve(socket, rx));
+            let client = tokio::spawn(serve(socket, rx));
+            for text in ["文本"].into_iter().chain(COMMITS) {
+                let (reply, ack) = oneshot::channel();
+                tx.send((text.into(), reply)).await.unwrap();
+                if drop_ack && text == COMMITS[4] {
+                    assert_eq!(ack.await.unwrap(), Err("connection lost"));
+                    client.await.unwrap();
+                    assert!(tx.is_closed());
+                    server.await.unwrap();
+                    return;
+                }
+                assert_eq!(ack.await.unwrap(), Ok(()));
+            }
             let (reply, ack) = oneshot::channel();
-            tx.send(("文本".into(), reply)).await.unwrap();
-            assert_eq!(ack.await.unwrap(), Ok(()));
+            tx.send(("旧输入框".into(), reply)).await.unwrap();
+            assert_eq!(ack.await.unwrap(), Err("text rejected"));
+            client.await.unwrap();
+            assert!(tx.is_closed(), "a rejected session must not accept more text");
             server.await.unwrap();
         })
         .await

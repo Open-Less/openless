@@ -174,10 +174,12 @@ function buildSession(readLog, opts) {
     }, { LocalStorage: Storage });
   }
   mocks['./FrontendPolicy'] = loadEts('inputmethod/FrontendPolicy.ts');
+  mocks['./PinyinSyllables'] = loadEts('inputmethod/PinyinSyllables.ets');
   mocks['../data/ImeVocabulary'] = loadEts('data/ImeVocabulary.ets');
   mocks['./ImeSecurityPolicy'] = loadEts('inputmethod/ImeSecurityPolicy.ets');
   mocks['../imeactor/ImeWriterOwner'] = loadEts('imeactor/ImeWriterOwner.ts');
   mocks['./ImeFuzzyPinyin'] = loadEts('inputmethod/ImeFuzzyPinyin.ts');
+  mocks['./candidates/PredictionPolicy'] = loadEts('inputmethod/candidates/PredictionPolicy.ts');
   mocks['./EnglishPredict'] = loadEts('inputmethod/EnglishPredict.ets');
   const sessionMod = loadEts('inputmethod/InputSession.ets');
   return {
@@ -196,6 +198,11 @@ async function flush() {
 async function initSession(env) {
   const { s, imeStorage } = env;
   assert.equal(typeof s.publish, 'function', 'real InputSession.publish must exist');
+  assert.equal(s.matchesBreaks("xi'an", 'xianshanqiongge', 'xsqg'), false);
+  assert.equal(s.matchesBreaks("xi'an", 'xiangzhenweishengyuan', 'xzwsy'), false);
+  assert.equal(s.matchesBreaks("xi'an", 'xianmen', 'xam'), true);
+  assert.equal(s.matchesBreaks("beijing'tian'qi", 'beijingtianqi', 'bjtq'), true);
+  assert.equal(s.matchesBreaks("a'b'bd", 'anbingbudong', 'abbd'), true);
   assert.equal(typeof s.presentCandidates, 'function');
   assert.equal(typeof s.selectCandidate, 'function');
   assert.equal(typeof s.selectCandidateHandle, 'function');
@@ -216,14 +223,14 @@ async function initSession(env) {
   for (let i = 0; i < 40 && !s.vocabularyDir(); i++) { await flush(); }
   assert.ok(s.vocabularyDir(), 'vocabularyDir must resolve (localWords gate)');
 }
-async function publishOrdinary(env, code, revision) {
+async function publishOrdinary(env, code, revision, ordinary = ORDINARY) {
   env.setRevision(revision);
   env.s.rimeSession = 'synthetic-rime';
   env.imeStorage.setOrCreate('expandedFilterPrefix', '');
-  env.nativeRows.current = ORDINARY.slice();
+  env.nativeRows.current = ordinary.slice();
   env.s.publish({
     ok: true, session: 'synthetic-rime', revision, input: code,
-    preedit: code, candidates: ORDINARY.slice(), commit: '', page: 0,
+    preedit: code, candidates: ordinary.slice(), commit: '', page: 0,
     hasNext: false, candidateOffset: 0,
   });
   await flush();
@@ -292,6 +299,45 @@ async function main() {
     env.s.presentCandidates(ORDINARY.slice());
     await flush();
     assert.equal(env.imeStorage.get('candidates')[0], LEAD);
+  });
+
+  await check("full-spelling-keeps-common-words-ahead-of-medical-completions", async () => {
+    const env = buildSession([]);
+    await initSession(env);
+    const code = "shijian";
+    await env.medical.medicalWordsAsyncValidated(code, env.medical.captureMedicalToken(code));
+    const terms = env.medical.medicalWordsSync(code);
+    assert.ok(terms.includes("事件相关电位"), JSON.stringify(terms));
+    const common = ["时间", "事件", "实践", "世间"];
+    const words = common.concat(["时", "是"]);
+    const normal = await publishOrdinary(env, code, 92, words);
+    eq(normal.displayed.slice(0, 4), common, "full-spelling order: " + JSON.stringify(normal.displayed));
+    for (const word of terms) assert.ok(normal.displayed.includes(word));
+    const rank = normal.displayed.indexOf("事件相关电位");
+    assert.ok(normal.handles[rank].external);
+    assert.equal(normal.handles[1].token, "1");
+    await setSwitch(env, true);
+    const boosted = await publishOrdinary(env, code, 93, words);
+    assert.equal(boosted.displayed[0], common[0]);
+    assert.ok(terms.includes(boosted.displayed[1]));
+  });
+  await check("cold-shijian-preserves-common-rows-and-native-tap", async () => {
+    const env = buildSession([], { deferredReads: true });
+    await initSession(env);
+    const words = ["时间", "事件", "实践", "世间", "时", "是"];
+    const first = await publishOrdinary(env, "shijian", 94, words);
+    eq(first.displayed, words, "cold common rows");
+    const lease = env.s.candidateLease;
+    assert.ok(env.releaseReads() > 0);
+    await flush(); await flush();
+    const shown = env.imeStorage.get("candidates");
+    const handles = env.imeStorage.get("candidateHandles");
+    assert.equal(env.s.candidateLease, lease);
+    eq(shown.slice(0, words.length), words, "late medical results must not move exposed rows");
+    assert.ok(shown.includes("事件相关电位"));
+    assert.equal(handles[1].token, first.handles[1].token);
+    assert.equal(handles[1].token, "1");
+    await tapAndAssert(env, 1, "事件", "select_absolute");
   });
 
   // ---- Warm env: discovery, hot competition, lock, tap, rejection ----

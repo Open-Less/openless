@@ -48,35 +48,21 @@ assert.equal(imeSettings.match(/label: '按键气泡'/g).length, 1);
 assert.doesNotMatch(settingsPage, /ImeSettings\(\{ group: 'keyboard'/);
 assert.match(imeSettings, /this\.save\(this\.choice, \[20, 22, 24, 26\]\[index\]\)/);
 assert.doesNotMatch(imeSettings, /this\.pro\('t9'|this\.open\('mainInputMode'/);
-for (const pref of ['doubleSpace', 'autoSpaceLetters', 'autoSpaceDigits', 'preeditCandidates']) {
-  assert.ok(imeSettings.includes(`this.flag('${pref}')`), `${pref} defaults off`);
-  assert.ok(imeSettings.includes(`this.save('${pref}', value)`));
-}
+assert.doesNotMatch(imeSettings, /this\.flag\('(?:doubleSpace|autoSpaceLetters|autoSpaceDigits)'/);
 assert.match(key, /@LocalStorageProp\('keyFontSize'\) preferredFont[\s\S]*this\.preferredFont \/ 22/);
-assert.match(header, /@LocalStorageProp\('preeditCandidates'\) inlinePreedit: boolean = false/);
-assert.match(header, /if \(!this\.raiseHeight && !this\.inlinePill\(\)\) \{ Row\(\)\.width\('100%'\)\.height\(PREEDIT_HEIGHT\)/);
-assert.match(header, /left: this\.inlinePill\(\) \? this\.pillWidth\(\) \+ 12 : 0/);
-assert.match(header, /this\.inlinePill\(\) \? this\.raiseHeight \+ \(HEADER_HEIGHT - CANDIDATE_HEIGHT\) \/ 2 :\s*\(this\.editing \? 0 : Math\.max\(0, this\.raiseHeight - PREEDIT_HEIGHT\)\)/);
-assert.match(header, /this\.inlinePill\(\) \? HitTestMode\.None : HitTestMode\.Transparent/);
+assert.doesNotMatch(header + inputSession + imeSettings, /preeditCandidates|inlinePill|拼音显示在候选栏/);
+assert.ok(header.includes('if (!this.raiseHeight) { Row()'));
+assert.ok(header.includes('Math.max(0, this.raiseHeight - PREEDIT_HEIGHT)'));
 assert.match(imeSettings, /SettingsSection\(\{ title: '隐私与安全'/);
 assert.match(imeSettings, /SettingsSection\(\{ title: '跨端连接' \}\) \{\s*RowItem\(\{ title: '输入到电脑'/);
 assert.match(imeSettings, /Slider\(\{ value: this\.keyFontPreview, min: 20, max: 26, step: 2 \}\)[\s\S]*SliderChangeMode\.End[\s\S]*this\.setKeyFontSize\(size\)/);
 assert.match(imeSettings, /this\.numFrom\(values, 'key_font_size', 22\)/);
 assert.match(imeSettings, /默认全拼不生效/);
-assert.match(imeSettings, /自动排版（仅保存）/);
+assert.doesNotMatch(imeSettings, /自动排版（仅保存）/);
 assert.match(inputSession, /async refreshVisibleUxSettings\(\): Promise<void>/);
 assert.match(openLessInputMethod, /inputSession\.refreshVisibleUxSettings\(\)\.then\(\(\) => this\.reloadAppLayout\(\)/);
 assert.match(header, /const x = first\.x \+ this\.pinyinScroller\.currentOffset\(\)\.xOffset/);
-assert.equal(header.match(/this\.pinyinBar\(\)/g).length, 1);
-const inlinePill = Function(header.match(/private inlinePill\(\): boolean \{([\s\S]*?)\n  \}/)[1]);
-const composing = { inlinePreedit: true, draft: 'ni hao', panel: '', otp: '', headerWidth: 320, hasCandidates: () => true };
-assert.equal(inlinePill.call(composing), true);
-for (const override of [{ panel: '候选' }, { panel: '工具' }, { otp: '123' }, { headerWidth: 319 },
-  { draft: '' }, { inlinePreedit: false }]) {
-  assert.equal(inlinePill.call({ ...composing, ...override }), false);
-}
-assert.equal(inlinePill.call({ ...composing, hasCandidates: () => false }), true,
-  'composition shows inline before candidates arrive');
+assert.equal(header.match(/this\.pinyinBar\(this\.charWidthRevision\)/g).length, 1);
 
 // On Node versions that support TS stripping, execute the actual navigation guards
 // with only the ArkUI storage and breakpoint adapters replaced.
@@ -94,7 +80,7 @@ if (stripTypeScriptTypes) {
   const refresh = Object.assign(new Refresh(), { context: {}, client: {}, generation: 7,
     settingsWrites: Promise.resolve(), live: { configureUx: (...values) => { refresh.configured = values; } } });
   await refresh.refreshVisibleUxSettings();
-  assert.equal(refreshedStorage.get('preeditCandidates'), true, 'fresh cross-process preference reaches the visible keyboard');
+  assert.equal(refreshedStorage.has('preeditCandidates'), false, 'ignore legacy inline preference');
   assert.equal(refreshedStorage.get('doubleSpace'), true);
   assert.equal(refreshedStorage.get('autoSpaceLetters'), true);
   assert.equal(refreshedStorage.get('keyFontSize'), 24);
@@ -106,16 +92,17 @@ if (stripTypeScriptTypes) {
   const store = { put: (k, v) => disk.set(k, v), flush: async () => {} };
   const prefs = Object.assign(new Settings(), { ready: true, alive: true, epoch: 1, store, layout: store,
     values: new Map(), config: { scheme: 'wubi86', unknown: 'keep' } });
-  for (const k of ['actorLearning', 'actorCalibration', 'doubleSpace', 'autoSpaceDigits', 'autoSpaceLetters', 'letterGestureMode', 'pinyin_fuzzy_groups']) {
-    assert.ok(await prefs.save(k, k === 'letterGestureMode' ? 'Glide' : k === 'pinyin_fuzzy_groups' ? '[]' : true));
+  for (const k of ['pinyin_fuzzy_groups', 'pinyin_fuzzy_groups_retained']) {
+    assert.ok(await prefs.save(k, '[]'));
     assert.match(prefs.status, /不使用此设置/, k);
   }
-  for (const k of ['keyPopup', 'key_sound', 'swipe_symbols', 'key_haptic_enabled', 'preeditCandidates', 'numberRowEnabled']) {
+  for (const k of ['keyPopup', 'key_sound', 'swipe_symbols', 'key_haptic_enabled', 'numberRowEnabled']) {
     assert.ok(await prefs.save(k, false));
     assert.equal(disk.get(k), false);
     assert.match(prefs.status, /重新加载/, k);
   }
-  for (const k of ['traditional', 'clipboard_auto', 'handwriting', 'emoji']) {
+  for (const k of ['clipboard_auto', 'emoji']) assert.equal(await prefs.pro(k, true), false);
+  for (const k of ['traditional', 'handwriting']) {
     assert.ok(await prefs.pro(k, true));
     assert.match(prefs.status, /不使用此设置/, k);
   }
@@ -193,7 +180,8 @@ const visible = Function('IME_TOOLBAR_SLOTS', header.match(/private visibleSlots
 assert.deepEqual(visible.call({ slots: ['photo', '', 'settings'] }, 4), ['photo', '', 'settings', '']);
 const raise = Function('PREEDIT_HEIGHT', panelSource.match(/private raiseHeight\(\): number \{([\s\S]*?)\n  \}/)[1]);
 assert.equal(raise.call({ fixed: () => true, tail: () => 18 }, 18), 18);
-for (const change of [{ fixed: () => false }, { raisedPanel: '翻译' }, { panel: '候选' }, { panel: '数字' },
+assert.equal(raise.call({ fixed: () => true, panel: '候选' }, 18), 18, 'expanded candidates keep the preedit band');
+for (const change of [{ fixed: () => false }, { raisedPanel: '翻译' }, { panel: '数字' },
   { keyboard: '手写', zh: true, inkWords: ['好'] }]) assert.equal(raise.call({ fixed: () => true, tail: () => 18, ...change }, 18), 0);
 assert.match(panelSource, /height\(this\.surfaceHeight\(\)\)\.backgroundColor\(ImeTheme\.keyboard\)/);
 assert.match(panelSource, /this\.surfaceHeight\(\) \+ this\.raiseHeight\(\)/);

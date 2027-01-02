@@ -42,10 +42,20 @@ pub(super) fn export(host: &Host) -> Result<Value, String> {
     if !omni.channels.is_empty() || omni.selected.is_some() {
         snapshot["omniChannels"] = json!(omni);
     }
+    ime_style_catalog::attach(host, &mut snapshot);
     Ok(snapshot)
 }
 
-pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
+pub(super) fn import(host: &Host, mut snapshot: Value) -> Result<Value, String> {
+    // Strip private definitions before marker comparison and persistence. Even an
+    // unchanged voice configuration may carry edited or deleted styles.
+    let catalog = ime_style_catalog::extract(&mut snapshot)?;
+    let result = import_settings(host, snapshot)?;
+    ime_style_catalog::replace(host, catalog)?;
+    Ok(result)
+}
+
+fn import_settings(host: &Host, snapshot: Value) -> Result<Value, String> {
     if !matches!(
         host.backend.snapshot().dictation.phase,
         openless_core::DictationPhase::Idle

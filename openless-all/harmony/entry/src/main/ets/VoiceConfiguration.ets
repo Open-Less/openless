@@ -73,7 +73,7 @@ async function publishSnapshot(): Promise<void> {
   } catch (_) { console.warn('[OpenLess Voice Config] old snapshot cleanup deferred'); }
 }
 
-export async function restoreVoiceConfiguration(): Promise<void> {
+export async function restoreVoiceConfiguration(stylesOnly: boolean = false): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const before = text(await read(manifestAlias));
@@ -87,9 +87,9 @@ export async function restoreVoiceConfiguration(): Promise<void> {
         payload.set(chunk, index * 1024);
       }
       if (text(await read(manifestAlias)) !== before) continue;
-      const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync('__import_voice_configuration', text(payload)));
+      const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync(stylesOnly ? '__import_ime_styles' : '__import_voice_configuration', text(payload)));
       if (!reply.ok) throw new Error('语音配置应用失败');
-      console.info('[OpenLess Voice Config] main application configuration restored');
+      if (!stylesOnly) console.info('[OpenLess Voice Config] main application configuration restored');
       return;
     } catch (error) {
       if (attempt === 2) throw new Error('语音配置同步失败，请先打开 OpenLess 主应用');

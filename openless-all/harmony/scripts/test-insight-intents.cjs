@@ -74,7 +74,13 @@ async function test() {
   Nav.reconcileLayout();
   assert.equal(state.get('route'), 'settings-ime-feedback');
   Nav.go('settings');
-  assert.equal(Nav.canDisplay('settings-ime-feedback', true), false);
+  assert.equal(Nav.canDisplay('settings-ime-feedback', true), true);
+  // Only installation is hidden on wide layouts outside an explicit setup link.
+  assert.equal(Nav.canDisplay('settings-installation', true), false);
+  assert.ok(Nav.openDeepLink('settings-installation'));
+  assert.equal(Nav.canDisplay('settings-installation', true), true);
+  Nav.go('settings');
+  assert.equal(Nav.canDisplay('settings-installation', true), false);
   calls.length = 0;
   assert.notEqual((await bg(open.intentName, {})).code, 0);
   for (const run of [fg, bg]) {

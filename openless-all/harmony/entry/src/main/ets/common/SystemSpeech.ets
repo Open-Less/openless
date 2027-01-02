@@ -48,6 +48,14 @@ export class SystemSpeech {
   private completion: string | undefined = undefined;
   private dictation: boolean = false;
   private keyboard: boolean = false;
+  private externalPcm: boolean = false;
+  // The offline short recognizer ends an utterance on silence. One keyboard
+  // take can span many utterances without releasing the AudioCapturer.
+  private prefix: string = '';
+  private segment: number = 0;
+  private transition: string = ''; // draining, between, restarting
+  private pending: Uint8Array[] = [];
+  private takeTimer: number = -1;
 
   constructor(onChange: (snapshot: SystemSpeechSnapshot) => void, dictation: boolean = false, keyboard: boolean = false) {
     this.onChange = onChange;
@@ -79,7 +87,7 @@ export class SystemSpeech {
   }
 
   private current(generation: number, sessionId: string): boolean {
-    return !this.disposed && generation === this.generation && sessionId === this.sessionId;
+    return !this.disposed && !!sessionId && generation === this.generation && sessionId === this.sessionId;
   }
 
   private mainBusy(): boolean {
@@ -99,6 +107,10 @@ export class SystemSpeech {
     }
   }
 
+  private audioLimitMs(): number {
+    return this.externalPcm ? 60000 : 20000;
+  }
+
   private arm(generation: number, sessionId: string, delay: number, message: string): void {
     this.clearDeadline();
     this.deadline = setTimeout(() => {
@@ -109,6 +121,12 @@ export class SystemSpeech {
   /** Invalidate callbacks before cancel/shutdown, which may synchronously call listeners. */
   private release(cancel: boolean): void {
     this.generation++;
+    if (this.takeTimer >= 0) clearTimeout(this.takeTimer);
+    this.takeTimer = -1;
+    this.prefix = '';
+    this.segment = 0;
+    this.transition = '';
+    this.pending = [];
     const sessionId: string = this.sessionId;
     this.sessionId = '';
     this.clearDeadline();
@@ -141,44 +159,133 @@ export class SystemSpeech {
     return '系统离线识别暂时不可用，请稍后重试（' + code.toString() + '）。';
   }
 
-  private listener(generation: number, sessionId: string): speechRecognizer.RecognitionListener {
+  private listen(engine: speechRecognizer.SpeechRecognitionEngine, sessionId: string): void {
+    const startParams: speechRecognizer.StartParams = {
+      sessionId: sessionId,
+      audioInfo: { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 },
+      extraParams: { recognitionMode: this.externalPcm ? 1 : 0, maxAudioDuration: this.audioLimitMs() }
+    };
+    engine.startListening(startParams);
+  }
+
+  private nextSegment(): void {
+    if (!this.engine || this.transition !== 'between' || !this.pending.length) return;
+    this.transition = 'restarting';
+    this.segment++;
+    this.sessionId = 'offline_' + Date.now().toString() + '_' + this.generation.toString() + '_' + this.segment.toString();
+    this.arm(this.generation, this.sessionId, 10000, '继续离线识别超时，请重新录音。');
+    try { this.listen(this.engine, this.sessionId); }
+    catch (_) { this.fail('继续离线识别失败，请重新录音。'); }
+  }
+
+  private complete(): void {
+    this.release(false);
+    this.completion = this.text;
+    this.phase = 'done';
+    this.error = this.text.length > 0 ? '' : '没有识别到文字，请重新录音。';
+    this.publish();
+  }
+
+  private listener(generation: number): speechRecognizer.RecognitionListener {
     const listener: speechRecognizer.RecognitionListener = {
       onStart: (id: string, message: string): void => {
-        if (!this.current(generation, id) || id !== sessionId || this.phase !== 'starting') return;
+        if (!this.current(generation, id)) return;
+        if (this.transition === 'restarting') {
+          this.clearDeadline();
+          this.transition = '';
+          while (this.pending.length && this.current(generation, id) && !this.transition) {
+            const frame = this.pending.shift();
+            if (frame) this.writeFrame(frame);
+          }
+          if (this.current(generation, id) && !this.transition && this.phase === 'finishing') this.finishSegment();
+          return;
+        }
+        if (this.phase !== 'starting') return;
         this.phase = 'listening';
-        this.arm(generation, id, 25000, '本次识别已超时，麦克风已释放，请重新开始。');
+        if (this.externalPcm) {
+          // End capture normally so a long take can still receive its final result.
+          this.clearDeadline();
+          // SpeechPcm caps the entire take at 3000 frames, not each utterance.
+          this.takeTimer = setTimeout(() => {
+            if (generation === this.generation && this.phase === 'listening') this.finish();
+          }, this.audioLimitMs());
+        } else {
+          this.arm(generation, id, this.audioLimitMs() + 5000, '本次识别已超时，麦克风已释放，请重新开始。');
+        }
         this.publish();
       },
       onEvent: (id: string, code: number, message: string): void => {
-        if (!this.current(generation, id) || id !== sessionId) return;
-        if (code === 3 && this.phase === 'listening') {
+        if (!this.current(generation, id)) return;
+        if (code === 3 && this.phase === 'listening' && !this.transition) {
+          if (this.externalPcm) {
+            this.transition = 'draining';
+            this.arm(generation, id, 10000, '等待离线识别结果超时，请重新开始。');
+            return;
+          }
           this.phase = 'finishing';
           this.arm(generation, id, 10000, '等待离线识别结果超时，请重新开始。');
           this.publish();
         }
       },
       onResult: (id: string, result: speechRecognizer.SpeechRecognitionResult): void => {
-        if (!this.current(generation, id) || id !== sessionId) return;
-        this.text = result.result;
+        if (!this.current(generation, id)) return;
+        this.text = this.prefix + result.result;
         this.publish();
       },
       onComplete: (id: string, message: string): void => {
-        if (!this.current(generation, id) || id !== sessionId) return;
-        this.release(false);
-        this.completion = this.text;
-        this.phase = 'done';
-        this.error = this.text.length > 0 ? '' : '没有识别到文字，请重新录音。';
-        this.publish();
+        if (!this.current(generation, id)) return;
+        if (this.externalPcm && (this.phase === 'listening' || this.pending.length > 0)) {
+          this.clearDeadline();
+          this.prefix = this.text;
+          this.transition = 'between';
+          this.sessionId = ''; // reject late results from the completed utterance
+          this.nextSegment();
+          return;
+        }
+        this.complete();
       },
       onError: (id: string, code: number, message: string): void => {
-        if (this.current(generation, id) && id === sessionId) this.fail(this.errorText(code));
+        if (this.current(generation, id)) this.fail(this.errorText(code));
       }
     };
     return listener;
   }
 
+  // Bind once after onStart. A delayed audio callback must never feed a later take.
+  pcmWriter(): ((frame: Uint8Array) => boolean) | undefined {
+    if (!this.externalPcm || this.phase !== 'listening' || !this.engine) return undefined;
+    const generation = this.generation;
+    const engine = this.engine;
+    return (frame: Uint8Array): boolean => {
+      if (generation !== this.generation || this.phase !== 'listening' || this.engine !== engine) return false;
+      if (frame.byteLength !== 640 && frame.byteLength !== 1280) {
+        this.fail('音频帧长度不正确，请重新录音。');
+        return false;
+      }
+      if (this.transition) {
+        // At most ~2 s of 20 ms frames; never silently drop a resumed word.
+        if (this.pending.length >= 100) {
+          this.fail('系统听写响应过慢，请重新录音。');
+          return false;
+        }
+        this.pending.push(frame.slice());
+        this.nextSegment();
+      } else {
+        this.writeFrame(frame);
+      }
+      return this.generation === generation && this.phase === 'listening';
+    };
+  }
+
+  private writeFrame(frame: Uint8Array): void {
+    if (!this.engine) return;
+    const id = this.sessionId;
+    try { this.engine.writeAudio(id, frame); }
+    catch (_) { if (id === this.sessionId) this.fail('系统听写未能接收音频，请重新录音。'); }
+  }
+
   /** The only permission entry point: invoked explicitly by the trial start button. */
-  async start(context: common.Context): Promise<void> {
+  async start(context: common.Context, externalPcm: boolean = false): Promise<void> {
     if (this.disposed || this.ownsMicrophone) return;
     if (!this.supported) {
       this.fail('这台设备未提供系统离线中文识别能力，不会切换到云端。');
@@ -189,6 +296,7 @@ export class SystemSpeech {
       return;
     }
     this.completion = undefined;
+    this.externalPcm = this.keyboard && externalPcm;
     const generation: number = ++this.generation;
     const sessionId: string = 'offline_' + Date.now().toString() + '_' + generation.toString();
     this.sessionId = sessionId;
@@ -229,13 +337,8 @@ export class SystemSpeech {
         this.fail('其他听写已启动或页面不在前台，本次试用已取消。');
         return;
       }
-      engine.setListener(this.listener(generation, sessionId));
-      const startParams: speechRecognizer.StartParams = {
-        sessionId: sessionId,
-        audioInfo: { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 },
-        extraParams: { recognitionMode: 0, maxAudioDuration: 20000 }
-      };
-      engine.startListening(startParams);
+      engine.setListener(this.listener(generation));
+      this.listen(engine, sessionId);
     } catch (error) {
       if (this.current(generation, sessionId)) {
         this.fail('鸿蒙系统语音不可用，请检查设备支持情况、语音资源及权限，或切换到自定义语音 API。');
@@ -244,10 +347,23 @@ export class SystemSpeech {
   }
 
   finish(): void {
+    // startListening returns before onStart. Do not lose a keyboard release in that gap.
+    if (this.keyboard && this.phase === 'starting') {
+      this.fail('麦克风尚未就绪，请按住至开始录音');
+      return;
+    }
     if (this.phase !== 'listening' || this.engine === undefined) return;
     this.phase = 'finishing';
-    this.arm(this.generation, this.sessionId, 10000, '等待离线识别结果超时，麦克风已释放。');
     this.publish();
+    if (this.transition === 'between') { this.complete(); return; }
+    // A draining utterance already has a deadline. Replay any captured tail
+    // before asking the final utterance to finish.
+    if (!this.transition) this.finishSegment();
+  }
+
+  private finishSegment(): void {
+    if (!this.engine) return;
+    this.arm(this.generation, this.sessionId, 10000, '等待离线识别结果超时，麦克风已释放。');
     try { this.engine.finish(this.sessionId); } catch (error) { this.fail('结束识别失败，请重新试用。'); }
   }
 

@@ -1,7 +1,7 @@
 // Platform-independent live integration coordinator. Native grants stay between this model and
 // editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
 import { draftBoundary, draftStep } from '../inputmethod/FrontendPolicy';
-import { hanCount, spellingRows } from '../inputmethod/NativePinyin';
+import { hanCount, sentenceGroups, sentencePage, spellingRows, sentencePrefixes, SelectionRow } from '../inputmethod/NativePinyin';
 
 function draftHanPrefix(raw: string): string {
   return raw.match(/^[\u3400-\u9fff\u{20000}-\u{2fa1f}\u{30000}-\u{323af}]+/u)?.[0] || '';
@@ -169,6 +169,12 @@ export class ImeLiveController {
   private request: number = 0;
   private raw: string = '';
   private revision: string = '0';
+  private prefixLeaders = new Map<string, string>();
+  private prefixSource: string = '';
+  private prefixSequence: number = -1;
+  private resetPrefixes(): void {
+    this.prefixLeaders.clear(); this.prefixSource = ''; this.prefixSequence = -1;
+  }
   private scope: LiveScope = {session:'0',generation:'0',revision:'0'};
   private literalDraft: boolean = false;
   private committedLiteral: boolean = false;
@@ -217,7 +223,7 @@ export class ImeLiveController {
   get blocked(): boolean { return this.isolated; }
   set blocked(value: boolean) { this.isolated=value;if(value)this.isolateOwner(); }
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
-    private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
+    private port: LivePort, private decoder: (raw: string, segments?: Map<string, string>) => Promise<string[]>,
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
     private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}, private inkReader:(strokes:LivePoint[][])=>Promise<string[]>=async()=>[]) {}
   start(config: string): void { this.enqueue(async () => {
@@ -249,15 +255,26 @@ export class ImeLiveController {
   backspace(valid?: () => boolean, allowUndo: boolean = true): void {
     if(this.blocked || (valid && this.repeatDeletePending))return;
     if (valid) this.repeatDeletePending = true;
-    this.lastSpaceAt=0;const sequence=++this.sequence;
     if (this.closed || this.pending >= 32) {
       if (!this.closed) this.render(this.raw,this.rows,'输入队列繁忙，本次事件未接收，请稍后重试');
       this.repeatDeletePending = false; return;
     }
+    // Repeats can expire during capture. Keep the current candidates valid until then.
+    this.lastSpaceAt = 0;
+    let sequence = valid ? this.sequence : ++this.sequence;
     this.enqueue(async()=>{ try {
       if (valid && !valid()) return;
       this.lastSpaceAt=0;
-      if(this.raw){this.ink=[];this.samples=[];this.retireSegments();const snapshot=await this.capture();if(valid&&!valid())return;if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
+      if (this.raw) {
+        const snapshot = await this.capture();
+        if (valid && !valid()) return;
+        if (valid && sequence === this.sequence) sequence = ++this.sequence;
+        this.ink = []; this.samples = []; this.retireSegments();
+        if (this.knownDocumentRevision !== snapshot.state.document_revision) {
+          this.raw = ''; this.draftCursor = -1; await this.refresh(snapshot);
+        } else await this.editDraft(snapshot, '', true);
+        await this.query(sequence);
+      }
       else if(allowUndo && this.undoArmed){const snapshot=await this.capture();if(valid&&!valid())return;await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
       else{const snapshot=await this.capture();if(valid&&!valid())return;await this.deleteNow(snapshot);}
     } finally { if (valid) this.repeatDeletePending = false; } });
@@ -269,14 +286,18 @@ export class ImeLiveController {
   // A partial row is never submitted as a whole candidate and never writes
   // the host editor with a non-empty tail. Stale source/revision/owner/focus
   // fails closed with no external write.
-  private async adoptSegment(row: LiveRow, current: LiveSnapshot, focus: number): Promise<boolean> {
+  private async adoptSegment(row: LiveRow, current: LiveSnapshot, focus: number, queuedSequence: number): Promise<boolean> {
     if (!row.id.startsWith('segment:')) return false;
     const segment = this.segments.get(row);
     if (!segment) return true;
     if (segment.source !== this.raw || this.segmentSource !== this.raw || row.revision !== this.revision ||
       row.revision !== this.segmentRevision || !this.rows.includes(row) || this.closed || focus !== this.focus ||
       this.knownDocumentRevision !== current.state.document_revision) return true;
+    const leader = this.rows[0].id === '0' && draftHanPrefix(this.raw) ? this.rows[1] : this.rows[0];
+    const preferredTail = leader && leader.id !== '0' && leader.text.startsWith(row.text) && !this.segments.get(leader)?.tail ?
+      leader.text.slice(row.text.length) : '';
     this.railSequence = -1;
+    this.resetPrefixes();
     this.retireSegments();
     this.samples = []; this.draftCursor = -1;
     const hanPrefix = draftHanPrefix(this.raw);
@@ -285,7 +306,8 @@ export class ImeLiveController {
     await this.refresh(current);
     if (segment.tail) {
       this.render(this.raw, [], '');
-      await this.query(++this.sequence);
+      // Consecutive selections share one edit sequence. Only a later edit supersedes the tail.
+      if (queuedSequence === this.sequence) await this.query(queuedSequence, true, preferredTail);
     } else {
       const result = await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);
       if (result.events.some(e => e.event === 'rejected')) { await this.refresh(current); return true; }
@@ -305,22 +327,22 @@ export class ImeLiveController {
     }
     return false;
   }
-  choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;this.enqueue(async()=>{
+  choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;const queuedSequence=this.sequence;this.enqueue(async()=>{
     this.lastSpaceAt=0;
     if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
     const snapshot = await this.capture();
     if (this.withdrawnPack(row)) return;
-    if (await this.adoptSegment(row, snapshot, focus)) return;
+    if (await this.adoptSegment(row, snapshot, focus, queuedSequence)) return;
     await this.call('state',JSON.stringify(snapshot.state));
     if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
     if(this.closed||focus!==this.focus)return;
     if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
-  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}
+  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();const queuedSequence=this.sequence;this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}
     if (this.railSequence === this.sequence) {
       const selected = this.rows[0];
-      if (selected && selected.id.startsWith('segment:rail:')) await this.adoptSegment(selected, before, this.focus);
+      if (selected && selected.id.startsWith('segment:rail:')) await this.adoptSegment(selected, before, this.focus, queuedSequence);
       return;
     }
     // For a converted prefix the raw row is an escape hatch, not the space default.
@@ -328,7 +350,7 @@ export class ImeLiveController {
     const prefix = draftHanPrefix(this.raw);
     if (!this.english && !this.literalDraft && prefix && /^[a-z']+$/.test(this.raw.slice(prefix.length)) && this.fullSpelling()) {
       const segment = this.rows.find((candidate: LiveRow): boolean => candidate.id.startsWith('segment:'));
-      if (segment) await this.adoptSegment(segment, before, this.focus);
+      if (segment) await this.adoptSegment(segment, before, this.focus, queuedSequence);
       return;
     }
     let row=this.rows[0];if(row&&row.id.startsWith('segment:'))return;if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
@@ -398,7 +420,7 @@ export class ImeLiveController {
     if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
     await this.refresh(await this.capture());if(channel)await this.command({command:'symbol_input',channel,symbol,language:this.english?'english':'chinese'});else await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
   }
-  observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
+  observe(): void {if(this.blocked)return;this.sequence++;this.focus++;this.resetPrefixes();
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.enqueue(async()=>{this.raw='';this.draftCursor=-1;this.lastSpaceAt=0;this.ink=[];this.literalDraft=false;this.samples=[];this.retireSegments();await this.refresh(await this.capture());this.paintStudio();});
   }
@@ -460,7 +482,7 @@ export class ImeLiveController {
   hasDraft(): boolean {return this.raw.length>0;}
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}
-  close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];this.retireSegments();
+  close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];this.retireSegments();this.resetPrefixes();
     this.releasePrediction?.();
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.blocked=true;this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
@@ -469,7 +491,23 @@ export class ImeLiveController {
   private async capture(): Promise<LiveSnapshot> {const snapshot=await this.port.capture();if(!snapshot)throw Error('editor_unverifiable');return snapshot;}
   private async refresh(snapshot:LiveSnapshot):Promise<void>{this.resetAi();this.translationGeneration++;clearTimeout(this.translationTimer);this.translationPreview='';this.translationTicket='';this.undoArmed=false;this.deleteGestureActive=false;this.knownDocumentRevision=snapshot.state.document_revision;await this.call('state',JSON.stringify(snapshot.state));await this.command({command:'refresh_context',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,composition:this.raw,before:snapshot.before,after:snapshot.after});}
   toggleScript():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{await this.call('state',JSON.stringify((await this.capture()).state));this.proConfig.traditional=!this.proConfig.traditional;await this.command({command:'set_script',traditional:this.proConfig.traditional},false,false);await this.refresh(await this.capture());await this.query(sequence);});}
-  selectT9(row:LiveRow):void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw!==this.t9Source)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'select_t9',scope:this.scope,input:this.raw,prefix:row.id.slice(3)},false,false);await this.query(sequence);});}
+  selectT9(row: LiveRow): void {
+    if (this.blocked) return;
+    const sequence = ++this.sequence;
+    const focus = this.focus;
+    const source = this.raw;
+    const active = (): boolean => !this.closed && !this.blocked && sequence === this.sequence &&
+      focus === this.focus && row.revision === this.revision && source === this.raw && source === this.t9Source;
+    this.enqueue(async () => {
+      if (!active()) return;
+      const snapshot = await this.capture();
+      if (!active()) return;
+      await this.call('state', JSON.stringify(snapshot.state));
+      if (!active()) return;
+      await this.command({command:'select_t9',scope:this.scope,input:source,prefix:row.id.slice(3)},false,false,false,active);
+      if (sequence === this.sequence && focus === this.focus && !this.closed && !this.blocked) await this.query(sequence);
+    });
+  }
   showClipboard(text?:string,sensitive:boolean=true):void{if(this.blocked||!this.proConfig.clipboard)return;this.enqueue(async()=>{if(this.raw)return;await this.refresh(await this.capture());const response=await this.command(text===undefined?{command:'clipboard_list'}:{command:'clipboard_add',text,sensitive},false,false);this.paintClipboard(response);});}
   private paintClipboard(response:WireResponse):void{const values=response.events.find(e=>e.event==='clipboard_history')?.rows;if(!values)return;const rows:LiveRow[]=[];for(const c of values){rows.push({id:'clip:'+String(c.id),text:(c.pinned?'★ ':'')+c.text,revision:this.revision});rows.push({id:'clip_pin:'+String(c.id)+':'+String(!c.pinned),text:c.pinned?'取消置顶':'置顶',revision:this.revision});rows.push({id:'clip_delete:'+String(c.id),text:'删除',revision:this.revision});}rows.push({id:'clip_clear',text:'清空全部历史',revision:this.revision});this.rows=rows;this.render(this.raw,rows,'本会话剪贴板：20条，非置顶1小时过期');}
   clipboardAction(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw)return;await this.call('state',JSON.stringify((await this.capture()).state));const parts=row.id.split(':');let response:WireResponse;
@@ -482,7 +520,6 @@ export class ImeLiveController {
   private translationTimer:number=-1;
   private translationGeneration:number=0;
   private translating:boolean=false;
-  private translationPaused:boolean=false;
   private translationTicket:string='';
   private translationPreview:string='';
   private translationStatus:string='';
@@ -492,34 +529,63 @@ export class ImeLiveController {
   private aiExpiry:number=-1;
   private aiTicket:string='';private aiSource:string='';private aiPreview:string='';private aiStatus:string='';private aiSelection:boolean=false;private aiBusy:boolean=false;
   private resetAi():void{clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiGeneration++;this.aiTicket='';this.aiSource='';this.aiPreview='';this.aiStatus='';this.aiSelection=false;this.aiBusy=false;}
-  cancelAi():void{this.enqueue(async()=>{this.resetAi();await this.command({command:'cancel_ai'},false,false);this.paintStudio();});}
-  generateAi(operation:string):void{if(this.blocked||!this.proConfig.ai_panel||!['ask','polish','expand','outline'].includes(operation))return;this.enqueue(async()=>{
-    if(this.aiBusy)return;await this.refresh(await this.capture());const generation=this.aiGeneration;const focus=this.focus;
+  private sendEpoch:number=0;
+  private sendGuard():()=>boolean {
+    const epoch=++this.sendEpoch, sequence=this.sequence, focus=this.focus;
+    return ()=>!this.closed&&!this.blocked&&epoch===this.sendEpoch&&sequence===this.sequence&&focus===this.focus;
+  }
+  cancelAi():void{this.sendEpoch++;this.enqueue(async()=>{this.resetAi();await this.command({command:'cancel_ai'},false,false);this.paintStudio();});}
+  generateAi(operation:string,send:boolean=false):void{if(this.blocked||this.aiBusy||!this.proConfig.ai_panel||!['ask','polish','expand','outline'].includes(operation))return;const active=send===true?this.sendGuard():undefined;this.enqueue(async()=>{
+    if(this.aiBusy||(active&&!active()))return;await this.refresh(await this.capture());const generation=this.aiGeneration;const focus=this.focus;
     const planned=await this.command({command:'plan_ai',scope:this.scope,operation},true,false);const queued=planned.events.find(e=>e.event==='ai_queued');
     if(!queued?.ticket){this.aiStatus='请选择文字或先输入草稿（最多1024字）';this.paintStudio();return;}
-    const ticket=queued.ticket;this.aiExpiry=setTimeout(()=>{this.enqueue(async()=>{if(generation===this.aiGeneration){this.resetAi();this.aiStatus='预览已过期；原文保留';await this.command({command:'cancel_ai'},true,false);this.paintStudio();}});},60000);this.aiSource=queued.source||'';this.aiSelection=queued.selection===true;this.aiBusy=true;this.aiStatus='生成中；不会自动写入';this.paintStudio();
+    const ticket=queued.ticket;const expires=Date.now()+60000;this.aiExpiry=setTimeout(()=>{this.enqueue(async()=>{if(generation===this.aiGeneration){this.resetAi();this.aiStatus='预览已过期；原文保留';await this.command({command:'cancel_ai'},true,false);this.paintStudio();}});},60000);this.aiSource=queued.source||'';this.aiSelection=queued.selection===true;this.aiBusy=true;this.aiStatus=active?'生成后上屏':'生成中；不会自动写入';this.paintStudio();
     const frame=JSON.stringify({version:1,request:String(++this.request),command:{command:'claim_ai',ticket}});
     Promise.resolve().then(async()=>{if(!this.cloudAi)return '';const reply=JSON.parse(await this.cloudAi(this.handle,frame)) as TranslationReply;return reply.ok?reply.value||'':'';}).catch(()=> '').then((value:string)=>{this.enqueue(async()=>{
       if(generation!==this.aiGeneration||focus!==this.focus)return;this.aiBusy=false;await this.call('state',JSON.stringify((await this.capture()).state));
       const response=await this.command({command:'publish_ai',ticket,text:value||null},true,false);
-      if(value&&response.events.some(e=>e.event==='ai_preview')){this.aiTicket=ticket;this.aiPreview=value;this.aiStatus='仅预览（含生成60秒有效）；插入保留选区原文，替换覆盖选区';}else{clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiTicket='';this.aiPreview='';this.aiStatus='生成失败或已过期；原文保留';}this.paintStudio();
+      if(value&&response.events.some(e=>e.event==='ai_preview')){
+        if(active){
+          clearTimeout(this.aiExpiry);this.aiExpiry=-1;
+          await this.writeAi(ticket,this.aiSelection,()=>active()&&generation===this.aiGeneration&&Date.now()<expires);return;
+        }
+        this.aiTicket=ticket;this.aiPreview=value;this.aiStatus='仅预览（含生成60秒有效）；插入保留选区原文，替换覆盖选区';}else{clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiTicket='';this.aiPreview='';this.aiStatus='生成失败或已过期；原文保留';}this.paintStudio();
     });});
   });}
   applyAi(replace:boolean):void{if(this.blocked||!this.proConfig.ai_panel)return;this.enqueue(async()=>{
-    if(!this.aiTicket||!this.aiPreview||(replace&&!this.aiSelection))return;await this.call('state',JSON.stringify((await this.capture()).state));const ticket=this.aiTicket;clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiTicket='';this.aiPreview='';
-    const response=await this.command({command:'apply_ai',ticket,action:replace?'replace':'insert'},true,false);this.aiStatus=response.events.some(e=>e.event==='rejected')?'结果已过期，未写入':'已请求一次事务写入';this.paintStudio();await this.drain(this.focus);
+    if(!this.aiTicket||!this.aiPreview||(replace&&!this.aiSelection))return;const ticket=this.aiTicket;clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiTicket='';this.aiPreview='';
+    await this.writeAi(ticket,replace);
   });}
+  private async writeAi(ticket:string,replace:boolean,active?:()=>boolean):Promise<void>{
+    const focus=this.focus;
+    await this.call('state',JSON.stringify((await this.capture()).state));
+    if(active&&!active()){this.aiStatus='已取消或过期，未写入';this.paintStudio();return;}
+    const response=await this.command({command:'apply_ai',ticket,action:replace?'replace':'insert'},true,false);this.aiStatus=response.events.some(e=>e.event==='rejected')?'结果已过期，未写入':'已请求一次事务写入';this.paintStudio();await this.drain(focus,undefined,active);
+  }
   private async recommendClipboard():Promise<void>{
     if(this.blocked||this.raw)return;await this.call('state',JSON.stringify((await this.capture()).state));
     const response=await this.command({command:'recommend_clipboard',persistent:this.clipboardHistory()},true,false);const event=response.events.find(e=>e.event==='suggestions');if(!event?.offer)return;
     this.rows=(event.suggestions||[]).map((r:SuggestionLabel,index:number):LiveRow=>({id:'suggestion:'+event.offer+':'+index,text:r.label,revision:this.revision}));this.render(this.raw,this.rows,'本机历史建议（本会话不重复推荐同一内容）');
   }
   private paintStudio():void{this.studio({aiSource:this.aiSource,aiPreview:this.aiPreview,aiStatus:this.aiStatus,aiSelection:this.aiSelection,aiBusy:this.aiBusy,raw:this.raw,source:this.sourceLanguage,target:this.targetLanguage,preview:this.translationPreview,status:this.translationStatus,ink:this.ink});}
-  cycleTranslationLanguage(source:boolean):void{if(this.blocked)return;this.enqueue(async()=>{const languages:string[]=['zh','en','ja','ko'];if(source)this.sourceLanguage=languages[(languages.indexOf(this.sourceLanguage)+1)%4];else this.targetLanguage=languages[(languages.indexOf(this.targetLanguage)+1)%4];await this.queueTranslation();});}
-  adoptTranslationSource():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{const row=this.rows.find(r=>!r.id.includes(':')&&r.id!=='prediction'&&r.id!=='glide');if(!row||row.revision!==this.revision)return;this.raw=row.text;this.literalDraft=true;await this.refresh(await this.capture());await this.query(sequence);});}
-  setTranslationLanguage(code:string):void{if(this.blocked)return;const languages:string[]=['zh','en','ja','ko'];if(!languages.includes(code))return;this.enqueue(async()=>{const fromIdx=languages.indexOf(this.sourceLanguage);let targetIdx=languages.indexOf(code);if(targetIdx===fromIdx)targetIdx=(fromIdx+1)%4;this.targetLanguage=languages[targetIdx];await this.queueTranslation();});}
-  cancelTranslation():void{const hadWork=this.translating||this.translationTimer>=0||!!this.translationTicket||!!this.translationPreview||this.translationStatus==='等待翻译（350ms防抖）'||this.translationStatus==='翻译中';this.translationPaused=true;this.translationGeneration++;clearTimeout(this.translationTimer);this.translationTimer=-1;this.translationPreview='';this.translationTicket='';this.translationStatus=hadWork?'已取消，原文保留':'';this.paintStudio();this.enqueue(async()=>{await this.command({command:'cancel_translation'},false,false);});}
-  commitTranslation():void{if(this.blocked)return;this.enqueue(async()=>{if(!this.translationPreview)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'commit_translation',ticket:this.translationTicket},true);if(!result.events.some(e=>e.event==='rejected'))await this.drain(this.focus);});}
+  cycleTranslationLanguage(source:boolean):void{if(this.blocked)return;this.sendEpoch++;this.enqueue(async()=>{const languages:string[]=['zh','en','ja','ko'];if(source)this.sourceLanguage=languages[(languages.indexOf(this.sourceLanguage)+1)%4];else this.targetLanguage=languages[(languages.indexOf(this.targetLanguage)+1)%4];await this.queueTranslation();});}
+  adoptTranslationSource(send:boolean=false):void{if(this.blocked)return;const sequence=++this.sequence;const active=send===true?this.sendGuard():undefined;this.enqueue(async()=>{const row=this.rows.find(r=>!r.id.includes(':')&&r.id!=='prediction'&&r.id!=='glide');if((active&&!active())||!row||row.revision!==this.revision)return;this.raw=row.text;this.literalDraft=true;await this.refresh(await this.capture());await this.query(sequence,true,'',active);});}
+  setTranslationLanguage(code:string):void {
+    if(this.blocked||!['zh','en','ja','ko'].includes(code))return;
+    this.sendEpoch++;
+    this.enqueue(async()=>{
+      this.targetLanguage=code;
+      await this.queueTranslation();
+    });
+  }
+  cancelTranslation():void{this.sendEpoch++;const hadWork=this.translating||this.translationTimer>=0||!!this.translationTicket||!!this.translationPreview||this.translationStatus==='等待翻译（350ms防抖）'||this.translationStatus==='翻译中';this.waitingTranslation=undefined;this.translationGeneration++;clearTimeout(this.translationTimer);this.translationTimer=-1;this.translationPreview='';this.translationTicket='';this.translationStatus=hadWork?'已取消，原文保留':'';this.paintStudio();this.enqueue(async()=>{await this.command({command:'cancel_translation'},false,false);});}
+  commitTranslation():void{if(this.blocked)return;this.enqueue(async()=>{if(!this.translationPreview)return;await this.writeTranslation(this.translationTicket);});}
+  private async writeTranslation(ticket:string,active?:()=>boolean):Promise<void>{
+    const focus=this.focus;
+    await this.call('state',JSON.stringify((await this.capture()).state));
+    if(active&&!active())return;
+    const result=await this.command({command:'commit_translation',ticket},true);if(!result.events.some(e=>e.event==='rejected'))await this.drain(focus,undefined,active);
+  }
   private inkRevision = '';
   private inkChoices: string[] = [];
 
@@ -587,7 +653,7 @@ export class ImeLiveController {
     });
   }
 
-  replaceInk(text:string):void {
+  replaceInk(text:string,confirmed?:()=>void):void {
     if(this.blocked || !this.inkChoices.includes(text)) return;
     const choices=this.inkChoices;
     const focus=this.focus;
@@ -606,36 +672,82 @@ export class ImeLiveController {
       this.literalDraft=true;
       await this.refresh(undone);
       await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});
-      await this.drain(focus,(_grant,after)=>{this.inkRevision=after.state.document_revision;});
+      await this.drain(focus,(grant,after)=>{
+        if(grant.kind!=='commit' || focus!==this.focus || choices!==this.inkChoices) return;
+        this.inkRevision=after.state.document_revision;
+        confirmed?.();
+      });
     });
   }
 
-  recognizeInk(value:LivePoint[][]):void{if(this.blocked||!this.proConfig.handwriting||value.length>32||value.some(s=>s.length>256)||value.reduce((n,s)=>n+s.length,0)>4096)return;const copied:LivePoint[][]=value.map(s=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));this.sequence++;this.enqueue(async()=>{
-    const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.ink=[];}await this.refresh(snapshot);
-    const result=await this.command(copied.length?{command:'recognize_handwriting',scope:this.scope,ink:{strokes:copied},external:false}:{command:'clear_handwriting'},true);
-    if(!result.events.some(e=>e.event==='rejected'))this.ink=copied;this.paintStudio();
-  });}
-  private async queueTranslation():Promise<void>{
-    this.translationPaused=false;if(this.proConfig.translation)await this.command({command:'cancel_translation'},true,false);
-    clearTimeout(this.translationTimer);const generation=++this.translationGeneration;this.translationPreview='';this.translationTicket='';
-    if(!this.proConfig.translation||!this.raw||Array.from(this.raw).length>1024||this.sourceLanguage===this.targetLanguage){this.translationStatus=this.sourceLanguage===this.targetLanguage?'请选择不同语言':'';this.paintStudio();return;}
+  recognizeInk(value:LivePoint[][], active:()=>boolean = () => true):void {
+    if(this.blocked || !this.proConfig.handwriting || value.length>32 || value.some(s=>s.length>256) ||
+      value.reduce((n,s)=>n+s.length,0)>4096 || !active()) return;
+    const copied:LivePoint[][]=value.map(s=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));
+    this.sequence++;
+    this.enqueue(async()=>{
+      if(!active()) return;
+      const snapshot=await this.capture();
+      if(!active()) return;
+      if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.ink=[];}
+      await this.refresh(snapshot);
+      if(!active()) return;
+      const result=await this.command(copied.length ? {command:'recognize_handwriting',scope:this.scope,
+        ink:{strokes:copied},external:false} : {command:'clear_handwriting'},true,true,false,active);
+      if(!active()) return;
+      if(!result.events.some(e=>e.event==='rejected')) this.ink=copied;
+      this.paintStudio();
+    });
+  }
+  private waitingTranslation?:()=>void;
+  private async queueTranslation(active?:()=>boolean):Promise<void>{
+    if(this.proConfig.translation)await this.command({command:'cancel_translation'},true,false);
+    this.waitingTranslation=undefined;clearTimeout(this.translationTimer);const generation=++this.translationGeneration;this.translationPreview='';this.translationTicket='';
+    // Only infer from an adopted literal, never from unconverted pinyin.
+    if(this.literalDraft){
+      if(/[ぁ-ゖァ-ヺｦ-ﾝ]/.test(this.raw))this.sourceLanguage='ja';
+      else if(/[가-힣ㄱ-ㅣ]/.test(this.raw))this.sourceLanguage='ko';
+      else if(/[㐀-鿿]/.test(this.raw))this.sourceLanguage='zh';
+      else if(/[a-zA-Z]/.test(this.raw))this.sourceLanguage='en';
+    }
+    if(!this.proConfig.translation||!this.raw||Array.from(this.raw).length>1024||this.sourceLanguage===this.targetLanguage){
+      this.translationStatus=!this.raw?'':this.sourceLanguage===this.targetLanguage?'请选择不同语言':Array.from(this.raw).length>1024?'翻译原文不能超过1024个字符':'';
+      this.paintStudio();return;
+    }
     const result=await this.command({command:'plan_translation',scope:this.scope,source:this.sourceLanguage,target:this.targetLanguage},true,false);const queued=result.events.find(e=>e.event==='translation_queued');if(!queued?.ticket)return;
     const ticket=queued.ticket;const source=this.raw;const focus=this.focus;this.translationStatus='等待翻译（350ms防抖）';this.paintStudio();
-    this.translationTimer=setTimeout(()=>{this.enqueue(async()=>{
-      if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus||this.translating)return;
+    const start=():void=>{this.enqueue(async()=>{
+      if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus||(active&&!active()))return;
+      // Resume only the latest plan; a stale reply must never re-plan it as a preview.
+      if(this.translating){this.waitingTranslation=start;return;}
       await this.call('state',JSON.stringify((await this.capture()).state));const frame=JSON.stringify({version:1,request:String(++this.request),command:{command:'claim_translation',ticket}});this.translating=true;this.translationStatus='翻译中';this.paintStudio();
       const work=this.proConfig.translation_cloud?(this.cloudTranslate?this.cloudTranslate(this.handle,frame):Promise.reject(Error('provider_unavailable'))):this.native('translate_local',this.handle,frame);
-      work.then((wire:string)=>{const r:TranslationReply=JSON.parse(wire) as TranslationReply;return r.ok?(this.proConfig.translation_cloud?r.value:r.text):undefined;}).catch(()=>undefined).then((value:string|undefined)=>{this.translating=false;this.enqueue(async()=>{if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus){if(this.raw&&!this.translationPaused)await this.queueTranslation();return;}
+      work.then((wire:string)=>{const r:TranslationReply=JSON.parse(wire) as TranslationReply;return r.ok?(this.proConfig.translation_cloud?r.value:r.text):undefined;}).catch(()=>undefined).then((value:string|undefined)=>{this.translating=false;this.waitingTranslation?.();this.waitingTranslation=undefined;this.enqueue(async()=>{if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus){return;}
         await this.call('state',JSON.stringify((await this.capture()).state));const published=await this.command({command:'publish_translation',ticket,text:value||null},true,false);
-        if(published.events.some(e=>e.event==='translation_preview')){this.translationTicket=ticket;this.translationPreview=value||'';this.translationStatus=value?'译文仅预览，点击上屏':'翻译不可用，原文保留';}else this.translationStatus='译文已过期，原文保留';this.paintStudio();
+        if(published.events.some(e=>e.event==='translation_preview')){
+          if(active&&value){
+            this.translationStatus='';
+            await this.writeTranslation(ticket,()=>active()&&generation===this.translationGeneration&&source===this.raw);return;
+          }
+          this.translationTicket=ticket;this.translationPreview=value||'';this.translationStatus=value?'译文仅预览，点击上屏':'翻译不可用，原文保留';}else this.translationStatus='译文已过期，原文保留';this.paintStudio();
       });});
-    });},(queued.delay_ms||350)+30);
+    });};
+    this.translationTimer=setTimeout(start,(queued.delay_ms||350)+30);
   }
   private t9Source:string='';
-  private async query(sequence:number,translate:boolean=true):Promise<void>{
+  private async query(sequence:number,translate:boolean=true,preferredTail:string='',activeSend?:()=>boolean):Promise<void>{
+    // Advance only on consecutive, single-letter extensions of this draft.
+    if (!this.fullSpelling() || !/^[a-z]{1,32}$/.test(this.raw)) this.resetPrefixes();
+    else {
+      if (sequence !== this.prefixSequence + 1 || this.raw.length !== this.prefixSource.length + 1 ||
+        !this.raw.startsWith(this.prefixSource)) this.prefixLeaders.clear();
+      this.prefixSequence = sequence; this.prefixSource = this.raw;
+    }
     if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))&&!this.configuredDigitSnippet(this.raw)){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
     if(!this.raw)this.draftCursor=-1;
-    if(translate)await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
+    if(translate)await this.queueTranslation(activeSend);if(!this.raw){await this.predict();return;}const source=this.raw;
+    // Keep every queued edit, but skip planning an already superseded spelling.
+    if (this.closed || sequence !== this.sequence) return;
     // Mixed Han + pinyin drafts (produced by an earlier segment adoption)
     // cannot enter the actor plan: decode the trailing spelling locally and
     // offer segment rows only. Candidate 0 stays the raw draft.
@@ -652,20 +764,32 @@ export class ImeLiveController {
         if (!hanCount(label) || !suffix.endsWith(tail) || tail.length >= suffix.length) continue;
         const row: LiveRow = {id:`segment:${index++}`, text:label, revision:this.revision};
         this.segments.set(row, {source:source, tail:tail});
-        rows.push(row);
+        if (preferredTail && label === preferredTail && !tail) rows.splice(1, 0, row);
+        else rows.push(row);
       }
       this.segmentSource = source; this.segmentRevision = this.revision;
-      this.rows = rows; this.render(source, rows, '事务候选');
+      const grouped = sentenceGroups(rows.slice(1), (row: LiveRow): string => row.text, true);
+      this.rows = [rows[0], ...grouped]; this.render(source, this.rows, '事务候选');
       return;
     }
     const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
-      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
-      let choices: Map<string, string> = new Map<string, string>();
-      if (this.segmentDecoder && this.fullSpelling() && /^[a-z'][a-z']*$/.test(source)) {
-        try { choices = await this.segmentDecoder(source); } catch (_) { choices = new Map<string, string>(); }
+      let choices = new Map<string, string>();
+      const segment = this.fullSpelling() && /^[a-z']+$/.test(source) ? this.segmentDecoder : undefined;
+      // Share only this plan’s exact query. Never reuse a tail from a shorter spelling.
+      for (const query of plan.queries || []) {
+        if (this.closed || sequence !== this.sequence) return;
+        try {
+          const sink = segment && query === source ? choices : undefined;
+          results.push((await this.decoder(query, sink)).slice(0, 16));
+        } catch (_) { results.push([]); }
       }
+      if (this.closed || sequence !== this.sequence) return;
+      if (segment && !choices.size) {
+        try { choices = await segment(source); } catch (_) { choices = new Map<string, string>(); }
+      }
+      if (this.closed || sequence !== this.sequence) return;
       const packTerm = this.externalPackTerm(source);
       const packAdded = !!packTerm && !this.english && !this.literalDraft &&
         !results.some((row: string[]) => row.includes(packTerm)) && results.length > 0 && results[0].length < 16;
@@ -681,10 +805,14 @@ export class ImeLiveController {
             { raw: source, text: packTerm, revision: packRow.revision });
         }
         if(this.raw===source){this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
-        // Append local segment rows for partial-consumption labels the actor
-        // did not publish as whole candidates. Actor rows stay first and
-        // unchanged; segment rows carry no actor id and no client grant.
+        // Keep actor order and the preferred row. Only validated local prefixes
+        // may move after the leader; their object identity is the selection key.
         if(this.raw===source && choices.size){
+          const leader = this.rows[0]?.text;
+          if (this.prefixSource === source && this.prefixSequence === sequence && sequence === this.sequence &&
+            leader && choices.get(leader) === '' && hanCount(leader) >= 2 && hanCount(leader) <= 4) {
+            this.prefixLeaders.set(source, leader);
+          }
           const published = new Set<string>(this.rows.filter((r:LiveRow)=>!r.id.startsWith('segment:')).map((r:LiveRow)=>r.text));
           const local: LiveRow[] = []; let index = 0;
           for (const [label, tail] of choices) {
@@ -693,18 +821,44 @@ export class ImeLiveController {
             this.segments.set(row, {source:source, tail:tail});
             local.push(row);
           }
-          if (local.length) { this.segmentSource = source; this.segmentRevision = this.revision; this.rows = this.rows.concat(local); this.render(this.raw, this.rows, '事务候选'); }
+          if (local.length || this.prefixLeaders.size) {
+            const front: LiveRow[] = [];
+            if (this.rows.length >= 2 && hanCount(this.rows[0].text) >= 4 &&
+              choices.get(this.rows[0].text) === '' && choices.get(this.rows[1].text) === '') {
+              const spans: SelectionRow[] = this.rows.slice(0, 2).map((r: LiveRow): SelectionRow =>
+                ({ text: r.text, consume_end: source.length }));
+              for (const r of local) {
+                const segment = this.segments.get(r);
+                if (segment) spans.push({ text: r.text, consume_end: source.length - segment.tail.length });
+              }
+              for (const prefix of sentencePrefixes(spans, source, this.pinyinComplete, this.prefixLeaders)) {
+                let row = local.find((r: LiveRow): boolean => r.text === prefix.text);
+                if (!row && !published.has(prefix.text) && !choices.has(prefix.text)) {
+                  // Only the text and verified boundary survive. Bind a fresh local row.
+                  row = {id:`segment:${index++}`, text:prefix.text, revision:this.revision};
+                  this.segments.set(row, {source:source, tail:source.slice(prefix.consume_end)});
+                }
+                if (row) front.push(row);
+              }
+            }
+            if (!front.length && !local.length) return;
+            this.segmentSource = source; this.segmentRevision = this.revision;
+            this.rows = front.length ? this.rows.slice(0, 1).concat(front, this.rows.slice(1),
+              local.filter((r: LiveRow): boolean => !front.includes(r))) : this.rows.concat(local);
+            this.rows = sentenceGroups(this.rows, (row: LiveRow): string => row.id.startsWith('t9:') ? '' : row.text);
+            this.render(this.raw, this.rows, '事务候选');
+          }
         }
       });
     };decode().catch(()=>{});
   }
-  private async drain(focus:number, applied?:(grant:LiveGrant,after:LiveSnapshot)=>void):Promise<void>{
+  private async drain(focus:number, applied?:(grant:LiveGrant,after:LiveSnapshot)=>void,active?:()=>boolean):Promise<void>{
     const grant=(await this.call('take','')).write;if(!grant)return;
     let receipt:LiveReceipt;
     try{receipt=await this.port.execute(grant,async snapshot=>{
-      if(this.closed||focus!==this.focus)return false;
+      if(this.closed||focus!==this.focus||(active&&!active()))return false;
       const reply:Outer=JSON.parse(await this.native('claim',this.handle,JSON.stringify({token:grant.token,state:snapshot.state,grant}))) as Outer;
-      return !this.closed&&focus===this.focus&&reply.ok;
+      return !this.closed&&focus===this.focus&&reply.ok&&(!active||active());
     });}catch(_){receipt={outcome:'outcome_unknown',replaced:''};}
     // Persist Unknown before *any* native state/ack call or renderer can fail.
     if(receipt.outcome==='outcome_unknown')this.blocked=true;
@@ -774,11 +928,16 @@ export class ImeLiveController {
     }
     for(const event of response.events){if(event.event==='state'){
       if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
-      if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw)this.draftCursor=-1;
+      if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw){this.draftCursor=-1;this.resetPrefixes();}
         if (paint) {
           this.spellingSnapshot = undefined;
           if (this.fullSpelling() && /^[a-z]+$/.test(this.raw)) {
-            const ordered = spellingRows(this.raw, s.candidates, (c: Candidate): string => c.text, this.pinyinComplete);
+            const label = (c: Candidate): string => c.text;
+            const end = (c: Candidate): number | undefined => c.consume_end;
+            const nativeRows = spellingRows(this.raw, s.candidates, label, this.pinyinComplete);
+            const grouped = sentenceGroups(nativeRows, label, false, this.raw.length, end);
+            const ordered = s.preferred === '0' || (!!this.segmentDecoder && s.candidates.length <= 16) ? grouped :
+              sentencePage(nativeRows, grouped, label, this.raw.length, end);
             if (ordered.length !== s.candidates.length || ordered.some((c, i) => c !== s.candidates[i])) {
               this.spellingSnapshot = { raw: s.raw, preferred: s.preferred, revision: s.revision, candidates: ordered };
             }

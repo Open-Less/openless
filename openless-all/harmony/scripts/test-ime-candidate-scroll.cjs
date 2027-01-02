@@ -10,26 +10,46 @@ function between(text, start, end) {
   return text.slice(from, to);
 }
 const candidate = between(source, 'struct Candidates {', '\n@Component\nexport struct ImeExpandedCandidates');
-const paging = between(source, '  private page(direction:', '  private lastLocked()');
-const Pager = Function(stripTypeScriptTypes(`class Pager { ${paging} }`) + '; return Pager;')();
+const paging = between(source, '  private candidatePitch()', '  @Builder railIcon(');
+let loads = 0;
+const Pager = Function('session', stripTypeScriptTypes(`const Curve = { EaseOut: 'ease-out' }; class Pager { ${paging} }`) + '; return Pager;')({
+  loadMoreCandidates() { loads++; }
+});
 const pager = new Pager();
 pager.viewportHeight = 207;
 let offset = 276; // Finger drag, independent of the last button tap.
 pager.scroller = {
+  isAtEnd: () => offset >= 506,
   currentOffset: () => ({ yOffset: offset }),
-  scrollTo: ({ yOffset }) => { offset = Math.min(506, Math.max(0, yOffset)); },
+  scrollTo: ({ yOffset, animation }) => {
+    assert.deepEqual(animation, pager.reducedMotion ? false : { duration: 160, curve: 'ease-out' });
+    offset = Math.min(506, Math.max(0, yOffset));
+  },
 };
 pager.page(1);
-assert.equal(offset, 460, 'next page starts from the finger scroll position');
+assert.equal(offset, 276 + 5 * 40, 'next page starts from the finger scroll position');
 for (let i = 0; i < 5; i++) pager.page(1);
 pager.page(-1);
-assert.equal(offset, 322, 'one Up always moves away from the lower edge');
+assert.equal(offset, 506 - 5 * 40, 'one Up always moves away from the lower edge');
 pager.viewportHeight = 145;
+pager.reducedMotion = true;
 pager.page(-1);
-assert.equal(offset, 184, 'compact keyboard moves only three complete rows');
+assert.equal(offset, 306 - 3 * 40, 'compact keyboard moves only three complete rows');
+pager.viewportHeight = 317;
+offset = 0;
+pager.page(1);
+assert.ok(Math.abs(offset - 317) < 1e-6, 'six fractional rows fill the tall viewport');
+pager.page(-1);
+assert.ok(offset < 1e-6);
 offset = 20;
 pager.page(-1);
 assert.equal(offset, 0);
+loads = 0;
+pager.scroller.isAtEnd = () => true; // Filtered grid shorter than its viewport.
+pager.page(-1);
+assert.equal(loads, 0);
+pager.page(1);
+assert.equal(loads, 1, 'Down requests a continuation even without a new reach-end event');
 const methods = between(candidate, '  private baseLabels()', '  private choose(') +
   between(candidate, '  private removeActive', '  private touch(') +
   between(candidate, '  private touch(', '  private fontVp()') +
@@ -55,13 +75,34 @@ class Rail {
 }
 return new Rail();
 }`);
-const rail = Function('TouchType', 'session', `${js}; return createRail();`)(
-  { Down: 0, Move: 1, Up: 2, Cancel: 3 }, { actorCandidateLabel: (row) => row.text });
+const rail = Function('TouchType', 'session', 'imeStorage', `${js}; return createRail();`)(
+  { Down: 0, Move: 1, Up: 2, Cancel: 3 }, { actorCandidateLabel: (row) => row.text },
+  { get: key => key === 'touchEpoch' ? 1 : undefined });
+// Isolate display filtering from decoder limits; preserve source indices across T9 controls.
+const grid = new rail.constructor();
+grid.expanded = true;
+grid.words = Array.from({ length: 72 }, (_, i) => String.fromCodePoint(0x4e00 + i));
+assert.equal(grid.visibleLabels().length, 72);
+grid.live = true;
+grid.rows = grid.words.map((text, i) => ({ id: String(i + 1), text }));
+grid.rows.splice(16, 0, { id: 't9:ni', text: 'ni' });
+grid.rows.push({ id: 'segment:0', text: '你' });
+assert.equal(grid.visibleLabels().length, 73);
+assert.deepEqual(grid.visibleLabels().at(-1), { index: 73, text: '你' });
+grid.singleOnly = true;
+assert.equal(grid.visibleLabels().length, 73);
 rail.words = ['你', '你好世界', 'longword'];
 rail.candidateSourceChanged();
 assert.deepEqual(rail.visibleLabels().map((item) => item.index), [0, 1, 2]);
 const widths = rail.visibleLabels().map((item) => rail.chipWidth(item));
 assert.ok(widths[0] !== widths[1], 'candidate chips keep label-dependent widths');
+rail.trackWidth = 480;
+assert.equal(rail.spanWidth('你好'), 80);
+assert.equal(rail.spanWidth('你好世界'), 160);
+assert.ok(rail.wide('长'.repeat(30)));
+rail.trackWidth = 200;
+assert.equal(rail.cell(), 200 / 3);
+rail.trackWidth = 100;
 assert.ok(widths.reduce((sum, width) => sum + width, 0) > rail.trackWidth,
   'candidate content extends beyond one viewport');
 
@@ -144,12 +185,13 @@ assert.match(candidate, /Row\(\{ space: 2 \}\)[\s\S]*ForEach\(this\.visibleLabel
 assert.match(candidate, /\.enablePaging\(false\)/);
 assert.match(candidate, /\.edgeEffect\(EdgeEffect\.Spring\)/);
 assert.match(candidate, /onReachEnd\(\(\) => \{ if \(!this\.live\) session\.loadMoreCandidates\(\) \}\)/);
-assert.match(candidate, /\.onClick\(\(\) => this\.choose/);
+assert.equal(candidate.split('.onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))').length - 1, 3);
 assert.match(candidate, /\.onTouch\(\(e: TouchEvent\) => this\.touch/);
 assert.match(candidate, /if \(Date\.now\(\) - this\.suppressedClickAt < 400\) return/);
 assert.doesNotMatch(candidate, /stripScroller\.isScrolling\(\)/, 'Scroller has no scrolling-state API; drag suppression covers its synthesized click');
 assert.match(candidate, /Blank\(\)\.width\(Math\.max\(0, this\.trackWidth \/ 2 - 4\)\)/, 'half-viewport tail lets the last candidate reach the left-hand resting position');
 assert.match(candidate, /@LocalStorageProp\('imeReducedMotion'\) reducedMotion/);
 assert.match(candidate, /\.scale\(\{ x: this\.pressedIndex === item\.index && !this\.reducedMotion/);
-assert.match(candidate, /\.shadow\(item\.index === 0 \|\| this\.pressedIndex === item\.index/);
+assert.ok(candidate.includes('.backgroundColor(item.index === 0 || this.pressedIndex === item.index ? ImeTheme.key : Color.Transparent)'));
+assert.match(candidate, /\.shadow\(this\.pressedIndex === item\.index\s+\? \{ radius: 5,[^\n]+\s+: \{ radius: 0, color: Color\.Transparent/);
 console.log('IME candidate rail PASS: continuous variable-width scroll, append/replacement reset, tap/drag arbitration, edge fetch and reduced-motion press feedback');

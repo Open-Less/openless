@@ -103,7 +103,7 @@ function host() {
     ...policy,
     ...load(source('ImeTools.ets')),
     ...load(source('ImeFuzzyPinyin.ts')),
-    ImeVocabulary: class {},
+    ImeVocabulary: class { clearChain() {} },
     idiomFocusChanged() {},
     medicalFocusChanged() {},
     medicalFirstWordSync: () => '',

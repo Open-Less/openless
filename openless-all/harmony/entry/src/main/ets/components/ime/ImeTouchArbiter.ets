@@ -35,6 +35,7 @@ class Contact {
 
 // Frequent continuations only. An unknown or completed context is neutral.
 function continuations(raw: string): string {
+  if (!raw) return ''
   const tail = raw.slice(-2).toLowerCase()
   if (['zh', 'ch', 'sh'].includes(tail)) return 'iaueo'
   if (['an', 'en', 'in', 'on'].includes(tail)) return 'g'
@@ -87,7 +88,13 @@ export class ImeTouchArbiter {
   letter(x: number, y: number): boolean {
     const key = this.hit(x, y, '')
     if (!key || key.code.length !== 1) return false
-    return key.code >= 'a' && key.code <= 'z'
+    if (!(key.code >= 'a' && key.code <= 'z')) return false
+    // 小艺互斥要求：手写只能从字母键本键启动，手指落到键缝或空格行不能误判成字母。
+    const w = Number(key.area.width), h = Number(key.area.height)
+    if (!(w > 0) || !(h > 0)) return false
+    const dx = Math.abs(x - Number(key.area.globalPosition.x) - w / 2)
+    const dy = Math.abs(y - Number(key.area.globalPosition.y) - h / 2)
+    return dx <= w * 0.42 && dy <= h * 0.42
   }
 
   private hit(x: number, y: number, raw: string): KeyTarget | undefined {
@@ -113,16 +120,11 @@ export class ImeTouchArbiter {
 
   private down(p: TouchObject, raw: string, multi: boolean, delay: number, symbols: boolean): void {
     if (this.active.has(p.id)) return
-    const key = this.hit(p.windowX, p.windowY, raw)
-    if (!key) return
-    const c = new Contact(key, p)
-    c.multi = multi || this.active.size > 0
+    // A second finger in a gutter also interrupts a single-finger gesture.
     this.active.forEach((other: Contact) => {
-      if (other.popup && other.key.choice) {
-        other.key.choice('cancel', 0, 0)
+      if (other.popup || other.swipe) {
+        if (other.popup) other.key.choice?.('cancel', 0, 0)
         other.cancelled = true
-      }
-      if (other.swipe) {
         other.popup = false
         other.swipe = false
         other.key.press(true, false)
@@ -130,13 +132,18 @@ export class ImeTouchArbiter {
       other.multi = true
       clearTimeout(other.timer)
     })
+    const key = this.hit(p.windowX, p.windowY, raw)
+    if (!key) return
+    const c = new Contact(key, p)
+    c.multi = multi || this.active.size > 0
     this.active.set(p.id, c)
     this.order.push(c)
     key.press(true, false)
     const hold = key.hold
     if (!c.multi && (hold || key.choice || (symbols && key.holdSecondary))) {
       c.timer = setTimeout(() => {
-        if (this.active.get(p.id) !== c || c.multi || c.swipe) return
+        if (this.active.get(p.id) !== c || c.multi || c.swipe || c.timer === -1) return
+        c.timer = -1
         if (hold) {
           c.held = true
           hold()
@@ -151,13 +158,18 @@ export class ImeTouchArbiter {
     }
   }
 
-  private release(id: number, c: Contact): void {
+  private release(id: number, c: Contact, waitForPeers: boolean = false): void {
     clearTimeout(c.timer)
     this.active.delete(id)
     c.done = true
     if (!this.order.some((other: Contact) => !other.done && other.key.id === c.key.id)) {
       c.key.press(false, false)
     }
+    if (waitForPeers && this.active.size > 0) return
+    this.flushReleased()
+  }
+
+  private flushReleased(): void {
     // Overlapping taps can lift in reverse order, including two on the same key.
     while (this.order.length && this.order[0].done) {
       const first = this.order.shift()!
@@ -177,29 +189,46 @@ export class ImeTouchArbiter {
     this.order = []
   }
 
-  touch(e: TouchEvent, raw: string, threshold: number, delay: number = 350): void {
+  private cancelContact(id: number): void {
+    const contact = this.active.get(id)
+    if (!contact) return
+    if (contact.popup) contact.key.choice?.('cancel', 0, 0)
+    contact.cancelled = true
+    this.release(id, contact)
+  }
+
+  hasContacts(): boolean { return this.active.size > 0 }
+
+  touch(e: TouchEvent, raw: string, threshold: number, delay: number = 350, waitForPeers: boolean = false): void {
     if (e.type === TouchType.Cancel) {
-      if (!e.changedTouches.length) this.cancel()
+      // A final cancel must not flush taps queued behind the last contact.
+      if (!e.changedTouches.length || (!e.touches.length &&
+        e.changedTouches.some((p: TouchObject) => this.active.has(p.id)))) this.cancel()
       else e.changedTouches.forEach((point: TouchObject) => {
-        const contact = this.active.get(point.id)
-        if (contact) {
-          if (contact.popup) contact.key.choice?.('cancel', 0, 0)
-          contact.cancelled = true
-          this.release(point.id, contact)
-        }
+        this.cancelContact(point.id)
       })
       return
     }
     e.changedTouches.forEach((p: TouchObject) => {
       if (e.type === TouchType.Down) {
         this.down(p, raw, e.touches.length > 1, delay, threshold > 0)
+        // A third press starts a rolling chord. Publish the released prefix
+        // without waiting for both thumbs to leave the keyboard.
+        if (waitForPeers && this.order.length > 2) this.flushReleased()
         return
       }
       const c = this.active.get(p.id)
       if (!c) return
+      if (!Number.isFinite(p.windowX) || !Number.isFinite(p.windowY)) {
+        this.cancelContact(p.id)
+        return
+      }
       if (c.popup) c.key.choice?.('move', p.windowX, p.windowY)
       const dx = Math.abs(p.windowX - c.x), up = c.y - p.windowY
-      if (dx > 8 || Math.abs(up) > 8) clearTimeout(c.timer)
+      if (c.timer !== -1 && (dx > 8 || Math.abs(up) > 8)) {
+        clearTimeout(c.timer)
+        c.timer = -1
+      }
       if (!c.popup && !c.multi && !c.held && threshold > 0) {
         const swipe = up >= threshold && up > dx * 1.4
         if (swipe !== c.swipe && (swipe || up < threshold * 0.55)) {
@@ -207,7 +236,9 @@ export class ImeTouchArbiter {
           c.key.press(true, swipe)
         }
       }
-      if (e.type === TouchType.Up) this.release(p.id, c)
+      if (e.type === TouchType.Up) this.release(p.id, c, waitForPeers)
     })
+    // An incomplete final Up must not leave a pressed key or a pending hold timer.
+    if (e.type === TouchType.Up && !e.touches.length && this.active.size > 0) this.cancel()
   }
 }

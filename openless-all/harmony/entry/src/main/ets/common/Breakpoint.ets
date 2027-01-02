@@ -1,4 +1,5 @@
-import { window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
+import { usesFoldHalf, usesFoldRail } from './FoldNavigation';
 
 /** Huawei recommended window-width boundaries (xs folds into compact sm).
  * https://developer.huawei.com/consumer/cn/doc/best-practices-V5/bpta-multi-device-bp-practice-V5
@@ -39,19 +40,62 @@ export class WindowWatcher {
   private initialized: boolean = false;
   private generation: number = 0;
   private sizeListener?: (size: window.Size) => void;
+  private foldListener?: () => void;
 
   value(): string {
     return this.current;
   }
 
-  start(target: window.Window, onChange: (bp: string, shortWindow: boolean, portrait: boolean) => void): void {
+  start(target: window.Window, onChange: (bp: string, shortWindow: boolean, portrait: boolean) => void,
+    onRail?: (rail: boolean, leftEdge: boolean, half?: boolean) => void): void {
     this.stop();
     this.win = target;
     this.callback = onChange;
     const generation: number = this.generation;
+    if (onRail !== undefined) {
+      let previous: boolean | undefined = undefined;
+      let previousLeft = false;
+      let previousHalf: boolean | undefined = undefined;
+      const refresh = (): void => {
+        if (generation !== this.generation || this.win !== target) return;
+        let rail = false;
+        let leftEdge = false;
+        let half = false;
+        try {
+          if (display.isFoldable()) {
+            const screen = display.getDefaultDisplaySync();
+            const properties = target.getWindowProperties();
+            if (properties.displayId === screen.id) {
+              const mode = display.getFoldDisplayMode();
+              const status = display.getFoldStatus();
+              rail = usesFoldRail(true, mode, status, screen.width, screen.height);
+              const rect = properties.windowRect;
+              half = usesFoldHalf(true, mode, status, screen.width, screen.height, rect.width, rect.height);
+              // Compare physical margins: unequal split panes need not be half a display.
+              if (rail && rect.width > 0 && rect.left >= 0 && rect.left < screen.width - rect.left - rect.width) {
+                try { leftEdge = target.getWindowStatus() === window.WindowStatusType.SPLIT_SCREEN; } catch (_) {}
+              }
+            }
+          }
+        } catch (_) { rail = false; }
+        if (previous === rail && previousLeft === leftEdge && previousHalf === half) return;
+        previous = rail;
+        previousLeft = leftEdge;
+        previousHalf = half;
+        onRail(rail, leftEdge, half);
+      };
+      this.foldListener = refresh;
+      try { target.on('windowRectChange', refresh); } catch (_) {}
+      try { target.on('windowStatusChange', refresh); } catch (_) {}
+      try { display.on('foldDisplayModeChange', refresh); } catch (_) {}
+      try { display.on('foldStatusChange', refresh); } catch (_) {}
+      try { display.on('change', refresh); } catch (_) {}
+      refresh();
+    }
     this.sizeListener = (size: window.Size): void => {
       // An already queued event from a destroyed/replaced window is obsolete.
       if (generation !== this.generation || this.win !== target) return;
+      this.foldListener?.();
       this.apply(size.width, size.height);
     };
     try {
@@ -65,6 +109,14 @@ export class WindowWatcher {
 
   stop(): void {
     this.generation++;
+    if (this.foldListener !== undefined) {
+      try { this.win?.off('windowRectChange', this.foldListener); } catch (_) {}
+      try { this.win?.off('windowStatusChange', this.foldListener); } catch (_) {}
+      try { display.off('foldDisplayModeChange', this.foldListener); } catch (_) {}
+      try { display.off('foldStatusChange', this.foldListener); } catch (_) {}
+      try { display.off('change', this.foldListener); } catch (_) {}
+      this.foldListener = undefined;
+    }
     if (this.win !== undefined && this.sizeListener !== undefined) {
       try {
         this.win.off('windowSizeChange', this.sizeListener);

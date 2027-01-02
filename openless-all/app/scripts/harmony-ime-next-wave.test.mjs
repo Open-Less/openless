@@ -173,10 +173,14 @@ test('empty active candidate source or cleared preedit resets expansion before r
     expandedView.compositionChanged();
     assert.deepEqual(plain([expandedStore.get('expandedSingleOnly'), expandedStore.get('expandedFilterPrefix'), expandedStore.get('expandedFilterCandidates')]), [false, '', []]);
     const headerView = regressionProbe(member(headerRegion, 'compositionChanged'));
-    Object.assign(headerView, {draft: '', panel: '候选', editing: true, tappedBoundary: 1, followCaret() {}});
+    Object.assign(headerView, {draft: '', panel: '候选', editing: true, tappedBoundary: 1, followCaret() {},
+      charWidthRevision: 0, charWidths: [12, 7], mapCache: {display: 'ni'},
+      displayMap() { this.mapCache = {display: this.draft}; return this.mapCache; }});
     headerView.compositionChanged();
+    assert.equal(headerView.charWidths.length, 0);
     headerView.draft = 'hao';
     headerView.compositionChanged();
+    assert.deepEqual(plain(headerView.charWidths), [0, 0, 0]);
     assert.equal(headerView.panel, '');
   }
   assert.ok(headerBar.includes("@LocalStorageLink('actorRows') @Watch('candidateSourceChanged')"));
@@ -471,7 +475,7 @@ test('clipboard delete confirmation pins IDs, rejects stale owners and never del
   // Real component moved from InputMethodPanel to ImeClipboard (see
   // harmony/entry/src/main/ets/components/ime/ImeClipboard.ets): extract its
   // real confirm/settle/consume methods and real onClick wiring, driven via
-  // the real getUIContext().showAlertDialog options (primaryButton=取消,
+  // the inline removal prompt options (primaryButton=取消,
   // secondaryButton=删除/清空). Fake session below is test-only surface.
   const clipboard = readFileSync(new URL('ets/components/ime/ImeClipboard.ets', root), 'utf8');
   assert.ok(clipboard.includes('.onClick(() => this.confirmClipboardRemoval(item.id))'), 'single-delete onClick in ImeClipboard actions');
@@ -486,7 +490,8 @@ test('clipboard delete confirmation pins IDs, rejects stale owners and never del
     ${member(clipboard,'aboutToDisappear','')}
   }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
     {exports,session:{clipboardHistoryEpoch:()=>historyEpoch,bindingVersion:()=>editorEpoch,deleteClipboardItem:id=>calls.push(['delete',id]),clearClipboardHistory:ids=>calls.push(['clear',Array.from(ids)]),setClipboardPanelVisible:()=>{},cancelClipboardPreview:()=>{}}});
-  const probe=new exports.Probe();probe.getUIContext=()=>({showAlertDialog:options=>dialogs.push(options)});
+  const probe=new exports.Probe();
+  Object.defineProperty(probe,'removalPrompt',{set(value){if(value) dialogs.push(value)}});
   // Page guard at ask time: wrong panel never opens a dialog.
   probe.panel='';probe.confirmClipboardRemoval('a');assert.equal(dialogs.length,0);probe.panel='剪贴板';
   probe.confirmClipboardRemoval();assert.deepEqual(calls,[]);
@@ -837,4 +842,17 @@ test('preedit display tap (pinyinBar pillTouch) only moves the caret, never comm
   probe.pillTouch({ type: TouchTypeMock.Down, changedTouches: [{ x: 24, y: 5 }] });
   probe.pillTouch({ type: TouchTypeMock.Cancel, changedTouches: [{ x: 24, y: 5 }] });
   assert.deepEqual(moved, [2], 'Cancel does not move the caret');
+  const finger = (type, id, count = 1) => probe.pillTouch({ type,
+    touches: Array.from({ length: count }, (_, i) => ({ id: i })), changedTouches: [{ id, x: 2, y: 5 }] });
+  finger(TouchTypeMock.Down, 0);
+  probe.pillTouch({ type: TouchTypeMock.Cancel, changedTouches: [] });
+  finger(TouchTypeMock.Up, 0, 0);
+  assert.deepEqual(moved, [2], 'empty cancel invalidates a delayed up');
+  finger(TouchTypeMock.Down, 0); finger(TouchTypeMock.Up, 1, 0);
+  assert.deepEqual(moved, [2], 'a different finger cannot finish the tap');
+  finger(TouchTypeMock.Down, 0); finger(TouchTypeMock.Down, 1, 2);
+  finger(TouchTypeMock.Up, 1); finger(TouchTypeMock.Up, 0, 0);
+  assert.deepEqual(moved, [2], 'two-finger contact cancels the tap');
+  finger(TouchTypeMock.Down, 0); finger(TouchTypeMock.Up, 0, 0);
+  assert.deepEqual(moved, [2, 0], 'fresh tap works after cancellation');
 });

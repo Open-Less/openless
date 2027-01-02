@@ -32,6 +32,9 @@
         // picker instead of stacking abilities.
         "exported": true,
         "launchType": "singleton",
+        // 拍照完成后能力退后台复用（单例），失败兜底终止时不留任务快照，
+        // 避免最近任务/返回栈落到本应用首页（输入法内拍照跳回应用）。
+        "removeMissionAfterTerminate": true,
         // 悬浮拉起：辅助窗口需由 UIAbility 承载（cameraPicker.pick 仅接受
         // UIAbility 上下文），但不应占满全屏/抢宿主输入焦点。声明支持悬浮窗
         // （2in1/平板自由窗口形态），启动背景用全透明色，加载前不闪不透明底；
@@ -112,8 +115,14 @@
       {
         "name": "ohos.permission.VIBRATE"
       },
-      // 拍照输入走系统 cameraPicker.pick（华为文档：无需申请相机权限），
-      // 不声明 ohos.permission.CAMERA。
+      {
+        "name": "ohos.permission.CAMERA",
+        "reason": "$string:camera_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility", "OpenLessInputMethod"],
+          "when": "inuse"
+        }
+      },
       {
         "name": "ohos.permission.MICROPHONE",
         "reason": "$string:microphone_reason",

@@ -1,0 +1,13 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const component = name => fs.readFileSync(path.join(__dirname, "../entry/src/main/ets/components/ime", name + ".ets"), "utf8");
+const key = component("ImeKey");
+const shift = key.split("else if (this.shiftState >= 0) {")[1].split("} else")[0];
+assert.ok(shift.includes(".stroke(this.shiftState ? $r('app.color.c_accent_sky') : this.ink())"));
+assert.ok(shift.includes(".fill(this.shiftState ? $r('app.color.c_accent_sky') : Color.Transparent)"));
+assert.ok(shift.split("this.shiftState === 2")[1].includes(".fill($r('app.color.c_accent_sky'))"));
+const symbols = component("ImeSymbolKeyboard");
+const board = symbols.split("Scroll(this.symbolScroller)")[1].split(".onDidScroll(")[0];
+assert.ok(board.includes(".scrollBar(BarState.Off)"));
+assert.ok(symbols.includes("this.pageArrow(-1)") && symbols.includes("this.pageArrow(1)"));

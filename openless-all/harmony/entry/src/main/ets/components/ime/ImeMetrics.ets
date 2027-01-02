@@ -121,6 +121,18 @@ export class ImeMetrics {
     const raw: number = keyHeight / ImeMetrics.DESIGN_KEY_HEIGHT;
     return Math.max(ImeMetrics.MIN_SCALE, Math.min(ImeMetrics.MAX_SCALE, raw));
   }
+  // Reserve two vp per side and half an em for the slash. Keep both spans
+  // on the same scale so changing language cannot move the key label.
+  static languageSize(base: number, scale: number, width: number): number {
+    const height = scale * ImeMetrics.DESIGN_KEY_HEIGHT;
+    const main = width >= 64 ? 21 : ImeMetrics.LANGUAGE;
+    const natural = ImeMetrics.scaled(base === ImeMetrics.LANGUAGE ? main : base, height);
+    if (!(width > 0)) return natural;
+    const advance = ImeMetrics.scaled(main, height) +
+      1.5 * ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, height);
+    if (advance <= width - 4) return natural;
+    return Math.max(1, Math.floor(natural * (width - 4) * 10 / advance) / 10);
+  }
   static scaled(base: number, keyHeight: number): number {
     return Math.round(base * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
   }

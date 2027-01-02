@@ -2,7 +2,7 @@ import { imeStorage, inputSession as session } from '../../inputmethod/InputSess
 import { ImeInk } from './ImeInk'
 import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
-import { ImeKey, ImeBottomRow } from './ImeKey'
+import { ImeKey, ImeBottomRow, ImeQuickToolKey } from './ImeKey'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 
@@ -13,6 +13,8 @@ const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·u
 export struct ImeQwertyKeyboard {
   @Link panel: string
   @Link keyboard: string
+  onAssistant: (name: string) => void = (_name: string) => {}
+  onMailAt: () => void = () => {}
   @Prop h: number = 44
   @Prop digits: boolean = true
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
@@ -21,8 +23,12 @@ export struct ImeQwertyKeyboard {
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
   @LocalStorageProp('voiceHolding') holding: boolean = false
   @LocalStorageProp('holdDelay') delay: number = 350
-  @LocalStorageProp('preedit') draft: string = ''
+  @LocalStorageProp('computerTarget') computerTarget: string = ''
+  @LocalStorageProp('preedit') localDraft: string = ''
+  @LocalStorageProp('computerRaw') computerRaw: string = ''
+  private get draft(): string { return this.computerTarget ? this.computerRaw : this.localDraft }
   private arbiter: ImeTouchArbiter = new ImeTouchArbiter()
+  @State private overlapping: boolean = false
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @LocalStorageProp('swipeDistance') distance: number = 26
   @LocalStorageProp('letterGestureMode') @Watch('cancelGesture') mode: string = 'NormalTap'
@@ -45,8 +51,8 @@ export struct ImeQwertyKeyboard {
       else this.arbiter.touch(e, '', 0)
       return
     }
-    const glide = this.live && this.mode === 'Glide'
-    const cursor = this.live && this.mode === 'SwipeCursor'
+    const glide = !this.computerTarget && this.live && this.mode === 'Glide'
+    const cursor = !this.computerTarget && this.live && this.mode === 'SwipeCursor'
     if ((glide || cursor) && this.gridWidth > 0) {
       if (e.touches.length > 1) {
         this.pointer = -1
@@ -120,7 +126,7 @@ export struct ImeQwertyKeyboard {
   private keyRows(): number { return this.digits ? 5 : 4 }
   // Reserve a little space between the toolbar and the first tablet row
   // inside the existing body, not outside the native panel.
-  private topGap(): number { return this.wide() && !this.isSplit() && this.h >= 44 ? 6 : 0 }
+  private topGap(): number { return this.wide() && this.keyboardWidth < 900 && !this.isSplit() && this.h >= 44 ? 6 : 0 }
   private rowHeight(): number {
     const rows = this.keyRows()
     const delta = (ImeMetrics.ROW_GAP - ImeMetrics.LEGACY_ROW_GAP) * (rows - 1) / rows
@@ -167,19 +173,18 @@ export struct ImeQwertyKeyboard {
     if (value.length === 1 && /^[A-Z]$/.test(value)) session.actorLiteral(value)
     else if (value.length === 1 && /^[a-z]$/.test(value)) session.insert(value)
     else session.insertSymbol(value)
+    if (value === '@' && !this.draft) this.onMailAt()
     if (this.shift === 1) this.shift = 0
   }
   @Builder letters(keys: string, tips: string, slot: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
-      // HM-V3: `hint` is ALWAYS the live gesture target (swipe-up digit/symbol
-      // and long-press choice). Keeping it empty for the top row when the
-      // digit row was shown also killed the hold-secondary path (ImeKey's
-      // holdSecondary is derived from hint). `hideHint` only hides the
-      // duplicate painted legend, exactly like Android ImeKeyLabels.secondary.
+      // Keep swipe-up available even when the number row removes the
+      // duplicated digit from the legend and long-press menu.
       ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key,
         hint: tips[i],
         hideHint: this.digits && '1234567890'.includes(tips[i]),
-        legend: this.legend(key), preview: true, slideChoices: true,
+        legend: this.legend(key), preview: true, slideChoices: true, suppressTapPreview: this.overlayEnabled(),
+        previewLetter: !this.zh && this.shift ? key.toUpperCase() : key,
         onChoice: (value: string) => this.inputChoice(value),
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
         glyphScale: this.keyScale(),
@@ -191,9 +196,18 @@ export struct ImeQwertyKeyboard {
   // manually split keyboards keep the extra key width for touch targets.
   private isSplit(): boolean { return this.layout === 'split' }
   private wide(): boolean { return this.keyboardWidth >= 588 }
+  private compactTools(): boolean { return this.layout === 'onehand' && this.keyboardWidth >= 360 }
   private halfWidth(): string { return this.wide() ? '40.5%' : '45%' }
   private lowerHalfWidth(): string { return this.wide() ? '43%' : '45%' }
-  private gap(): number { return this.wide() ? 8 : ImeMetrics.GAP }
+  private gap(): number { return this.layout === 'floating' ? 5 : (this.wide() ? 8 : ImeMetrics.GAP) }
+  private spacedCommands(): boolean {
+    return (this.layout === 'standard' && this.wide()) || this.compactTools() || (this.layout === 'floating' && this.keyboardWidth >= 320)
+  }
+  private commandWeight(backspace: boolean): number {
+    if (this.spacedCommands()) return 1.36
+    if (this.wide() || this.layout === 'onehand' || this.layout === 'floating') return 1.5
+    return backspace ? 1.85 : 1.5
+  }
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
     if (outcome.notice) {
@@ -213,7 +227,7 @@ export struct ImeQwertyKeyboard {
   @Builder splitDigits(digits: string) {
     Row({ space: this.gap() }) {
       ForEach(digits.split(''), (d: string) => {
-        ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
+        ImeKey({ label: d, preview: !this.overlayEnabled(), arbiter: this.arbiter, code: d, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
           labelSize: ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
       })
     }.width('100%').layoutWeight(1)
@@ -221,26 +235,30 @@ export struct ImeQwertyKeyboard {
 
   @Builder splitBottomLeft() {
     Row({ space: this.gap() }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: this.wide() ? 1.45 : 1, glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
       ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
         onResizeKeyboard: () => { this.panel = '键盘大小' }, tap: () => {} })
-      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, hint: this.zh ? '！' : '!', preview: true,
         weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.2, glyphScale: this.keyScale(), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.2, glyphScale: this.keyScale(), splitSpace: true, hold: 'voice',
         tap: () => session.space() })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitBottomRight() {
     Row({ space: this.gap() }) {
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: this.keyScale(), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: this.wide() ? 1.2 : 1.5, glyphScale: this.keyScale(), splitSpace: true, hold: 'voice',
         tap: () => session.space() })
-      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, hint: this.zh ? '？' : '?', preview: true,
         weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+      if (this.wide()) {
+        ImeQuickToolKey({ panel: $panel, iconScale: this.keyScale(), onAssistant: (name: string) => this.onAssistant(name) })
+          .layoutWeight(0.9)
+      }
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       // HM-X3: split-mode enter cap enlarged like the full-width one.
@@ -253,9 +271,9 @@ export struct ImeQwertyKeyboard {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (left) {
         Row({ space: this.gap() }) { this.letters('qwert', '12345', 'L') }.width(this.wide() ? '94.2%' : '100%').layoutWeight(1).alignSelf(ItemAlign.Start)
-        Row({ space: this.gap() }) { this.letters('asdfg', '~@#!%', 'L') }.width(this.wide() ? '94.2%' : '100%').layoutWeight(1).alignSelf(ItemAlign.End)
+        Row({ space: this.gap() }) { this.letters('asdfg', '~@#$%', 'L') }.width(this.wide() ? '94.2%' : '100%').layoutWeight(1).alignSelf(ItemAlign.End)
         Row({ space: this.gap() }) {
-          ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.2,
+          ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.35,
             shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
           this.letters('zxcv', "'/-_", 'L')
         }.width('100%').layoutWeight(1)
@@ -277,30 +295,56 @@ export struct ImeQwertyKeyboard {
     }.width(this.lowerHalfWidth()).height('100%')
   }
 
+  private overlayEnabled(): boolean {
+    return !!(!this.computerTarget && this.zh && (!this.draft || this.overlapping) && !this.panel && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting)
+  }
+
+  @Builder writingGrid() {
+    Stack() {
+      Column({ space: ImeMetrics.ROW_GAP }) {
+        if (this.digits) {
+          if (this.isSplit()) {
+            Row() {
+              Column() { this.splitDigits('12345') }.width(this.halfWidth()).height('100%')
+              Column() { this.splitDigits('67890') }.width(this.halfWidth()).height('100%')
+            }.width('100%').height(this.rowHeight()).justifyContent(FlexAlign.SpaceBetween)
+              .onTouch((e: TouchEvent) => this.arbiter.touch(e, '', 0))
+          } else {
+            Row({ space: this.gap() }) {
+              ForEach('1234567890'.split(''), (d: string) => {
+                ImeKey({ label: d, preview: !this.overlayEnabled(), arbiter: this.arbiter, code: d, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
+                  labelSize: this.keyboardWidth >= 900 ? 24 : this.wide() ? 21 : ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
+              })
+            }.height(this.rowHeight()).width('100%')
+              .onTouch((e: TouchEvent) => this.arbiter.touch(e, '', 0))
+          }
+        }
+        if (this.isSplit()) {
+          Row() {
+            this.splitHalf(true)
+            this.splitHalf(false)
+          }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP).justifyContent(FlexAlign.SpaceBetween)
+            .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
+            .onTouch((e: TouchEvent) => this.touch(e))
+        } else {
+          this.letterGrid()
+        }
+      }.width('100%')
+      if (this.overlayEnabled()) {
+        ImeInk({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(), overLetters: true, arbiter: this.arbiter,
+          digitRow: this.digits, splitGrid: this.isSplit(),
+          onOverlap: (active: boolean) => { this.overlapping = active },
+          draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
+          distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
+          delay: imeStorage.get<number>('holdDelay') || 350 })
+      }
+    }.width('100%').height(this.splitHeight() - this.rowHeight() - ImeMetrics.ROW_GAP)
+  }
+
   build() {
     if (this.isSplit()) {
       Column({ space: ImeMetrics.ROW_GAP }) {
-        if (this.digits) {
-          Row() {
-            Column() { this.splitDigits('12345') }.width(this.halfWidth()).height('100%')
-            Column() { this.splitDigits('67890') }.width(this.halfWidth()).height('100%')
-          }.width('100%').height(this.rowHeight()).justifyContent(FlexAlign.SpaceBetween)
-        }
-        // Only the three letter rows participate in glide and ink gestures.
-        Stack() {
-        Row() {
-          this.splitHalf(true)
-          this.splitHalf(false)
-        }.width('100%').height('100%').justifyContent(FlexAlign.SpaceBetween)
-          .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
-          .onTouch((e: TouchEvent) => this.touch(e))
-        if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
-          ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
-            draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
-            distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
-            delay: imeStorage.get<number>('holdDelay') || 350 })
-        }
-        }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
+        this.writingGrid()
         Row() {
           Column() { this.splitBottomLeft() }.width(this.lowerHalfWidth()).height('100%')
           Column() { this.splitBottomRight() }.width(this.lowerHalfWidth()).height('100%')
@@ -308,38 +352,26 @@ export struct ImeQwertyKeyboard {
       }.width('100%').height(this.splitHeight())
     } else {
       Column({ space: ImeMetrics.ROW_GAP }) {
-        if (this.digits) {
-          Row({ space: this.gap() }) {
-            ForEach('1234567890'.split(''), (d: string) => {
-              ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-                labelSize: this.wide() ? 21 : ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
-            })
-          }.height(this.rowHeight()).width('100%')
-        }
-        Stack() {
-          this.letterGrid()
-          if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
-            ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
-              draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
-              distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
-              delay: imeStorage.get<number>('holdDelay') || 350 })
-          }
-        }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
-        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(), wide: this.wide(),
+        this.writingGrid()
+        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(),
+          wide: this.wide() || this.compactTools(), compactTools: this.compactTools(),
+          onAssistant: (name: string) => this.onAssistant(name),
           onResizeKeyboard: () => { this.panel = '键盘大小' } })
-      }.width(this.wide() ? '94.7%' : '100%').margin({ top: this.topGap() })
+      }.width(this.keyboardWidth >= 900 ? '96.6%' : this.wide() ? '94.7%' : '100%').margin({ top: this.topGap() })
     }
   }
   @Builder letterGrid() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       Row({ space: this.gap() }) { this.letters('qwertyuiop', '1234567890', '') }.width('100%').height(this.rowHeight())
-      Row({ space: this.gap() }) { this.letters('asdfghjkl', '~@#!%&*()', '') }.width('90%').height(this.rowHeight())
+      Row({ space: this.gap() }) { this.letters('asdfghjkl', '~@#$%&*()', '') }.width('90%').height(this.rowHeight())
       Row({ space: this.gap() }) {
-        ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
+        ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: this.commandWeight(false),
           shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
+        if (this.spacedCommands()) { Row() {}.width(this.wide() ? '1.1%' : 1) }
         this.letters('zxcvbnm', "'/-_:;?", '')
-        // Keep Z–M centred between equal command keys on a tablet.
-        ImeKey({ label: '⌫', weight: this.wide() ? 1.5 : 1.85, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
+        if (this.spacedCommands()) { Row() {}.width(this.wide() ? '1.1%' : 1) }
+        // Keep Z–M centred between equal command keys in tablet, floating and one-hand layouts.
+        ImeKey({ label: '⌫', weight: this.commandWeight(true), color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
       }.height(this.rowHeight()).width('100%')
     }.width('100%')
     .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })

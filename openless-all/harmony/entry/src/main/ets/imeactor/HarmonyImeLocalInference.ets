@@ -111,9 +111,22 @@ function classifyInkStroke(stroke: LivePoint[]): InkStrokeGuess {
     if ((ax * bx + ay * by) / (la * lb) < 0.35) { turn = true; break; }
   }
   if (turn) {
-    if (adx > ady * 1.4) return { primary: 'z', alternatives: ['h'] };
-    if (ady > adx * 1.4) return { primary: 'z', alternatives: ['s'] };
-    return { primary: 'z', alternatives: ['h', 's'] };
+    // A turn whose net displacement runs diagonally down-left is a pie stroke
+    // in most ductus tables: the 7-stroke probe stroke0 lands dx<0, dy>0 and
+    // bones classified it z. Prefer p for it; keep z/h/s as alternatives so
+    // beam search can still recover the bent/vertical readings.
+    if (dx < 0 && dy > 0) return { primary: 'p', alternatives: ['z', 'h', 's'] };
+    if (adx > ady * 1.4) return { primary: 'z', alternatives: ['h', 'p'] };
+    if (ady > adx * 1.4) return { primary: 'z', alternatives: ['s', 'p'] };
+    return { primary: 'z', alternatives: ['h', 's', 'p'] };
+  }
+  // A bent stroke whose sampled middle never turns enough to trip `turn`
+  // (a straight skeletonisation of it is the common case for an endpoints-
+  // only probe) still nets a diagonal displacement. A diagonal spanning
+  // both axes like a pie is classed p before the h/z fall-through so the
+  // 7-stroke table row for \u4f60 (pspzspn) stays reachable by beam.
+  if (dx < 0 && dy > 0 && ady >= adx * 0.55 && adx >= 0.06) {
+    return { primary: 'p', alternatives: ['z', 'h', 's'] };
   }
   if (adx >= ady * 1.25) {
     if (dx >= 0) return { primary: 'h', alternatives: ['z'] };
@@ -258,26 +271,52 @@ export class HarmonyImeLocalInference {
       }
       let exact: string = '';
       for (const guess of guesses) exact += guess.primary;
+      // Beam over alternatives: single-position substitution (the old search)
+      // misses 7-stroke characters whose classifier puts 2+ strokes on the
+      // wrong primary (probe measured Hamming 4), so the exact dictionary row
+      // was unreachable and only a rarer look-alike survived. Enumerate the
+      // small alternative product, rank by substitution distance from the
+      // exact guess, then by dictionary frequency order (first occurrence in
+      // the bundled table), and de-duplicate. Bounded: at most 5 options per
+      // stroke and 32 strokes worst-case is throttled by the combination cap.
+      const options: string[][] = [];
+      for (const guess of guesses) {
+        const opts: string[] = [guess.primary];
+        for (const alt of guess.alternatives) { if (!opts.includes(alt)) opts.push(alt); }
+        options.push(opts.slice(0, 5));
+      }
+      const combos: Array<Array<string>> = [];
+      const walk = (pos: number, cur: string[]): void => {
+        if (combos.length >= 4096) return;
+        if (pos === options.length) { combos.push(cur.slice()); return; }
+        for (const code of options[pos]) { cur.push(code); walk(pos + 1, cur); cur.pop(); }
+      };
+      walk(0, []);
+      const hits: Array<Array<string>> = [];
+      const dists: number[] = [];
+      for (const combo of combos) {
+        const code: string = combo.join('');
+        if (code.length !== guesses.length) continue;
+        const rows: string[] | undefined = table.get(code);
+        if (!rows || rows.length === 0) continue;
+        let d: number = 0;
+        for (let k = 0; k < code.length; k++) { if (code[k] !== exact[k]) d++; }
+        hits.push(rows);
+        dists.push(d);
+      }
+      const order: number[] = [];
+      for (let k = 0; k < hits.length; k++) order.push(k);
+      order.sort((a: number, b: number): number => dists[a] - dists[b]);
       const out: string[] = [];
       const seen: Set<string> = new Set<string>();
-      const addRows = (code: string): void => {
-        const rows: string[] | undefined = table.get(code);
-        if (!rows) return;
-        for (const word of rows) {
-          if (out.length >= limit) return;
+      for (const hitIdx of order) {
+        for (const word of hits[hitIdx]) {
+          if (out.length >= limit) return out;
           if (word.length === 0 || word.length > 8 || seen.has(word) || !/^[\u3400-\u9fff]+$/.test(word)) continue;
           seen.add(word);
           out.push(word);
         }
-      };
-      addRows(exact);
-      if (out.length >= limit) return out;
-      for (let i = 0; i < guesses.length && out.length < limit; i++) {
-        for (const alt of guesses[i].alternatives) {
-          if (alt === guesses[i].primary) continue;
-          addRows(exact.slice(0, i) + alt + exact.slice(i + 1));
-          if (out.length >= limit) break;
-        }
+        if (out.length >= limit) break;
       }
       return out;
     } catch (_) {
@@ -286,7 +325,7 @@ export class HarmonyImeLocalInference {
   }
 
   /** Ink candidates; empty array means the native actor keeps ownership of the commit. */
-  async handwriting(strokes: LivePoint[][]): Promise<string[]> {
+  async handwriting(strokes: LivePoint[][], limit: number = 8): Promise<string[]> {
     if (strokes.length === 0) return [];
     this.lane();
     if (this.usable('handwriting')) {
@@ -298,13 +337,13 @@ export class HarmonyImeLocalInference {
           for (let p = 0; p < strokes[s].length; p++) stroke.push({ x: strokes[s][p].x, y: strokes[s][p].y });
           points.push(stroke);
         }
-        const modelRows: string[] = await patient<string[]>(hub.handwriting(points, 8), [], PATIENCE_MS);
+        const modelRows: string[] = await patient<string[]>(hub.handwriting(points, limit), [], PATIENCE_MS);
         if (modelRows.length > 0) return modelRows;
       }
     }
     // No neural weights (or the model produced nothing): map the drawn strokes onto the
     // bundled five-stroke dictionary so ordinary handwriting still yields Han candidates.
-    return this.strokeCodeHandwriting(strokes, 8);
+    return this.strokeCodeHandwriting(strokes, limit);
   }
 
   /** Readiness line for the IME settings surface; filesystem only, never builds a graph. */

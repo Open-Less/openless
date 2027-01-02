@@ -28,10 +28,24 @@ const SYLLABLES: string[] = (
   'za zai zan zang zao ze zei zen zeng zi zong zou zu zuan zui zun zuo ' +
   'ca cai can cang cao ce cen ceng ci cong cou cu cuan cui cun cuo ' +
   'sa sai san sang sao se sen seng si song sou su suan sui sun suo ' +
-  'ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun wa wai wan wang wei wen weng wo wu'
+  'ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun wa wai wan wang wei wen weng wo wu ' +
+  // Less common readings in the bundled dictionary, after the existing T9 defaults.
+  'fiao kei lo rua tei'
 ).split(' ');
 
 const SYLLABLE_SET: Set<string> = new Set<string>(SYLLABLES);
+
+// Display only: promote common readings without changing the dictionary or T9 order.
+const RAIL_FIRST: string[] = (
+  'bu ba bei bian bing pao pa ping pai peng ma mei men me mai fa fen fei fang fan ' +
+  'de dao dou dui da ta tian tai ting tong ni na neng ne nian le lai li liang lao ' +
+  'ge gei guo geng gao kan ke kou kai kuai hao he hai hui hen jiu jia jian jin jiang ' +
+  'qu qing qi qian qin xia xiang xian xin xiao zai zi zen zui zuo cai cong ci can cuo ' +
+  'suo san si su song zhe zhong zhi zhen zhang chu cheng chi chang che shi shuo shang shen shou ' +
+  'ren rang ru ri ran you yi ye yao yong wo wei wen wu wan'
+).split(' ');
+const RAIL_SYLLABLES: string[] = RAIL_FIRST.filter((s: string): boolean => SYLLABLE_SET.has(s))
+  .concat(SYLLABLES.filter((s: string): boolean => !RAIL_FIRST.includes(s)));
 
 /** All complete syllables (HM-R1: local T9 fallback expansion). */
 export function pinyinSyllables(): string[] {
@@ -53,7 +67,7 @@ function isPinyinHan(ch: string): boolean {
  * of the first letter run, longest first, keeping only complete syllables
  * (plus the zh/ch/sh initials, which are never complete on their own).
  */
-export function pinyinBoundaries(draft: string): string[] {
+export function pinyinBoundaries(draft: string, expand: boolean = false): string[] {
   if (!draft) return [];
   let start = 0;
   while (start < draft.length && isPinyinHan(draft[start])) start++;
@@ -69,6 +83,14 @@ export function pinyinBoundaries(draft: string): string[] {
       out.push(prefix);
     }
   }
+  if (expand) {
+    const match = /^(zh|ch|sh|[bpmfdtnlgkhjqxryw]|[zcs](?!h))(?=$|['bpmfdtnlgkhjqxrzcsyw])/.exec(rest);
+    if (match) {
+      for (const word of RAIL_SYLLABLES) {
+        if (word.startsWith(match[0]) && !out.includes(word)) out.push(word);
+      }
+    }
+  }
   return out;
 }
 
@@ -76,16 +98,21 @@ export function pinyinBoundaries(draft: string): string[] {
  * Remainder of [draft] after consuming the locked [path] segments
  * (Android `remainder`). Returns null when any step is not a boundary.
  */
-export function pinyinRemainder(draft: string, path: string): string | null {
+export function pinyinRemainder(draft: string, path: string, expand: boolean = false): string | null {
   let rest = draft;
   let start = 0;
   while (start < rest.length && isPinyinHan(rest[start])) start++;
   rest = rest.slice(start);
   const parts = path.split("'");
   for (const part of parts) {
-    if (pinyinBoundaries(rest).indexOf(part) < 0) return null;
-    rest = rest.slice(part.length);
-    if (rest.startsWith("'")) rest = rest.slice(1);
+    let end = part.length;
+    if (!pinyinBoundaries(rest).includes(part)) {
+      const initial = expand ? /^(zh|ch|sh|[bpmfdtnlgkhjqxryw]|[zcs](?!h))(?=$|['bpmfdtnlgkhjqxrzcsyw])/.exec(rest) : null;
+      if (!initial || !part.startsWith(initial[0]) || !pinyinComplete(part)) return null;
+      end = initial[0].length;
+    }
+    while (rest[end] === "'") end++;
+    rest = rest.slice(end);
   }
   return rest;
 }

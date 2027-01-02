@@ -19,7 +19,7 @@ struct ImeSystemDataPage {
       const names=await HarmonyContactNames.queryNames(context);
       if(!this.alive||epoch!==this.epoch||!HarmonyContactNames.permitted(context))return;
       if (!names.length) { this.status = '未选择有效姓名，原联系人词库未更改。'; return; }
-      HarmonyContactNames.save(context,names);this.status='已导入 '+String(names.length)+' 个本机姓名。新聚焦后用于候选补全；不会自动更新。';
+      const total=HarmonyContactNames.saveMerged(context,names);this.status='已导入 '+String(names.length)+' 个本机姓名，与已有合并共 '+String(total)+' 个。新聚焦后用于候选补全；不会自动更新。';
     }catch(_){if(this.alive&&epoch===this.epoch)this.status='未导入：授权或联系人系统服务不可用，原来源组不更改。';}
     finally{if(this.alive&&epoch===this.epoch)this.busy=false;}
   }
@@ -29,7 +29,7 @@ struct ImeSystemDataPage {
       Text('输入法 · 系统资料（仅本机）').fontSize(22)
       Text(this.status).fontSize(16)
       Button('选择并导入联系人姓名').enabled(!this.busy).onClick(()=>{
-        this.getUIContext().showAlertDialog({title:'仅本机联系人姓名',message:'通过系统联系人选择器选择要导入的人，仅保存姓名，整组替换旧导入。不保存号码/邮箱/照片，不上传云 ASR；可随时整组删除。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认授权导入',action:()=>{this.importNames();}}});
+        this.getUIContext().showAlertDialog({title:'仅本机联系人姓名',message:'通过系统联系人多选选择器选择要导入的人，仅保存姓名，与已有姓名合并。不保存号码/邮箱/照片，不上传云 ASR；可随时整组删除。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认授权导入',action:()=>{this.importNames();}}});
       })
       Button('删除联系人来源组 / 取消在途导入').onClick(()=>{this.clear();})
       Button('输入到电脑 · 配对与远程麦克风').onClick(()=>{this.getUIContext().getRouter().pushUrl({url:'pages/RemoteMicrophonePage'});})

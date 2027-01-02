@@ -9,14 +9,16 @@ const GLYPH_GRID: number = 24
  * fills. The raw 24-unit grid has wildly different margins per glyph (e.g.
  * `square` only spans 7..17, so it used to render at 42% of the box), which
  * is why the icons still read as tiny no matter how large iconSize got.
- * Fitting the measured bounding box to 86% (with the 1.5vp stroke this lands
- * ~91%–95% of iconSize) removes all per-glyph padding while keeping a uniform
+ * Fitting the measured bounding box to 86% leaves room for the rounded
+ * stroke at both badge and toolbar sizes while keeping a uniform
  * aspect ratio and clear, full glyphs on device.
  */
 const GLYPH_FILL_RATIO: number = 0.86
 
-/** Stroke width in vp: ~1.5vp keeps the outline light instead of reading black. */
-const STROKE_WIDTH: number = 1.5
+// Keep tiny overlaid badges inside the fitted box and strengthen large outlines.
+function toolStrokeVp(size: number): number {
+  return Math.min(size * 0.12, Math.max(1.5, Math.min(1.8, size * 0.05625)))
+}
 
 class GlyphBounds {
   minX: number = 0
@@ -346,7 +348,7 @@ export struct ImeToolIcon {
   @Prop accent: boolean = false
   // Explicit foreground wins over the accent/label pair (e.g. white glyph on
   // the voice panel's accent disc). Empty string keeps the previous behaviour.
-  @Prop foreground: string = ''
+  @Prop foreground: ResourceColor = ''
 
   build() {
     if (this.glyph === 'settings') {
@@ -363,9 +365,7 @@ export struct ImeToolIcon {
         // HM-X4: default ink is the theme's secondary gray (not near-black label),
         // explicit foreground and the accent highlight keep their precedence.
         .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.secondary))
-        // HM-X4: a constant ~1.5vp stroke reads light at every icon size instead
-        // of thickening into a black blob with the old proportional width.
-        .strokeWidth(STROKE_WIDTH)
+        .strokeWidth(this.glyph === 'quickTools' ? Math.min(2.2, this.iconSize * 0.12) : toolStrokeVp(this.iconSize))
         .strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round)
         .fill(Color.Transparent)

@@ -18,8 +18,11 @@ assert.ok(session.includes('imeStorage.get<boolean>(\'editorVerified\')'), 'edit
 assert.ok(session.includes("imeStorage.get<boolean>('pendingCommit')"), 'editor actions wait for pending commit recovery');
 const tools = readFileSync(new URL('../../harmony/entry/src/main/ets/components/ime/ImeFunctionPanels.ets', import.meta.url), 'utf8');
 assert.match(panel, /this.panel === '工具'\) \{\s*ImeFunctionPanels\(/);
-assert.match(tools, /Text\('文本编辑'\)[\s\S]*?onClick\(\(\) => \{ this.panel = '文本编辑' \}\)/);
-assert.match(tools, /this.panel === '文本编辑'\) \{\s*this.editorPanel\(\)/);
+// 展开工具页右下角的「文本编辑」入口已按用户反馈删除：工具页底栏只保留
+// 分页指示点，不得再有任何指向 '文本编辑' 面板的入口或分支。
+assert.doesNotMatch(tools, /Text\('文本编辑'\)/);
+assert.doesNotMatch(tools, /this\.panel = '文本编辑'/);
+assert.doesNotMatch(tools, /this\.panel === '文本编辑'\) \{/);
 const editor = tools.slice(tools.indexOf('@Builder editorPanel()'), tools.indexOf('@Builder toolPage('));
 for (const [label, full, command] of [['全选',false,'selectAll()'],['复制',true,'copySelection()'],
   ['剪切',true,'cutSelection()'],['粘贴',true,'pasteSelection()'],['左移',false,'moveCursor(3)'],

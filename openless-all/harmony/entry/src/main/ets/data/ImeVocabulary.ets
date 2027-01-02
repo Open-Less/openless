@@ -8,6 +8,7 @@ export interface LocalWord {
   code: string;
   enabled: boolean;
   selections?: number;
+  alternateCodes?: string[];
 }
 
 function learnedCount(word: LocalWord): number {
@@ -123,6 +124,32 @@ export class LocalVocabulary {
 
 // Separate from cloud-synced presets and Rime's opaque user database.
 export class ImeVocabulary {
+  static readonly learnedLimit: number = 2000;
+  private chainText: string = '';
+  private chainCode: string = '';
+  private chainNext: string = '';
+
+  clearChain(): void {
+    this.chainText = '';
+    this.chainCode = '';
+    this.chainNext = '';
+  }
+
+  // Only confirmed segments of one still-open composition may form a new word.
+  confirmedSegment(dir: string, text: string, consumed: string, before: string, after: string): void {
+    const linked = before !== '' && this.chainNext === before;
+    const joined = (linked ? this.chainText : '') + text;
+    const code = (linked ? this.chainCode : '') + consumed;
+    this.clearChain();
+    if (!dir || !text || !consumed || !/^[a-z']{1,64}$/.test(code) || !/^\p{Unified_Ideograph}{1,16}$/u.test(joined)) return;
+    if (after) {
+      this.chainText = joined;
+      this.chainCode = code;
+      this.chainNext = after;
+    } else if (linked) {
+      this.remember(dir, joined, code, false, true);
+    }
+  }
   private static path(dir: string): string { return dir + '/ime-local-words-v1.json'; }
 
   // One-time rescue for installs written before the vocabulary lived in the
@@ -211,13 +238,18 @@ export class ImeVocabulary {
     const result: string[] = [];
     try {
       const data = this.refresh(dir);
-      const collect = (words: LocalWord[]): void => {
-        for (const word of words) {
+      const collect = (exact: boolean): void => {
+        for (const word of data.learned) {
           if (result.length >= 5) return;
-          if (word.enabled && word.code.startsWith(code) && !result.includes(word.text)) result.push(word.text);
+          if (!word.enabled) continue;
+          const primary = exact ? word.code === code : word.code.startsWith(code);
+          if ((primary || word.alternateCodes?.some((alt: string): boolean => exact ? alt === code : alt.startsWith(code))) &&
+            !result.includes(word.text)) result.push(word.text);
         }
       };
-      collect(data.learned);
+      // Reserve the first learned slots for this code before prefix predictions.
+      collect(true);
+      if (result.length < 5) collect(false);
       // Optional OPENLESS1 packs store spaced codes ('li he qi'); the
       // generic prefix match above would surface them on a partial
       // first syllable (e.g. 'li') and bypass optionalPackHit's
@@ -237,8 +269,8 @@ export class ImeVocabulary {
     return result;
   }
 
-  remember(dir: string, text: string, input: string): void {
-    if (!/^[\u3400-\u9fff]{2,16}$/.test(text) || !/^[a-z']{2,64}$/.test(input)) return;
+  remember(dir: string, text: string, input: string, existingOnly: boolean = false, joined: boolean = false): void {
+    if (!/^\p{Unified_Ideograph}{2,16}$/u.test(text) || !/^[a-z']{2,64}$/.test(input)) return;
     try {
       ImeVocabulary.update(dir, (data: LocalVocabulary): boolean => {
         const index = data.learned.findIndex((w: LocalWord) => w.text === text);
@@ -247,12 +279,20 @@ export class ImeVocabulary {
         let word: LocalWord = { text, code, enabled: true, selections: 1 };
         if (index >= 0) {
           word = data.learned[index];
-          if (!word.enabled || word.code !== code) return false;
+          if (!word.enabled) return false;
+          const alternate = word.alternateCodes ?? [];
+          const newCode = word.code !== code && !alternate.includes(code);
+          // Only a confirmed multi-segment selection can teach a second spelling.
+          // Prefix recalls must not create aliases. Keep one toggle per word.
+          if (newCode) {
+            if (!joined || existingOnly || alternate.length >= 3) return false;
+            word.alternateCodes = alternate.concat([code]);
+          }
           const count = learnedCount(word);
-          if (index === 0 && count === 65535) return false;
+          if (!newCode && index === 0 && count === 65535) return false;
           word.selections = Math.min(count + 1, 65535);
           data.learned.splice(index, 1);
-        } else if (data.learned.length >= 500) return false;
+        } else if (existingOnly || data.learned.length >= ImeVocabulary.learnedLimit) return false;
         // Sort once at confirmation, not on every keystroke. Stable ties
         // preserve the most recent confirmation and legacy list order.
         data.learned.unshift(word);

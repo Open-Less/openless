@@ -28,8 +28,8 @@ export const SPACE_VOICE_DELAY: number = 250;
 // translation, polish and computer-input open as a compact card protruding
 // UP above the candidate strip while the keyboard and toolbar stay fully
 // visible and typable. PanelLayout adds this much real window height on top
-// of the unchanged keyboard height; closing the card releases it. The
-// Android editor reserves 180dp for header + source + action rows; the
-// Harmony cards keep the same three-row structure at a tighter 136vp.
-export const RAISED_ASSISTANT_HEIGHT: number = 136;
-export const RAISED_COMPUTER_HEIGHT: number = 132;
+// of the unchanged keyboard height. The assistant has one 44vp row plus padding;
+// computer input retains its independent multi-row layout.
+// Separate action row (36), editor (44), and vertical insets (4 + 4).
+export const RAISED_ASSISTANT_HEIGHT: number = 88;
+export const RAISED_COMPUTER_HEIGHT: number = 136;

@@ -16,6 +16,14 @@ function load(file, deps = {}) {
 }
 const syllables = load('inputmethod/PinyinSyllables.ets');
 const native = load('inputmethod/NativePinyin.ts');
+const crowded = ['健康领取玩儿体育', '健康领取', '健康来玩', '健康旅行', '健康乐园', '健康', '加', '家']
+  .map((text, i) => ({text, consume_end: i < 5 ? 32 : i === 5 ? 2 : 1}));
+const balanced = native.mixPrefixChoices(crowded, 32);
+assert.equal(balanced[0], crowded[0]);
+assert.equal(balanced[2], crowded[5]);
+assert.equal(balanced[4], crowded[6]);
+assert.equal(balanced[6], crowded[7]);
+assert.deepEqual(new Set(balanced), new Set(crowded));
 const {ImeLiveController} = load('imeactor/ImeLiveController.ts', {
   '../inputmethod/FrontendPolicy': load('inputmethod/FrontendPolicy.ts'), '../inputmethod/NativePinyin': native
 });

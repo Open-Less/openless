@@ -7,6 +7,7 @@ import { PcShortcuts } from '../common/PcShortcuts';
 import { Store } from '../common/Store';
 import { Layout, Palette, Radius, Space, Type, Leading } from '../common/Theme';
 import { AppShell } from '../components/AppShell';
+import { WindowCanvas } from '../components/WindowCanvas';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
 import { Api, Runtime } from '../data/Api';
@@ -37,9 +38,6 @@ struct Index {
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('immersiveLayout') immersiveLayout: boolean = false;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
-  // The sky gradient is owned by AppShell's root layer (see AppShell.ets): it
-  // must survive the loading gate below and every route transition, so Index
-  // no longer paints (and unmounts) its own canvas here.
   @State private dockMoreOpen: boolean = false;
   @State private ready: boolean = false;
   @State private startupError: string = '';
@@ -73,6 +71,7 @@ struct Index {
     AppStorage.setOrCreate<number>('backendRevision', 0);
     AppStorage.setOrCreate<number>('micLevel', 0);
     AppStorage.setOrCreate<boolean>('reduceMotion', false);
+    AppStorage.setOrCreate<boolean>('foldHalf', false);
     this.watchWindow();
     if (!this.deepLinkRoute && Boot.pendingRoute) this.deepLinkRoute = Boot.pendingRoute;
     Boot.pendingRoute = '';
@@ -85,6 +84,7 @@ struct Index {
     this.deepLinkActive = false;
     Store.put<boolean>('appForeground', false);
     this.watcher.stop();
+    Store.put<boolean>('foldHalf', false);
     this.stopKeyboardWatch();
     Api.bridgeOf().release();
   }
@@ -140,6 +140,10 @@ struct Index {
       Store.put<boolean>('phoneLayout', portrait);
       Nav.reconcileLayout();
       console.info('[OpenLess Window] layout=' + layout + ', portrait=' + portrait + ', short=' + shortWindow);
+    }, (rail: boolean, leftEdge: boolean, half?: boolean) => {
+      Store.put<boolean>('foldRailLeft', leftEdge);
+      Store.put<boolean>('foldRail', rail);
+      Store.put<boolean>('foldHalf', half === true);
     });
   }
 
@@ -224,9 +228,7 @@ struct Index {
 
   build() {
     Stack() {
-      // Solid base only: the sky gradient lives in AppShell, under every page.
-      // Loading/failure stay on this flat base until the shell mounts, then
-      // the gradient appears exactly once — never per route.
+      WindowCanvas()
       Column() {
         if (this.startupError.length > 0) {
           this.failure()
@@ -239,9 +241,6 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      // AppShell owns the full-window sky and applies the status-bar inset to
-      // page content itself, so the gradient reaches the system status bar
-      // instead of being clipped below a padded root.
     }
     .width('100%').height('100%')
     .backgroundColor(Palette.bg())

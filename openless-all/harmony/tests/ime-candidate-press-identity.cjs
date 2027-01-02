@@ -72,11 +72,15 @@ function freshRail(words) {
     englishCandidate: (i, text) => calls.push(['english', i, text]),
     selectActorCandidate: (row) => calls.push(['actor', row.text]),
   };
-  const imeStorageStub = { get: () => undefined, setOrCreate: () => {} };
+  // choose() re-reads the editor state before dispatch; a connected, idle
+  // editor is the normal press case these tests exercise.
+  const editor = { connected: true, actorBlocked: false, pendingCommit: false,
+    commitNeedsConfirmation: false, writeInFlight: false, voiceHolding: false, voicePhase: 'idle' };
+  const imeStorageStub = { get: k => editor[k], setOrCreate: () => {} };
   const r = Function('session', 'imeStorage', 'TouchType', `${js}; return createRail();`)(
     sessionStub, imeStorageStub, TouchType);
   r.words = words.slice();
-  return { r, calls };
+  return { r, calls, editor };
 }
 
 const ev = (type, id, x = 10, y = 10) => ({ type, changedTouches: [{ id, x, y }] });
@@ -101,6 +105,22 @@ check('source-wires-press-identity', () => {
   assert.ok(touchSrc.includes('downCandidateText'), 'touch must record/clear the press snapshot');
   assert.ok(!/console\.\w+\([^)]*downCandidateText/.test(src), 'candidate text must never be logged');
 });
+
+for (const replaced of [false, true]) {
+  check(replaced ? 'live-same-label-replaced' : 'live-same-row-once', () => {
+    const { r, calls, editor } = freshRail([]);
+    const row = { id: '70', text: '今天天气', revision: '42' };
+    r.live = true;
+    r.rows = editor.actorRows = [row];
+    r.touch(ev(TouchType.Down, 1), 0, row.text);
+    assert.equal(r.downRow, row);
+    if (replaced) r.rows = editor.actorRows = [{ ...row }];
+    r.touch(ev(TouchType.Up, 1), 0, row.text);
+    r.chooseFromClick(0, row.text);
+    assert.deepEqual(calls, replaced ? [] : [['actor', row.text]]);
+    assertCleared(r);
+  });
+}
 
 // 1. Normal press: Down snapshots, Up with the same (index,text) selects.
 check('normal-down-up-selects', () => {
@@ -187,7 +207,7 @@ check('multi-touch-preserves-first-identity-selects-nothing', () => {
   r.touch(ev(TouchType.Down, 2), 2, 'gamma');
   assert.equal(r.roundCancelled, true, 'second finger must cancel the round');
   assert.equal(r.downCandidateText, 'beta', 'second finger must not overwrite first identity');
-  assert.equal(r.pressedIndex, 1, 'second finger must not overwrite first pressed index');
+  assert.equal(r.pressedIndex, -1, 'second finger clears the highlight without selecting it');
   r.touch(ev(TouchType.Up, 2), 2, 'gamma');
   r.touch(ev(TouchType.Up, 1), 1, 'beta');
   assert.deepEqual(calls, [], 'multi-touch round must select nothing');

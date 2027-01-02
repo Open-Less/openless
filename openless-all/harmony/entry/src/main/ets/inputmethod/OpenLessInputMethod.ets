@@ -38,9 +38,25 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private securityCallback?: (mode: number) => void;
   // Bumped on create/destroy so a stale callback can never gate a newer run.
   private securityGeneration: number = 0;
-  private onDisplayChange = (): void => {
+  // HM-R4: a rotation emits a burst of display 'change' events (fold, split
+  // resize, orientation). Each one queued a full native resize+move, so the
+  // panel stuttered. Coalesce the burst into one refresh after it settles.
+  private displayChangeTimer: number = -1;
+  private flushDisplayChange = (): void => {
+    this.displayChangeTimer = -1;
     if (this.active && this.panel && currentPanelCreation === this.creation) panelLayout.refresh();
   };
+  private onDisplayChange = (): void => {
+    if (!this.active || !this.panel || currentPanelCreation !== this.creation) return;
+    if (this.displayChangeTimer >= 0) clearTimeout(this.displayChangeTimer);
+    this.displayChangeTimer = setTimeout(this.flushDisplayChange, 120);
+  };
+  private cancelDisplayChange(): void {
+    if (this.displayChangeTimer >= 0) {
+      clearTimeout(this.displayChangeTimer);
+      this.displayChangeTimer = -1;
+    }
+  }
 
   private onStart = (keyboard: inputMethodEngine.KeyboardController, client: inputMethodEngine.InputClient): void => {
     if (!this.active) return;
@@ -221,6 +237,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.showGeneration++;
     this.ready = undefined;
     this.securityGeneration++;
+    this.cancelDisplayChange();
     const onSecurityMode = this.securityCallback;
     this.securityCallback = undefined;
     if (onSecurityMode) {

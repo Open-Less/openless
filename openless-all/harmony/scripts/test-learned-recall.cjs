@@ -38,6 +38,62 @@ keyboard.remember('fixture', '你好呀', 'nihao');
 assert.equal(writes, before);
 assert.equal(data.learned[0].selections, 65535);
 console.log('Learned recall: counts, recency, legacy rows, saturation and disabled entries passed');
+{
+  const saved = data.learned;
+  assert.equal(api.ImeVocabulary.learnedLimit, 2000);
+  data.learned = Array.from({length: 1999}, (_, i) => ({
+    text: '词' + String.fromCodePoint(0x4e00 + i), code: 'wlshang', enabled: i !== 0
+  }));
+  const start = writes;
+  keyboard.remember('fixture', '吴老师', 'wlsh', true);
+  assert.equal(writes, start, 'external recall must not create a new word');
+  keyboard.remember('fixture', '吴老师', 'w\'lsh');
+  assert.equal(data.learned.length, 2000);
+  const full = JSON.stringify(data.learned);
+  keyboard.remember('fixture', '王老师', 'wlsh');
+  keyboard.remember('fixture', '吴老师', 'wulaoshi');
+  keyboard.remember('fixture', '吴老师', 'wl', true);
+  assert.equal(JSON.stringify(data.learned), full, 'no eviction, recoding or prefix credit');
+  keyboard.remember('fixture', '吴老师', 'wlsh', true);
+  assert.equal(writes, start + 2);
+  assert.equal(data.learned[0].selections, 2);
+  assert.equal(keyboard.matches('fixture', 'wlsh')[0], '吴老师');
+  data.learned = saved;
+  console.log('Vocabulary capacity: 1999 to 2000, no eviction, exact recall credit passed');
+}
+{
+  const saved = data.learned;
+  data.learned = [];
+  const part = (text, code, before, after) => keyboard.confirmedSegment('fixture', text, code, before, after);
+  part('吴', 'w', '1:wlsh', '2:lsh');
+  assert.deepEqual(keyboard.matches('fixture', 'wlsh'), []);
+  part('老师', 'lsh', '3:lsh', '');
+  assert.equal(data.learned.length, 0, 'stale tail cannot form a word');
+  part('吴', 'w', '4:wlsh', '5:lsh');
+  keyboard.clearChain();
+  part('老师', 'lsh', '5:lsh', '');
+  assert.equal(data.learned.length, 0, 'failed write or focus reset');
+  for (let i = 0; i < 2; i++) {
+    part('吴', 'w', '6:wlsh', '7:lsh');
+    part('老师', 'lsh', '7:lsh', '');
+  }
+  assert.equal(data.learned[0].selections, 2);
+  keyboard.remember('fixture', '吴老师', 'wlsh', true);
+  keyboard.remember('fixture', '吴老师', 'wl', true);
+  keyboard.remember('fixture', '王老师', 'wlsh', true);
+  assert.equal(data.learned[0].selections, 3);
+  assert.equal(data.learned.length, 1);
+  part('𠮷', 'j', '8:jlsh', '9:lsh');
+  part('老师', 'lsh', '9:lsh', '');
+  assert.deepEqual(keyboard.matches('fixture', 'jlsh'), ['𠮷老师']);
+  for (const word of ['网络生活','网络社会','网络审核','网络售后','网络商户']) {
+    for (let i = 0; i < 3; i++) keyboard.remember('fixture', word, 'wlshenghuo');
+  }
+  data.learned = JSON.parse(JSON.stringify(data.learned));
+  assert.equal(keyboard.matches('fixture', 'wlsh')[0], '吴老师');
+  assert.equal(keyboard.matches('fixture', 'wlsh').length, 5);
+  data.learned = saved;
+}
 
 // Exercise the actual keyboard merge. A learned word already in native rows
 // must retain its token while gaining its learned position after the default.

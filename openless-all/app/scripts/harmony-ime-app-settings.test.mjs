@@ -54,8 +54,26 @@ test('main App mounts route-scoped native IME settings using the exact extension
   assert.ok(read('pages/OverviewPage.ets').includes("{ title: '输入习惯', symbol: 'edit', route: 'settings-ime-assist' }"));
   const manifest = JSON.parse(read('../module.json5').replace(/^\s*\/\/.*$/gm, ''));
   assert.ok(!manifest.module.requestPermissions.some(permission => permission.name === 'ohos.permission.READ_CONTACTS'));
-  assert.match(read('imeactor/HarmonyContactNames.ets'), /await contact\.selectContacts\(\)/);
+  assert.match(read('imeactor/HarmonyContactNames.ets'), /await contact\.selectContacts\(\{ isMultiSelect: true, maxSelectable: 256 \}\)/);
   assert.doesNotMatch(source, /READ_CONTACTS|queryContacts|requestPermissionsFromUser/);
+});
+test('settings cleanup: no Wanxiang entry, no save-only switches, no experimental grouping', () => {
+  assert.doesNotMatch(source, /万象|wanxiang/);
+  assert.doesNotMatch(source, /仅保存|实验功能|实验语音草稿|允许实验功能/);
+  assert.doesNotMatch(source, /统一剪贴板推荐|自动推荐剪贴板|Emoji 联想|日期 \/ 时间模板|常用语前缀匹配|本机候选学习|原文确认触控校准|双空格句号|字母间自动空格|数字间自动空格|字母区手势（仅保存）/);
+  assert.doesNotMatch(read('components/Nav.ets'), /跨端与实验能力/);
+  assert.doesNotMatch(read('common/I18n.ets'), /万象 LTS 模型/);
+  // Valid gates retained: voice-draft switches and cloud-pinyin switch stay wired.
+  assert.match(source, /label: '允许语音草稿'/);
+  assert.match(source, /label: '启用语音草稿'/);
+  assert.match(source, /label: '云拼音候选'.*完整访问/);
+  assert.match(source, /this\.save\('actorEnabled', value\)/);
+  assert.match(source, /this\.save\('speechDraftEnabled', value\)/);
+  assert.match(source, /this\.save\('enabled', value\)/);
+  // Multi-select import merges into the existing group; never whole-replaces.
+  assert.match(read('imeactor/HarmonyContactNames.ets'), /static saveMerged/);
+  assert.match(source, /HarmonyContactNames\.saveMerged\(context, names\)/);
+  assert.doesNotMatch(source, /整组替换原词库|授权并整组导入姓名/);
 });
 test('selection marks mirror persisted options; dismiss never writes; deleting requires a confirmation task', () => {
   const { p, writes } = harness();

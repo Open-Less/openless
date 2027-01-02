@@ -4,6 +4,38 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require(process.argv[2] || 'typescript');
+// Exercise the actual ArkTS choice methods, including the no-motion release.
+{
+  const key = fs.readFileSync(path.join(__dirname, "../entry/src/main/ets/components/ime/ImeKey.ets"), "utf8");
+  const methods = key.slice(key.indexOf("private choiceAlternatives("), key.indexOf("private windowSize("));
+  const Key = vm.runInNewContext(ts.transpileModule(`class Key { ${methods} }
+Key`, {compilerOptions: {target: ts.ScriptTarget.ES2020}}).outputText);
+  for (const [code, hint, hideHint, expected, selected] of [["q", "1", true, "Qq", 0], ["p", "0", true, "Pp", 0], ["q", "1", false, "Q1q", 1], ["g", "%", false, "G%g", 1]]) {
+    const cap = Object.assign(new Key(), { code, hint, hideHint, choiceStartX: 60, choiceStartY: 100 });
+    cap.openChoice();
+    assert.equal(cap.choiceItems.join(""), expected);
+    assert.equal(cap.choiceSelect, selected);
+    assert.equal(cap.choiceSelection(62, 102), selected);
+  }
+  const commits = [];
+  const cap = Object.assign(new Key(), {code: "t", hint: "5", hideHint: true,
+    anchorTop: 100, anchorHeight: 40, windowSize: () => [360, 800], onChoice: ch => commits.push(ch)});
+  for (const [x, y] of [[160, 64], [208, 64], [160, 120], [310, 64]]) {
+    cap.trackChoice("open", 160, 120);
+    cap.trackChoice("move", x, y);
+    assert.equal(cap.consumeChoice(), true);
+    assert.equal(cap.consumeChoice(), false);
+  }
+  assert.deepEqual(commits, ["T", "t", "T"]);
+  for (const x of [16, 344]) {
+    cap.trackChoice("open", x, 120);
+    const left = cap.choiceLeftWindow();
+    assert.ok(left >= 8 && left + 96 <= 352);
+    cap.trackChoice("cancel", x, 120);
+    assert.equal(cap.consumeChoice(), false);
+  }
+  assert.equal(commits.length, 3);
+}
 const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/components/ime/ImeTouchArbiter.ets'), 'utf8');
 const js = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
 const timers = new Map();

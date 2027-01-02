@@ -8,7 +8,7 @@ const source = readFileSync(
   new URL('../../harmony/entry/src/main/ets/inputmethod/InputSession.ets', import.meta.url),
   'utf8',
 );
-const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*;\n/gm, '');
+const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*; *(?:\/\/.*)?\n/gm, '');
 assert.equal(stripImports(source), stripImports(source.replace(/\r?\n/g, '\r\n')));
 const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -59,6 +59,7 @@ function host(
   queryCloud = async () => [],
   candidatePages = [],
   autoClipboard = false,
+  clipboardPermission = autoClipboard,
 ) {
   const schemas = [],
     inserted = [];
@@ -124,8 +125,12 @@ function host(
     ...securityExports,
     LocalStorage: Storage,
     VoiceClient: Voice,
-    ImeVocabulary: class { matches() { return []; } remember() {} },
+    ImeVocabulary: class { matches() { return []; } remember() {} clearChain() {} },
     imeVocabularyDir: async () => '',
+    idiomFocusChanged() {}, medicalFocusChanged() {},
+    englishPredictions: () => [],
+    initIdiomCache() {}, initMedicalCache() {},
+    medicalFirstWordSync: () => '', medicalWordsSync: () => [],
     maybeSyncContactsVocabulary() {},
     IME_CLIPBOARD_EPOCH_KEY: 'clipboard_epoch',
     IME_CLIPBOARD_HISTORY_KEY: 'clipboard_history',
@@ -136,6 +141,11 @@ function host(
     // No transaction proof provider is installed on this ordinary API 23 editor.
     HarmonyImeLivePort: class { readNow() { return undefined; } },
     ClipboardHistory: clipboardExports.ClipboardHistory,
+    abilityAccessCtrl: {
+      GrantStatus: { PERMISSION_GRANTED: 0 },
+      createAtManager: () => ({ checkAccessTokenSync: (id, permission) =>
+        id === 123 && permission === 'ohos.permission.READ_PASTEBOARD' && clipboardPermission ? 0 : -1 }),
+    },
     pasteboard: {
       getSystemPasteboard: () => board,
     },
@@ -247,7 +257,7 @@ function host(
   // restrictions are exercised separately with the same production policy.
   session.setSecurityMode(securityExports.IME_SECURITY_FULL);
   session.attach(
-    { filesDir: '/test', resourceManager: { getBooleanByName: () => autoClipboard } },
+    { filesDir: '/test', applicationInfo: { accessTokenId: 123 }, resourceManager: { getBooleanByName: () => autoClipboard } },
     {},
     client,
   );
@@ -287,6 +297,7 @@ function host(
       clipboardListener?.();
     },
     watching: () => !!clipboardListener,
+    setClipboardPermission: granted => { clipboardPermission = granted; },
     clipboardError: (error) => {
       clipboardFailure = error;
     },
@@ -307,7 +318,7 @@ assert.deepEqual(normal.schemas, ['learning']);
 assert.equal(normal.state.get('rimeReady'), true);
 assert.equal(normal.state.get('editorVerified'), true);
 assert.equal(normal.state.get('enterLabel'), '搜索');
-assert.equal(normal.watching(), false, 'the default build must not subscribe to clipboard updates');
+assert.equal(normal.watching(), false, 'disabled auto-read must not subscribe to clipboard updates');
 normal.session.refreshClipboard();
 assert.equal(normal.state.get('clipboardAutoRead'), false);
 normal.session.selectCandidate(0);
@@ -349,6 +360,12 @@ for (const [attribute, expectedRecords] of [
   );
 }
 
+const deniedClipboard = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }),
+  {}, async () => [], [], true, false);
+await deniedClipboard.drain();
+assert.equal(deniedClipboard.state.get('clipboardGranted'), false);
+assert.equal(deniedClipboard.state.get('clipboardItems').length, 0);
+
 const autoClipboard = host(
   async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }),
   {},
@@ -377,7 +394,12 @@ assert.equal(
 autoClipboard.clipboardError({ code: 201 });
 autoClipboard.session.refreshClipboard();
 await autoClipboard.drain();
+assert.match(autoClipboard.state.get('clipboardStatus'), /稍后重试/);
+autoClipboard.setClipboardPermission(false);
+autoClipboard.session.grantClipboardFromPasteButton(true);
+await autoClipboard.drain();
 assert.match(autoClipboard.state.get('clipboardStatus'), /授权/);
+autoClipboard.setClipboardPermission(true);
 assert.equal(
   autoClipboard.state.get('clipboardItems').length,
   2,
@@ -414,9 +436,10 @@ autoClipboard.clipboardDelay(
   }),
 );
 autoClipboard.session.refreshClipboard();
+const beforeDetach = JSON.stringify(autoClipboard.state.get('clipboardItems'));
 autoClipboard.session.detach();
-assert.equal(autoClipboard.state.get('clipboardHistoryReady'), false);
-assert.equal(autoClipboard.state.get('clipboardItems').length, 0, 'detach immediately clears the projection');
+assert.equal(autoClipboard.state.get('clipboardHistoryReady'), true);
+assert.equal(JSON.stringify(autoClipboard.state.get('clipboardItems')), beforeDetach, 'detach retains loaded history');
 finishClipboard({ getPrimaryText: () => '过期读取不得入库' });
 await autoClipboard.drain();
 assert.equal(
@@ -425,9 +448,9 @@ assert.equal(
   'detaching unregisters only this input session listener',
 );
 assert.equal(
-  autoClipboard.state.get('clipboardItems').length,
-  0,
-  'stale clipboard reads cannot recreate a cleared projection',
+  JSON.stringify(autoClipboard.state.get('clipboardItems')),
+  beforeDetach,
+  'stale clipboard reads cannot change retained history',
 );
 for (const inputPattern of [10, undefined]) {
   const privateClipboard = host(
@@ -796,7 +819,7 @@ dispatchedReplies[1](false);
 await continuous.pump();
 assert.equal(
   continuous.state.get('status'),
-  'Rime 拼音',
+  'OpenLess 原生拼音',
   'old editor failures must not affect the new field',
 );
 
@@ -856,7 +879,7 @@ releaseOldWrite(false);
 await hanging.pump();
 assert.equal(
   hanging.state.get('status'),
-  'Rime 拼音',
+  'OpenLess 原生拼音',
   'late failure must not replace recovered state',
 );
 assert.equal(hanging.acknowledgements(), 2);
@@ -906,8 +929,8 @@ const rejected = host(async () => {
   throw { code: 43 };
 });
 await rejected.drain();
-assert.deepEqual(rejected.schemas, ['private']);
-assert.equal(rejected.state.get('rimeReady'), true);
+assert.deepEqual(rejected.schemas, []);
+assert.equal(rejected.state.get('rimeReady'), false);
 assert.equal(rejected.state.get('editorVerified'), false);
 assert.equal(rejected.state.get('enterLabel'), '换行');
 await rejected.session.startVoice();
@@ -928,12 +951,13 @@ await stalled.drain();
 assert.equal(stalled.state.get('rimeReady'), false);
 stalled.timeout();
 await stalled.drain();
-assert.deepEqual(stalled.schemas, ['private']);
+assert.deepEqual(stalled.schemas, []);
+assert.equal(stalled.state.get('editorVerified'), false);
 lateResolve({ inputPattern: 0, enterKeyType: 1 });
 await stalled.drain();
 assert.deepEqual(
   stalled.schemas,
-  ['private'],
+  [],
   'late attributes must not upgrade unknown fields to learning',
 );
 

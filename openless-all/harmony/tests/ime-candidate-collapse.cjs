@@ -284,6 +284,28 @@ check('composition-change-resets-expanded-scroll', () => {
 });
 
 // 10. R55 Han retained: source uses Unified_Ideograph; singleOnly keeps single Han only (real methods).
+check('single-toggle-resets-position-and-press-not-source-index', () => {
+  const r = evalRail();
+  r.words = ['你好', '你', '你们', '尼']; r.composition = 'ni'; r.aboutToAppear();
+  r.scroller.yOffset = 184; r.pressedIndex = 2; r.downId = 5; r.activeIds = [5];
+  r.singleOnly = true; r.singleModeChanged();
+  assert.equal(r.scroller.yOffset, 0); assert.equal(r.pressedIndex, -1); assert.equal(r.downId, -1);
+  assert.deepEqual(r.previousStripLabels.map(item => item.index), [1, 3]);
+  assert.equal(r.composition, 'ni'); assert.equal(r.panel, '候选');
+  r.scroller.yOffset = 46; r.words.push('泥'); r.candidateSourceChanged();
+  assert.equal(r.scroller.yOffset, 46);
+  r.singleOnly = false; r.singleModeChanged();
+  assert.equal(r.scroller.yOffset, 0); assert.equal(r.previousStripLabels.length, 5);
+});
+check('empty-single-filter-keeps-base-through-loading', () => {
+  const r = evalRail();
+  r.words = ['你好']; r.aboutToAppear(); r.singleOnly = true; r.singleModeChanged();
+  assert.equal(r.panel, '候选'); assert.equal(r.previousStripLabels.length, 0);
+  r.loading = true; r.words = []; r.singleOnly = false; r.singleModeChanged();
+  assert.equal(r.previousBaseCount, 1);
+  r.loading = false; r.loadingChanged(); assert.equal(r.panel, '');
+  assert.ok(src.includes("@LocalStorageProp('expandedSingleOnly') @Watch('singleModeChanged')"));
+});
 check('r55-han-single-filter-retained', () => {
   assert.ok(src.includes('\\p{Unified_Ideograph}'), 'R55 Unified_Ideograph check must remain');
   const r = evalRail();

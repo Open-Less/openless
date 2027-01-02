@@ -67,14 +67,17 @@ export function initIdiomCache(resources: resourceManager.ResourceManager): void
 }
 
 // Synchronous hot path: cached shards only, never blocks.
-export function idiomWordsSync(query: string, opts?: IdiomOpts): string[] {
+export function idiomWordsSync(query: string, opts?: IdiomOpts, prefixes?: Set<string>): string[] {
   // review294 minimal-fix F2: production localWords() concatenates these
   // words verbatim (mergeCandidates/mergeCandidatesArkTs are not used on
   // that path). queryEntries returns every prefix hit (measured: 'an'->42).
   // Bound the exported words to the core's published top-N (IDIOM_TOPN=8);
   // hits arrive score-sorted from queryEntries, so slice keeps the best.
   // Callers needing scores/full hits keep idiomHitsSync() below.
-  return idiomCache().querySync(query, opts).slice(0, 8).map((h: IdiomHit): string => h.word);
+  return idiomCache().querySync(query, opts).slice(0, 8).map((h: IdiomHit): string => {
+    if (prefixes && h.kind === 'prefix') prefixes.add(h.word);
+    return h.word;
+  });
 }
 
 export function idiomHitsSync(query: string, opts?: IdiomOpts): IdiomHit[] {

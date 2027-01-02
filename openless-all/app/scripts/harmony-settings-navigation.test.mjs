@@ -309,7 +309,7 @@ test('keyboard detail search stays within the selected IME destination', () => {
 
 test('L1 groups are filtered without orphan headers; audio is nested and restores voice on back', () => {
   const { page, go, back, state } = harness();
-  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.title), ['语音设置', '输入方案与词库', '键盘布局与形态', '按键反馈与手势', '输入习惯', '跨端与实验能力']);
+  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.title), ['语音设置', '输入方案与词库', '键盘布局与形态', '按键反馈与手势', '输入习惯', '跨端连接']);
   assert.equal(page.navEntries().some((entry) => entry.id === 'settings-audio'), false);
   page.query = '纠错';
   assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.id), ['settings-ime-assist']);

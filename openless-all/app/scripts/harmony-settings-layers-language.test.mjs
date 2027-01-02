@@ -37,7 +37,7 @@ test('L1 has one keyboard entry; its five ordered L3 tasks all pop to the actual
   assert.equal(roots.filter(item => item.id === 'settings-keyboard').length, 1);
   assert.equal(roots.some(item => /打字设置|添加键盘/.test(item.title)), false);
   const leaves = Array.from(Nav.settingsItems()).filter(item => item.id.startsWith('settings-ime-'));
-  assert.deepEqual(leaves.map(item => item.title), ['输入方案与词库', '外观与布局', '按键反馈与手势', '智能辅助与快捷', '跨端与实验能力']);
+  assert.deepEqual(leaves.map(item => item.title), ['输入方案与词库', '外观与布局', '按键反馈与手势', '智能辅助与快捷', '跨端连接']);
   assert.equal(leaves.length, 5);
   for (const leaf of leaves) {
     Nav.go('settings-keyboard'); Nav.go(leaf.id);

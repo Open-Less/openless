@@ -26,6 +26,7 @@ export struct ProductDock {
   private sequence: number = 0;
   @Prop navBarBottomVp: number = 0;
   @Prop dockFollowing: boolean = false;
+  @Prop vertical: boolean = false;
   @Prop dockFollowIndex: number = 0;
   @Link moreOpen: boolean;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
@@ -58,6 +59,29 @@ export struct ProductDock {
   }
 
   build() {
+    if (this.vertical) {
+      Scroll() {
+        Column({ space: DOCK_GAP }) {
+          if (Nav.DOCK_MAIN.includes(this.route)) {
+            this.moreButton()
+          }
+          Column() {
+            ForEach(Nav.DOCK_MAIN, (id: string) => {
+              this.item(id, Nav.label(id), 'fold-' + id)
+            }, (id: string) => 'fold-' + id)
+          }.width(DOCK_HEIGHT).height(48 * Nav.DOCK_MAIN.length + 8).padding(4).glass()
+        .enabled(!this.moreOpen)
+        .hitTestBehavior(this.moreOpen ? HitTestMode.None : HitTestMode.Default)
+        }.width('100%').padding({ top: Space.md, bottom: Space.md })
+      }.width(Layout.RAIL_WIDTH).height('100%').align(Alignment.Bottom).scrollBar(BarState.Off)
+        .id('shell-fold-rail')
+    } else {
+      this.horizontalDock()
+    }
+  }
+
+  @Builder
+  horizontalDock() {
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
@@ -70,21 +94,31 @@ export struct ProductDock {
         }.width('100%')
       }
       .id('dock-primary-platter')
+        .enabled(!this.moreOpen)
+        .hitTestBehavior(this.moreOpen ? HitTestMode.None : HitTestMode.Default)
       .layoutWeight(1)
       .height(DOCK_HEIGHT)
       .padding(4)
       .glass()
       .clip(false)
 
+      this.moreButton()
+    }
+    .width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX })
+    .padding({ left: 14, right: 14, top: 0, bottom: 0 })
+  }
+
+  @Builder
+  moreButton() {
       Button({ type: ButtonType.Circle }) {
         Stack() {
           // Kubai's pointer-down quarter turn is independent of the CSS open state.
-          DockIcon({ tab: 'plus', tap: $tap, ink: Palette.text1() })
+          DockIcon({ tab: 'plus', tap: $tap, ink: this.moreOpen ? Palette.accent() : Palette.text1() })
         }.width(22).height(22)
           .rotate({ angle: this.moreOpen ? 45 : 0, centerX: '50%', centerY: '50%', z: 1 })
           .animation({ duration: this.reduceMotion ? 0 : 340, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
       }
-      .id('dock-more')
+      .id(this.vertical ? 'fold-more' : 'dock-more')
       .width(DOCK_HEIGHT)
       .height(DOCK_HEIGHT)
       .accessibilityText(this.moreOpen ? '收起更多操作' : '展开更多操作')
@@ -101,9 +135,6 @@ export struct ProductDock {
         });
       })
       .glass()
-    }
-    .width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX })
-    .padding({ left: 14, right: 14, top: 0, bottom: 0 })
   }
 
   @Builder
@@ -121,10 +152,11 @@ export struct ProductDock {
       .width('100%')
     }
     .id('dock-' + key)
+    .width(this.vertical ? 48 : 'auto')
     .layoutWeight(1)
     .height(48)
     .borderRadius(Radius.pill)
-    .backgroundColor(Color.Transparent)
+    .backgroundColor(this.vertical && this.primaryActive(id) ? Palette.accentSoft(this.accentIndex) : Color.Transparent)
     // HTML .nav2-tab: scale feedback only; never a native pressed dark layer.
     .stateEffect(false)
     .scale({ x: this.press.value(id), y: this.press.value(id) })

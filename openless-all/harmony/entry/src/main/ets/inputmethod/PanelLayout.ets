@@ -1,7 +1,7 @@
 import { HEADER_HEIGHT, KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
-import { display } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
@@ -10,6 +10,23 @@ import { imeStorage } from './InputSession';
 // clearance is independent of the user's optional extra bottom offset.
 export const BOTTOM_SAFE_INSET_VP: number = 24;
 export const FLOAT_HANDLE_VP: number = 32;
+// Keep the drag handle below the system overlay in screen coordinates.
+const FLOAT_TOP_GUARD_VP: number = 32;
+
+// HM-R4: the docked keyboard's share of the display. Android caps its docked
+// panel at a fixed dp rather than a portrait fraction, so a rotated phone
+// stops filling 70% of the short side; landscape uses the tighter 0.6.
+export const PORTRAIT_KEYBOARD_FRACTION: number = 0.7;
+export const LANDSCAPE_KEYBOARD_FRACTION: number = 0.6;
+
+/** HM-R4: display cap (vp) for the docked keyboard + safe inset + pill band,
+ *  before any raised card. Never past the physical display minus the drag
+ *  guard, so the window can always be dragged/seen. */
+export function fixedKeyboardCapVp(screenWpx: number, screenHpx: number, density: number): number {
+  const landscapeFraction = screenHpx / density >= 600 ? 0.51 : LANDSCAPE_KEYBOARD_FRACTION;
+  const fraction = screenWpx > screenHpx ? landscapeFraction : PORTRAIT_KEYBOARD_FRACTION;
+  return Math.min(Math.max(0, screenHpx / density - FLOAT_TOP_GUARD_VP), Math.floor(screenHpx * fraction) / density);
+}
 
 /** 键盘底部距屏幕底边的最大距离 (vp，HM-R3)：固定形态靠窗口底部留白带
  * 抬高键盘、悬浮形态整窗底边距；超过即钳制，与上边可见钳制共同保证
@@ -37,6 +54,76 @@ export function defaultPanelHeight(_deviceType: string, _widthVp: number, _heigh
 // These are IME panel modes, not application overlay windows.
 class PanelLayout {
   private panel?: inputMethodEngine.Panel;
+  private fixedRect?: inputMethodEngine.EnhancedPanelRect;
+  private inputDensity: number = 1;
+  private editorHost: boolean = false;
+  private photoOverlay: boolean = false;
+  setPhotoOverlay(open: boolean): Promise<void> {
+    if (this.photoOverlay === open) return Promise.resolve();
+    this.photoOverlay = open;
+    return this.refresh();
+  }
+  private landscapeSlack: number = 0;
+  private portraitSlack: number = 0;
+  private inputLandscape: boolean = false;
+  private pillBounds: number[] = [];
+
+  private inputRegions(size: window.Rect, active: boolean, slack: number): window.Rect[] {
+    if (this.photoOverlay) return [{ left: 0, top: 0, width: size.width, height: size.height }];
+    // The fixed surface starts below the 8vp gutter and the preedit band.
+    const top = Math.min(size.height - 1, slack + Math.round((8 + PILL_RAISE_VP) * this.inputDensity));
+    const regions: window.Rect[] = [{ left: 0, top: top, width: size.width, height: size.height - top }];
+    if (active && this.pillBounds.length === 4) {
+      const left = Math.max(0, this.pillBounds[0]);
+      const y = Math.max(0, this.pillBounds[1]);
+      const right = Math.min(size.width, this.pillBounds[2]);
+      const bottom = Math.min(top, this.pillBounds[3]);
+      if (right > left && bottom > y) regions.push({ left: left, top: y, width: right - left, height: bottom - y });
+    }
+    return regions;
+  }
+
+  private applyInputRegions(rect: inputMethodEngine.EnhancedPanelRect): void {
+    if (rect.landscapeRect) rect.landscapeInputRegion = this.inputRegions(rect.landscapeRect, this.inputLandscape, this.landscapeSlack);
+    if (rect.portraitRect) rect.portraitInputRegion = this.inputRegions(rect.portraitRect, !this.inputLandscape, this.portraitSlack);
+  }
+
+  setPillArea(x: number, y: number, width: number, height: number): void {
+    const rect = this.fixedRect;
+    const panel = this.panel;
+    if (!rect || !panel) return;
+    const d = this.inputDensity;
+    const bounds: number[] = [];
+    if (width > 0 && height > 0 && Number.isFinite(x + y + width + height)) {
+      bounds.push(Math.floor(x * d), Math.floor(y * d), Math.ceil((x + width) * d), Math.ceil((y + height) * d));
+    }
+    this.submitPillBounds(bounds, ++this.pillRequest, true);
+  }
+
+  private pillRequest: number = 0;
+  private submitPillBounds(bounds: number[], request: number, retry: boolean): void {
+    const rect = this.fixedRect;
+    const panel = this.panel;
+    if (!rect || !panel || request !== this.pillRequest) return;
+    if (bounds.join(':') === this.pillBounds.join(':')) return;
+    const previous = this.pillBounds;
+    const next: inputMethodEngine.EnhancedPanelRect = {
+      landscapeRect: rect.landscapeRect, portraitRect: rect.portraitRect,
+      landscapeAvoidY: rect.landscapeAvoidY, portraitAvoidY: rect.portraitAvoidY
+    };
+    this.pillBounds = bounds;
+    this.applyInputRegions(next);
+    try {
+      panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, next);
+      this.fixedRect = next;
+    } catch (_) {
+      this.pillBounds = previous;
+      // Never replay a stale clear over a new composition, rotation or panel.
+      if (retry) Promise.resolve().then(() => {
+        if (panel === this.panel && rect === this.fixedRect) this.submitPillBounds(bounds, request, false);
+      });
+    }
+  }
   private settings?: preferences.Preferences;
   private settingsContext?: InputMethodExtensionContext;
   private settingsLoaded: boolean = false;
@@ -58,6 +145,8 @@ class PanelLayout {
   private nextX: number = 0;
   private nextY: number = 0;
   private moving: boolean = false;
+  // Frozen window size (vp) for the current drag gesture.
+  private dragSize: number[] = [];
   // Custom floating bounds (vp); 0 = unset, legacy scale-derived size applies.
   private floatWidth: number = 0;
   private floatHeight: number = 0;
@@ -86,6 +175,11 @@ class PanelLayout {
   // UP and the keyboard below keeps its exact height — the window grows by
   // this amount instead of the keys shrinking. 0 = no card.
   private extensionHeight: number = 0;
+  // HM-R5 (task-17): upward drag reserve owned by the size editor. Kept
+  // separate from the raised card so reserving travel never overwrites a
+  // live 翻译/润色/输入到电脑 card (and releasing it never closes one).
+  private dragReserveVp: number = 0;
+  private dragGeneration: number = 0;
   // Single-hand edge side (spec G1 #1.6): settings key `actorLeftHand` in
   // ime_cloud_candidates, loaded at attach and mirrored to 0-content insets
   // so the panel can pad the keyboard to the chosen edge. Default right.
@@ -108,7 +202,9 @@ class PanelLayout {
     // keyboardShow reattaches the same native panel. Its flag survives hiding.
     if (this.panel !== panel) this.flag = inputMethodEngine.PanelFlag.FLG_FIXED;
     this.panel = panel;
+    this.fixedRect = undefined; this.pillBounds = [];
     this.geometry = '';
+    this.editorHost = false;
     this.settings = undefined;
     this.settingsContext = context;
     // Every keyboardShow calls reloadAppLayout() -> attach(). Snapshot any
@@ -244,7 +340,7 @@ class PanelLayout {
     if (this.dirty && this.panel === panel) await this.save();
   }
 
-  detach(): void { this.panel = undefined; this.extensionHeight = 0; }
+  detach(): void { this.panel = undefined; this.photoOverlay = false; this.extensionHeight = 0; this.dragReserveVp = 0; this.dragSize = []; }
 
   /**
    * Open/close the raised extension card above the keyboard (Android
@@ -252,14 +348,37 @@ class PanelLayout {
    * height above the unchanged keyboard area; closing releases it and the
    * plain keyboard returns seamlessly. Idempotent per height value.
    */
-  setExtensionHeight(heightVp: number): Promise<void> {
+  // HM-R5 (task-17): the size overlay reserves upward travel by calling this
+  // with the drag GROWTH only (absolute=false). Passing an absolute target
+  // there overwrote any live raised card (翻译/润色/输入到电脑), so entering
+  // the size editor under a card — or the reserve racing a card open —
+  // suddenly shrank/grew the host by the card height mid-drag.
+  // cleanup=true (default) is the raised-card path: the extension IS the
+  // card. For the drag reserve the call is released by passing 0 absolute
+  // after the height bottom offset writes land.
+  setExtensionHeight(heightVp: number, absolute: boolean = true): Promise<void> {
     const target = Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0;
-    if (Math.abs(target - this.extensionHeight) < 0.5) return Promise.resolve();
+    // HM-R5: idempotency is per-channel. The old check compared against the
+    // card alone, so a drag reserve that coincided with the card height was
+    // silently dropped (reserve never applied) and a reserve release that
+    // matched the card was silently kept (window stayed tall).
+    if (absolute && Math.abs(target - this.extensionHeight) < 0.5 && this.dragReserveVp === 0) return Promise.resolve();
+    if (!absolute && target > 0) this.dragGeneration++;
+    if (!absolute && Math.abs(target - this.dragReserveVp) < 0.5) return Promise.resolve();
     // HM-S5 #2: the raised card grows the window UP only. bottomOffset is the
     // distance from the keyboard bottom to the screen bottom and is wholly
     // independent of extensionHeight — never touch it here (apply() adds the
     // extension exclusively to the top band).
-    this.extensionHeight = target;
+    // HM-R5: keep the two meanings apart. The drag RESERVE occupies the same
+    // top band; storing it into extensionHeight destroyed the live card.
+    // Drag reserves live in dragReserveVp and are added on top of the card
+    // only while the size editor owns the host.
+    if (absolute) {
+      this.extensionHeight = target;
+      this.dragReserveVp = 0;
+    } else {
+      this.dragReserveVp = target;
+    }
     // Keep the cached geometry key: apply() already includes extensionHeight
     // in it, so the next apply runs on a real change while an open→close
     // toggle that returns to the cached state becomes a no-op (no extra
@@ -270,6 +389,40 @@ class PanelLayout {
   /** Floating keyboard height WITHOUT the raised extension (vp). */
   private floatingBaseHeightVp(): number {
     return this.floatHeight > 0 ? this.floatHeight : 304 * this.scale;
+  }
+
+  // Keep drag and resize on the same native positioning path, including rotation.
+  private positionFloating(panel: inputMethodEngine.Panel, screen: display.Display, width: number, height: number): boolean {
+    if (typeof panel.adjustPanelRect !== 'function') return false;
+    const density = screen.densityPixels;
+    const shortSide = Math.min(screen.width, screen.height);
+    const longSide = Math.max(screen.width, screen.height);
+    const landscapeWidth = Math.min(width, longSide);
+    const portraitWidth = Math.min(width, shortSide);
+    const landscapeHeight = Math.min(height, shortSide);
+    const portraitHeight = Math.min(height, longSide);
+    const rect: inputMethodEngine.PanelRect = {
+      landscapeRect: { left: Math.round(this.x * (longSide - landscapeWidth)),
+        top: this.floatingTopPx(shortSide, density, landscapeHeight), width: landscapeWidth, height: landscapeHeight },
+      portraitRect: { left: Math.round(this.x * (shortSide - portraitWidth)),
+        top: this.floatingTopPx(longSide, density, portraitHeight), width: portraitWidth, height: portraitHeight }
+    };
+    try {
+      panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FLOATING, rect);
+      return true;
+    } catch (_) { return false; }
+  }
+
+  inputTopVp(): number {
+    const rect = this.fixedRect;
+    if (!rect || this.inputDensity <= 0) return 0;
+    const regions = this.inputLandscape ? rect.landscapeInputRegion : rect.portraitInputRegion;
+    return regions && regions.length > 0 ? regions[0].top / this.inputDensity : 0;
+  }
+
+  editorSlackVp(): number {
+    if (!this.fixedRect) return 0;
+    return (this.inputLandscape ? this.landscapeSlack : this.portraitSlack) / this.inputDensity;
   }
 
   /**
@@ -284,13 +437,71 @@ class PanelLayout {
     // HM-R3: 底锚——顶位由距底距离 bottomOffset 直接推出（总高含扩展卡，
     // 卡在底边之上向上生长、键盘底边与按键位置不动），再钳进物理屏幕；
     // 键盘再高也不能把上边线推到画面顶部之外被遮挡（顶边可见钳制）。
-    const bottomPx = Math.min(Math.round(Math.max(this.bottomOffset, this.mode === 'floating' ? 0 : BOTTOM_SAFE_INSET_VP) * density),
-      Math.max(0, screenHeightPx - totalHeightPx));
+    const bottomPx = Math.min(Math.round(Math.max(this.bottomOffset, this.movingWindow() ? 0 : BOTTOM_SAFE_INSET_VP) * density),
+      Math.max(0, screenHeightPx - totalHeightPx -
+        (this.movingWindow() ? Math.ceil(FLOAT_TOP_GUARD_VP * density) : 0)));
     return Math.max(0, screenHeightPx - totalHeightPx - bottomPx);
   }
 
-  /** Current raised-extension height in vp (0 = closed). */
-  extensionHeightVp(): number { return this.extensionHeight; }
+  /** Current raised-extension height in vp (0 = closed). Includes the drag
+   *  reserve while the size overlay owns the host, so the overlay budget —
+   *  and only that — sees the reserved headroom. */
+  extensionHeightVp(): number { return this.extensionHeight + this.dragReserveVp; }
+
+  /** Live raised-card height alone (drag reserve excluded). */
+  raisedCardHeightVp(): number { return this.extensionHeight; }
+
+  /** HM-R5 (task-17): release the upward drag reserve WITHOUT touching a
+   *  live card. The host calls this after the committed height/bottom writes
+   *  have landed, so the window never carries reserve + final geometry at
+   *  the same time (two-step jump). Idempotent. */
+  releaseDragReserve(): Promise<void> {
+    if (this.dragReserveVp === 0) return Promise.resolve();
+    this.dragReserveVp = 0;
+    this.geometry = '';
+    return this.refresh();
+  }
+
+  /** HM-R5 (task-17): resolves once every queued geometry write has landed.
+   *  The host drains this BEFORE releasing the drag reserve, so the release
+   *  window height is the committed one — no reserve-only intermediate. */
+  queueDrained(): Promise<void> {
+    return this.queue.then(() => undefined);
+  }
+
+  private defaultDigitExtra(widthVp: number, heightVp: number, inset: number, digits: boolean,
+    height: number, customized: boolean): number {
+    if (!digits || customized || height !== DEFAULT_HEIGHT) return 0;
+    if (Math.min(widthVp, heightVp) < 600) return DIGIT_EXTENSION;
+    // Five 43.6vp rows and four 8vp gutters on landscape tablets.
+    const target = widthVp > heightVp ? HEADER_HEIGHT + 8 + 5 * 43.6 + 4 * 8
+      : Math.min(HEADER_HEIGHT + 8 + 5 * 64 + 4 * 6, Math.round(heightVp * 0.365) - inset + 8);
+    return Math.max(DIGIT_EXTENSION, target - DEFAULT_HEIGHT);
+  }
+
+  /** Fixed-form window height (px) for an arbitrary display orientation.
+   *  Mirrors apply()'s fixed budget exactly (safe inset, tablet default,
+   *  bottom band, portrait 0.7 / landscape 0.6 keyboard cap, raised card),
+   *  so adjustPanelRect can pre-set the rect the system shows right after a
+   *  rotation instead of the stale 0.7-of-short-side guess that snapped once
+   *  the display-change refresh landed. */
+  private fixedHeightPx(screenWpx: number, screenHpx: number, density: number, digits: boolean, extension: number,
+    beforeEdit: boolean = false): number {
+    const wide = screenWpx / density >= 600;
+    const inset = wide ? 32 : BOTTOM_SAFE_INSET_VP;
+    const height = beforeEdit ? this.resizeSnapshot[0] : this.panelHeight;
+    const customized = beforeEdit ? this.resizeSnapshot[1] === 1 : this.heightCustomized;
+    const bottom = beforeEdit ? this.resizeSnapshot[7] : this.bottomOffset;
+    const extra = this.defaultDigitExtra(screenWpx / density, screenHpx / density, inset, digits, height, customized);
+    const physicalCap = Math.max(0, screenHpx / density - FLOAT_TOP_GUARD_VP);
+    const baseCap = fixedKeyboardCapVp(screenWpx, screenHpx, density);
+    const baseRequested = height + extra + inset + PILL_RAISE_VP;
+    const body = Math.min(baseCap, baseRequested);
+    const band = this.clamp(bottom, 0, Math.max(0, physicalCap - body - this.raisedCardHeightVp()));
+    const baseTotal = body + band;
+    const card = Math.min(extension, Math.max(0, physicalCap - baseTotal));
+    return Math.round(Math.min(baseTotal + card, physicalCap) * density);
+  }
 
   private resolveDefaultHeight(widthVp: number, heightVp: number): number {
     let deviceType = '';
@@ -305,6 +516,22 @@ class PanelLayout {
 
   /** Current fixed-panel height in vp; used by the in-keyboard size overlay. */
   panelHeightVp(): number { return this.panelHeight; }
+
+  /** HM-R4: the docked keyboard's display cap for the CURRENT orientation
+   *  (vp). The size overlay previews against this same number, so a drag can
+   *  never preview a height the native window will clip at the top. */
+  fixedTravelVp(): number {
+    return Math.max(0, this.screenSizeVp()[1] - FLOAT_TOP_GUARD_VP - this.raisedCardHeightVp());
+  }
+
+  fixedCapVp(): number {
+    try {
+      const screen = display.getDefaultDisplaySync();
+      return fixedKeyboardCapVp(screen.width, screen.height, screen.densityPixels);
+    } catch (_) {
+      return this.panelHeight;
+    }
+  }
 
   /** Current form's adjustable bottom offset, not including fixed clearance. */
   panelBottomOffsetVp(): number { return this.bottomOffset; }
@@ -356,12 +583,29 @@ class PanelLayout {
   }
 
   setFixedBounds(heightVp: number, bottomVp: number): void {
+    this.queueFixedBounds(bottomVp, heightVp);
+  }
+
+  // Position-only gestures must follow queued height changes without marking
+  // the default height as customized or replaying a stale height snapshot.
+  setFixedPosition(bottomVp: number): void {
+    this.queueFixedBounds(bottomVp);
+  }
+
+  private queueFixedBounds(bottomVp: number, heightVp?: number): void {
+    if (!Number.isFinite(bottomVp)) return;
     const panel = this.panel;
+    const generation = this.dragGeneration;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (!panel || this.panel !== panel || this.movingWindow()) return;
-      this.panelHeight = this.clamp(heightVp, 180, 720);
-      this.fixedBottom = Math.max(0, bottomVp);
-      this.heightCustomized = true;
+      // Commit the requested geometry without adding the same travel twice.
+      // A newer gesture can already own even an identical reserve.
+      if (generation === this.dragGeneration) this.dragReserveVp = 0;
+      if (heightVp !== undefined) {
+        this.panelHeight = this.clamp(heightVp, 180, 720);
+        this.heightCustomized = true;
+      }
+      this.fixedBottom = this.clamp(bottomVp, 0, MAX_BOTTOM_OFFSET_VP);
       this.dirty = true;
       await this.apply();
       if (this.panel === panel) await this.save();
@@ -453,7 +697,15 @@ class PanelLayout {
 
   /** Floating position [x fraction 0..1, bottomOffset vp] (HM-R3：第二项
    * 由旧 y 分数改为距底距离，供大小覆盖层初值换算）。 */
-  floatingOffset(): number[] { return [this.x, this.bottomOffset]; }
+  floatingOffset(): number[] {
+    if (this.mode !== 'floating') return [this.x, this.bottomOffset];
+    if (this.height <= 0) return [this.x, this.bottomOffset];
+    // Rotation and raised cards can clamp the displayed origin without
+    // changing preferences. Start a resize at the visible opposite corner.
+    const screen = display.getDefaultDisplaySync();
+    const top = this.floatingTopPx(screen.height, screen.densityPixels, this.height);
+    return [this.x, Math.max(0, screen.height - this.height - top) / screen.densityPixels];
+  }
 
   setSideInset(value: number): void {
     const inset = this.clamp(value, 0, 120);
@@ -482,10 +734,11 @@ class PanelLayout {
     const room = screen[0] - w;
     const fraction = room > 0 ? this.clamp((fromLeft ? right - w : left) / room, 0, 1) : 0;
     const anchoredTop = fromBottom;
-    const limit = Math.min(720, Math.floor(screen[1] * 0.85), anchoredTop ? height + bottom : screen[1] - bottom);
+    const usable = Math.max(0, screen[1] - FLOAT_TOP_GUARD_VP - this.extensionHeightVp());
+    const limit = Math.min(720, Math.floor(screen[1] * 0.85), anchoredTop ? height + bottom : usable - bottom);
     const h = this.clamp(height + (fromTop ? -dy : anchoredTop ? dy : 0), 220, limit);
-    const b = anchoredTop ? height + bottom - h : fromBottom ? bottom - dy : bottom;
-    return [w, h, fraction, this.clamp(b, 0, Math.max(0, screen[1] - h))];
+    const b = anchoredTop ? height + bottom - h : bottom;
+    return [w, h, fraction, this.clamp(b, 0, Math.max(0, usable - h))];
   }
 
   // Coalesce native changes; only the terminal event writes preferences.
@@ -498,7 +751,7 @@ class PanelLayout {
     // 上边线不被拖出画面顶部（顶边可见钳制），与覆盖层口径一致。
     const screen = display.getDefaultDisplaySync();
     const screenH = screen.height / screen.densityPixels;
-    const maxBottom = Math.max(0, screenH - this.nextFloatHeight);
+    const maxBottom = Math.max(0, screenH - FLOAT_TOP_GUARD_VP - this.extensionHeightVp() - this.nextFloatHeight);
     this.nextFloatY = this.clamp(bottomOffsetVp, 0, maxBottom);
     this.commitBounds = commit;
     if (this.boundsMoving) return;
@@ -530,9 +783,14 @@ class PanelLayout {
     }).catch(() => { this.boundsMoving = false; });
   }
 
-  private voiceWindowHeight(screenPx: number, density: number): number {
-    // Leave room for the result preview and controls even in landscape.
-    return Math.min(screenPx, Math.round(Math.max(100 * density, Math.min(148 * density, screenPx * 0.24))));
+  // A 108-unit orb on the 340×342 canvas retains a 48vp target inside a 152×153vp canvas.
+  // Reserve 10vp on every edge for the floating shadows; never scale the keys up into it.
+  // Only shrink on constrained displays; reserve both the top guard and drag travel.
+  private voiceWindowSize(screen: display.Display): number[] {
+    const density = screen.densityPixels;
+    const usable = Math.max(1, screen.height - Math.ceil(FLOAT_TOP_GUARD_VP * density));
+    const scale = Math.min(density, screen.width * 0.86 / 172, usable * 0.86 / 173);
+    return [Math.max(1, Math.round(172 * scale)), Math.max(1, Math.round(173 * scale))];
   }
 
   private async apply(): Promise<void> {
@@ -542,26 +800,34 @@ class PanelLayout {
     const density = screen.densityPixels;
     // 悬浮语音：一块能拖动的小窗，只放麦克风与实时文字（参考小艺输入法的悬浮语音键盘）。
     if (this.mode === 'voice') {
-      // Entering voice leaves the cached standard geometry behind; clear it so
-      // the next standard apply cannot early-return and stay in the small
-      // floating window.
+      // The voice window must not inherit fixed keyboard touch regions.
+      this.fixedRect = undefined; this.pillBounds = [];
       this.geometry = '';
-      const capWidth = Math.round(Math.min(screen.width * 0.86, 360 * density));
-      const capHeight = this.voiceWindowHeight(screen.height, density);
-      this.width = capWidth;
-      this.height = capHeight;
+      const size = this.voiceWindowSize(screen);
+      const capWidth = size[0];
+      const capHeight = size[1];
       if (this.flag !== inputMethodEngine.PanelFlag.FLG_FLOATING) {
         panel.changeFlag(inputMethodEngine.PanelFlag.FLG_FLOATING);
         this.flag = inputMethodEngine.PanelFlag.FLG_FLOATING;
       }
-      await panel.resize(capWidth, capHeight);
-      // The panel can be detached/replaced while resize is in flight: never
-      // move or write back through a stale owner.
+      // Establish floating bounds for both orientations, not just a transient
+      // moveTo over the fixed keyboard’s last native panel rectangle.
+      if (!this.positionFloating(panel, screen, capWidth, capHeight)) {
+        await panel.resize(capWidth, capHeight);
+        if (this.panel !== panel) return;
+        await panel.moveTo(Math.round(this.x * (screen.width - capWidth)),
+          this.floatingTopPx(screen.height, density, capHeight));
+      }
       if (this.panel !== panel) return;
-      // HM-R3: 语音窗同样以距底定位（与悬浮形态共用 bottomOffset）。
-      await panel.moveTo(Math.round(this.x * (screen.width - capWidth)),
-        Math.max(0, screen.height - capHeight - Math.round(this.bottomOffset * density)));
-      if (this.panel !== panel) return;
+      this.width = capWidth;
+      this.height = capHeight;
+      // The voice window bypasses normal typing geometry. Do not carry a
+      // tablet-wide one-hand gutter into the narrow floating surface.
+      this.onehandLeftInset = 0;
+      this.onehandRightInset = 0;
+      imeStorage.setOrCreate('onehandLeftInset', 0);
+      imeStorage.setOrCreate('onehandRightInset', 0);
+      imeStorage.setOrCreate('keyboardWidth', Math.max(0, capWidth / density - 12));
       imeStorage.setOrCreate('keyboardLayout', 'voice');
       imeStorage.setOrCreate('keyboardBottomSafeInset', 0);
       imeStorage.setOrCreate('keyboardBottomOffset', this.bottomOffset);
@@ -571,21 +837,37 @@ class PanelLayout {
       imeStorage.setOrCreate('keyboardExtensionHeight', 0);
       return;
     }
-    const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
+    const layout = resolveTypingLayout(this.photoOverlay ? 'standard' : this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
     const digits = imeStorage.get<boolean>('numberRowEnabled') !== false;
     // Snapshot every geometry input for this apply pass. A watcher can change
     // extensionHeight while panel.resize() is awaited; publishing a height
     // computed for one extension together with the newer extension value
     // made the ArkUI keyboard jump up/down on every 翻译/润色 toggle.
-    const extensionSnapshot = this.extensionHeight;
+    // HM-R5: snapshot BOTH channels. The window carries card + drag reserve;
+    // snapshotting the card alone made every reserve change look like a
+    // no-op against the geometry key (early return, window never grew), and
+    // made the superseded check fire on every reserve tick.
+    const extensionSnapshot = this.extensionHeight + this.dragReserveVp;
     const bottomSnapshot = this.bottomOffset;
     const modeSnapshot = this.mode;
     const leftHandSnapshot = this.leftHand;
     // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
     // edge swaps the published insets, which the cached-geometry early
     // return above would otherwise swallow until an unrelated resize.
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSnapshot + ':' + String(leftHandSnapshot);
+    const inEditor = !floating && this.resizeOwner === panel && this.resizeSnapshot.length > 0;
+    // A refresh (e.g. rotation) is not a drag. Legacy panels have no separate
+    // avoidance region, so only reserve full travel once geometry actually changes.
+    const legacyPreview = inEditor && typeof panel.adjustPanelRect !== 'function' &&
+      (this.panelHeight !== this.resizeSnapshot[0] || this.fixedBottom !== this.resizeSnapshot[7]);
+    if (inEditor && (legacyPreview || this.dragReserveVp > 0)) this.resizeTravelStarted = true;
+    const needsTravel = this.editorHost || this.resizeTravelStarted;
+    const editing = needsTravel && inEditor;
+    // The compositor animates a shrinking dock. Retain its transparent headroom
+    // until the next attach, but immediately restore touch and avoidance bounds.
+    if (floating || typeof panel.adjustPanelRect !== 'function') this.editorHost = false;
+    const expanded = editing || this.editorHost || this.photoOverlay;
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + this.heightCustomized + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSnapshot + ':' + this.extensionHeight + ':' + String(leftHandSnapshot) + ':' + String(editing) + ':' + String(this.photoOverlay);
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -593,34 +875,28 @@ class PanelLayout {
     // The safe area belongs to the native window, never to the typing rows.
     const wide = screen.width / density >= 600;
     const inset = floating ? 0 : wide ? 32 : BOTTOM_SAFE_INSET_VP;
-    // On a portrait tablet the five-row default occupies about 36.5% of
-    // the screen, including the safe area but not the transparent pill band.
-    // Limit the grid to the host's 64vp row cap. Never rewrite saved bounds.
-    const tabletDefault = wide && screen.height > screen.width && modeSnapshot !== 'floating';
-    const tabletHeight = Math.min(HEADER_HEIGHT + 8 + 5 * 64 + 4 * 6,
-      Math.round(screen.height / density * 0.365) - inset + 8);
-    const extra = digits && !this.heightCustomized && this.panelHeight === DEFAULT_HEIGHT
-      ? Math.max(DIGIT_EXTENSION, tabletDefault ? tabletHeight - DEFAULT_HEIGHT : 0) : 0;
-    // The raised pinyin pill floats above the candidate strip, so the window
-    // carries PILL_RAISE_VP of extra height for its band; key rows are sized
-    // below from the same total, so they never shrink when a draft appears.
-    const requestedHeight = floating ? Math.round((this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) + extensionSnapshot) : this.panelHeight + extra + inset + PILL_RAISE_VP + extensionSnapshot;
-    // Toolbar and composition occupy the same slot; only the three row gaps are extra.
-    // 65% remains a preferred safety cap, not permission to compress the
-    // encoding/candidate header. Preserve 12vp rows on very short screens,
-    // but never ask the native panel to extend beyond the physical display.
-    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0) + extensionSnapshot;
-    // The 65%-of-screen cap applies to the keyboard proper; a raised card
-    // may protrude past it (Android RaisedKeyboardHost grows the window by
-    // the extension height on top of the keyboard) but never past the
-    // physical display. Key rows are sized from the keyboard part only, so
-    // opening a card can never compress them.
-    // HM-R3: 固定形态窗口在键盘之下还要装 bottomOffset 的留白带，总高
-    // 上限同步放宽（且永不越物理屏、永不低于最小可用高），使下边手柄
-    // 抬升距底时键盘真实高度不被 65% 上限压缩。
-    const bottomBand = floating ? 0 : this.clamp(bottomSnapshot, 0, Math.max(0, screen.height / density - requestedHeight));
-    const maxPanelVp = Math.min(screen.height / density, requestedHeight + bottomBand,
-      Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.85 / density) + extensionSnapshot + bottomBand));
+    const extra = floating ? 0 : this.defaultDigitExtra(screen.width / density, screen.height / density, inset, digits,
+      this.panelHeight, this.heightCustomized);
+    // HM-R4 form budgets (vp). The KEYBOARD proper keeps a form-and-
+    // orientation cap of its own: 0.85 of the display for floating, 0.7 in
+    // portrait and 0.6 in landscape for the fixed forms (Android caps its
+    // docked keyboard at 420dp rather than a portrait-shaped fraction, so a
+    // rotated phone stops filling 70% of the short side). A raised card
+    // (翻译/润色/输入到电脑) then protrudes ABOVE that keyboard cap — the
+    // original design intent — limited only by the physical display minus
+    // the drag guard. Opening a card therefore never compresses the keys and
+    // never gets its top clipped by the system window cap.
+    const displayVp = screen.height / density;
+    const physicalCapVp = floating ? Math.floor(displayVp * 0.85) : Math.max(0, displayVp - FLOAT_TOP_GUARD_VP);
+    const baseCapVp = floating ? physicalCapVp
+      : fixedKeyboardCapVp(screen.width, screen.height, density);
+    const floatBaseVp = this.floatHeight > 0 ? this.floatHeight : Math.round(304 * this.scale);
+    const baseRequestedVp = floating ? floatBaseVp : this.panelHeight + extra + inset + PILL_RAISE_VP;
+    const bodyVp = Math.min(baseCapVp, baseRequestedVp);
+    const bottomBand = floating ? 0 : this.clamp(bottomSnapshot, 0, Math.max(0, physicalCapVp - bodyVp - this.raisedCardHeightVp()));
+    const baseTotalVp = bodyVp + bottomBand;
+    const extensionVp = Math.min(extensionSnapshot, Math.max(0, physicalCapVp - baseTotalVp));
+    const maxPanelVp = Math.min(physicalCapVp, baseTotalVp + extensionVp);
     const showNumberRow = digits;
     const rows = 4;
     const width = floating ? Math.round(Math.min(screen.width, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
@@ -640,25 +916,97 @@ class PanelLayout {
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Width and height are independent for corner drags.
-    const availableKeyHeight = (maxPanelVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 + FLOAT_HANDLE_VP : 0) - extensionSnapshot - (rows - 1) * ROW_GAP) / rows;
+    // Keys are sized from the KEYBOARD budget only (card excluded); the card
+    // then adds its own height above them, so opening 润色/输入到电脑 never
+    // shrinks a key row.
+    const availableKeyHeight = (baseTotalVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 + FLOAT_HANDLE_VP : 0) - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 + FLOAT_HANDLE_VP : 0) + extensionSnapshot + bottomBand;
+    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 + FLOAT_HANDLE_VP : 0) + extensionVp + bottomBand;
     const height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
+    // HM-R4: never display more than the current orientation physically
+    // allows (a tall custom floating height must not fill a short landscape
+    // screen), and never less than the system window floor.
+    const heightPx = Math.round(Math.min(height / density, physicalCapVp) * density);
+    // Keep the bottom-anchored host stationary throughout the editor transaction.
+    // Only publish the visible geometry to the ArkUI key rows.
+    let nativeHeight = expanded ? Math.round(physicalCapVp * density) : heightPx;
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
-    if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
-    if (this.width !== width || this.height !== height) await panel.resize(width, height);
+    const flagChanged = flag !== this.flag;
+    if (flagChanged) { panel.changeFlag(flag); this.flag = flag; }
+    this.fixedRect = undefined;
+    if (floating || this.inputLandscape !== (screen.width > screen.height) || this.inputDensity !== density) this.pillBounds = [];
+    // Both orientations are mandatory; a rotation recomputes the actual fitted height.
+    // Match the fixed input surface: neither the gutter nor the preedit overlay occupies editor space.
+    const avoid = Math.round((8 + PILL_RAISE_VP) * density);
+    let adjusted = false;
+    // A separate resize and move exposes one frame at the old origin when
+    // dragging a top or left corner. Submit both coordinates in one request.
+    if (floating) adjusted = this.positionFloating(panel, screen, width, height);
+    if (!floating && height > avoid && typeof panel.adjustPanelRect === 'function') {
+      const shortSide = Math.min(screen.width, screen.height);
+      const longSide = Math.max(screen.width, screen.height);
+      // Pre-set BOTH orientations with the height this budget actually
+      // produces there. The old code clamped the other orientation to a
+      // 0.7-of-short-side guess (+pill), so a rotation first landed on that
+      // guess and then snapped to the fitted height once the display-change
+      // refresh ran — the visible rotation jump.
+      // Avoid the visible card as well as the keys, but never the editor drag
+      // reserve. Only confirmation may move the committed keyboard edge.
+      const visibleLandscape = this.fixedHeightPx(longSide, shortSide, density, digits, extensionSnapshot);
+      const visiblePortrait = this.fixedHeightPx(shortSide, longSide, density, digits, extensionSnapshot);
+      const dockLandscape = this.fixedHeightPx(longSide, shortSide, density, digits, this.extensionHeight, inEditor);
+      const dockPortrait = this.fixedHeightPx(shortSide, longSide, density, digits, this.extensionHeight, inEditor);
+      // Keep both orientation hosts stable, including smaller editor previews.
+      const reserve = Math.max(RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT);
+      const landscapeHeight = expanded ? Math.round(shortSide - FLOAT_TOP_GUARD_VP * density) :
+        Math.max(visibleLandscape, this.fixedHeightPx(longSide, shortSide, density, digits, reserve, inEditor));
+      const portraitHeight = expanded ? Math.round(longSide - FLOAT_TOP_GUARD_VP * density) :
+        Math.max(visiblePortrait, this.fixedHeightPx(shortSide, longSide, density, digits, reserve, inEditor));
+      this.landscapeSlack = editing ? 0 : Math.max(0, landscapeHeight - visibleLandscape);
+      this.portraitSlack = editing ? 0 : Math.max(0, portraitHeight - visiblePortrait);
+      const rect: inputMethodEngine.EnhancedPanelRect = {
+        landscapeRect: { left: 0, top: shortSide - Math.min(landscapeHeight, shortSide),
+          width: longSide, height: Math.min(landscapeHeight, shortSide) },
+        portraitRect: { left: 0, top: longSide - Math.min(portraitHeight, longSide),
+          width: shortSide, height: Math.min(portraitHeight, longSide) },
+        // The system validates both orientations, even when only one is visible.
+        landscapeAvoidY: Math.max(avoid + Math.max(0, landscapeHeight - dockLandscape), Math.min(landscapeHeight, shortSide) - Math.floor(shortSide * 0.7)),
+        portraitAvoidY: Math.max(avoid + Math.max(0, portraitHeight - dockPortrait), Math.min(portraitHeight, longSide) - Math.floor(longSide * 0.7))
+      };
+      this.inputDensity = density;
+      this.inputLandscape = screen.width > screen.height;
+      this.applyInputRegions(rect);
+      try {
+        panel.adjustPanelRect(flag, rect);
+        this.fixedRect = rect;
+        nativeHeight = this.inputLandscape ? landscapeHeight : portraitHeight;
+        this.editorHost = expanded;
+        adjusted = true;
+      } catch (_) {
+        this.editorHost = false;
+        if (!editing) nativeHeight = heightPx;
+      }
+    }
+    if (!adjusted && (flagChanged || this.width !== width || this.height !== nativeHeight)) await panel.resize(width, nativeHeight);
     if (this.panel !== panel) return;
-    if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot) return;
-    if (floating) await panel.moveTo(Math.round(this.x * (screen.width - width)),
-      this.floatingTopPx(screen.height, density, height));
+    // A newer extension/bottom/mode arriving mid-flight means the NEXT queued
+    // pass owns the final geometry. Skip the move for this stale snapshot (it
+    // would flash the old position) but never skip the publish below: the
+    // native window has already been resized to THIS snapshot.
+    const superseded = (this.extensionHeight + this.dragReserveVp) !== extensionSnapshot || this.bottomOffset !== bottomSnapshot ||
+      this.mode !== modeSnapshot;
+    if (floating && !adjusted && !superseded) await panel.moveTo(Math.round(this.x * (screen.width - width)),
+      this.floatingTopPx(screen.height, density, heightPx));
     if (this.panel !== panel) return;
-    // Another extension/geometry change arrived while the native resize was
-    // in flight: this pass is superseded. Skip publishing so the queued apply
-    // lands the final (height, extension, bottomOffset) set atomically; the
-    // keyboard stays anchored at the bottom instead of jumping mid-toggle.
-    if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot || this.mode !== modeSnapshot) return;
+    // HM-R4: the native window has ALREADY been resized with THIS snapshot's
+    // geometry. Bailing out here on a newer extension/bottom/mode left the
+    // host rendering the previous published height against the new native
+    // window for one or more frames — the visible mid-frame jump when 润色 /
+    // 输入到电脑 toggled (final Q row differed by 1px, but frames did not).
+    // Publish this snapshot now; the queued apply still lands the final set,
+    // and the geometry key remains this snapshot's, so no pass is skipped.
     this.width = width;
-    this.height = height;
+    this.height = nativeHeight;
     this.geometry = geometry;
     this.onehandLeftInset = onehandLeftInset;
     this.onehandRightInset = onehandRightInset;
@@ -673,8 +1021,12 @@ class PanelLayout {
     imeStorage.setOrCreate('showNumberRow', showNumberRow);
     imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
     imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
-    imeStorage.setOrCreate('keyboardPanelActualHeight', height / density);
-    imeStorage.setOrCreate('keyboardExtensionHeight', extensionSnapshot);
+    imeStorage.setOrCreate('keyboardPanelActualHeight', heightPx / density);
+    // Publish the BUDGETED card height, not the requested one: on a short
+    // screen the window may carry less than a full card, and the host lays
+    // the card slot (and the key body) out from this value, so a bigger
+    // number here would reserve space the window does not have.
+    imeStorage.setOrCreate('keyboardExtensionHeight', extensionVp);
     if (!floating) console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + width + ' height=' + height);
   }
 
@@ -797,22 +1149,52 @@ class PanelLayout {
     });
   }
 
+  // HM-R4: actual window size in vp at drag start. Published geometry
+  // (this.width/height) is 0 on the first show and stale after folds, so
+  // a drag computed against it jumps on the first move. Prefer the
+  // published floating size, fall back to custom/scale bounds.
+  private dragSizeVp(): number[] {
+    const screen = display.getDefaultDisplaySync();
+    const density = screen.densityPixels;
+    const displayHvp = screen.height / density;
+    if (this.mode === 'voice') {
+      const size = this.voiceWindowSize(screen);
+      return [size[0] / density, size[1] / density];
+    }
+    // What the host is rendering right now is the truth; the panel's own
+    // px cache is only valid after a completed apply.
+    const storedW = Number(imeStorage.get<number>('keyboardWidth') || 0);
+    const storedH = Number(imeStorage.get<number>('keyboardPanelActualHeight') || 0);
+    const publishedW = this.width > 0 ? this.width / density : storedW > 0 ? storedW + 12 : 0;
+    const publishedH = this.height > 0 ? this.height / density : storedH;
+    const w = publishedW > 0 ? publishedW : this.floatingWidthVp();
+    const h = publishedH > 0 ? publishedH : this.floatingHeightVp();
+    return [Math.min(w, screen.width / density), Math.min(h, Math.floor(displayHvp * 0.85) + this.extensionHeightVp())];
+  }
+
   beginMove(): void {
     const screen = display.getDefaultDisplaySync();
+    // Freeze the size for the whole gesture: the published cache fills in
+    // during the drag, and re-reading it mid-drag made the window jump.
+    this.dragSize = this.dragSizeVp();
+    const size = this.dragSize;
     this.dragX = this.x;
-    this.dragY = (screen.height - this.height - this.floatingTopPx(screen.height, screen.densityPixels, this.height)) / screen.densityPixels;
+    this.dragY = (screen.height - Math.round(size[1] * screen.densityPixels) -
+      this.floatingTopPx(screen.height, screen.densityPixels, Math.round(size[1] * screen.densityPixels))) / screen.densityPixels;
   }
 
   drag(dx: number, dy: number): void {
-    if (this.mode !== 'floating' || !this.panel) return;
+    if (!this.movingWindow() || !this.panel || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const mode = this.mode;
     const screen = display.getDefaultDisplaySync();
-    this.nextX = this.clamp(this.dragX + dx * screen.densityPixels / Math.max(1, screen.width - this.width), 0, 1);
+    const dragSize = this.dragSize.length > 0 ? this.dragSize : this.dragSizeVp();
+    this.nextX = this.clamp(this.dragX + dx * screen.densityPixels / Math.max(1, screen.width - Math.round(dragSize[0] * screen.densityPixels)), 0, 1);
     // HM-P1-F 悬浮移位：dx/dy 是相对按下点的累计 vp 位移，基准必须是
     // beginMove 拍下的 dragY 快照（而不是每帧被队列写回的实时 bottomOffset）。
     // 旧实现拿实时 bottomOffset 再减累计 dy，第二次 Move 会把位移再加一遍，
     // 手只动一点键盘就指数式飞远。距底 px = dragY(vp)*density - dy(vp)*density，
     // density 只在此处乘一次（vp -> px），队列里再除回 vp。
-    const roomPx = Math.max(0, screen.height - this.height);
+    const roomPx = Math.max(0, screen.height - Math.round(dragSize[1] * screen.densityPixels) - Math.ceil(FLOAT_TOP_GUARD_VP * screen.densityPixels));
     const bottomPx = Math.round(this.dragY * screen.densityPixels);
     this.nextY = Math.round(this.clamp(bottomPx - dy * screen.densityPixels,
       0, roomPx));
@@ -821,14 +1203,20 @@ class PanelLayout {
     const panel = this.panel;
     this.queue = this.queue.then(async (): Promise<void> => {
       try {
-        while (this.mode === 'floating' && this.panel === panel) {
+        while (this.mode === mode && this.panel === panel) {
           const targetX = this.nextX;
           const targetY = this.nextY;
           this.x = targetX; this.bottomOffset = targetY / screen.densityPixels;
           this.y = this.clamp(1 - this.bottomOffset / Math.max(1, screen.height / screen.densityPixels - this.floatingBaseHeightVp()), 0, 1);
           this.dirty = true;
-          await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
-            this.floatingTopPx(screen.height, screen.densityPixels, this.height));
+          const width = Math.round(dragSize[0] * screen.densityPixels);
+          const height = Math.round(dragSize[1] * screen.densityPixels);
+          if (!this.positionFloating(panel, screen, width, height)) {
+            await panel.moveTo(Math.round(this.x * (screen.width - width)),
+              this.floatingTopPx(screen.height, screen.densityPixels, height));
+            if (this.panel !== panel || this.mode !== mode) return;
+          }
+          imeStorage.setOrCreate('keyboardBottomOffset', this.bottomOffset);
           // Compare queued targets, not a rounded px→vp→px round trip.
           if (this.panel !== panel || (targetX === this.nextX && targetY === this.nextY)) break;
         }
@@ -845,15 +1233,21 @@ class PanelLayout {
   }
 
   private resizeSnapshot: number[] = [];
+  private resizeTravelStarted: boolean = false;
   private resizeDirty: boolean = false;
   private resizeOwner?: inputMethodEngine.Panel;
+
+  private resizeValues(): number[] {
+    return [this.panelHeight, this.heightCustomized ? 1 : 0, this.scale,
+      this.floatWidth, this.floatHeight, this.x, this.y, this.fixedBottom, this.floatingBottom, this.sideInset];
+  }
 
   beginResizeEditor(): void {
     if (this.resizeSnapshot.length > 0) return;
     this.resizeOwner = this.panel;
     this.resizeDirty = this.dirty;
-    this.resizeSnapshot = [this.panelHeight, this.heightCustomized ? 1 : 0, this.scale,
-      this.floatWidth, this.floatHeight, this.x, this.y, this.fixedBottom, this.floatingBottom, this.sideInset];
+    this.resizeSnapshot = this.resizeValues();
+    // Taking a snapshot alone must never expand a native dock, even on legacy panels.
   }
 
   finishResizeEditor(confirm: boolean): void {
@@ -863,6 +1257,8 @@ class PanelLayout {
     const dirty = this.resizeDirty;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (this.resizeSnapshot !== snapshot) return;
+      const changed = this.resizeTravelStarted || this.resizeValues().some((value: number, index: number): boolean =>
+        value !== snapshot[index]);
       if (!confirm) {
         this.panelHeight = snapshot[0]; this.heightCustomized = snapshot[1] === 1;
         this.scale = snapshot[2]; this.floatWidth = snapshot[3]; this.floatHeight = snapshot[4];
@@ -870,13 +1266,16 @@ class PanelLayout {
         this.floatingBottom = snapshot[8]; this.sideInset = snapshot[9];
         this.dirty = dirty;
         imeStorage.setOrCreate('keyboardSideInset', this.sideInset);
-        this.geometry = '';
       }
       this.resizeSnapshot = [];
+      this.resizeTravelStarted = false;
       this.resizeOwner = undefined;
       if (!owner || this.panel !== owner) return;
-      if (confirm) await this.save();
-      else await this.apply();
+      // The visible size may match the last preview, but its avoidance is no longer frozen.
+      // Keep the cache for an untouched editor: even an identical rect can animate the dock.
+      if (changed) this.geometry = '';
+      await this.apply();
+      if (confirm && this.panel === owner) await this.save();
     }).catch(() => {
       imeStorage.setOrCreate('status', '键盘编辑提交或恢复失败，请重新打开键盘');
     });

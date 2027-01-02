@@ -24,6 +24,15 @@ struct RemoteMicrophonePage {
   @State private draft: string = '';
   private fingerprint: string = '';
   private savedTarget: boolean = false;
+  // Only retain an unacknowledged draft in this visible page, never in the vault.
+  private retryDraft: string = '';
+  private retryTarget: string = '';
+  private retryFingerprint: string = '';
+  private retryUnconfirmed: boolean = false;
+  private clearRetry(): void {
+    this.retryDraft = ''; this.retryTarget = ''; this.retryFingerprint = '';
+    this.retryUnconfirmed = false;
+  }
   private async disconnectText(): Promise<void> {
     if (!this.target) return;
     this.target = ''; this.draft = ''; this.fingerprint = ''; this.savedTarget = false;
@@ -49,26 +58,45 @@ struct RemoteMicrophonePage {
       await sendComputerText(text, target, fingerprint);
       if (id !== this.lifecycle) return;
       this.draft = '';
-      this.state = '电脑已确认上屏';
-    } catch (_) {
+      this.state = '已连接到电脑';
+    } catch (error) {
       if (id !== this.lifecycle) return;
+      const reason = (error as Error).message;
+      if (attempted && reason === 'computer_rejected') { this.state = '已连接到电脑'; return; }
+      const retain = attempted && this.savedTarget && !!fingerprint;
+      this.retryUnconfirmed = retain && reason !== 'changed_device' && reason !== 'invalid_text';
+      if (retain) {
+        this.retryDraft = text; this.retryTarget = target; this.retryFingerprint = fingerprint;
+      }
       await this.disconnectText();
-      if (id === this.lifecycle) this.state = attempted ? '未确认上屏，请检查电脑后重新扫码' :
-        '未发送：无法确认原配对，请解锁或重新扫码';
+      if (id !== this.lifecycle) return;
+      const recovery = retain ? '。重连原电脑可恢复草稿，离开本页即清除' : '';
+      if (!attempted) this.state = '未发送：无法确认原配对，请解锁或重新扫码';
+      else if (reason === 'changed_device') this.state = '未发送，电脑连接已变化' + recovery;
+      else if (reason === 'invalid_text') this.state = '未发送，请检查文字格式' + recovery;
+      else this.state = '未确认上屏，请先核对电脑，勿重复发送' + recovery;
     } finally { this.busy = false; }
   }
   private listRevision: number = 0;
+  @State private historyNotice: string = '';
   private async loadDevices(): Promise<boolean> {
     const revision = ++this.listRevision;
+    this.historyNotice = '正在读取电脑列表…';
     try {
       const devices = await remoteComputers();
       if (!this.alive || revision !== this.listRevision) return false;
       this.devices = devices;
+      this.historyNotice = '';
+      if (this.microphone || this.scanning || this.scanned || this.busy || this.target) return true;
       const params = this.getUIContext().getRouter().getParams() as RemoteParams;
-      if (params?.endpoint && this.devices.includes(params.endpoint) && !this.endpoint) this.endpoint = params.endpoint;
+      this.endpoint = params?.endpoint && devices.includes(params.endpoint) ? params.endpoint : '';
       return true;
     } catch (_) {
-      if (this.alive && revision === this.listRevision) this.state = '无法读取电脑列表，请解锁后重试';
+      if (this.alive && revision === this.listRevision) {
+        this.devices = [];
+        if (!this.microphone && !this.scanned && !this.scanning) this.endpoint = '';
+        this.historyNotice = '无法读取电脑列表，请解锁后刷新';
+      }
       return false;
     }
   }
@@ -78,12 +106,14 @@ struct RemoteMicrophonePage {
     this.busy = true;
     try {
       if (this.target === endpoint) await this.disconnectText();
+      if (this.retryTarget === endpoint) this.clearRetry();
       await forgetComputer(endpoint);
       if (id !== this.lifecycle) {
         if (this.alive) await this.loadDevices();
         return;
       }
       this.listRevision++;
+      this.historyNotice = '';
       this.devices = this.devices.filter((item: string) => item !== endpoint);
       if (this.endpoint === endpoint) this.resetForm();
       this.state = '已移除电脑和本机配对信息';
@@ -112,27 +142,45 @@ struct RemoteMicrophonePage {
         if (id !== this.lifecycle) return;
         this.savedTarget = true;
         const refreshed = await this.loadDevices();
-        if (id === this.lifecycle && refreshed) this.state = '已连接并安全记住此电脑，也可从键盘连接';
+        if (!this.alive || id !== this.lifecycle) return;
+        if (!refreshed) { this.state = '已连接，但未能核对历史列表'; return; }
+        if (!this.devices.includes(pairing.endpoint)) {
+          this.state = '已连接，但历史列表中未找到此电脑，请稍后重新打开核对';
+          return;
+        }
+        const restored = await savedPairing(pairing.endpoint);
+        if (!this.alive || id !== this.lifecycle) return;
+        this.state = restored.cert_sha256 === pairing.cert_sha256 && restored.pair_code === pairing.pair_code ?
+          '已连接并安全记住此电脑，也可从键盘连接' : '已连接，但保存的配对信息不一致，请重新扫码';
       } catch (_) { if (id === this.lifecycle) this.state = '已连接，但未能保存到安全存储'; }
     } catch (_) { if (id === this.lifecycle) this.state = '连接失败，请检查局域网和电脑端版本后重新扫码'; }
     finally { this.busy = false; }
   }
   private async reconnect(endpoint: string): Promise<void> {
     if (!this.canPair()) return;
+    this.resetForm();
+    if (endpoint !== this.retryTarget) this.clearRetry();
     const id = this.lifecycle;
+    let loaded = false;
     this.busy = true;
     this.state = '正在读取安全配对信息…';
     try {
       const pairing = await savedPairing(endpoint);
       if (!this.alive || id !== this.lifecycle) return;
+      loaded = true;
+      if (pairing.cert_sha256 !== this.retryFingerprint) this.clearRetry();
       await connectComputer(pairing);
       if (!this.alive || id !== this.lifecycle) { await disconnectComputer().catch(() => {}); return; }
       this.target = endpoint;
       this.savedTarget = true;
       this.fingerprint = pairing.cert_sha256 || '';
-      this.state = '已连接到电脑';
+      this.draft = this.retryDraft;
+      this.state = !this.draft ? '已连接到电脑' : this.retryUnconfirmed ?
+        '已恢复草稿，未自动发送。请先检查电脑，避免重复上屏' : '已恢复草稿，未自动发送';
+      this.clearRetry();
     } catch (_) {
-      if (this.alive && id === this.lifecycle) this.state = '无法重连，请解锁安全存储或重新扫描电脑二维码';
+      if (this.alive && id === this.lifecycle) this.state = loaded ? '连接失败，请检查局域网和电脑端后重试' :
+        '无法读取配对信息，请解锁后重试或重新扫码';
     } finally { this.busy = false; }
   }
   @State private phase: string = 'UNBOUND';
@@ -163,13 +211,14 @@ struct RemoteMicrophonePage {
     this.lifecycle++;
     this.listRevision++;
     this.scanning = false;
-    this.alive = false; this.resetForm();
+    this.alive = false; this.resetForm(); this.clearRetry();
     this.disconnectText();
     this.state = this.microphone ? '已停止采音，请重新连接' : '请扫描电脑端的配对二维码';
     this.sender?.stop(true).catch(() => {});
   }
   private async scan(): Promise<void> {
     if (!this.canPair()) return;
+    this.clearRetry();
     const id = this.lifecycle;
     this.resetForm();
     this.scanning = true;
@@ -192,7 +241,11 @@ struct RemoteMicrophonePage {
     this.code = '';
     await this.sender.pair({endpoint:endpoint,pair_code:code,cert_sha256:this.pin});
   }
-  private bpValue(): string { return AppStorage.get<string>('bp') ?? 'md'; }
+  @StorageProp('systemTopVp') private systemTop: number = 0;
+  @StorageProp('systemBottomVp') private systemBottom: number = 0;
+  @StorageProp('navBarBottomVp') private navBottom: number = 0;
+  @StorageProp('bp') private breakpoint: string = 'md';
+  private bpValue(): string { return this.breakpoint; }
   build() {
     Column() {
       Row({ space: Space.sm }) {
@@ -261,8 +314,13 @@ struct RemoteMicrophonePage {
               }
             }.width('100%').padding(Space.md)
           }
-          if (!this.microphone && this.devices.length > 0) {
+          if (!this.microphone) {
             SettingsSection({ title: '已验证的电脑' }) {
+              Row({ space: Space.sm }) {
+                Text(this.historyNotice || (this.devices.length ? `已保存 ${this.devices.length} 台电脑` : '暂无历史电脑'))
+                  .fontSize(Type.caption).fontColor(Palette.text2()).layoutWeight(1)
+                TextButton({ label: '刷新', usable: this.canPair(), onTap: () => { this.loadDevices(); } })
+              }.width('100%').padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
               ForEach(this.devices, (item: string, index: number) => {
                 Column() {
                   Row({ space: Space.sm }) {
@@ -284,16 +342,18 @@ struct RemoteMicrophonePage {
           Row() {
             TextButton({ label: this.microphone ? '返回键盘配对' : '使用远程麦克风', usable: this.canPair(),
               onTap: () => {
-                this.resetForm(); this.microphone = !this.microphone;
+                this.clearRetry(); this.resetForm(); this.microphone = !this.microphone;
+                if (!this.microphone) this.loadDevices();
                 this.state = this.microphone ? '扫码或输入电脑 IP 和配对码' : '请扫描电脑端的配对二维码';
               } })
             Blank()
           }.width('100%')
         }.width('100%').constraintSize({ maxWidth: Layout.contentMax(this.bpValue()) })
           .padding({ top: Space.sm, bottom: Space.lg })
-      }.layoutWeight(1).width('100%')
+      }.layoutWeight(1).width('100%').align(Alignment.Top)
         .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-    }.width('100%').height('100%').padding({ left: Layout.gutter(this.bpValue()), right: Layout.gutter(this.bpValue()) })
+    }.width('100%').height('100%').padding({ top: this.systemTop, bottom: Math.max(this.systemBottom, this.navBottom),
+      left: Layout.gutter(this.bpValue()), right: Layout.gutter(this.bpValue()) })
       .backgroundColor(Palette.bg())
   }
 }

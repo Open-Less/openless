@@ -1,4 +1,5 @@
 import { ImeTheme } from '../../inputmethod/ImeTheme'
+import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
 import {
   IME_MODES, IME_MODE_FULL_LABELS, IME_FORM_IDS, IME_FORM_LABELS,
@@ -44,18 +45,12 @@ export struct ImeModeSwitcher {
     // snapshot is the live current form.
     this.layout = imeStorage.get<string>('keyboardLayout') || 'standard'
     loadSystemImes().then((list: SystemImeEntry[]) => {
-      this.systemImes = list
+      this.systemImes = list.filter((entry: SystemImeEntry): boolean => !entry.current)
       this.loading = false
     }).catch(() => { this.loading = false })
   }
 
-  private modeIcon(id: string): ResourceStr {
-    if (id === '拼音九键') return $r('app.media.ime_number')
-    if (id === '手写') return $r('app.media.ime_handwrite')
-    if (id === '五笔键盘') return $r('app.media.ime_font')
-    if (id === '笔画键盘') return $r('app.media.ime_swipe')
-    return $r('app.media.ime_keyboard')
-  }
+
 
   private chooseSystem(entry: SystemImeEntry): void {
     if (entry.current) { this.onClose(); return }
@@ -79,25 +74,24 @@ export struct ImeModeSwitcher {
     this.onClose()
   }
 
+  @Builder selectionMark() {
+    Polyline().width(20).height(16).points([[1, 8], [7, 14], [19, 2]])
+      .fill(Color.Transparent).stroke(ImeTheme.label).strokeWidth(1.6)
+      .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
+      .margin({ left: 6 })
+  }
+
   @Builder modeRow(id: string, i: number) {
     Row() {
-      Image(this.modeIcon(id)).width(18).height(18).margin({ left: 5, right: 5 }).objectFit(ImageFit.Contain)
-        .fillColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.secondary)
-      Text(IME_MODE_FULL_LABELS[i]).layoutWeight(1).fontSize('13vp')
-        .minFontSize('10vp').maxFontSize('13vp').maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.label)
-        .fontWeight(currentKeyboardModeId(this.currentKeyboard) === id ? FontWeight.Medium : FontWeight.Normal)
-        .maxLines(1)
+      Text(IME_MODE_FULL_LABELS[i]).layoutWeight(1).fontSize('16vp')
+        .minFontSize('12vp').maxFontSize('16vp').maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(ImeTheme.label)
       if (currentKeyboardModeId(this.currentKeyboard) === id) {
-        Text('✓').fontSize('13vp').fontColor(ImeTheme.accent).width(20).textAlign(TextAlign.Center)
+        this.selectionMark()
       }
     }
-    .width('100%').height(38).padding({ left: 4, right: 6 })
-    .borderRadius(8)
-    .border({ width: currentKeyboardModeId(this.currentKeyboard) === id ? 1 : 0,
-      color: currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : Color.Transparent })
-    .backgroundColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.selected : Color.Transparent)
+    .width('100%').height(44).padding({ left: 10, right: 10 })
+    .border({ width: { bottom: 0.5 }, color: ImeTheme.separator })
     .accessibilityText(IME_MODE_FULL_LABELS[i] +
       (currentKeyboardModeId(this.currentKeyboard) === id ? '，已选中' : '，点击切换'))
     .onClick(() => this.onChooseMode(id))
@@ -105,46 +99,23 @@ export struct ImeModeSwitcher {
 
   @Builder systemRow(entry: SystemImeEntry) {
     Row() {
-      Image($r('app.media.ime_switch')).width(18).height(18).margin({ left: 5, right: 5 }).objectFit(ImageFit.Contain)
-        .fillColor(entry.current ? ImeTheme.accent : ImeTheme.secondary)
-      Text(entry.label).layoutWeight(1).fontSize('13vp').maxLines(1)
+      Text(entry.label).layoutWeight(1).fontSize('15vp').maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor(entry.current ? ImeTheme.accent : ImeTheme.label)
-        .fontWeight(entry.current ? FontWeight.Medium : FontWeight.Normal)
-      if (entry.current) {
-        Text('当前').fontSize('11vp').fontColor(ImeTheme.secondary)
-      }
+        .fontColor(ImeTheme.label)
     }
-    .width('100%').height(30).padding({ left: 4, right: 10 })
+    .width('100%').height(44).padding({ left: 10, right: 10 })
     .borderRadius(8)
-    .backgroundColor(entry.current ? ImeTheme.selected : Color.Transparent)
-    .accessibilityText(entry.label + (entry.current ? '，当前输入法，已选中' : '，点击切换'))
+    .accessibilityText(entry.label + '，点击切换')
     .onClick(() => this.chooseSystem(entry))
   }
 
-  private formIcon(id: string): ResourceStr {
-    if (id === 'split') return $r('app.media.ime_split')
-    if (id === 'onehand') return $r('app.media.ime_onehand')
-    if (id === 'floating') return $r('app.media.ime_floating')
-    return $r('app.media.ime_standard')
-  }
-
   @Builder formCell(id: string, i: number) {
-    // HM-R2: iconled form button in the fixed bottom strip -- icon above
-    // label, selected form on the accent fill with the accent foreground.
-    Column({ space: 3 }) {
-      Image(this.formIcon(id)).width(22).height(22).objectFit(ImageFit.Contain)
-        .fillColor(this.layout === id ? ImeTheme.accent : ImeTheme.secondary)
-      Text(IME_FORM_LABELS[i]).fontSize('12vp').maxLines(1)
-        .minFontSize('10vp').maxFontSize('12vp')
-        .fontColor(this.layout === id ? ImeTheme.accent : ImeTheme.secondary)
-        .fontWeight(this.layout === id ? FontWeight.Medium : FontWeight.Normal)
+    Stack({ alignContent: Alignment.Center }) {
+      ImeToolIcon({ glyph: id, iconSize: 24,
+        foreground: this.layout === id ? ImeTheme.candidatePrimary : ImeTheme.secondary })
+        .opacity(this.layout === id ? 1 : 0.76)
     }
-    .layoutWeight(1).height(56).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-    .borderRadius(10)
-    .border({ width: this.layout === id ? 1 : 0,
-      color: this.layout === id ? ImeTheme.accent : Color.Transparent })
-    .backgroundColor(this.layout === id ? ImeTheme.selected : Color.Transparent)
+    .layoutWeight(1).height(48)
     .accessibilityText(IME_FORM_LABELS[i] + '键盘形态' + (this.layout === id ? '，已选中' : '，点击切换'))
     .onClick(() => this.chooseForm(id))
   }
@@ -159,8 +130,8 @@ export struct ImeModeSwitcher {
       Scroll() {
         Column({ space: 2 }) {
       ForEach(IME_MODES, (id: string, i: number) => { this.modeRow(id, i) }, (id: string) => id)
-      Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ top: 4, bottom: 4 })
-      Text('其他输入法').fontSize('10vp').fontColor(ImeTheme.secondary).padding({ left: 6 })
+      Text('其他输入法').fontSize('11vp').fontColor(ImeTheme.secondary)
+        .width('100%').padding({ left: 10, top: 4, bottom: 2 })
       if (this.loading) {
         Text('正在读取系统输入法…').fontSize('12vp').fontColor(ImeTheme.secondary)
           .height(30).padding({ left: 10 })
@@ -184,10 +155,10 @@ export struct ImeModeSwitcher {
         }
         .width('100%').padding({ left: 8, right: 8, top: 8, bottom: 4 })
       }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off).layoutWeight(1).width('100%')
-      Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ left: 8, right: 8, top: 2, bottom: 2 })
+      Divider().strokeWidth(0.5).color(ImeTheme.separator).margin({ left: 16, right: 16, top: 2, bottom: 2 })
       Row({ space: 2 }) {
         ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
-      }.width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 4 })
+      }.width('100%').padding({ left: 26, right: 26 }).margin({ bottom: 4 })
     }
     .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
     .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })

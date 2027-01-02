@@ -57,6 +57,13 @@ const { NativePinyin, selectionRows, spellingRows } = load('NativePinyin.ts');
   const explicit = [partial, split, prefix];
   assert.deepEqual(selectionRows("wozhuzai'xi'an", explicit, complete), explicit);
 }
+{
+  const raw = 'mingtianwoquxianchifan';
+  const sentence = { text: '明天我去西安吃饭', consume_end: raw.length };
+  const prefix = { text: '明天我去', consume_end: 12 };
+  const partial = { text: '明天我去西岸吃饭', consume_end: raw.length - 1 };
+  assert.deepEqual(selectionRows(raw, [sentence, partial, prefix], complete), [sentence, prefix, partial]);
+}
 async function exercise() {
   let groups = [];
   const calls = [];

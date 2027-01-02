@@ -166,6 +166,184 @@ const touch = (overlay, edge, type, x, y) => overlay.edgeTouch(edge, {
   assert.equal(layout.panelHeight, initialHeight, 'cancelled height gesture is never applied');
   heightEditor.aboutToDisappear();
   await drain();
-  assert.ok(source.includes("Text('取消')") && source.includes("Text('确定')"));
-  console.log('PASS keyboard resize preview, reset, cancellation, confirmation, modes and movement bounds');
+  for (const [glyph, label, handler] of [['close','取消','closeEditor(false)'], ['resizeDone','确定','closeEditor(true)'],
+    ['resizeReset','重置','this.reset()'], ['resizeMove','移动',"edgeTouch('move', e)"]]) {
+    const index = source.indexOf(`this.resizeAction('${glyph}', '${label}')`);
+    assert.ok(index >= 0 && source.slice(index).split('\n')[1].includes(handler), label);
+  }
+  // A raised card limits physical travel, not the separate key-height cap.
+  await layout.setExtensionHeight(metrics.RAISED_ASSISTANT_HEIGHT);
+  const cardEditor = new Overlay();
+  cardEditor.areaH = 250;
+  cardEditor.aboutToAppear();
+  const expectedCap = Math.max(180, Math.min(720,
+    Math.min(layout.fixedCapVp(), screen.height - 32 - metrics.RAISED_ASSISTANT_HEIGHT - cardEditor.boxBottom) -
+    (imeStorage.get('keyboardBottomSafeInset') || 0) - metrics.PILL_RAISE_VP));
+  assert.equal(cardEditor.maxFixedHeight(), expectedCap);
+  cardEditor.aboutToDisappear();
+  await drain();
+  await layout.setExtensionHeight(0);
+  assert.equal(new Overlay().maxFixedHeight !== undefined, true);
+
+  // HM-R5 (task-17): releasing a fixed top/bottom drag keeps the last
+  // preview in the host (NO immediate onPreview(-1,-1)). Clearing it first
+  // made the host fall back to the pre-drag body while the window was still
+  // reserved-tall — the release jump. Only Cancel clears immediately.
+  layout.mode = 'standard';
+  const releaseEditor = new Overlay();
+  releaseEditor.areaH = 250;
+  releaseEditor.aboutToAppear();
+  const previews = [];
+  releaseEditor.onPreview = (...args) => previews.push(args);
+  touch(releaseEditor, 'top', 0, 200, 500);
+  touch(releaseEditor, 'top', 1, 200, 498);
+  assert.equal(previews.at(-1)[2], releaseEditor.maxFixedHeight() - releaseEditor.startH);
+  touch(releaseEditor, 'top', 1, 200, 450);
+  assert.equal(previews.at(-1)[2], 0);
+  const duringDrag = previews.at(-1);
+  assert.ok(duringDrag[0] > 250, 'the top drag previews a taller body');
+  touch(releaseEditor, 'top', 2, 200, 450);
+  assert.equal(previews.at(-1)[2], -1, 'release requests deferred cleanup');
+  assert.deepEqual(previews.at(-1).slice(0, 2), duringDrag.slice(0, 2), 'release keeps the preview until the native writes land');
+  assert.notDeepEqual(previews.at(-1).slice(0, 2), [-1, -1], 'release must not clear the preview first');
+  await drain();
+  assert.ok(layout.panelHeight > 180, 'the committed height was applied');
+  touch(releaseEditor, 'top', 0, 200, 500);
+  touch(releaseEditor, 'top', 1, 200, 450);
+  touch(releaseEditor, 'top', 3, 200, 450);
+  assert.deepEqual(previews.at(-1), [-1, -1, 0], 'cancel still clears the preview immediately');
+  await drain();
+  releaseEditor.aboutToDisappear();
+  await drain();
+
+  // HM-R5: the drag reserve never closes a live card, and releasing it
+  // leaves the card (and its window height) intact.
+  await layout.setExtensionHeight(metrics.RAISED_ASSISTANT_HEIGHT);
+  const cardHeight = layout.extensionHeightVp();
+  await layout.setExtensionHeight(90, false);
+  assert.equal(layout.raisedCardHeightVp(), metrics.RAISED_ASSISTANT_HEIGHT, 'reserve keeps the card');
+  assert.equal(layout.extensionHeightVp(), metrics.RAISED_ASSISTANT_HEIGHT + 90);
+  await layout.releaseDragReserve();
+  assert.equal(layout.raisedCardHeightVp(), metrics.RAISED_ASSISTANT_HEIGHT, 'release keeps the card');
+  assert.equal(layout.extensionHeightVp(), cardHeight);
+  // Committing a drag must never add its displacement to the reserved window.
+  await layout.setExtensionHeight(90, false);
+  layout.setFixedPosition(40);
+  await drain();
+  assert.equal(layout.extensionHeightVp(), cardHeight, 'consume drag reserve in the bounds commit, not a later frame');
+  layout.setFixedPosition(0); await drain();
+  await layout.setExtensionHeight(90, false);
+  layout.setFixedPosition(20);
+  await layout.setExtensionHeight(90, false); await drain();
+  assert.equal(layout.extensionHeightVp(), cardHeight + 90, 'pending commit must not clear a new equal reserve');
+  await layout.releaseDragReserve();
+  layout.setFixedPosition(0); await drain();
+  await layout.setExtensionHeight(0);
+  screen.width = 1280; screen.height = 800;
+  layout.mode = 'standard';
+  layout.setFixedBounds(500, 100);
+  await drain();
+  assert.equal(imeStorage.get('keyboardBottomOffset'), 100, 'a capped keyboard can still move up');
+  assert.equal(layout.fixedHeightPx(1280, 800, 1, true, 0), layout.fixedCapVp() + 100);
+  assert.equal(imeStorage.get('keyboardPanelActualHeight'), layout.fixedCapVp() + 100);
+  const resized = [];
+  layout.panel.resize = async (_, h) => resized.push(h);
+  layout.beginResizeEditor(); await drain();
+  layout.setFixedPosition(140); await drain();
+  await layout.setExtensionHeight(60, false);
+  layout.setFixedPosition(100); await drain();
+  assert.deepEqual(resized, [768], 'no native window resize on move or release');
+  assert.equal(imeStorage.get('keyboardPanelActualHeight'), layout.fixedCapVp() + 100);
+  layout.finishResizeEditor(true); await drain();
+  assert.deepEqual(resized, [768, layout.fixedCapVp() + 100]);
+  const rects = [];
+  layout.panel.adjustPanelRect = (_, rect) => rects.push(rect);
+  layout.beginResizeEditor(); await drain();
+  assert.equal(rects.length, 0, 'opening the editor must not resize the native dock');
+  await layout.setExtensionHeight(60, false);
+  assert.equal(rects.at(-1).landscapeRect.height, 768, 'upward drag still reserves travel');
+  await layout.releaseDragReserve();
+  layout.finishResizeEditor(false); await drain();
+  const activeRect = rects.at(-1);
+  assert.equal(activeRect.landscapeRect.height, 768);
+  const extra = 768 - (layout.fixedCapVp() + 100);
+  assert.equal(activeRect.landscapeAvoidY, extra + 8 + metrics.PILL_RAISE_VP);
+  assert.equal(activeRect.landscapeInputRegion[0].top, extra + 8 + metrics.PILL_RAISE_VP);
+  assert.equal(activeRect.landscapeInputRegion[0].height, 768 - activeRect.landscapeInputRegion[0].top);
+  delete layout.panel.adjustPanelRect;
+  // Keep the first commit in flight while the next gesture and confirmation arrive.
+  const hostSource = fs.readFileSync(path.join(root, 'pages/InputMethodPanel.ets'), 'utf8');
+  const methods = hostSource.slice(hostSource.indexOf('  private clearPreview()'),hostSource.indexOf('  private numbers()'));
+  const { Host } = compile(`export class Host { previewRevision=0; previewBody=-1; previewBottom=-1; ${methods} }`, {panelLayout:layout,...metrics});
+  const host = Object.assign(new Host(), {inset:32,tail:()=>26,heightVp:300+32+metrics.PILL_RAISE_VP});
+  const saved = new Map();
+  layout.settings = { put: async (k,v) => saved.set(k,v), flush: async () => { flushes++; } };
+  layout.setFixedBounds(300, 0); await drain();
+  const rapid = Object.assign(new Overlay(), {layout:'standard',areaH:238});
+  rapid.onPreview = (...args) => { host.previewResize(...args); if(host.previewBody >= 0) rapid.areaH=host.previewBody; };
+  rapid.aboutToAppear();
+  const flushStart = flushes;
+  touch(rapid,'top',0,300,500); touch(rapid,'top',2,300,480);
+  touch(rapid,'move',0,300,500); touch(rapid,'move',2,300,430);
+  rapid.closeEditor(true); rapid.aboutToDisappear();
+  await drain(); await new Promise(resolve=>setImmediate(resolve)); await drain();
+  assert.equal(saved.get('height'),320);
+  assert.equal(saved.get('fixed_bottom_offset'),70,'latest movement must survive a pending height write');
+  assert.equal(imeStorage.get('keyboardBottomOffset'),70);
+  assert.equal(flushes-flushStart,1);
+  assert.equal(host.previewBody,-1);
+  assert.equal(layout.extensionHeightVp(),0);
+  // Recreate the native owner and the layout object: no in-memory geometry survives.
+  const reopen = async (prefs) => {
+    const fresh = new layout.constructor();
+    fresh.openSettings = async () => ({ get: async (k, fallback) => prefs.has(k) ? prefs.get(k) : fallback });
+    await fresh.attach({ resize: async () => {}, moveTo: async () => {}, changeFlag() {} }, {});
+    assert.equal(fresh.settingsLoaded,true);
+    return fresh;
+  };
+  const confirmed = new Map(saved);
+  const reopened = await reopen(confirmed);
+  assert.equal(reopened.panelHeight,320);
+  assert.equal(reopened.heightCustomized,true);
+  assert.equal(reopened.panelBottomOffsetVp(),70);
+  assert.equal(imeStorage.get('keyboardBottomOffset'),70);
+  assert.equal(imeStorage.get('keyboardPanelActualHeight'),320+32+metrics.PILL_RAISE_VP+70);
+  const splitPrefs = new Map(confirmed).set('mode','split').set('floating_bottom_offset',125);
+  const splitAgain = await reopen(splitPrefs);
+  assert.equal(splitAgain.mode,'split');
+  assert.equal(splitAgain.panelBottomOffsetVp(),70);
+  const floatAgain = await reopen(new Map(splitPrefs).set('mode','floating'));
+  assert.equal(floatAgain.mode,'floating');
+  assert.equal(floatAgain.panelBottomOffsetVp(),125);
+  assert.equal(floatAgain.fixedBottom,70);
+  layout.resetPanelHeight(); layout.setFixedPosition(35); await drain();
+  assert.equal(layout.heightCustomized,false,'moving alone preserves automatic sizing');
+  assert.equal(saved.get('fixed_bottom_offset'),35);
+  const beforeCancel = snapshot();
+  rapid.aboutToAppear();
+  touch(rapid,'move',0,300,500); touch(rapid,'move',2,300,470);
+  touch(rapid,'top',0,300,500); touch(rapid,'top',2,300,480);
+  rapid.closeEditor(false); rapid.aboutToDisappear();
+  await drain(); await new Promise(resolve=>setImmediate(resolve)); await drain();
+  assert.deepEqual(snapshot(),beforeCancel);
+  assert.equal(saved.get('fixed_bottom_offset'),35);
+  assert.equal(layout.extensionHeightVp(),0);
+  const afterCancel = await reopen(new Map(saved));
+  assert.equal(afterCancel.heightCustomized,false);
+  assert.equal(afterCancel.panelBottomOffsetVp(),35);
+  for (const [width,height] of [[800,1280],[1280,800]]) {
+    Object.assign(screen,{width,height});
+    const restored = await reopen(confirmed);
+    assert.equal(restored.panelBottomOffsetVp(),70);
+    assert.equal(imeStorage.get('keyboardPanelActualHeight'),restored.fixedHeightPx(width,height,1,true,0));
+  }
+  // Explicit sizes equal to historic defaults must not be auto-migrated.
+  for (const height of [300,360]) {
+    const custom = await reopen(new Map(confirmed).set('height',height));
+    assert.equal(custom.panelHeight,height);
+    assert.equal(custom.heightCustomized,true);
+  }
+  const reset = await reopen(new Map(confirmed).set('fixed_bottom_offset',0));
+  assert.equal(reset.panelBottomOffsetVp(),0,'explicit zero beats legacy shared bottom');
+  console.log('PASS keyboard resize: rapid confirmation, fresh attach, independent positions, rotation and cancellation');
 })().catch(error => { console.error(error); process.exitCode = 1; });

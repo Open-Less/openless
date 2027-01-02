@@ -1,4 +1,5 @@
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
+import type { LiveRow } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeKey } from './ImeKey'
@@ -11,7 +12,7 @@ export struct ImeT9Keyboard {
   @Link keyboard: string
   @Prop h: number = 44
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
-  @LocalStorageProp('preedit') draft: string = ''
+  @LocalStorageProp('preedit') @Watch('resetReadings') draft: string = ''
   @LocalStorageProp('holdDelay') delay: number = 350
   @LocalStorageProp('enterLabel') enter: string = '换行'
   @LocalStorageProp('voiceHolding') holding: boolean = false
@@ -44,7 +45,7 @@ export struct ImeT9Keyboard {
   // Candidates live in the top candidate strip (expanded view picks a pinyin
   // syllable), so the 3x3 grid now takes the full middle width.
   // Shared by the normal middle column and the split half's Chinese side.
-  @Builder t9Grid() {
+  @Builder t9Grid(slot: string) {
     Column({ space: ImeMetrics.ROW_GAP }) {
       ForEach([0, 1, 2], (row: number) => {
         Row({ space: ImeMetrics.GAP }) {
@@ -63,7 +64,7 @@ export struct ImeT9Keyboard {
             // arbiter registration and steal each other's taps.
             ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
               hint: `${row * 3 + n}`, preview: true, glyphScale: ImeMetrics.scaleFor(this.h),
-              arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
+              arbiter: this.arbiter, code: `t9-${row * 3 + n}`, keyId: `${slot}:t9-${row * 3 + n}`,
               tap: () => {
                 if (row === 0 && n === 1) session.insert("'")
                 else session.t9Key(`${row * 3 + n}`)
@@ -90,10 +91,71 @@ export struct ImeT9Keyboard {
     }.width('100%').layoutWeight(3)
   }
 
+  @LocalStorageProp('computerTarget') computerTarget: string = ''
+  @LocalStorageProp('computerRaw') @Watch('resetReadings') computerRaw: string = ''
+  @LocalStorageProp('computerQueries') computerQueries: string[] = []
+  @LocalStorageProp('computerChoiceEpoch') computerEpoch: number = -1
+  @LocalStorageProp('computerChoiceRevision') computerRevision: number = -1
+  @LocalStorageProp('t9Queries') queries: string[] = []
+  @LocalStorageProp('actorRows') rows: LiveRow[] = []
+  private readingScroller: Scroller = new Scroller()
+  private railReadings(): string[] {
+    if (this.computerTarget) return this.zh && this.connected && this.computerRaw ? this.computerQueries : []
+    if (!this.zh || !this.draft || !this.connected) return []
+    if (!this.live) return this.queries
+    return this.rows.filter((row: LiveRow) => row.id.startsWith('t9:')).map((row: LiveRow) => row.text)
+  }
+  private bindReading(text: string): () => void {
+    const target = this.computerTarget
+    const epoch = this.computerEpoch
+    const revision = this.computerRevision
+    return (): void => {
+      if (target !== this.computerTarget || target !== (imeStorage.get<string>('computerTarget') || '')) return
+      if (target && (epoch !== imeStorage.get<number>('computerChoiceEpoch') ||
+        revision !== imeStorage.get<number>('computerChoiceRevision'))) return
+      this.chooseReading(text)
+    }
+  }
+
+  private chooseReading(text: string): void {
+    if (this.computerTarget) {
+      if (this.railReadings().includes(text) && imeStorage.get<string>('computerRaw') === this.computerRaw) session.t9Query(text)
+      return
+    }
+    if (!this.railReadings().includes(text) || imeStorage.get<string>('preedit') !== this.draft) return
+    if (imeStorage.get<boolean>('actorActive') !== this.live) return
+    if (this.live) {
+      const rows = imeStorage.get<LiveRow[]>('actorRows') || []
+      const row = rows.find((item: LiveRow) => item.id.startsWith('t9:') && item.text === text)
+      if (row) session.selectActorCandidate(row)
+    } else if ((imeStorage.get<string[]>('t9Queries') || []).includes(text)) {
+      session.t9Query(text)
+    }
+  }
+
+  private resetReadings(): void {
+    if (this.readingScroller.currentOffset()) this.readingScroller.scrollTo({ xOffset: 0, yOffset: 0 })
+  }
+
+  // Keep four readings aligned with the four punctuation targets, even in compact mode.
+  private readingHeight(): number {
+    return (this.h * 3 + ImeMetrics.ROW_GAP * 2) / 4
+  }
+
   @Builder punctuationRail() {
-    Column({ space: ImeMetrics.ROW_GAP }) {
-      // Left rail (normal layout): unified punctuation box + 符号 directly under it.
-      Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.railReadings().length > 0) {
+        Scroll(this.readingScroller) {
+          Column() {
+            ForEach(this.railReadings(), (text: string) => {
+              Text(text).fontSize('18vp').minFontSize('12vp').maxFontSize('18vp').maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(ImeTheme.label)
+                .textAlign(TextAlign.Center).width('100%').height(this.readingHeight())
+                .onClick(this.bindReading(text))
+            }, (text: string, i: number) => `${this.computerTarget}:${this.computerEpoch}:${this.computerRevision}:${i}:${text}`)
+          }.width('100%')
+        }.width('100%').height('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
+      } else {
         Column() {
           ForEach(['，', '。', '？', '！'], (mark: string) => {
             Stack({ alignContent: Alignment.Center }) {
@@ -103,143 +165,109 @@ export struct ImeT9Keyboard {
               .onClick(() => session.insertSymbol(mark))
           })
         }.width('100%').height('100%')
-      }.width('100%').layoutWeight(3)
-        .backgroundColor(ImeTheme.functionKey)
-        .borderRadius(ImeMetrics.RADIUS)
-        .border({ width: 0.5, color: ImeTheme.stroke })
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h),
-        tap: () => { this.panel = '符号' } })
-        .layoutWeight(1)
-    }.width(72).height('100%')
+      }
+    }.width('100%').layoutWeight(1).backgroundColor(ImeTheme.key).borderRadius(ImeMetrics.RADIUS).clip(true)
+      .border({ width: 0.5, color: ImeTheme.stroke })
   }
 
   @Builder rightRail() {
     Column({ space: ImeMetrics.ROW_GAP }) {
-      ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
-      ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.clearPreedit(this.draft) })
-      // HM-U2: right-rail enter cap is green (ImeTheme.accent via '#1CC58E'),
-      // matching the main keyboard's green enter key.
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
-        glyphScale: ImeMetrics.scaleFor(this.h), color: '#1CC58E', tap: () => session.enter() })
-    }.width(84).height('100%')
+      Column({ space: ImeMetrics.ROW_GAP }) {
+        ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6', weight: 1,
+          glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
+        ImeKey({ label: '清空', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6', weight: 1,
+          glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.clearPreedit(this.computerTarget ? this.computerRaw : this.draft) })
+      }.width('100%').layoutWeight(1)
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1, enterGlyph: true,
+        glyphScale: ImeMetrics.scaleFor(this.h), color: '#BEC1C6', tap: () => session.enter() })
+    }.width(this.layout === 'split' ? '11.3%' : '16.5%').height('100%')
   }
 
-  @Builder normalBottom() {
-    // Same cap scale as the 26-key bottom row: one function size, one space
-    // weight. No trailing Blank: the four caps (1.1 : 1.1 : 2.8 : 1.25)
-    // fill the middle column edge-to-edge, so 123's right edge lands one
-    // GAP left of the right rail — flush against the tall enter cap's
-    // lower half, with no empty transparent cell beside it.
-    Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.toggleLanguage() })
-      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
-        glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
-        chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
-      // HM-U2: micSpace:false routes to ImeKey's drawn space trough, whose
-      // face() wraps the Path in Stack(alignContent: Center) so the icon is
-      // strictly centred both axes in the cap; hint:'0' enables swipe-up 0.
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '数字' } })
-    }.width('100%').layoutWeight(1)
+  @LocalStorageProp('keyboardWidth') keyboardWidth: number = 0
+  private spaceWeight(): number {
+    return this.keyboardWidth >= 400 ? 3.18 : 2.4
   }
-
-  // HM-W2: split thumb bottom rows. Left thumb gets the punctuation and
-  // panel/mode keys, right thumb gets 123 / 重输 / space / ⌫ / enter.
-  @Builder splitBottomLeft() {
+  // 四行共三个间隙，底行与网格中的单行等高。
+  private bottomHeight(): string {
+    return `calc(25% - ${ImeMetrics.ROW_GAP * 0.75}vp)`
+  }
+  @Builder bottomRow() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '符号' } })
       ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1,
         glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, modeTap: true, currentKeyboard: this.keyboard,
         glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
         chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
-      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, weight: 0.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, weight: 0.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-    }.width('100%').layoutWeight(1)
+      // 九键空格上滑输入 0，长按仍为语音。
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: this.spaceWeight(),
+        glyphScale: ImeMetrics.scaleFor(this.h), hint: '0', micSpace: true, spaceLayout: 't9', hold: 'voice', tap: () => session.space() })
+      ImeKey({ label: '工具', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '工具' } })
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '数字' } })
+    }.width('100%').height(this.bottomHeight())
+  }
+
+  @Builder splitBottomLeft() {
+    Row({ space: ImeMetrics.GAP }) {
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.toggleLanguage() })
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, modeTap: true, currentKeyboard: this.keyboard,
+        glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
+        chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
+      // 九键空格上滑输入 0，长按仍为语音。
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), hint: '0', micSpace: true, spaceLayout: 't9', hold: 'voice', tap: () => session.space() })
+    }.width('100%').height(this.bottomHeight())
   }
 
   @Builder splitBottomRight() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '数字' } })
-      ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.clearPreedit(this.draft) })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
-      ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.2, enterGlyph: true,
-        glyphScale: ImeMetrics.scaleFor(this.h), color: '#1CC58E', tap: () => session.enter() })
-    }.width('100%').layoutWeight(1)
+      ImeKey({ label: '0', labelSize: ImeMetrics.DIGIT, preview: true, weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral('0') })
+      ImeKey({ label: '.', labelSize: ImeMetrics.DIGIT, preview: true, weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral('.') })
+      ImeKey({ label: '工具', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '工具' } })
+    }.width('100%').height(this.bottomHeight())
   }
 
-  @Builder splitLeftHalf() {
+  @Builder splitPad(left: boolean) {
     Column({ space: ImeMetrics.ROW_GAP }) {
-      if (this.swapSides) {
+      if (this.swapSides === left) {
         this.digitGrid()
+        this.splitBottomRight()
       } else {
-        this.t9Grid()
+        this.t9Grid(left ? 'L' : 'R')
+        this.splitBottomLeft()
       }
-      this.splitBottomLeft()
-    }.width('45%').height('100%')
-  }
-
-  @Builder splitRightHalf() {
-    Column({ space: ImeMetrics.ROW_GAP }) {
-      if (this.swapSides) {
-        this.t9Grid()
-      } else {
-        this.digitGrid()
-      }
-      this.splitBottomRight()
-    }.width('45%').height('100%')
-  }
-
-  // HM-W2: centre gap switch — tapping it swaps the digit pad and the
-  // Chinese nine-key pad between the left and right halves.
-  @Builder splitSwitch() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column({ space: 4 }) {
-        Text('⇄').fontSize('20vp').fontWeight(FontWeight.Medium).fontColor(ImeTheme.label)
-          .fontFamily('HarmonyOS Sans')
-        Text('互换').fontSize('10vp').fontColor(ImeTheme.secondary)
-          .fontFamily('HarmonyOS Sans')
-      }.width(46).height(70).borderRadius(16)
-        .backgroundColor(ImeTheme.key)
-        .border({ width: 0.5, color: ImeTheme.stroke })
-        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-        .onClick(() => { this.swapSides = !this.swapSides })
-    }.width('10%').height('100%')
+    }.layoutWeight(1).height('100%')
   }
 
   build() {
-    if (this.layout === 'split') {
-      // HM-W2: true thumb split — two independent half keyboards with a wide
-      // centre gap carrying the swap button (45% | 10% gap | 45%).
-      Row() {
-        this.splitLeftHalf()
-        this.splitSwitch()
-        this.splitRightHalf()
-      }.width('100%').height('100%')
-    } else {
-      Row({ space: ImeMetrics.GAP }) {
+    Row({ space: ImeMetrics.GAP }) {
+      Column({ space: ImeMetrics.ROW_GAP }) {
         this.punctuationRail()
-        // Middle: 3x3 grid over the bottom row (the old left candidate-pinyin
-        // column is gone — candidates live in the top strip).
+        Row() {
+          ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
+            glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '符号' } })
+        }.width('100%').height(this.bottomHeight())
+      }.width(this.layout === 'split' ? '11.3%' : '16.5%').height('100%')
+      if (this.layout === 'split') {
+        this.splitPad(true)
+        Text('⇄').fontSize('20vp').fontColor(ImeTheme.label).textAlign(TextAlign.Center)
+          .width(this.keyboardWidth >= 480 ? 48 : 32).aspectRatio(1).borderRadius(24)
+          .backgroundColor(ImeTheme.separator).accessibilityText('互换拼音和数字键盘')
+          .margin({ left: this.keyboardWidth >= 600 ? 16 : 0, right: this.keyboardWidth >= 600 ? 16 : 0 })
+          .onClick(() => { this.cancelTouches(); this.swapSides = !this.swapSides })
+        this.splitPad(false)
+      } else {
         Column({ space: ImeMetrics.ROW_GAP }) {
-          this.t9Grid()
-          this.normalBottom()
+          this.t9Grid('normal')
+          this.bottomRow()
         }.layoutWeight(1).height('100%')
-        this.rightRail()
-      }.height('100%').width('100%')
-    }
+      }
+      this.rightRail()
+    }.height('100%').width('100%')
   }
 }

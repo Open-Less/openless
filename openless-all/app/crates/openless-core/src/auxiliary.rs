@@ -146,6 +146,21 @@ pub trait AuxiliaryApi: Send + Sync {
         request: RepolishRequest,
     ) -> BoxFuture<'static, Result<String, BackendError>>;
 
+    /// One-shot style supplied by a trusted host across isolated app sandboxes.
+    /// Never install it in the user library or change the persistent default.
+    fn repolish_with_style(
+        &self,
+        _raw_text: String,
+        _style: crate::StylePack,
+    ) -> BoxFuture<'static, Result<String, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "one-shot style unavailable",
+            ))
+        })
+    }
+
     fn retranscribe_pcm(
         &self,
         pcm: Vec<u8>,
@@ -651,6 +666,36 @@ impl AuxiliaryApi for AuxiliaryService {
             }
         })
     }
+    fn repolish_with_style(
+        &self,
+        raw_text: String,
+        style: crate::StylePack,
+    ) -> BoxFuture<'static, Result<String, BackendError>> {
+        let mut service = self.clone_for_future();
+        Box::pin(async move {
+            if !style.enabled || style.id.trim().is_empty() {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "style unavailable",
+                ));
+            }
+            let isolated = StylePackStore::in_memory();
+            let pack = if isolated.get(&style.id).is_ok() {
+                isolated.update(style)?
+            } else {
+                isolated.create(style)?
+            };
+            service.style_packs = Arc::new(isolated);
+            service
+                .repolish(RepolishRequest {
+                    raw_text,
+                    style_pack_id: Some(pack.id),
+                    front_app: None,
+                })
+                .await
+        })
+    }
+
     fn repolish(
         &self,
         request: RepolishRequest,
@@ -1374,6 +1419,33 @@ mod tests {
             .unwrap();
 
         assert_eq!(result, "原样输出");
+        let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn repolish_with_style_is_request_scoped() {
+        let (service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("one-shot result")),
+            Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+        );
+        let before = service.preferences.get().active_style_pack_id;
+        let mut pack = service
+            .style_packs
+            .get(BUILTIN_STYLE_PACK_FORMAL_ID)
+            .unwrap();
+        pack.id = "other-sandbox".into();
+        let result = service
+            .repolish_with_style("fixture".into(), pack.clone())
+            .await
+            .unwrap();
+        assert_eq!(result, "one-shot result");
+        assert!(service.style_packs.get(&pack.id).is_err());
+        assert_eq!(service.preferences.get().active_style_pack_id, before);
+        pack.enabled = false;
+        assert!(service
+            .repolish_with_style("fixture".into(), pack)
+            .await
+            .is_err());
         let _ = crate::fs_ops::remove_file(path);
     }
 

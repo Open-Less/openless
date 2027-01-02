@@ -285,10 +285,38 @@ export async function cloudCandidates(filesDir: string, cacheDir: string, pinyin
 }
 
 // Local packaged build assets only; independent of public dictionary selection/network.
+const linkedEmoji: Map<string, string> = new Map<string, string>();
+export function expressionSuggestions(key: string): string[] {
+  const icon = linkedEmoji.get(key) || '';
+  const face = ['笑', '哈哈', '开心', '你好'].includes(key) ? '(^_^)' :
+    ['难过', '哭', '伤心'].includes(key) ? '(T_T)' : '';
+  return [icon, face].filter((s: string): boolean => s.length > 0);
+}
 let nativeLexicon: Promise<string> | undefined = undefined;
 export function prepareNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
   if (!nativeLexicon) nativeLexicon = copyNativeLexicon(filesDir, resources).catch((error: Error) => { nativeLexicon = undefined; throw error; });
   return nativeLexicon;
+}
+async function stageLexiconFile(path: string, bytes: Uint8Array, allowWhole: boolean, failure: string): Promise<void> {
+  const file = await fs.open(path + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+  try {
+    let offset = 0;
+    // Pass a whole asset through on the first attempt. Bound copies for
+    // subviews and adapt to short writes instead of slicing the entire tail.
+    const maxChunk = 256 * 1024;
+    let chunk = maxChunk;
+    while (offset < bytes.byteLength) {
+      const start = bytes.byteOffset + offset;
+      const data = (allowWhole || bytes.byteLength <= maxChunk) &&
+        offset === 0 && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer : bytes.buffer.slice(start, start + Math.min(chunk, bytes.byteLength - offset));
+      const written = await fs.write(file.fd, data);
+      if (!Number.isInteger(written) || written <= 0 || written > data.byteLength) throw new Error(failure);
+      offset += written;
+      if (written < data.byteLength) chunk = Math.min(maxChunk, Math.max(4096, written));
+    }
+  } finally { await fs.close(file); }
+  await fs.rename(path + '.tmp', path);
 }
 async function copyNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
   const dir = filesDir + '/ime-native-assets-v1';
@@ -301,20 +329,21 @@ async function copyNativeLexicon(filesDir: string, resources: resourceManager.Re
     loadPinyinPriors([]);
   }
   const required = ['base.olx', 'characters.olx', 'english.olx', 'native-olx-sources.json'];
-  for (const name of required.concat(['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS'])) {
+  const wubi = ['wubi86.olx', 'wubi98.olx'];
+  for (const name of required.concat(wubi, ['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS'])) {
     let bytes: Uint8Array;
-    try { bytes = await resources.getRawFileContent((required.includes(name) ? 'native-ime/' : 'rime/') + name); }
+    try { bytes = await resources.getRawFileContent((required.includes(name) || wubi.includes(name) ? 'native-ime/' : 'rime/') + name); }
     catch (error) { if (required.includes(name)) throw new Error((error as Error).message || 'IME asset unavailable'); continue; }
-    const file = await fs.open(dir + '/' + name + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      let offset = 0;
-      while (offset < bytes.byteLength) {
-        const written = await fs.write(file.fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.byteLength));
-        if (written <= 0 || written > bytes.byteLength - offset) throw new Error('IME asset write failed');
-        offset += written;
+    if (name === 'emoji_word.txt') {
+      const lines = util.TextDecoder.create('utf-8').decodeToString(bytes).split('\n');
+      for (const line of lines) {
+        const pair = line.split('\t');
+        if (pair.length !== 2 || !pair[1].startsWith(pair[0] + ' ')) continue;
+        const icon = pair[1].slice(pair[0].length + 1).trim().split(' ')[0];
+        if (icon && icon.length <= 24) linkedEmoji.set(pair[0], icon);
       }
-    } finally { await fs.close(file); }
-    await fs.rename(dir + '/' + name + '.tmp', dir + '/' + name);
+    }
+    await stageLexiconFile(dir + '/' + name, bytes, true, 'IME asset write failed');
   }
   return dir;
 }
@@ -332,18 +361,7 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
       const path = shared + '/' + name;
       if (name === 'predict.db' ? hasPredictionFile(path) : exists(path)) continue;
       const bytes = await resources.getRawFileContent('rime/' + name);
-      const file = await fs.open(path + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      try {
-        let offset = 0;
-        while (offset < bytes.byteLength) {
-          const chunk = bytes.buffer.slice(bytes.byteOffset + offset,
-            bytes.byteOffset + Math.min(bytes.byteLength, offset + 262144));
-          const written = await fs.write(file.fd, chunk);
-          if (written <= 0 || written > chunk.byteLength) throw new Error('Rime 资源写入不完整');
-          offset += written;
-        }
-      } finally { await fs.close(file); }
-      await fs.rename(path + '.tmp', path);
+      await stageLexiconFile(path, bytes, false, 'Rime 资源写入不完整');
     }
     const selected = await dictionaryOperation(filesDir, cacheDir, 'ime_dictionary_select').catch(() => undefined);
     let data = selected?.data_path || shared;

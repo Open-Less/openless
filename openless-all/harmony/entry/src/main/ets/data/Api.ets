@@ -499,28 +499,7 @@ export class Api {
    */
   static async vocabularyPresets(): Promise<VocabPreset[]> {
     const wire = await Api.value('list_vocab_presets', '{}');
-    const store = JSON.parse(wire) as VocabPresetStore;
-    const disabled = store.disabledBuiltinPresetIds ?? [];
-    const overrides = store.overrides ?? [];
-    // Builtin catalog ships metadata only (no phrases); words are downloaded
-    // on demand via UpstreamVocabFetcher when the user adds a pack. A synced
-    // override with real phrases still wins so older documents keep working.
-    const builtins: VocabPreset[] = UPSTREAM_VOCAB_CATALOG
-      .filter((entry) => !disabled.includes(entry.id))
-      .map((entry): VocabPreset => {
-        const override = overrides.find((item: VocabPreset) => item.id === entry.id);
-        if (override && override.phrases && override.phrases.length > 0) return override;
-        return {
-          id: entry.id,
-          name: entry.name,
-          description: entry.description,
-          sourceProject: entry.sourceProject,
-          url: entry.url,
-          format: entry.format,
-          phrases: []
-        };
-      });
-    return builtins.concat(store.custom ?? store.presets ?? []);
+    return mergeVocabPresetStore(JSON.parse(wire) as VocabPresetStore);
   }
 
   static async takeSplashPlayback(): Promise<void> {
@@ -621,13 +600,13 @@ export class Api {
   }
 
   static async requestMicrophone(): Promise<string> {
-    const wire = JSON.parse(await Api.raw('request_microphone_permission', '{}')) as NativeReply;
-    if (!wire.ok) return 'denied';
-    return JSON.stringify(wire.value).replace(/"/g, '');
+    const result = JSON.parse(await Api.value('request_microphone_permission', '{}')) as string;
+    if (result !== 'granted' && result !== 'denied') throw new Error('麦克风权限结果无效');
+    return result;
   }
 
   static async openSystemMicrophoneSettings(): Promise<void> {
-    await Api.raw('open_system_settings', '{}');
+    await Api.value('open_system_settings', '{}');
   }
 
   // ── Updates ────────────────────────────────────────────────────────────────
@@ -676,11 +655,37 @@ export interface VocabPreset {
   format?: string;
 }
 
-interface VocabPresetStore {
+export interface VocabPresetStore {
   custom?: VocabPreset[];
   overrides?: VocabPreset[];
   disabledBuiltinPresetIds?: string[];
   presets?: VocabPreset[];
+}
+
+/** Merge the native VocabPresetStore payload with the builtin metadata catalog. */
+export function mergeVocabPresetStore(store: VocabPresetStore): VocabPreset[] {
+  if (!store || typeof store !== 'object') return [];
+  const disabled = store.disabledBuiltinPresetIds ?? [];
+  const overrides = store.overrides ?? [];
+  // Builtin catalog ships metadata only (no phrases); words are downloaded
+  // on demand via UpstreamVocabFetcher when the user adds a pack. A synced
+  // override with real phrases still wins so older documents keep working.
+  const builtins: VocabPreset[] = UPSTREAM_VOCAB_CATALOG
+    .filter((entry) => !disabled.includes(entry.id))
+    .map((entry): VocabPreset => {
+      const override = overrides.find((item: VocabPreset) => item.id === entry.id);
+      if (override && override.phrases && override.phrases.length > 0) return override;
+      return {
+        id: entry.id,
+        name: entry.name,
+        description: entry.description,
+        sourceProject: entry.sourceProject,
+        url: entry.url,
+        format: entry.format,
+        phrases: []
+      };
+    });
+  return builtins.concat(store.custom ?? store.presets ?? []);
 }
 
 export interface PendingCorrection {

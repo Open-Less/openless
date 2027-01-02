@@ -320,7 +320,7 @@ export class Layout {
   static readonly DOCK_CLEARANCE: number = 108;
   static readonly DOCK_MAX: number = 520;
   static readonly DOCK_HEIGHT: number = 56;
-  static readonly RAIL_WIDTH: number = 76;
+  static readonly RAIL_WIDTH: number = 86;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {
     // Index owns the fullscreen content inset exactly once. The TabBar never
@@ -348,12 +348,16 @@ export class Layout {
     if (route === 'credentials' || route === 'selection' || route === 'qa') {
       return Layout.contentMax(bp);
     }
-    if (route === 'overview') return Layout.contentMax(bp);
+    if (route === 'overview' && !Layout.isWide(bp)) return Layout.contentMax(bp);
     return Layout.isWide(bp) ? Layout.wideMax(bp) : 10000;
   }
 
   static columnGap(bp: string): number {
     return bp === Layout.SM ? 12 : 16;
+  }
+
+  static splitOverview(width: number): boolean {
+    return width >= 2 * Space.md + 320 + Space.md + 304;
   }
 }
 

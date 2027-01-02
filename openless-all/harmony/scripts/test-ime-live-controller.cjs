@@ -22,8 +22,8 @@ class Editor{
   return {outcome:this.unknown?'outcome_unknown':'applied',snapshot:await this.capture(),replaced};}
  async backspace(){this.deletes++;}
 }
-function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=undefined,history=()=>[],personalization=true){ const owner=new ImeWriterOwner();const decoded=[]; const frames=[];const awaiting=[];const studios=[];const studioAwaiting=[];
- const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&['nihao',"ni'hao"].includes(raw)?['你好']:raw==='zong'?['总']:raw==='zhong'?['中']:raw==='hanyu'?['汉语']:raw==='ning'?['宁']:raw==='wqiy'?['你']:raw==='zhang'?['张','张三']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
+function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=undefined,history=()=>[],personalization=true,decodeFixture=undefined){ const owner=new ImeWriterOwner();const decoded=[]; const frames=[];const awaiting=[];const studios=[];const studioAwaiting=[];
+ const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);if(decodeFixture)return decodeFixture(raw);return !english&&['nihao',"ni'hao"].includes(raw)?['你好']:raw==='zong'?['总']:raw==='zhong'?['中']:raw==='hanyu'?['汉语']:raw==='ning'?['宁']:raw==='wqiy'?['你']:raw==='zhang'?['张','张三']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
   const frame={raw,rows,hint};if(process.env.IME_LIVE_TRACE)console.error('FIXTURE_RENDER',frame);frames.push(frame);for(let i=awaiting.length-1;i>=0;i--)if(awaiting[i].predicate(frame)){const [entry]=awaiting.splice(i,1);clearTimeout(entry.timer);entry.resolve(frame);}
  },()=>{},personalization,false,english,pro,state=>{studios.push(state);for(let i=studioAwaiting.length-1;i>=0;i--)if(studioAwaiting[i].predicate(state)){const [e]=studioAwaiting.splice(i,1);clearTimeout(e.timer);e.resolve(state);}},cloud,async before=>before==='你好'?['世界']:before==='hello '?['world']:[],ai,history,()=>owner.quarantine());
  const wait=predicate=>{const old=frames.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const entry={predicate,resolve,timer:setTimeout(()=>reject(Error('render timeout')),10000)};awaiting.push(entry);});};
@@ -31,6 +31,74 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=und
  model.start('{"dataset":"101","replica":"auto"}');return {editor,model,owner,wait,frames,decoded,studios,waitStudio};
 }
 (async()=>{
+ if(process.argv.includes('--explicit-send')) {
+   const ai=async(handle,frame)=>{
+     const reply=JSON.parse(await native('dispatch',handle,frame));
+     assert.ok(JSON.parse(reply.response).events.some(e=>e.event==='ai_work'));
+     return JSON.stringify({ok:true,value:'润色结果'});
+   };
+   for(const mode of ['draft','selection','cancel','edit','focus','language','expired']) {
+     const editor=new Editor();
+     if(mode==='selection'){editor.text='前原文后';editor.caret=1;editor.selectionEnd=3;}
+     const h=harness(false,editor,{ai_panel:true},undefined,ai);
+     await h.wait(f=>f.raw==='');
+     if(mode!=='selection'){h.model.input('原文');await h.wait(f=>f.raw==='原文');}
+     editor.gate=deferred();h.model.generateAi('polish',true);await bounded(editor.entered.promise);
+     const now=Date.now;
+     if(mode==='cancel')h.model.cancelAi();
+     if(mode==='edit')h.model.input('新');
+     if(mode==='focus')h.model.observe();
+     if(mode==='language')h.model.setTranslationLanguage('ja');
+     if(mode==='expired')Date.now=()=>now()+61000;
+     editor.gate.resolve();await h.model.tail;Date.now=now;
+     h.model.applyAi(false);await h.model.tail;
+     assert.equal(editor.writes,['draft','selection'].includes(mode)?1:0,mode);
+     if(editor.writes)assert.equal(editor.text,mode==='selection'?'前润色结果后':'润色结果');
+     await h.model.closeAndWait();
+   }
+   for(const mode of ['send','preview','cancel','language','edit']) {
+     const h=harness(false,new Editor(),{translation:true});
+     await h.wait(f=>f.raw==='');h.model.input('nihao');
+     await h.wait(f=>f.rows.some(r=>r.text==='你好'));
+     if(mode==='preview'){
+       h.model.adoptTranslationSource();await h.waitStudio(s=>s.preview==='hello');
+     }else{
+       h.editor.gate=deferred();h.model.adoptTranslationSource(true);await bounded(h.editor.entered.promise);
+       if(mode==='cancel')h.model.cancelTranslation();
+       if(mode==='language')h.model.setTranslationLanguage('ja');
+       if(mode==='edit')h.model.input('新');
+       h.editor.gate.resolve();await h.model.tail;h.model.commitTranslation();await h.model.tail;
+     }
+     assert.equal(h.editor.writes,mode==='send'?1:0,mode);
+     if(mode==='send')assert.equal(h.editor.text,'hello');
+     await h.model.closeAndWait();
+   }
+   console.log('Explicit AI and translation sends: 12 scenarios PASS');runner.stdin.end();return;
+ }
+ // Exercise the published actor rows and the later local segment refresh together.
+ if(process.argv.includes('--sentence-groups')) {
+   const source='woxiangqubeijing';
+   const sentences=['我想去北京','我想去背景','我想去北景'];
+   const test=harness(false,new Editor(),{},undefined,undefined,()=>[],true,raw=>raw===source?sentences:[]);
+   await test.wait(f=>f.raw==='');
+   test.model.pinyinComplete=part=>['wo','xiang','qu','bei','jing'].includes(part);
+
+   test.model.segmentDecoder=async raw=>raw===source?new Map([
+     ...sentences.map(text=>[text,'']),['我想','qubeijing'],['我想去','beijing']
+   ]):new Map();
+   test.model.input(source);
+   const frame=await test.wait(f=>f.raw===source&&f.rows.some(r=>r.id.startsWith('segment:')&&r.text==='我想'));
+   const labels=frame.rows.filter(r=>r.id!=='0').map(r=>r.text);
+   assert.deepEqual(labels,[...sentences,'我想去','我想']);
+   const prefix=frame.rows.find(r=>r.text==='我想');
+   test.model.choose(prefix);
+   await test.wait(f=>f.raw==='我想qubeijing');
+   assert.equal(test.editor.writes,0);
+   assert.equal(test.editor.text,'');
+   await test.model.closeAndWait();
+   console.log('PASS live sentence order, partial selection and zero editor writes');
+   runner.stdin.end(); return;
+ }
  // Continuous handwriting uses confirmed writes and only replaces the last matching commit.
  const ink=harness(false,new Editor(),{handwriting:true});
  await ink.wait(f=>f.raw==='');
@@ -108,7 +176,7 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=und
  h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw===emoji);assert.equal(h.editor.text,'');assert.equal(h.editor.writes,2);await h.model.closeAndWait();
  h=harness(true);await h.wait(f=>f.raw==='');h.model.input('hello');await h.wait(f=>f.raw==='hello');h.model.space();
  rows=await h.wait(f=>f.rows.some(r=>r.id==='prediction'&&r.text==='world'));assert.equal(h.editor.text,'hello ');assert.equal(h.editor.writes,1);
- h.frames.length=0;h.model.adopt(rows.rows.find(r=>r.id==='prediction'),true);await h.wait(f=>h.editor.writes===2&&f.raw==='');assert.equal(h.editor.text,'hello world');await h.model.closeAndWait();
+ h.frames.length=0;h.model.adopt(rows.rows.find(r=>r.id==='prediction'&&r.text==='world'),true);await h.wait(f=>h.editor.writes===2&&f.raw==='');assert.equal(h.editor.text,'hello world');await h.model.closeAndWait();
  h=harness(true);await h.wait(f=>f.raw==='');h.model.input('hello');await h.wait(f=>f.raw==='hello');h.model.space();
  rows=await h.wait(f=>f.rows.some(r=>r.id==='prediction'));const oldPrediction=rows.rows.find(r=>r.id==='prediction');
  h.frames.length=0;h.editor.caret=0;h.editor.version++;h.model.observe();await h.wait(f=>f.raw==='');

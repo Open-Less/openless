@@ -1,3 +1,4 @@
+import { AdaptivePanes } from '../common/AdaptivePanes';
 import { SystemSpeech } from '../common/SystemSpeech';
 import { checkLocalVoice } from '../common/NativeLocalInference';
 import { curves, LengthMetrics } from '@kit.ArkUI';
@@ -21,7 +22,7 @@ import {
   SettingsActionRow,
   SettingsDangerRow
 } from '../components/settings/SettingsRows';
-import { common } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { Appearance, ACCENT_COLORS, ACCENT_NAMES } from '../common/Appearance';
 import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { Labels } from '../common/Labels';
@@ -42,11 +43,11 @@ import {
   notify
 } from '../components/Kit';
 import { Nav, SettingsDestination } from '../components/Nav';
+import { settingsEntries, visibleSettingsGroups } from './settings/SettingsSearch';
 import { Api, DictationRouting, UpdateCheckResult } from '../data/Api';
 import {
   CloudSyncStatus,
   HistoryEntry,
-  NativeReply,
   PlatformCapabilities,
   SettingsSnapshot,
   StartupSnapshot,
@@ -57,82 +58,6 @@ const THEME_IDS: string[] = ['system', 'light', 'dark'];
 const THEME_LABELS: string[] = ['跟随系统', '浅色', '深色'];
 const UPDATE_CHANNELS: string[] = ['stable', 'beta'];
 const UPDATE_CHANNEL_LABELS: string[] = ['正式版', 'Beta'];
-
-/**
- * One inset-grouped section, in iOS reading order.
- *
- * `keywords` mirror the iOS `matches("…")` strings: the pinned search bar filters
- * whole sections by matching the group title and every row title inside it, which
- * is exactly what `SettingsView.matches` does with its keyword blobs.
- */
-interface SettingsGroupSpec {
-  id: string;
-  title: string;
-  symbol: string;
-  keywords: string;
-}
-
-const GROUP_SPECS: SettingsGroupSpec[] = [
-  {
-    id: 'models',
-    title: '语音设置',
-    symbol: 'mic',
-    keywords: '模型与语音 模型与供应商 听写管线 语音 语音增强 音频处理 识别 转写 润色 全模态 凭据 密钥 渠道 引擎 ' +
-      '当前听写管线 系统语音试用 端侧模型 麦克风电平 输入设备 测试 model speech credentials key channel engine microphone device level'
-  },
-  {
-    id: 'account',
-    title: '账户与同步',
-    symbol: 'person',
-    keywords: '账户与云备份 账户 账号 登录 云备份 云端 同步 上传 恢复 删除 快照 网络 ' +
-      'account profile cloud sync backup login github e2ee'
-  },
-  {
-    id: 'keyboard',
-    title: '键盘与输入',
-    symbol: 'square_grid_2x2',
-    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 外观 九键 双拼 五笔 模糊音 数字行 字号 候选 声音 震动 手势 长按 自动空格 反馈 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary keyboard input ime clipboard'
-  },
-  { id: 'typing', title: '输入习惯', symbol: 'edit',
-    keywords: '输入习惯 打字设置 打字 翻译输出语言 词库学习 自动学习 纠错 模糊拼音 模糊音 typing translation vocabulary fuzzy' },
-  { id: 'audio', title: '语音增强', symbol: 'mic',
-    keywords: '语音增强 音频处理 提示音 静音 audio enhancement mute cue' },
-  { id: 'licenses', title: '开源许可', symbol: 'list', keywords: '开源 许可 协议 署名 license' },
-  {
-    id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
-    keywords: '快捷键配置 听写 开始 停止 切换 导航 标签页 ctrl meta keyboard shortcuts hotkey'
-  },
-  {
-    id: 'appearance',
-    title: '外观与语言',
-    symbol: 'style',
-    keywords: '外观与语言 外观 颜色模式 颜色 模式 主题 深色 浅色 跟随系统 语言 界面语言 ' +
-      '减少动效 动画 appearance theme color language motion'
-  },
-  {
-    id: 'privacy',
-    title: '权限与数据',
-    symbol: 'settings',
-    keywords: '权限与数据 权限 数据 隐私 麦克风权限 历史 历史记录 清空 清空本机历史 录音 保留录音 ' +
-      'permission privacy data history clear'
-  },
-  {
-    id: 'help', title: '帮助中心', symbol: 'help', keywords: '帮助 使用指南 故障排查 反馈 help support troubleshooting'
-  },
-  {
-    id: 'release', title: '版本说明', symbol: 'list', keywords: '关于 版本号 更新 检查更新 渠道 Beta 正式版 version update channel release'
-  },
-  {
-    id: 'policy', title: '隐私协议', symbol: 'shield', keywords: '权限 录音 剪贴板 删除 数据保留 端到端加密 privacy policy data'
-  },
-  {
-    id: 'terms', title: '服务条款', symbol: 'doc', keywords: '使用规则 第三方服务 开源许可 条款 terms agreement license'
-  },
-  {
-    id: 'diagnostics', title: '诊断与平台信息', symbol: 'list',
-    keywords: '诊断 日志 导出诊断日志 平台 契约 离线听写 diagnostics log platform contract offline'
-  }
-];
 
 /** Native settings L1 index and route-owned L2 pages (mobile P06 / P13–P16).
  * Keep one controller across L1/L2 and window reflow, while rendering only the
@@ -149,6 +74,7 @@ export struct SettingsPage {
   @StorageLink('backendRevision') @Watch('onBackendRevision') revision: number = 0;
   @StorageLink('voiceMirrorPending') voiceMirrorPending: boolean = false;
   private settingsGeneration: number = 0;
+  private reloadEpoch: number = 0;
   private advancedOpen: boolean = false;
   @State private deferredSettingsLoad: boolean = false;
   @State private audioPointer: string = '';
@@ -219,6 +145,22 @@ export struct SettingsPage {
   /** Root search and scroll survive L1/L2 push/pop; category filtering remains scoped. */
   @State private query: string = '';
   @State private settingsSearchOpen: boolean = false;
+  @StorageLink('foldHalf') foldHalf: boolean = false;
+  @StorageLink('portrait') portrait: boolean = true;
+  @StorageLink('appForeground') @Watch('onMicForeground') appForeground: boolean = true;
+  @State private settingsWidth: number = 0;
+
+  private groupedDirectory(): boolean {
+    return !this.portrait && this.settingsWidth >= 608;
+  }
+
+  private directoryWidth(): number {
+    return AdaptivePanes.directory(this.settingsWidth, this.foldHalf);
+  }
+
+  private showDirectoryPane(): boolean {
+    return !this.portrait && !this.isRoot() && this.directoryWidth() > 0;
+  }
   @StorageLink('settingsRefreshRequest') @Watch('onAccountRefreshRequest') settingsRefreshRequest: number = 0;
   @StorageLink('settingsAccountBusy') settingsAccountBusy: boolean = false;
   @State private detailQuery: string = '';
@@ -247,6 +189,8 @@ export struct SettingsPage {
   @State private clearing: boolean = false;
   private viewActive: boolean = false;
   private micGeneration: number = 0;
+  private micPermissionEpoch: number = 0;
+  private micDevicesEpoch: number = 0;
   @StorageLink('githubLogin') @Watch('onLoginSnapshot') loginSnapshot: LoginSnapshot = new LoginSnapshot();
 
   private onLoginSnapshot(): void {
@@ -265,6 +209,7 @@ export struct SettingsPage {
 
   aboutToAppear(): void {
     this.viewActive = true;
+    this.loadMicPermission();
     this.advancedOpen = this.route === 'settings-advanced';
     // Direct entry from Translation needs only CredentialsPage's data, not history, devices or sync.
     this.deferredSettingsLoad = this.advancedOpen;
@@ -276,6 +221,9 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.viewActive = false;
+    this.micPermissionEpoch++;
+    this.micDevicesEpoch++;
+    this.reloadEpoch++;
     this.settingsGeneration++;
     this.themeGeneration++;
     if (this.themeChanging || this.themePersisting) {
@@ -378,6 +326,7 @@ export struct SettingsPage {
     this.clearSyncSecrets();
     this.serverToken = '';
     if (this.route !== 'settings-models') {
+      this.micDevicesEpoch++;
       this.micGeneration++;
       this.stopMicTest();
     }
@@ -390,13 +339,15 @@ export struct SettingsPage {
 
   /** Leaving the page must not leave the level monitor holding the microphone. */
   private async stopMicTest(): Promise<void> {
-    if (!this.micTesting) return;
+    if (!this.micTesting || this.micChanging) return;
+    this.micChanging = true;
     try {
       await Api.stopMicrophoneMonitor();
+      this.micTesting = false;
     } catch (error) {
       console.warn('[OpenLess Settings] microphone monitor not stopped');
     }
-    this.micTesting = false;
+    this.micChanging = false;
   }
 
   // ── Data ────────────────────────────────────────────────────────────────────
@@ -454,24 +405,38 @@ export struct SettingsPage {
   }
 
   private async reload(): Promise<void> {
+    const epoch = ++this.reloadEpoch;
+    const current = (): boolean => this.viewActive && epoch === this.reloadEpoch;
+    let devicesEpoch = this.micDevicesEpoch;
+    const previousError = this.error;
     try {
       await this.refreshPreferences();
-      if (this.settingsRevision < 0) return;
+      if (!current() || this.settingsRevision < 0) return;
       const startup: StartupSnapshot = await Api.startupSnapshot();
+      if (!current()) return;
       this.contract = startup.contractVersion ?? '';
-      this.capabilities = await Api.platformCapabilities();
-      this.microphones = await Api.microphoneDevices();
+      const capabilities = await Api.platformCapabilities();
+      if (!current()) return;
+      this.capabilities = capabilities;
+      if (devicesEpoch === this.micDevicesEpoch) {
+        const devices = this.refreshMicrophones(false);
+        devicesEpoch = this.micDevicesEpoch;
+        await devices;
+        if (!current()) return;
+      }
       const history: HistoryEntry[] = await Api.history();
+      if (!current()) return;
       this.historyCount = history.length;
       await this.loadSyncStatus();
-      await this.loadMicPermission();
+      if (!current()) return;
       await this.loadUpdateChannel();
+      if (!current()) return;
       // Keep the window in step with the stored preference (the shell also applies
       // it on boot; re-applying here is idempotent and self-heals a stale window).
       this.applyCurrentAppearance();
-      this.error = '';
+      if (devicesEpoch === this.micDevicesEpoch && this.error === previousError) this.error = '';
     } catch (error) {
-      this.error = (error as Error).message;
+      if (current() && devicesEpoch === this.micDevicesEpoch) this.error = (error as Error).message;
     }
   }
 
@@ -600,17 +565,27 @@ export struct SettingsPage {
     return THEME_IDS.indexOf(mode) >= 0 ? mode : 'system';
   }
 
-  private async loadMicPermission(): Promise<void> {
+  private onMicForeground(): void {
+    if (!this.appForeground) {
+      this.micGeneration++;
+      this.stopMicTest();
+      return;
+    }
+    if (this.viewActive) this.loadMicPermission();
+  }
+
+  private loadMicPermission(): void {
+    this.micPermissionEpoch++;
     try {
-      const raw: string = await Api.raw('check_microphone_permission', '{}');
-      const reply: NativeReply = JSON.parse(raw) as NativeReply;
-      if (!reply.ok || reply.value === undefined || reply.value === null) {
-        this.micPermission = 'unknown';
-        return;
+      const token = this.getUIContext().getHostContext()?.applicationInfo.accessTokenId;
+      if (token === undefined) { this.micPermission = 'unknown'; return; }
+      const grant = abilityAccessCtrl.createAtManager().checkAccessTokenSync(token, 'ohos.permission.MICROPHONE');
+      if (grant === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        this.micPermission = 'granted';
+      } else if (this.micPermission !== 'denied') {
+        this.micPermission = 'indeterminate';
       }
-      const serialized: string = JSON.stringify(reply.value);
-      this.micPermission = serialized.split('"').join('');
-    } catch (error) {
+    } catch (_) {
       this.micPermission = 'unknown';
     }
   }
@@ -753,54 +728,64 @@ export struct SettingsPage {
   // ── Microphone and permissions ──────────────────────────────────────────────
 
   private async toggleMicTest(): Promise<void> {
-    if (!this.viewActive || this.route !== 'settings-models' || this.micChanging) return;
+    if (!this.appForeground || !this.viewActive || this.route !== 'settings-models' || this.micChanging) return;
     const generation: number = this.micGeneration;
     this.micChanging = true;
     try {
       if (this.micTesting) {
         await Api.stopMicrophoneMonitor();
         this.micTesting = false;
-        notify('已停止电平检测');
+        if (generation === this.micGeneration) notify('已停止电平检测');
       } else {
         await Api.startMicrophoneMonitor(this.prefs.microphoneDeviceName ?? '');
         this.micTesting = true;
         if (!this.viewActive || generation !== this.micGeneration || this.route !== 'settings-models') {
+          this.micChanging = false;
           await this.stopMicTest();
+          return;
         }
       }
-      this.error = '';
+      if (generation === this.micGeneration) this.error = '';
     } catch (error) {
-      this.error = (error as Error).message;
-      this.micTesting = false;
+      if (generation === this.micGeneration) this.error = (error as Error).message;
     } finally {
       this.micChanging = false;
     }
   }
 
-  private async refreshMicrophones(): Promise<void> {
+  private async refreshMicrophones(manual: boolean = true): Promise<void> {
+    if (manual && !this.appForeground) return;
+    const epoch = ++this.micDevicesEpoch;
+    const generation = this.micGeneration;
+    const previousError = this.error;
+    const current = (): boolean => this.viewActive && epoch === this.micDevicesEpoch &&
+      (!manual || (this.appForeground && generation === this.micGeneration));
     try {
-      this.microphones = await Api.microphoneDevices();
-      notify('已重新检测输入设备');
-      this.error = '';
+      const devices = await Api.microphoneDevices();
+      if (!current()) return;
+      this.microphones = devices;
+      if (manual && this.error === previousError) {
+        notify('已重新检测输入设备');
+        this.error = '';
+      }
     } catch (error) {
-      this.error = (error as Error).message;
+      if (!current()) return;
+      if (!manual) throw new Error((error as Error).message || '读取麦克风设备失败');
+      if (this.error === previousError) this.error = (error as Error).message;
     }
   }
 
   private async pickMicrophone(name: string): Promise<void> {
+    const generation = this.micGeneration;
     this.micOpen = false;
     const saved: boolean = await this.writeString('/microphoneDeviceName', name);
+    if (!this.viewActive || !this.appForeground || generation !== this.micGeneration || this.route !== 'settings-models') return;
     notify(saved ? (name.length === 0 ? '已改用系统默认麦克风' : '已切换麦克风：' + name) : '切换麦克风失败');
   }
 
-  private pickMicrophoneByIndex(index: number): void {
-    if (index <= 0) {
-      this.pickMicrophone('');
-      return;
-    }
-    if (index - 1 < this.microphones.length) {
-      this.pickMicrophone(this.microphones[index - 1]);
-    }
+  private pickMicrophoneOption(index: number, name: string): void {
+    if (index === 0) this.pickMicrophone('');
+    else if (this.microphones.includes(name)) this.pickMicrophone(name);
   }
 
   private async requestMic(): Promise<void> {
@@ -808,22 +793,34 @@ export struct SettingsPage {
       await this.openMicSettings();
       return;
     }
+    const epoch = ++this.micPermissionEpoch;
+    const devicesEpoch = this.micDevicesEpoch;
+    const previousError = this.error;
     try {
       const result: string = await Api.requestMicrophone();
+      if (!this.viewActive || epoch !== this.micPermissionEpoch) return;
       this.micPermission = result;
       notify(result === 'granted' ? '麦克风权限已开启' : '未获得授权；可到系统设置里手动开启');
-      this.error = '';
+      if (devicesEpoch === this.micDevicesEpoch && this.error === previousError) this.error = '';
     } catch (error) {
+      if (!this.viewActive || epoch !== this.micPermissionEpoch) return;
+      if (this.error && (this.error !== previousError || devicesEpoch !== this.micDevicesEpoch)) return;
       this.error = (error as Error).message;
       notify('请求麦克风权限失败');
     }
   }
 
   private async openMicSettings(): Promise<void> {
+    const epoch = ++this.micPermissionEpoch;
+    const previousError = this.error;
+    const devicesEpoch = this.micDevicesEpoch;
     try {
       await Api.openSystemMicrophoneSettings();
-      notify('已打开系统的麦克风权限页');
+      if (!this.viewActive || epoch !== this.micPermissionEpoch) return;
+      this.loadMicPermission();
     } catch (error) {
+      if (!this.viewActive || epoch !== this.micPermissionEpoch) return;
+      if (this.error && (this.error !== previousError || devicesEpoch !== this.micDevicesEpoch)) return;
       this.error = (error as Error).message;
     }
   }
@@ -1197,13 +1194,18 @@ export struct SettingsPage {
     return options;
   }
 
+  private micDeviceNotice(): string {
+    if (this.micIndex() < 0) return '未检测到已选麦克风，原设置已保留';
+    return this.microphones.length === 0 ? '没有检测到独立的输入设备，系统默认即可' : '';
+  }
+
   private micIndex(): number {
     const name: string = this.prefs.microphoneDeviceName ?? '';
     if (name.length === 0) return 0;
     for (let index = 0; index < this.microphones.length; index++) {
       if (this.microphones[index] === name) return index + 1;
     }
-    return 0;
+    return -1;
   }
 
   /** `AccountProfileHeader` equivalent: the login name, or the sign-in prompt. */
@@ -1242,59 +1244,12 @@ export struct SettingsPage {
     return this.isRoot() ? '设置' : Nav.label(this.route);
   }
 
-  private keyboardKeywords(id: string): string {
-    switch (id) {
-      case 'settings-ime-schemes': return '九键 双拼 五笔 全拼 输入法 联系人 常用语 vocabulary';
-      case 'settings-ime-layout': return '键盘外观 数字行 候选 手写 字号 字体 layout';
-      case 'settings-ime-feedback': return '按键音 震动 振动 气泡 长按 滑动 触感 feedback';
-      case 'settings-ime-assist': return '翻译输出语言 词库学习 自动学习 纠错 模糊音 自动空格 双击空格 剪贴板 typing translation fuzzy clipboard';
-      case 'settings-ime-experimental': return '隐私与安全 清除缓存 拍照 语音草稿 输入到电脑 配对 远程麦克风 remote';
-      default: return '';
-    }
-  }
-
-  private matchesDestination(entry: SettingsDestination, needle: string): boolean {
-    if (needle.length === 0 || (entry.title + ' ' + entry.summary).toLowerCase().indexOf(needle) >= 0) return true;
-    // The five IME pages share one renderer, not one search index.
-    if (entry.id.startsWith('settings-ime-')) {
-      return ('键盘 输入法 keyboard input ime ' + this.keyboardKeywords(entry.id)).includes(needle);
-    }
-    for (let index: number = 0; index < GROUP_SPECS.length; index++) {
-      const spec: SettingsGroupSpec = GROUP_SPECS[index];
-      if (entry.groups.indexOf(spec.id) >= 0 &&
-        (spec.title + ' ' + spec.keywords).toLowerCase().indexOf(needle) >= 0) return true;
-    }
-    return false;
-  }
-
-  /** L1 search returns category entry points, never inline setting controls. */
   private navEntries(): SettingsDestination[] {
-    const entries: SettingsDestination[] = Nav.settingsItems().filter((item: SettingsDestination) =>
-      item.id !== 'settings-installation');
-    const needle: string = this.query.trim().toLowerCase();
-    return entries.filter((entry: SettingsDestination) => (entry.section.length > 0 ||
-      (needle.length > 0 && entry.id === 'settings-diagnostics')) &&
-      Nav.available(entry.id, this.isWide()) && this.matchesDestination(entry, needle));
+    return settingsEntries(this.query, this.isWide());
   }
 
-  /** L2 search is strictly scoped to its route; it cannot leak other groups. */
   private visibleIds(): string[] {
-    const selected: SettingsDestination | undefined = Nav.settingsPage(this.route);
-    if (selected === undefined || !Nav.canDisplay(this.route, this.isWide())) return [];
-    const needle: string = this.detailQuery.trim().toLowerCase();
-    if (needle.length === 0 || selected.title.toLowerCase().indexOf(needle) >= 0) return selected.groups;
-    if (selected.id.startsWith('settings-ime-')) {
-      if (!this.matchesDestination(selected, needle)) return [];
-      if (selected.groups.includes('typing') && '翻译输出语言 translation'.includes(needle)) return ['typing'];
-      return selected.groups;
-    }
-    const out: string[] = [];
-    for (let index: number = 0; index < GROUP_SPECS.length; index++) {
-      const spec: SettingsGroupSpec = GROUP_SPECS[index];
-      if (selected.groups.indexOf(spec.id) >= 0 &&
-        (spec.title + ' ' + spec.keywords).toLowerCase().indexOf(needle) >= 0) out.push(spec.id);
-    }
-    return out;
+    return visibleSettingsGroups(this.route, this.detailQuery, this.isWide());
   }
 
   private shows(id: string): boolean {
@@ -1361,9 +1316,9 @@ export struct SettingsPage {
       Row({ space: 6 }) {
         Text(I18n.t('麦克风权限', this.uiLanguage))
           .fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1()).layoutWeight(1)
-        Text(I18n.t(this.micPermission === 'granted' ? '已开启' : '前往授权', this.uiLanguage))
+          Text(I18n.t(this.micPermission === 'granted' ? '已开启' : this.micPermission === 'unknown' ? '检查权限' : '前往授权', this.uiLanguage))
           .fontSize(Type.body).lineHeight(Leading.body)
-          .fontColor(this.micPermission === 'granted' ? Palette.success() : Palette.danger())
+            .fontColor(this.micPermission === 'granted' ? Palette.success() : Palette.text2())
         // iosChevR: scale the prototype's 24-unit viewBox to 15 vp.
         Polyline({ width: 15, height: 15 })
           .points([[9.5 * 15 / 24, 6.5 * 15 / 24], [15 * 15 / 24, 7.5], [9.5 * 15 / 24, 17.5 * 15 / 24]])
@@ -1396,9 +1351,12 @@ export struct SettingsPage {
           })
         }
 
-        Row({ space: this.isWide() ? Space.lg : 0 }) {
-          if (this.isWide()) {
-            this.settingsIndex()
+        Row({ space: this.showDirectoryPane() ? 24 : 0 }) {
+          if (this.showDirectoryPane()) {
+            Column({ space: Space.sm }) {
+              this.rootToolbar()
+              this.settingsIndex()
+            }.width(this.directoryWidth()).height('100%')
           }
           Column() {
             // Visibility keeps L1 mounted: popping L2 restores its query and
@@ -1424,6 +1382,10 @@ export struct SettingsPage {
           .layoutWeight(1).height('100%')
         }
         .width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
+        .onAreaChange((_old: Area, area: Area) => {
+          const width = Math.floor(Number(area.width));
+          if (width > 0 && width !== this.settingsWidth) this.settingsWidth = width;
+        })
 
         // Sheet anchors must not consume a Column gap per sheet below the list.
         Stack() {
@@ -1509,6 +1471,34 @@ export struct SettingsPage {
       .onClick(() => this.getUIContext().getFocusController().requestFocus('settings-search-input'))
   }
 
+  @Builder
+  settingsGroups(names: string[]) {
+    ForEach(names.filter((name: string) => this.sectionEntries(name).length > 0), (section: string) => {
+      SettingsSection({ title: section === '账户' ? '' : I18n.t(section, this.uiLanguage) }) {
+        ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
+          SettingsEntryRow({
+            destination: entry.id, symbol: entry.symbol, color: entry.color,
+            title: entry.title,
+            value: this.entryValue(entry.id),
+            showDivider: index < this.sectionEntries(section).length - 1,
+            onTap: () => Nav.go(entry.id)
+          })
+          .id('settings-entry-' + entry.id)
+        }, (entry: SettingsDestination) => 'settings-category-' + entry.id)
+      }
+    }, (section: string) => section)
+  }
+
+  @Builder
+  directoryAccount() {
+    if (this.sectionEntries('账户').length > 0) {
+      SettingsAccountEntry({ avatarUrl: this.profileAvatar(), loggedIn: this.syncLoggedIn, name: this.profileTitle(),
+        syncLabel: this.syncing && this.encrypted?.enabled === true ? '正在加密云同步' :
+          this.cachedSyncEnabled ? '已开启加密同步' : '未开启加密同步', onTap: () => Nav.go('settings-account') })
+        .id('settings-entry-settings-account')
+    }
+  }
+
   /** Same L1 tree on phone, tablet and PC; never render editable controls here. */
   @Builder
   rootBody() {
@@ -1518,30 +1508,21 @@ export struct SettingsPage {
           .opacity(this.settingsSearchOpen ? 0 : 1)
           .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
           .accessibilityLevel(this.settingsSearchOpen ? 'no' : 'yes')
-        if (this.sectionEntries('账户').length > 0) {
-          SettingsAccountEntry({ avatarUrl: this.profileAvatar(), loggedIn: this.syncLoggedIn, name: this.profileTitle(),
-            syncLabel: this.syncing && this.encrypted?.enabled === true ? '正在加密云同步' :
-              this.cachedSyncEnabled ? '已开启加密同步' : '未开启加密同步', onTap: () => Nav.go('settings-account') })
-            .id('settings-entry-settings-account')
-        }
-        ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
-          if (this.sectionEntries(section).length > 0) {
-            SettingsSection({ title: section === '账户' ? '' : I18n.t(section, this.uiLanguage) }) {
-              ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
-                SettingsEntryRow({
-                  destination: entry.id, symbol: entry.symbol, color: entry.color,
-                  title: entry.title,
-                  value: this.entryValue(entry.id),
-                  showDivider: index < this.sectionEntries(section).length - 1,
-                  onTap: () => Nav.go(entry.id)
-                })
-                .id('settings-entry-' + entry.id)
-              }, (entry: SettingsDestination) => 'settings-category-' + entry.id)
-            }
-          }
-        }, (section: string) => section)
-        if (this.rootVersionVisible()) {
-          this.versionGroup()
+        if (this.groupedDirectory()) {
+          Row({ space: 24 }) {
+            Column({ space: Space.lg }) {
+              this.directoryAccount()
+              this.settingsGroups(['输入与语音'])
+            }.width(this.foldHalf && this.directoryWidth() > 0 ? this.directoryWidth() : (this.settingsWidth - 24) / 2)
+            Column({ space: Space.lg }) {
+              this.settingsGroups(['通用', '帮助与关于'])
+              if (this.rootVersionVisible()) { this.versionGroup() }
+            }.layoutWeight(1)
+          }.width('100%').alignItems(VerticalAlign.Top)
+        } else {
+          this.directoryAccount()
+          this.settingsGroups(['输入与语音', '通用', '帮助与关于'])
+          if (this.rootVersionVisible()) { this.versionGroup() }
         }
         if (this.rootNothingMatched()) {
           this.emptySearch()
@@ -1600,7 +1581,7 @@ export struct SettingsPage {
       .alignItems(HorizontalAlign.Start)
     }
     .id('settings-category-index')
-    .width(this.bp === Layout.XL ? 240 : 208).height('100%')
+    .width('100%').layoutWeight(1)
     .align(Alignment.Top).scrollBar(BarState.Off)
   }
 
@@ -1892,8 +1873,8 @@ export struct SettingsPage {
   modelsGroup() {
     if (this.micPermission !== 'granted') {
       SettingsSection({ footer: '仅在主动录音或测试时使用麦克风，不进行后台常驻监听。' }) {
-        RowItem({ symbol: 'mic', title: '未开启麦克风权限，无法进行语音转写',
-          value: '前往授权', valueAccent: true, showChevron: true, showDivider: false,
+        RowItem({ symbol: 'mic', title: this.micPermission === 'unknown' ? '麦克风权限待确认' : '未开启麦克风权限，无法进行语音转写',
+          value: this.micPermission === 'unknown' ? '检查权限' : '前往授权', valueAccent: true, showChevron: true, showDivider: false,
           onTap: () => this.requestMic() })
       }
     }
@@ -2627,10 +2608,10 @@ export struct SettingsPage {
           ForEach(this.micOptions(), (name: string, index: number) => {
             SettingsNavRow({ title: name, selected: index === this.micIndex(),
               showDivider: index < this.micOptions().length - 1,
-              onTap: () => { if (!this.busy) this.pickMicrophoneByIndex(index); } }).enabled(!this.busy)
+              onTap: () => { if (!this.busy) this.pickMicrophoneOption(index, name); } }).enabled(!this.busy)
           }, (name: string, index: number) => index.toString() + '-' + name)
-          if (this.microphones.length === 0) {
-            Text('没有检测到独立的输入设备，系统默认即可')
+          if (this.micDeviceNotice()) {
+            Text(this.micDeviceNotice())
               .fontSize(Type.caption)
               .lineHeight(Leading.caption)
               .fontColor(Palette.text3())
