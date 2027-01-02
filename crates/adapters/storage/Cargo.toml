@@ -10,6 +10,7 @@ cap-fs-ext = { workspace = true }
 cap-std = { workspace = true }
 base64 = { workspace = true }
 openless-domain-knowledge = { workspace = true }
+openless-domain-history = { workspace = true }
 openless-assist-contract = { workspace = true }
 openless-dictation-contract = { workspace = true }
 openless-credentials-contract = { workspace = true }
@@ -32,7 +33,6 @@ time = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-openless-domain-history = { workspace = true }
 openless-adapter-credentials = { workspace = true }
 openless-adapter-sync = { workspace = true }
 tempfile = { workspace = true }

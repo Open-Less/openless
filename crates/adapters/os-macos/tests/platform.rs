@@ -106,3 +106,13 @@ fn heic_history_preview_is_bounded_decodable_and_ignores_non_image_sources() {
     assert!(history_heic_preview(&fs::read(source).unwrap()).is_none());
     assert!(history_heic_preview(&original[..24]).is_none());
 }
+
+#[test]
+fn official_credential_fallback_is_scoped_to_the_resolved_home() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join(".openless");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("credentials.json"), b"synthetic").unwrap();
+    let dirs = Directories::under(home.path());
+    assert_eq!(fs::read(dirs.legacy_credentials()).unwrap(), b"synthetic");
+}

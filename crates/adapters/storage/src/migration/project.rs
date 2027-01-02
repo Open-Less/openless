@@ -85,6 +85,14 @@ fn knowledge(src: &mut Legacy, prefs: &Value, root: &Path) -> KnowledgeState {
             learned: v["source"] == "learned",
             id: VocabularyId(stable("word", &id)),
             term,
+            note: v["note"]
+                .as_str()
+                .or_else(|| v["notes"].as_str())
+                .map(str::to_owned),
+            hits: v["hits"]
+                .as_u64()
+                .or_else(|| v["hitCount"].as_u64())
+                .unwrap_or_default(),
             pronunciation: text(&v, "pronunciation"),
             language: text(&v, "language").map(LanguageTag),
             enabled: v["enabled"].as_bool().unwrap_or(true),
@@ -208,7 +216,10 @@ fn knowledge(src: &mut Legacy, prefs: &Value, root: &Path) -> KnowledgeState {
             groups.insert(name.to_owned(), None);
         }
         for (app, value) in routing["memberships"].as_object().into_iter().flatten() {
-            if let Some(name) = value.as_str().filter(|s| !s.is_empty()) {
+            if app.trim().is_empty() {
+                continue;
+            }
+            if let Some(name) = value.as_str().filter(|s| !s.trim().is_empty()) {
                 groups.entry(name.to_owned()).or_default();
                 k.memberships
                     .push((ApplicationId(app.clone()), name.to_owned()));
@@ -218,7 +229,7 @@ fn knowledge(src: &mut Legacy, prefs: &Value, root: &Path) -> KnowledgeState {
         }
         k.categories = groups
             .into_iter()
-            .filter(|(id, _)| !id.is_empty())
+            .filter(|(id, _)| !id.trim().is_empty())
             .map(|(id, style)| RoutingCategory {
                 name: id.clone(),
                 id,
@@ -264,6 +275,8 @@ fn knowledge(src: &mut Legacy, prefs: &Value, root: &Path) -> KnowledgeState {
                                 learned: false,
                                 id,
                                 term: phrase.into(),
+                                note: None,
+                                hits: 0,
                                 pronunciation: None,
                                 language: None,
                                 enabled: true,
@@ -491,7 +504,7 @@ fn import_history(
             final_text: output.into(),
             word_count: v["wordCount"]
                 .as_u64()
-                .unwrap_or_else(|| output.split_whitespace().count() as u64),
+                .unwrap_or_else(|| openless_domain_history::word_count(output)),
             style: text(&v, "stylePackId").map(|s| StyleId(stable("style", &s))),
             recognition_channel: text(&v, "asrProvider").map(|s| ChannelId(stable("asr", &s))),
             polish_channel: text(&v, "llmProvider").map(|s| ChannelId(stable("llm", &s))),
@@ -700,11 +713,11 @@ pub(super) fn import(
         };
         documents::put_preferences(db, 1, &p)?;
         src.count(Preferences, true);
-        if let Some(enabled) = prefs["recordAudioForDebug"].as_bool() {
+        if !prefs.is_null() {
             history::set_retention(
                 db,
                 1,
-                if enabled {
+                if p.desktop.debug_audio {
                     RecordingRetention::KeepIndefinitely
                 } else {
                     RecordingRetention::Disabled

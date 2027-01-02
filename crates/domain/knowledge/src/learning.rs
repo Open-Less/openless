@@ -356,6 +356,8 @@ impl Library<'_> {
                             term,
                             language,
                             enabled: true,
+                            note: None,
+                            hits: 0,
                             pronunciation: None,
                         }));
                     }

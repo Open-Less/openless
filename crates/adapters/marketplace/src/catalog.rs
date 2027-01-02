@@ -6,10 +6,10 @@ use reqwest::{
     multipart::{Form, Part},
 };
 use serde::{Deserialize, de::DeserializeOwned};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::LazyLock};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-const ORIGIN: &str = "https://apic.openless.top";
+const PRODUCTION: &str = "https://apic.openless.top";
 const JSON_LIMIT: usize = 2 * 1024 * 1024;
 const ARCHIVE_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -23,12 +23,56 @@ fn valid(id: &str) -> bool {
             }
         })
 }
-fn resource(id: &ListingId) -> Result<String, Error> {
-    if !valid(&id.0) {
+pub(super) struct Server {
+    base: String,
+    trusted: bool,
+}
+pub(super) type Endpoint =
+    LazyLock<Result<Server, Error>, Box<dyn FnOnce() -> Result<Server, Error> + Send + Sync>>;
+
+fn https_base(raw: &str) -> Result<String, Error> {
+    let url = reqwest::Url::parse(raw).map_err(|_| Error::InvalidQuery)?;
+    if url.scheme() != "https"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(Error::InvalidQuery);
     }
-    Ok(format!("{ORIGIN}/packs/{}", id.0))
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
+
+pub(super) fn endpoint(
+    configured: impl FnOnce() -> Option<String> + Send + Sync + 'static,
+    deployment: Option<&'static str>,
+) -> Endpoint {
+    LazyLock::new(Box::new(move || {
+        let trusted = https_base(deployment.unwrap_or(PRODUCTION))?;
+        let value = configured();
+        let base = match value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => https_base(raw)?,
+            None => trusted.clone(),
+        };
+        Ok(Server {
+            trusted: base == trusted || base == PRODUCTION,
+            base,
+        })
+    }))
+}
+
+impl Server {
+    fn resource(&self, id: &ListingId) -> Result<String, Error> {
+        if !valid(&id.0) {
+            return Err(Error::InvalidQuery);
+        }
+        Ok(format!("{}/packs/{}", self.base, id.0))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
@@ -89,11 +133,29 @@ struct Like {
 }
 
 impl Client {
+    /// Read local settings after migration. Only the official service and a
+    /// build-pinned deployment can receive the user's GitHub bearer token.
+    pub fn with_marketplace_base_url(
+        mut self,
+        configured: impl FnOnce() -> Option<String> + Send + Sync + 'static,
+        deployment: Option<&'static str>,
+    ) -> Self {
+        self.endpoint = endpoint(configured, deployment);
+        self
+    }
+
+    fn server(&self) -> Result<&Server, Error> {
+        self.endpoint.as_ref().map_err(|e| *e)
+    }
+
     async fn authenticated(
         &self,
         req: RequestBuilder,
         key: &CredentialRef,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        if !self.server()?.trusted {
+            return Err(Error::PermissionDenied);
+        }
         let token = self.token(key).await?;
         let result = self.send(req.bearer_auth(token.as_str()), JSON_LIMIT).await;
         if matches!(result, Err(Error::AuthenticationRequired)) {
@@ -115,7 +177,8 @@ impl Client {
     async fn likes(&self, viewer: &CredentialRef) -> Result<BTreeSet<String>, Error> {
         let likes: BTreeSet<String> = self
             .json(
-                self.requests.get(format!("{ORIGIN}/me/likes")),
+                self.requests
+                    .get(format!("{}/me/likes", self.server()?.base)),
                 Some(viewer),
             )
             .await?;
@@ -126,14 +189,17 @@ impl Client {
     }
     async fn mine(&self, viewer: &CredentialRef) -> Result<Vec<Summary>, Error> {
         self.json(
-            self.requests.get(format!("{ORIGIN}/me/packs")),
+            self.requests
+                .get(format!("{}/me/packs", self.server()?.base)),
             Some(viewer),
         )
         .await
     }
     /// Public listing plus prompt. Installing the downloaded document belongs to knowledge.
     pub async fn detail(&self, id: ListingId) -> Result<(MarketplaceListing, String), Error> {
-        let detail: Detail = self.json(self.requests.get(resource(&id)?), None).await?;
+        let detail: Detail = self
+            .json(self.requests.get(self.server()?.resource(&id)?), None)
+            .await?;
         if detail.summary.id != id.0 {
             return Err(Error::InvalidResponse);
         }
@@ -141,7 +207,9 @@ impl Client {
     }
 
     async fn archive(&self, id: ListingId) -> Result<(Vec<u8>, StyleBundle), Error> {
-        let req = self.requests.get(format!("{}/download", resource(&id)?));
+        let req = self
+            .requests
+            .get(format!("{}/download", self.server()?.resource(&id)?));
         let mut bytes = self.send(req, ARCHIVE_LIMIT).await?;
         let mut bundle = self
             .exchange
@@ -181,11 +249,11 @@ impl Client {
         }
         // The service accepts a result limit but no cursor. Request a wider prefix for later pages.
         let mine = query.scope == ListingScope::PublishedByAccount;
-        let rows: Vec<Summary> = if mine {
+        let mut rows: Vec<Summary> = if mine {
             self.mine(viewer.as_ref().ok_or(Error::AuthenticationRequired)?)
                 .await?
         } else {
-            let mut req = self.requests.get(format!("{ORIGIN}/packs"));
+            let mut req = self.requests.get(format!("{}/packs", self.server()?.base));
             if !text.is_empty() {
                 req = req.query(&[("q", text)])
             }
@@ -205,15 +273,22 @@ impl Client {
             .await?
         };
         let likes = match &viewer {
-            Some(key) => self.likes(key).await?,
-            None => BTreeSet::new(),
+            Some(key) if query.scope != ListingScope::All || self.server()?.trusted => {
+                self.likes(key).await?
+            }
+            _ => BTreeSet::new(),
         };
+        if query.scope == ListingScope::Liked {
+            let key = viewer.as_ref().ok_or(Error::AuthenticationRequired)?;
+            rows.extend(self.mine(key).await?);
+            let mut seen = BTreeSet::new();
+            rows.retain(|row| likes.contains(&row.id) && seen.insert(row.id.clone()));
+        }
         let needle = text.to_lowercase();
         let mut items = rows
             .into_iter()
-            .filter(|row| query.scope != ListingScope::Liked || likes.contains(&row.id))
             .filter(|row| {
-                !mine
+                query.scope == ListingScope::All
                     || needle.is_empty()
                     || [&row.name, &row.description, &row.author_login]
                         .into_iter()
@@ -275,7 +350,7 @@ impl Marketplace for Client {
         viewer: CredentialRef,
     ) -> BoxFuture<'_, Result<MarketplaceListing, Error>> {
         Box::pin(async move {
-            let url = resource(&id)?;
+            let url = self.server()?.resource(&id)?;
             if viewer != self.credential {
                 return Err(Error::AuthenticationRequired);
             }
@@ -305,7 +380,7 @@ impl Marketplace for Client {
                 return Err(Error::AuthenticationRequired);
             }
             if let Some(id) = &style.listing {
-                resource(id)?;
+                self.server()?.resource(id)?;
             }
             if !style.metadata.summary.is_empty() {
                 style.document.description = style.metadata.summary
@@ -333,7 +408,7 @@ impl Marketplace for Client {
             let uploaded: Upload = self
                 .json(
                     self.requests
-                        .post(format!("{ORIGIN}/packs"))
+                        .post(format!("{}/packs", self.server()?.base))
                         .multipart(form),
                     Some(&owner),
                 )
@@ -352,7 +427,7 @@ impl Marketplace for Client {
     }
     fn delete(&self, id: ListingId, owner: CredentialRef) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.authenticated(self.requests.delete(resource(&id)?), &owner)
+            self.authenticated(self.requests.delete(self.server()?.resource(&id)?), &owner)
                 .await?;
             Ok(())
         })

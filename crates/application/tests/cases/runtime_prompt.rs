@@ -74,6 +74,8 @@ async fn preview_excludes_inactive_terms_and_credential_shaped_metadata_and_matc
                 learned: false,
                 enabled: term != "disabled",
                 language: None,
+                note: None,
+                hits: 0,
                 pronunciation: None,
             })
         }

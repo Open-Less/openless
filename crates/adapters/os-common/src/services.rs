@@ -3,7 +3,7 @@ use openless_lifecycle_contract::Clock;
 use openless_values::{BoxFuture, LocationId, MonotonicTick, WallTimestamp};
 use std::{
     path::Path,
-    sync::OnceLock,
+    sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,6 +33,24 @@ impl Clock for SystemClock {
 }
 
 pub struct Keychain;
+
+fn item_lock(key: &ItemKey) -> Arc<tokio::sync::Mutex<()>> {
+    type Lock = tokio::sync::Mutex<()>;
+    static ACTIVE: std::sync::Mutex<Vec<(ItemKey, Weak<Lock>)>> = std::sync::Mutex::new(Vec::new());
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    active.retain(|(_, lock)| lock.strong_count() > 0);
+    if let Some(lock) = active
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, lock)| lock.upgrade())
+    {
+        return lock;
+    }
+    let lock = Arc::new(Lock::new(()));
+    active.push((key.clone(), Arc::downgrade(&lock)));
+    lock
+}
+
 fn fault(error: keyring::Error) -> CredentialError {
     match error {
         keyring::Error::NoEntry => CredentialError::Missing,
@@ -41,29 +59,60 @@ fn fault(error: keyring::Error) -> CredentialError {
         _ => CredentialError::Unavailable,
     }
 }
-fn entry(key: ItemKey) -> Result<keyring::Entry, CredentialError> {
-    if [&key.namespace, &key.account]
-        .iter()
-        .any(|s| s.is_empty() || s.contains('\0'))
-    {
-        return Err(CredentialError::PermissionDenied);
-    }
-    keyring::Entry::new(&key.namespace, &key.account).map_err(fault)
+fn keychain<T: Send + 'static>(
+    key: ItemKey,
+    operation: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
+) -> VaultResult<'static, T> {
+    static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let limit = if cfg!(test) {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(30)
+    };
+    Box::pin(async move {
+        if [&key.namespace, &key.account]
+            .iter()
+            .any(|s| s.is_empty() || s.contains('\0'))
+        {
+            return Err(CredentialError::PermissionDenied);
+        }
+        let runtime =
+            tokio::runtime::Handle::try_current().map_err(|_| CredentialError::Unavailable)?;
+        tokio::time::timeout(limit, async move {
+            let guard = item_lock(&key).lock_owned().await;
+            let permit = WORKERS
+                .acquire()
+                .await
+                .map_err(|_| CredentialError::Unavailable)?;
+            let (reply, result) = tokio::sync::oneshot::channel();
+            runtime.spawn_blocking(move || {
+                // Started native calls cannot be cancelled. Keep subsequent writes
+                // ordered until completion and skip requests abandoned in the queue.
+                let _access = (guard, permit);
+                if !reply.is_closed() {
+                    let entry = keyring::Entry::new(&key.namespace, &key.account);
+                    let _ = reply.send(entry.and_then(operation).map_err(fault));
+                }
+            });
+            result.await.map_err(|_| CredentialError::Unavailable)?
+        })
+        .await
+        .map_err(|_| CredentialError::Unavailable)?
+    })
 }
 impl SecureItems for Keychain {
     fn read(&self, key: ItemKey) -> VaultResult<'_, ProtectedValue> {
-        Box::pin(async move {
-            entry(key)?
+        keychain(key, |entry| {
+            entry
                 .get_secret()
                 .map(|bytes| ProtectedValue(bytes.into_boxed_slice()))
-                .map_err(fault)
         })
     }
     fn write(&self, key: ItemKey, value: ProtectedValue) -> VaultResult<'_, ()> {
-        Box::pin(async move { entry(key)?.set_secret(&value.0).map_err(fault) })
+        keychain(key, move |entry| entry.set_secret(&value.0))
     }
     fn remove(&self, key: ItemKey) -> VaultResult<'_, ()> {
-        Box::pin(async move { entry(key)?.delete_credential().map_err(fault) })
+        keychain(key, |entry| entry.delete_credential())
     }
 }
 
@@ -101,4 +150,30 @@ impl DirectoryLayout for Locations {
             Ok(id)
         })
     }
+}
+
+#[test]
+fn busy_keychain_times_out_without_reporting_absent_credentials() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let key = ItemKey {
+            namespace: "synthetic".into(),
+            account: "empty".into(),
+        };
+        let (release, hold) = std::sync::mpsc::channel();
+        let busy = tokio::task::spawn_blocking(move || hold.recv_timeout(Duration::from_secs(3)));
+        let result = Keychain.read(key.clone()).await;
+        release.send(()).unwrap();
+        busy.await.unwrap().unwrap();
+        assert!(matches!(result, Err(CredentialError::Unavailable)));
+        assert!(matches!(
+            Keychain.read(key).await,
+            Err(CredentialError::Missing)
+        ));
+    });
 }

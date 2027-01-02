@@ -8,20 +8,26 @@ use openless_lifecycle_contract::{Directory, DirectoryLayout, PlatformError};
 use openless_os_common::Locations;
 pub use openless_os_common::{Attachments, Document, Instance, Keychain, SystemClock};
 use openless_values::{BoxFuture, LocationId};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 pub use system::*;
 
-pub struct Directories(Locations);
+pub struct Directories(Locations, PathBuf);
 impl Directories {
     pub fn under(home: &Path) -> Self {
         let folder = |name: &str| home.join("Library").join(name).join(BUNDLE_ID);
-        Self(Locations {
-            data: folder("Application Support"),
-            cache: folder("Caches"),
-            logs: folder("Logs"),
-            preferences: folder("Preferences"),
-        })
+        Self(
+            Locations {
+                data: folder("Application Support"),
+                cache: folder("Caches"),
+                logs: folder("Logs"),
+                preferences: folder("Preferences"),
+            },
+            home.join(".openless/credentials.json"),
+        )
+    }
+    pub fn legacy_credentials(&self) -> &Path {
+        &self.1
     }
     pub fn resolve(&self, id: LocationId) -> Option<&Path> {
         self.0.resolve(id)

@@ -442,6 +442,8 @@ impl Lab {
                     learned: false,
                     id: VocabularyId(1),
                     term: "Ferris".into(),
+                    note: None,
+                    hits: 0,
                     pronunciation: None,
                     language: None,
                     enabled: true,

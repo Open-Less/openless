@@ -59,3 +59,25 @@ fn xdg_absolute_overrides_relative_fallback_and_autostart_preserve_user_files() 
         "[Desktop Entry]\nExec=other\n"
     );
 }
+
+#[test]
+fn clearing_cache_preserves_data_when_xdg_roots_coincide() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Directories::under(home.path(), |_| Some(home.path().to_owned()));
+    let locate = |kind| dirs.resolve(block_on(dirs.locate(kind)).unwrap()).unwrap();
+    for kind in [
+        Directory::ApplicationData,
+        Directory::Preferences,
+        Directory::Logs,
+    ] {
+        fs::write(locate(kind).join("saved"), b"saved").unwrap();
+    }
+    fs::remove_dir_all(locate(Directory::Cache)).unwrap();
+    for kind in [
+        Directory::ApplicationData,
+        Directory::Preferences,
+        Directory::Logs,
+    ] {
+        assert_eq!(fs::read(locate(kind).join("saved")).unwrap(), b"saved");
+    }
+}

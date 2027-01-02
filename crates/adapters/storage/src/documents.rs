@@ -114,22 +114,28 @@ impl PreferenceStore for Storage {
 
 const GUIDE: &str = "desktop-onboarding.json";
 impl Storage {
-    /// Restore the exact device-local guide checkpoint together with the coarse lifecycle stage.
-    pub fn guide_checkpoint(&self) -> Result<Vec<u8>, PreferenceError> {
+    fn local_document(&self, name: &str) -> Db<Option<Vec<u8>>> {
         self.read_db(|db| {
             let blob: Option<Vec<u8>> = db
-                .query_row(
-                    "SELECT data FROM extension WHERE document=?",
-                    [GUIDE],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT data FROM extension WHERE document=?", [name], |r| {
+                    r.get(0)
+                })
                 .optional()?;
-            match blob {
-                Some(b) => self.open_blob(GUIDE.as_bytes(), &b),
-                None => Ok(Vec::new()),
-            }
+            blob.map(|b| self.open_blob(name.as_bytes(), &b))
+                .transpose()
         })
-        .map_err(|_| PreferenceError::Unreadable)
+    }
+    /// The server selection is local to this installation and never comes from a peer.
+    pub fn marketplace_base_url(&self) -> Option<String> {
+        let bytes = self.local_document("preferences.json").ok()??;
+        let settings: Value = serde_json::from_slice(&bytes).ok()?;
+        settings["marketplaceBaseUrl"].as_str().map(str::to_owned)
+    }
+    /// Restore the exact device-local guide checkpoint together with the coarse lifecycle stage.
+    pub fn guide_checkpoint(&self) -> Result<Vec<u8>, PreferenceError> {
+        self.local_document(GUIDE)
+            .map(Option::unwrap_or_default)
+            .map_err(|_| PreferenceError::Unreadable)
     }
     /// Host callback for a guide transition. Even two steps under the same stage
     /// have distinct revisions, so a stale window cannot roll back later answers.
@@ -485,6 +491,13 @@ pub(super) fn put_knowledge(db: &Connection, k: &KnowledgeState) -> Db<()> {
             ])
         })
         .collect::<Vec<_>>();
+    // Keep the original five-field tuples readable by peers without dictionary metadata.
+    let vocabulary_metadata = k
+        .vocabulary
+        .iter()
+        .filter(|v| v.note.is_some() || v.hits != 0)
+        .map(|v| (v.id.0, (&v.note, v.hits)))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let presets = k
         .vocabulary_presets
         .iter()
@@ -556,6 +569,7 @@ pub(super) fn put_knowledge(db: &Connection, k: &KnowledgeState) -> Db<()> {
             "memberships":k.memberships.iter().map(|(app,group)|(&app.0,group)).collect::<Vec<_>>(),
             "suggestionRecords":k.suggestions.iter().filter_map(|s|s.record.map(|r|(s.id.0,r.0))).collect::<std::collections::BTreeMap<_,_>>(),
             "vocabulary": vocabulary,
+            "vocabularyMetadata": vocabulary_metadata,
             "presets": presets,
             "corrections": corrections,
             "suggestions": suggestions
@@ -668,9 +682,16 @@ fn knowledge(db: &Connection) -> Db<KnowledgeState> {
         });
     }
     for (id, term, pronunciation, lang, enabled) in
-        parse::<Vec<(_, _, _, Option<_>, _)>>(&v["vocabulary"])?
+        parse::<Vec<(u64, _, _, Option<_>, _)>>(&v["vocabulary"])?
     {
+        let (note, hits) = v["vocabularyMetadata"]
+            .get(id.to_string())
+            .map(parse)
+            .transpose()?
+            .unwrap_or_default();
         k.vocabulary.push(VocabularyEntry {
+            note,
+            hits,
             id: VocabularyId(id),
             learned: learned_terms.contains(&id),
             term,

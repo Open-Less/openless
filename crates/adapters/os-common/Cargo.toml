@@ -15,6 +15,7 @@ cpal = { workspace = true }
 futures = { workspace = true }
 futures-timer = { workspace = true }
 keyring = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 openless-domain-dictation = { workspace = true }

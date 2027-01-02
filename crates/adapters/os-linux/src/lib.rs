@@ -23,12 +23,19 @@ impl Directories {
                 .unwrap_or_else(|| home.join(fallback))
         };
         let config = root("XDG_CONFIG_HOME", ".config");
-        let app = Locations {
+        let mut app = Locations {
             preferences: config.join("openless"),
             data: root("XDG_DATA_HOME", ".local/share").join("openless"),
             cache: root("XDG_CACHE_HOME", ".cache").join("openless"),
             logs: root("XDG_STATE_HOME", ".local/state").join("openless"),
         };
+        // XDG base directories may coincide. Cache cleanup must leave user data intact.
+        if [&app.data, &app.preferences, &app.logs]
+            .iter()
+            .any(|path| path.starts_with(&app.cache))
+        {
+            app.cache.push("Cache");
+        }
         Self { app, config }
     }
     pub fn current() -> Result<Self, PlatformError> {

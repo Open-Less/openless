@@ -378,6 +378,25 @@ async fn malformed_responses_untrusted_references_and_redirects_fail_closed() {
         Arc::new(Exchange),
     )
     .unwrap();
+    for base in [
+        "http://market.invalid",
+        "https://user@market.invalid",
+        "https://market.invalid/?q=x",
+        "https://market.invalid/#bad",
+    ] {
+        let configured = Client::new(
+            http.clone(),
+            Arc::new(Vault::default()),
+            reference(),
+            Arc::new(Exchange),
+        )
+        .unwrap()
+        .with_marketplace_base_url(move || Some(base.into()), None);
+        assert_eq!(
+            configured.detail(listing()).await.err(),
+            Some(MarketplaceError::InvalidQuery)
+        );
+    }
     assert_eq!(
         client.delete(ListingId("../me".into()), reference()).await,
         Err(MarketplaceError::InvalidQuery)
@@ -403,5 +422,89 @@ async fn malformed_responses_untrusted_references_and_redirects_fail_closed() {
     assert_eq!(
         client.begin_sign_in().await,
         Err(MarketplaceAuthError::InvalidResponse)
+    );
+}
+
+#[tokio::test]
+async fn liked_includes_matching_owned_packs_once_before_paging() {
+    let http = Arc::new(Service::default());
+    let vault = Arc::new(Vault(Mutex::new(Some(b"granted".to_vec()))));
+    let client = Client::new(http.clone(), vault, reference(), Arc::new(Exchange)).unwrap();
+    let client = client.with_marketplace_base_url(
+        || Some("https://market.example.org/api".into()),
+        Some("https://market.example.org/api/"),
+    );
+    let owned = "a66e36cb-150a-4ebf-84a7-c355a4c88433";
+    let unrelated = "a66e36cb-150a-4ebf-84a7-c355a4c88434";
+    let mut pending = detail();
+    pending["id"] = json!(owned);
+    pending["state"] = json!("pending");
+    let mut other = detail();
+    other["id"] = json!(unrelated);
+    other["name"] = json!("Poetry");
+    let mut unliked = detail();
+    unliked["id"] = json!("a66e36cb-150a-4ebf-84a7-c355a4c88435");
+    let mut q = query(ListingScope::Liked);
+    q.page.limit = 1.try_into().unwrap();
+    for (expected, last) in [(ID, false), (owned, true)] {
+        http.json(json!([detail()]));
+        http.json(json!([ID, owned, unrelated]));
+        http.json(json!([detail(), other, unliked, pending]));
+        let page = client.browse(q.clone(), Some(reference())).await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id.0, expected);
+        assert!(page.items[0].liked_by_viewer);
+        assert_eq!(page.next.is_none(), last);
+        for req in http.take() {
+            assert_eq!(req.url().host_str(), Some("market.example.org"));
+            if req.url().path().starts_with("/api/me/") {
+                assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer granted");
+            } else {
+                assert_eq!(req.url().path(), "/api/packs");
+                assert!(!req.headers().contains_key(header::AUTHORIZATION));
+            }
+        }
+        q.page.after = page.next;
+    }
+}
+
+#[tokio::test]
+async fn migrated_marketplace_routes_public_calls_without_exposing_github_credentials() {
+    let http = Arc::new(Service::default());
+    let vault = Arc::new(Vault(Mutex::new(Some(b"granted".to_vec()))));
+    let client = Client::new(http.clone(), vault, reference(), Arc::new(Exchange))
+        .unwrap()
+        .with_marketplace_base_url(|| Some(" https://market.example.org/api/ ".into()), None);
+    http.json(json!([detail()]));
+    client
+        .browse(query(ListingScope::All), Some(reference()))
+        .await
+        .unwrap();
+    http.json(detail());
+    client.detail(listing()).await.unwrap();
+    http.reply(200, "fixture zip");
+    client.download_zip(listing()).await.unwrap();
+    assert_eq!(
+        client.delete(listing(), reference()).await,
+        Err(MarketplaceError::PermissionDenied)
+    );
+    let requests = http.take();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].url().as_str(),
+        "https://market.example.org/api/packs?q=Prose&sort=popular&limit=50"
+    );
+    assert_eq!(
+        requests[1].url().as_str(),
+        format!("https://market.example.org/api/packs/{ID}")
+    );
+    assert_eq!(
+        requests[2].url().as_str(),
+        format!("https://market.example.org/api/packs/{ID}/download")
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers().contains_key(header::AUTHORIZATION))
     );
 }

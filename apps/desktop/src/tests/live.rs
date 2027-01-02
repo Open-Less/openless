@@ -210,6 +210,7 @@ async fn late_startup_binding_and_live_speech_use_the_installed_vault_and_profil
         data: data.clone(),
         cache: root.path().join("cache"),
         legacy: root.path().join("legacy"),
+        legacy_credentials: None,
         isolated: true,
         identity,
     };

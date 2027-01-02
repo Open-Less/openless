@@ -109,6 +109,8 @@ pub struct VocabularyId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VocabularyEntry {
+    pub note: Option<String>,
+    pub hits: u64,
     pub learned: bool,
     pub id: VocabularyId,
     pub term: String,

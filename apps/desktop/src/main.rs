@@ -25,7 +25,7 @@ use openless_desktop_services::{Actions, Diagnostics, Remote, Updates};
 use openless_domain_knowledge::StyleArchive;
 use openless_domain_remote::PinVerifier;
 use openless_lifecycle_contract::*;
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 type Result<T> = std::result::Result<T, &'static str>;
@@ -77,23 +77,24 @@ fn run() -> Result<()> {
 }
 
 fn storage(
-    data: &Path,
-    legacy: &Path,
-    identity: &str,
+    profile: &Profile,
     items: Arc<dyn SecureItems>,
     vault: Arc<Vault>,
 ) -> Result<Arc<Storage>> {
     let (adopt, read) = (vault.clone(), vault.clone());
-    let storage = Storage::open(
-        data,
-        legacy,
-        identity,
+    let mut storage = Storage::open(
+        &profile.data,
+        &profile.legacy,
+        &profile.identity,
         items,
         vault,
         Arc::new(move |p, v| adopt.clone().adopt_input(p, v)),
         Arc::new(move |id, v| read.clone().read_provider(id, v)),
     )
     .map_err(|_| "profile database")?;
+    if let Some(path) = &profile.legacy_credentials {
+        storage = storage.with_legacy_credentials(path.clone());
+    }
     #[cfg(target_os = "macos")]
     let storage = storage.with_heic_decoder(Arc::new(os::history_heic_preview));
     Ok(Arc::new(storage))
@@ -134,13 +135,7 @@ fn assemble(
 
     let identity = &profile.identity;
     let vault = Arc::new(Vault::new(identity, items.clone()));
-    let store = storage(
-        &profile.data,
-        &profile.legacy,
-        identity,
-        items.clone(),
-        vault.clone(),
-    )?;
+    let store = storage(&profile, items.clone(), vault.clone())?;
     diagnostics.storage_ready();
     let directories = profile.directories(&store)?;
     let cloud = Cloud::new(vault.clone())
@@ -157,6 +152,7 @@ fn assemble(
         .map_err(|_| "model catalog")?,
     );
     let styles = Arc::new(StyleArchive);
+    let market_settings = store.clone();
     let marketplace = Arc::new(
         market::Client::new(
             Arc::new(market::transport().map_err(|_| "marketplace transport")?),
@@ -164,7 +160,11 @@ fn assemble(
             vault.reference(SecretPurpose::Marketplace),
             styles.clone(),
         )
-        .map_err(|_| "marketplace")?,
+        .map_err(|_| "marketplace")?
+        .with_marketplace_base_url(
+            move || market_settings.marketplace_base_url(),
+            option_env!("OPENLESS_MARKETPLACE_BASE_URL"),
+        ),
     );
     let dav = WebDav::new(vault.clone(), vault.reference(SecretPurpose::SyncAccount))
         .map_err(|_| "sync transport")?;

@@ -650,6 +650,8 @@ impl Desktop {
         VocabularyEntry {
             id,
             term,
+            note: None,
+            hits: 0,
             pronunciation: None,
             language: None,
             enabled: true,

@@ -9,6 +9,9 @@ fn portable_preferences_roam_without_recordings_logs_or_cache() {
     let local = home.path().join("local");
     let roaming = home.path().join("roaming");
     let dirs = Directories::under(&local, &roaming);
+    fs::create_dir_all(dirs.legacy()).unwrap();
+    let old = dirs.legacy().join("sample");
+    fs::write(&old, "original").unwrap();
     for (kind, marker) in [
         (Directory::ApplicationData, "recordings"),
         (Directory::Logs, "logs"),
@@ -23,7 +26,10 @@ fn portable_preferences_roam_without_recordings_logs_or_cache() {
         .resolve(block_on(dirs.locate(Directory::Preferences)).unwrap())
         .unwrap();
     assert_eq!(fs::read_to_string(prefs.join("sample")).unwrap(), "prefs");
+    assert_eq!(fs::read_to_string(old).unwrap(), "original");
+    fs::remove_dir_all(dirs.legacy()).unwrap();
     assert_eq!(roaming.read_dir().unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(prefs.join("sample")).unwrap(), "prefs");
 }
 
 #[test]

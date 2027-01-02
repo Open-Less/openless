@@ -19,8 +19,14 @@ struct Legacy {
     docs: BTreeMap<String, Value>,
     search: Option<openless_assist_contract::SearchSettings>,
     counts: Vec<MigrationCount>,
+    malformed_source: bool,
 }
 impl Legacy {
+    fn malformed(&mut self, scope: MigrationScope) {
+        self.malformed_source = true;
+        self.count(scope, false);
+    }
+
     fn count(&mut self, scope: MigrationScope, imported: bool) {
         if !self.counts.iter().any(|c| c.scope == scope) {
             self.counts.push(MigrationCount {
@@ -112,6 +118,14 @@ impl Migration for Storage {
                 // Read and validate sources before any irreversible adoption. If interrupted
                 // the vault preserves every already-created item and the SQL marker stays unset.
                 let cfg = channels::load(self, &mut src).await?;
+                // Leave a wholly unreadable upgrade retryable after the user repairs it.
+                if src.malformed_source
+                    && src.docs.is_empty()
+                    && src.search.is_none()
+                    && !src.counts.iter().any(|c| c.imported != 0)
+                {
+                    return Err(SourceUnreadable);
+                }
                 let wire = if let Some(c) = &cfg {
                     portable::channels(self, c)
                         .await

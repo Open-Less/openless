@@ -23,18 +23,56 @@ const LISTS: [(&str, &str, MigrationScope); 5] = [
     ("correction_rule", "correction-rules.json", Corrections),
     ("usage_record", "service-usage.json", ActivityAndUsage),
 ];
+const OBJECTS: [(&str, MigrationScope); 7] = [
+    ("preferences.json", Preferences),
+    ("ui-preferences.json", Preferences),
+    ("desktop-onboarding.json", Preferences),
+    ("app-style-routing.json", StylePacks),
+    ("vocab-presets.json", Dictionary),
+    ("activity.json", ActivityAndUsage),
+    ("activity-apps.json", ActivityAndUsage),
+];
+
+fn document(src: &mut Legacy, name: &str, value: Option<Value>) {
+    let list = LISTS.iter().find(|(_, key, _)| *key == name);
+    let object = OBJECTS.iter().find(|(key, _)| *key == name);
+    let valid = value.filter(|v| {
+        if name == "service-usage.json" && v.is_object() {
+            // Keep versioned envelopes intact until the compatibility check.
+            return true;
+        }
+        (list.is_none() || v.is_array()) && (object.is_none() || v.is_object())
+    });
+    if let Some(value) = valid {
+        src.docs.insert(name.to_owned(), value);
+    } else {
+        let scope = list
+            .map(|(_, _, scope)| *scope)
+            .or_else(|| object.map(|(_, scope)| *scope));
+        src.malformed(scope.unwrap_or(Preferences));
+    }
+}
+
 fn read_tables(db: &Connection, src: &mut Legacy) -> rusqlite::Result<()> {
     if exists(db, "store_document")? {
         let mut stmt = db.prepare("SELECT name,payload FROM store_document")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
-            let name: String = r.get(0)?;
+            let Ok(name) = r.get::<_, String>(0) else {
+                src.malformed(Preferences);
+                continue;
+            };
             if name == "credentials.json" {
                 continue;
             }
-            let raw: String = r.get(1)?;
-            let value = serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            src.docs.insert(name, value);
+            // Row conversion failures are local. Statement and cursor failures still
+            // propagate, leaving a locked or unavailable source retryable.
+            let value = r
+                .get_ref(1)?
+                .as_str()
+                .ok()
+                .and_then(|raw| serde_json::from_str(raw).ok());
+            document(src, &name, value);
         }
     }
     for (table, name, scope) in LISTS {
@@ -50,14 +88,15 @@ fn read_tables(db: &Connection, src: &mut Legacy) -> rusqlite::Result<()> {
         let mut rows = stmt.query([])?;
         let mut list = vec![];
         while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
+            let id = row.get::<_, String>(0);
             let payload: Option<Value> = row
-                .get::<_, String>(1)
+                .get_ref(1)?
+                .as_str()
                 .ok()
-                .and_then(|s| serde_json::from_str(&s).ok());
-            match payload {
-                Some(v) if v["id"] == id => list.push(v),
-                _ => src.count(scope, false),
+                .and_then(|raw| serde_json::from_str(raw).ok());
+            match (id, payload) {
+                (Ok(id), Some(v)) if v["id"] == id => list.push(v),
+                _ => src.malformed(scope),
             }
         }
         if !list.is_empty() {
@@ -69,7 +108,19 @@ fn read_tables(db: &Connection, src: &mut Legacy) -> rusqlite::Result<()> {
         let mut stmt = db.prepare("SELECT date,count,chars,duration_ms FROM activity_day")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            days.insert(row.get(0)?,json!({"count":row.get::<_,i64>(1)?,"chars":row.get::<_,i64>(2)?,"durationMs":row.get::<_,i64>(3)?}));
+            let (Ok(date), Ok(count), Ok(chars), Ok(duration)) = (
+                row.get::<_, String>(0),
+                row.get::<_, u64>(1),
+                row.get::<_, u64>(2),
+                row.get::<_, u64>(3),
+            ) else {
+                src.malformed(ActivityAndUsage);
+                continue;
+            };
+            days.insert(
+                date,
+                json!({"count":count,"chars":chars,"durationMs":duration}),
+            );
         }
         if !days.is_empty() {
             src.docs.insert("activity.json".into(), days.into());
@@ -103,15 +154,28 @@ fn read_tables(db: &Connection, src: &mut Legacy) -> rusqlite::Result<()> {
         while let Some(row) = rows.next()? {
             let mut obj = serde_json::Map::new();
             for (i, name) in names.iter().enumerate() {
-                use rusqlite::types::Value::*;
-                let value = match row.get(i)? {
+                use rusqlite::types::ValueRef::*;
+                let value = match row.get_ref(i)? {
                     Null => Value::Null,
                     Integer(n) => json!(n),
                     Real(n) => json!(n),
-                    Text(s) => json!(s),
+                    Text(s) => match std::str::from_utf8(s) {
+                        Ok(text) => json!(text),
+                        Err(_) => json!(s),
+                    },
                     Blob(b) => json!(b),
                 };
                 obj.insert(name.clone(), value);
+            }
+            // These raw duplicates can contain old keys or a pairing PIN. Leave
+            // the original evidence in the source, outside the local archive.
+            if table == "source_document"
+                && matches!(
+                    obj.get("name").and_then(Value::as_str),
+                    Some("credentials.json" | "preferences.json")
+                )
+            {
+                continue;
             }
             values.push(Value::Object(obj));
         }
@@ -146,22 +210,15 @@ pub(super) fn load(root: &Path) -> Import<Legacy> {
         }
         read_tables(&db, &mut src).map_err(|_| SourceUnreadable)?;
     }
-    for name in LISTS.iter().map(|(_, name, _)| *name).chain([
-        "preferences.json",
-        "ui-preferences.json",
-        "desktop-onboarding.json",
-        "app-style-routing.json",
-        "vocab-presets.json",
-        "activity.json",
-        "activity-apps.json",
-    ]) {
+    for name in LISTS
+        .iter()
+        .map(|(_, name, _)| *name)
+        .chain(OBJECTS.map(|(name, _)| name))
+    {
         if !src.docs.contains_key(name)
             && let Some(bytes) = file(&root.join(name))?
         {
-            src.docs.insert(
-                name.into(),
-                serde_json::from_slice(&bytes).map_err(|_| SourceUnreadable)?,
-            );
+            document(&mut src, name, serde_json::from_slice(&bytes).ok());
         }
     }
     // Optional display preferences are recoverable separately. An unreadable
@@ -184,27 +241,17 @@ pub(super) fn load(root: &Path) -> Import<Legacy> {
     {
         src.docs.insert(typography.into(), value);
     }
-    for (_, name, _) in LISTS {
-        if let Some(v) = src.docs.get_mut(name) {
-            if name == "service-usage.json" && v.is_object() {
-                if v["version"].as_u64().is_some_and(|x| x > 1) {
-                    return Err(UnsupportedVersion);
-                }
-                *v = v["records"].take();
-            }
-            if !v.is_array() {
-                return Err(SourceUnreadable);
-            }
+    if let Some(usage) = src.docs.get_mut("service-usage.json")
+        && usage.is_object()
+    {
+        if usage["version"].as_u64().is_some_and(|x| x > 1) {
+            return Err(UnsupportedVersion);
         }
-    }
-    for name in [
-        "preferences.json",
-        "ui-preferences.json",
-        "desktop-onboarding.json",
-        "activity.json",
-    ] {
-        if src.docs.get(name).is_some_and(|v| !v.is_object()) {
-            return Err(SourceUnreadable);
+        if usage["records"].is_array() {
+            *usage = usage["records"].take();
+        } else {
+            src.docs.remove("service-usage.json");
+            src.malformed(ActivityAndUsage);
         }
     }
     Ok(src)

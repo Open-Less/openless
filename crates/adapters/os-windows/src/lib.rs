@@ -16,7 +16,7 @@ impl Directories {
                 data: local.join("Data"),
                 cache: local.join("Cache"),
                 logs: local.join("Logs"),
-                preferences: roaming.join("OpenLess"),
+                preferences: roaming.join("com.openless.app"),
             },
             roaming.join("OpenLess"),
         )

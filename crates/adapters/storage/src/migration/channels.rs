@@ -1,6 +1,6 @@
 use super::*;
 use openless_providers_contract::*;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap, fs};
 const LIMIT: usize = 8 * 1024 * 1024;
 // Keep an immutable protected copy of every original segment. A single native
 // item may have a strict size limit, so do not join chunks for this copy.
@@ -34,18 +34,66 @@ async fn read(store: &Storage, account: &str) -> Import<Option<Box<[u8]>>> {
         Err(e) => Err(credential_error(e)),
     }
 }
-async fn envelope(store: &Storage) -> Import<Value> {
+// Legacy set_password used UTF-16LE on Windows. Only interpret text here,
+// leaving binary vault items and the protected originals byte-for-byte intact.
+fn password(raw: &[u8]) -> Option<Cow<'_, str>> {
+    if !raw.starts_with(&[0xff, 0xfe]) && raw.get(1) != Some(&0) {
+        return std::str::from_utf8(raw).ok().map(Cow::Borrowed);
+    }
+    let raw = raw.strip_prefix(&[0xff, 0xfe]).unwrap_or(raw);
+    let (units, trailing) = raw.as_chunks::<2>();
+    if !trailing.is_empty() {
+        return None;
+    }
+    char::decode_utf16(units.iter().copied().map(u16::from_le_bytes))
+        .collect::<Result<String, _>>()
+        .ok()
+        .map(Cow::Owned)
+}
+
+fn document(src: &mut Legacy, bytes: &[u8]) -> Value {
+    password(bytes)
+        .filter(|s| s.len() <= LIMIT)
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| {
+            src.malformed(Credentials);
+            Value::Null
+        })
+}
+
+fn credential_file(store: &Storage) -> Import<Option<Vec<u8>>> {
+    let local = store.legacy.join("credentials.json");
+    for path in std::iter::once(&local).chain(store.legacy_credentials.iter()) {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta)
+                if meta.is_file()
+                    && meta.len() <= LIMIT as u64
+                    && path
+                        .parent()
+                        .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) =>
+            {
+                return source::file(path);
+            }
+            _ => return Err(SourceUnreadable),
+        }
+    }
+    Ok(None)
+}
+
+async fn envelope(store: &Storage, src: &mut Legacy) -> Import<Value> {
     let bytes = if let Some(b) = read(store, "credentials.v2").await? {
         b
     } else if let Some(b) = read(store, "credentials.v1").await? {
         b
-    } else if let Some(b) = source::file(&store.legacy.join("credentials.json"))? {
+    } else if let Some(b) = credential_file(store)? {
         preserve(store, "credentials.json", &b).await?;
         b.into()
     } else {
         return Ok(json!({}));
     };
-    let mut root: Value = serde_json::from_slice(&bytes).map_err(|_| SourceUnreadable)?;
+    let mut root = document(src, &bytes);
     if let Some(storage) = root.get("openless_credentials_storage") {
         if storage != "chunked" || root["version"] != 1 {
             return Err(UnsupportedVersion);
@@ -71,22 +119,20 @@ async fn envelope(store: &Storage) -> Import<Value> {
             let chunk = read(store, &format!("credentials.v1.chunk.{prefix}{index}"))
                 .await?
                 .ok_or(SourceUnreadable)?;
-            if bytes.len() + chunk.len() > LIMIT {
+            if bytes.len() + chunk.len() > 2 * LIMIT {
                 return Err(SourceUnreadable);
             }
             bytes.extend_from_slice(&chunk);
         }
-        root = serde_json::from_slice(&bytes).map_err(|_| SourceUnreadable)?;
+        root = document(src, &bytes);
     }
     if root["version"].as_u64().is_some_and(|v| v > 2) {
         return Err(UnsupportedVersion);
     }
-    if !root.is_object()
-        || ["providers", "omni", "marketplace"]
-            .iter()
-            .any(|k| root.get(k).is_some_and(|v| !v.is_object()))
-    {
-        return Err(SourceUnreadable);
+    for key in ["providers", "omni", "marketplace"] {
+        if root.get(key).is_some_and(|v| !v.is_object()) {
+            src.malformed(Credentials);
+        }
     }
     Ok(root)
 }
@@ -144,7 +190,12 @@ fn secret(v: &Value) -> Option<Box<[u8]>> {
         Some(serde_json::to_vec(&keys).ok()?.into())
     }
 }
-async fn single_accounts(store: &Storage, v: &mut Value, prefs: &Value) -> Import<()> {
+async fn single_accounts(
+    store: &Storage,
+    src: &mut Legacy,
+    v: &mut Value,
+    prefs: &Value,
+) -> Import<()> {
     type Accounts = (
         &'static str,
         &'static str,
@@ -218,7 +269,11 @@ async fn single_accounts(store: &Storage, v: &mut Value, prefs: &Value) -> Impor
         let mut entry = json!({});
         for &(legacy, key) in keys {
             if let Some(raw) = read(store, &format!("{prefix}.{legacy}")).await? {
-                entry[key] = json!(std::str::from_utf8(&raw).map_err(|_| SourceUnreadable)?);
+                if let Some(field) = password(&raw) {
+                    entry[key] = Value::String(field.into_owned());
+                } else {
+                    src.malformed(Credentials);
+                }
             }
         }
         if entry != json!({}) {
@@ -244,10 +299,32 @@ pub(super) async fn load(
     store: &Storage,
     src: &mut Legacy,
 ) -> Import<Option<ProviderConfiguration>> {
+    let mut root = envelope(store, src).await?;
+    // Remove even malformed PINs from the extension archive.
+    if let Some(pin) = src
+        .docs
+        .get_mut("preferences.json")
+        .and_then(Value::as_object_mut)
+        .and_then(|prefs| prefs.remove("remoteInputPin"))
+    {
+        match pin {
+            Value::String(pin) if pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit()) => {
+                adopt(
+                    store,
+                    src,
+                    SecretPurpose::RemotePairing,
+                    pin.into_bytes().into(),
+                )
+                .await?;
+            }
+            Value::String(pin) if pin.is_empty() => {}
+            Value::Null => {}
+            _ => src.malformed(Credentials),
+        }
+    }
     let prefs = src.preferences();
-    let mut root = envelope(store).await?;
     if root == json!({}) {
-        single_accounts(store, &mut root, &prefs).await?
+        single_accounts(store, src, &mut root, &prefs).await?
     }
     let mut channels = vec![];
     for (kind, role, active_field) in [
@@ -264,7 +341,10 @@ pub(super) async fn load(
         let mut entries = match group {
             Value::Object(m) => m.clone(),
             Value::Null => Default::default(),
-            _ => return Err(SourceUnreadable),
+            _ => {
+                src.malformed(Channels);
+                continue;
+            }
         };
         if let Some(id) = &active {
             entries.entry(id.clone()).or_insert(json!({}));
@@ -326,9 +406,8 @@ pub(super) async fn load(
             };
             let priority = v["order"]
                 .as_u64()
-                .unwrap_or(index as u64)
-                .try_into()
-                .map_err(|_| SourceUnreadable)?;
+                .and_then(|n| n.try_into().ok())
+                .unwrap_or_else(|| index.try_into().unwrap_or_default());
             channels.push(Channel {
                 id,
                 name: text(&v, "displayName").unwrap_or(name),
@@ -371,28 +450,19 @@ pub(super) async fn load(
         )
         .await?;
     }
-    let mut account_imported = false;
-    for (key, purpose) in [
-        ("sync.device_seed", SecretPurpose::SyncDevice),
-        ("sync.session_token", SecretPurpose::SyncAccount),
-        ("sync.dav_password", SecretPurpose::SyncAccount),
+    // A legacy seed or token lacks the binding and metadata required by
+    // current sync. Keep each in protected migration storage only.
+    for key in [
+        "sync.device_seed",
+        "sync.session_token",
+        "sync.dav_password",
     ] {
-        let embedded = text(&root["_macosLocalSyncKeys"], key);
-        let secret = if let Some(value) = embedded {
-            Some(value.into_bytes().into())
-        } else {
-            read(store, key).await?
-        };
-        if let Some(bytes) = secret {
-            if purpose == SecretPurpose::SyncAccount {
-                if account_imported {
-                    src.count(Credentials, false);
-                    continue;
-                }
-                account_imported = true;
-            }
-            adopt(store, src, purpose, bytes).await?;
+        if let Some(value) = text(&root["_macosLocalSyncKeys"], key) {
+            preserve(store, key, value.as_bytes()).await?;
+        } else if read(store, key).await?.is_none() {
+            continue;
         }
+        src.count(Credentials, false);
     }
     search(store, src, &root).await?;
     if channels.is_empty() && prefs.is_null() {
@@ -474,7 +544,7 @@ fn options(v: &Value) -> ProviderOptions {
 async fn search(store: &Storage, src: &mut Legacy, root: &Value) -> Import<()> {
     use openless_assist_contract::{SearchService, SearchSettings};
     let config = if let Some(bytes) = read(store, "web_search.config").await? {
-        serde_json::from_slice::<Value>(&bytes).map_err(|_| SourceUnreadable)?
+        document(src, &bytes)
     } else {
         json_field(&root["web_search"])
     };

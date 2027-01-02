@@ -42,7 +42,10 @@ pub(super) fn desktop(p: &Value) -> DesktopSettings {
         history_limit: limit("historyMaxEntries"),
         history_retention_days: parse(&p["historyRetentionDays"]).unwrap_or_default(),
         audio_limit: limit("audioRecordingMaxEntries"),
-        debug_audio: p["recordAudioForDebug"].as_bool().unwrap_or(false),
+        debug_audio: match p.get("recordAudioForDebug") {
+            None => p.is_object(),
+            Some(value) => value == true,
+        },
         archive_raw: p["debugArchiveRaw"]
             .as_bool()
             .unwrap_or(defaults.archive_raw),

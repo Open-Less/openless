@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 pub struct Profile {
     pub data: PathBuf,
     pub legacy: PathBuf,
+    pub legacy_credentials: Option<PathBuf>,
     pub cache: PathBuf,
     pub identity: String,
     pub isolated: bool,
@@ -60,6 +61,10 @@ impl Profile {
         Ok(Self {
             data,
             legacy,
+            #[cfg(target_os = "macos")]
+            legacy_credentials: (!isolated).then(|| dirs.legacy_credentials().to_owned()),
+            #[cfg(not(target_os = "macos"))]
+            legacy_credentials: None,
             cache,
             identity,
             isolated,

@@ -618,6 +618,113 @@ INSERT INTO activity_day VALUES('2023-01-01',5,72,1023);").unwrap();
     })
 }
 #[test]
+fn damaged_rows_and_files_leave_valid_official_data_usable_after_restart() {
+    block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Vault::default();
+        let db = rusqlite::Connection::open(root.path().join("openless.sqlite3")).unwrap();
+        db.execute_batch(r#"
+            CREATE TABLE store_document(name TEXT PRIMARY KEY,payload TEXT);
+            INSERT INTO store_document VALUES('desktop-onboarding.json','{bad');
+            INSERT INTO store_document VALUES('app-style-routing.json','{"memberships":{"":"invalid","editor":"   ","mail":"letters"}}');
+            INSERT INTO store_document VALUES('preferences.json','{"language":"ja","marketplaceBaseUrl":"https://catalog.test/api"}');
+            CREATE TABLE dictionary_entry(id TEXT PRIMARY KEY,seq INTEGER,payload TEXT);
+            INSERT INTO dictionary_entry VALUES(NULL,0,'{}');
+            INSERT INTO dictionary_entry VALUES('a',1,'{"id":"a","phrase":"手帳","note":"日本語","hits":17}');
+            INSERT INTO dictionary_entry VALUES('b',2,'{"id":"b","phrase":"工具","notes":"legacy","hitCount":9}');
+            CREATE TABLE activity_day(date TEXT PRIMARY KEY,count INTEGER,chars INTEGER,duration_ms INTEGER);
+            INSERT INTO activity_day VALUES('2023-01-01',5,72,1023),('2023-01-02','bad',0,0);
+        "#).unwrap();
+        let broken = root.path().join("style-packs.json");
+        fs::write(&broken, "[{").unwrap();
+        fs::write(root.path().join("correction-rules.json"), "{}").unwrap();
+        fs::write(root.path().join("history.json"), json!([
+            {"id":"auto","createdAt":"2024-01-02T00:00:00Z","rawTranscript":"raw","finalText":"中文テスト OpenLess"},
+            {"id":"stored","createdAt":"2024-01-01T00:00:00Z","rawTranscript":"raw","finalText":"中文","wordCount":7}
+        ]).to_string()).unwrap();
+        let store = vault.open(&root);
+        let MigrationReport::Completed(counts) = store.migrate().await.unwrap() else {
+            panic!()
+        };
+        for scope in [
+            MigrationScope::Preferences,
+            MigrationScope::Dictionary,
+            MigrationScope::StylePacks,
+            MigrationScope::Corrections,
+            MigrationScope::ActivityAndUsage,
+        ] {
+            assert!(
+                counts.iter().any(|c| c.scope == scope && c.preserved == 1),
+                "{scope:?}"
+            );
+        }
+        let known = KnowledgeStore::load(&store).await.unwrap();
+        assert_eq!(
+            known.memberships,
+            [(ApplicationId("mail".into()), "letters".into())]
+        );
+        let mut word = known.vocabulary[0].clone();
+        word.term = "手帳を開く".into();
+        KnowledgeStore::commit(
+            &store,
+            KnowledgeCommit {
+                expected_revision: known.revision,
+                changes: vec![KnowledgeChange::SaveVocabulary(word)],
+            },
+        )
+        .await
+        .unwrap();
+        drop(store);
+        let store = vault.open(&root);
+        assert_eq!(
+            store.migrate().await.unwrap(),
+            MigrationReport::AlreadyComplete
+        );
+        let prefs = PreferenceStore::load(&store)
+            .await
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(prefs.language, LanguageTag("ja".into()));
+        assert!(prefs.desktop.debug_audio);
+        assert_eq!(
+            store.state().await.unwrap().retention,
+            RecordingRetention::KeepIndefinitely
+        );
+        let rows = store.search(history()).await.unwrap().items;
+        assert_eq!(
+            rows.iter().map(|r| r.word_count).collect::<Vec<_>>(),
+            [6, 7]
+        );
+        let words = KnowledgeStore::load(&store).await.unwrap().vocabulary;
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].term, "手帳を開く");
+        assert_eq!(
+            (words[0].note.as_deref(), words[0].hits),
+            (Some("日本語"), 17)
+        );
+        assert_eq!(
+            (words[1].note.as_deref(), words[1].hits),
+            (Some("legacy"), 9)
+        );
+        assert_eq!(
+            store.marketplace_base_url().as_deref(),
+            Some("https://catalog.test/api")
+        );
+        assert_eq!(fs::read(&broken).unwrap(), b"[{");
+        assert_eq!(
+            db.query_row(
+                "SELECT payload FROM store_document WHERE name='desktop-onboarding.json'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "{bad"
+        );
+    })
+}
+
+#[test]
 fn corrupt_documents_stay_untouched_and_repaired_sources_can_retry() {
     block_on(async {
         let root = tempfile::tempdir().unwrap();
@@ -628,6 +735,13 @@ fn corrupt_documents_stay_untouched_and_repaired_sources_can_retry() {
         assert_eq!(store.migrate().await, Err(MigrationError::SourceUnreadable));
         assert_eq!(fs::read_to_string(&prefs).unwrap(), "{broken");
         fs::write(&prefs, r#"{"launchAtLogin":true}"#).unwrap();
+        let usage = root.path().join("service-usage.json");
+        fs::write(&usage, r#"{"version":2,"records":[]}"#).unwrap();
+        assert_eq!(
+            store.migrate().await,
+            Err(MigrationError::UnsupportedVersion)
+        );
+        fs::write(&usage, r#"{"version":1,"records":[]}"#).unwrap();
         fs::write(
             root.path().join("dictionary.json"),
             r#"[{},{"id":"a","phrase":"keep"}]"#,
@@ -683,6 +797,8 @@ fn atomic_edits_and_stable_history_retry() {
             learned: false,
             id: VocabularyId(1),
             term: "term".into(),
+            note: None,
+            hits: 0,
             pronunciation: None,
             language: None,
             enabled: true,
@@ -996,8 +1112,173 @@ fn published_cut_survives_restart_and_keeps_later_edits() {
         ));
     })
 }
+fn windows_password(value: &str) -> Box<[u8]> {
+    value.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn legacy_vault_imports_utf16_passwords_and_keeps_embedded_sync_out_of_live_slots() {
+    block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let items = Arc::new(Items::default());
+        let (store, vault) = isolated_profile(&root, items.clone());
+        let prefs = root.path().join("preferences.json");
+        let input = br#"{"remoteInputPin":"012345"}"#;
+        fs::write(&prefs, input).unwrap();
+        let bytes = windows_password(&json!({
+            "version": 1,
+            "providers": {"asr": {"speech": {"displayName": "中文🎙", "apiKey": "音频-key"}}},
+            "_macosLocalSyncKeys": {"sync.device_seed": "seed", "sync.session_token": "login", "sync.dav_password": "dav"}
+        }).to_string());
+        items
+            .0
+            .lock()
+            .unwrap()
+            .insert("synthetic/credentials.v1".into(), bytes.clone());
+        store.migrate().await.unwrap();
+        let cfg = ChannelStore::load(&store).await.unwrap();
+        assert_eq!(cfg.channels[0].name, "中文🎙");
+        let ChannelTarget::Cloud(c) = &cfg.channels[0].target else {
+            panic!()
+        };
+        let key = vault
+            .clone()
+            .read_provider(cfg.channels[0].id, c.credential.clone().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(key.0.as_ref(), "音频-key".as_bytes());
+        let pin = vault.reference(SecretPurpose::RemotePairing);
+        assert_eq!(
+            vault.resolve(pin.clone()).await.unwrap().0.as_ref(),
+            b"012345"
+        );
+        for purpose in [SecretPurpose::SyncDevice, SecretPurpose::SyncAccount] {
+            assert!(matches!(
+                vault.resolve(vault.reference(purpose)).await,
+                Err(CredentialError::Missing)
+            ));
+        }
+        assert_eq!(fs::read(&prefs).unwrap(), input);
+        assert_eq!(items.0.lock().unwrap()["synthetic/credentials.v1"], bytes);
+        vault
+            .store(SecretPurpose::RemotePairing, submitted("246810"))
+            .await
+            .unwrap();
+        drop(store);
+        let (store, vault) = isolated_profile(&root, items.clone());
+        assert_eq!(store.migrate().await, Ok(MigrationReport::AlreadyComplete));
+        assert_eq!(vault.resolve(pin).await.unwrap().0.as_ref(), b"246810");
+        let map = items.0.lock().unwrap();
+        for (account, value) in [
+            ("device_seed", "seed"),
+            ("session_token", "login"),
+            ("dav_password", "dav"),
+        ] {
+            assert_eq!(
+                map[&format!("synthetic.migration.v1/sync.{account}")].as_ref(),
+                value.as_bytes()
+            );
+        }
+    })
+}
+
+#[test]
+fn legacy_vault_uses_injected_file_fallback_and_preserves_existing_secrets() {
+    block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let items = Arc::new(Items::default());
+        let (store, vault) = isolated_profile(&root, items.clone());
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("credentials.json");
+        let bytes = json!({
+            "version": 2,
+            "marketplace": {"githubAccessToken": "file-token"},
+            "providers": {"llm": "bad", "asr": {"voice": {"apiKey": "key"}}}
+        })
+        .to_string();
+        fs::write(&path, &bytes).unwrap();
+        fs::write(
+            root.path().join("preferences.json"),
+            br#"{"remoteInputPin":"012345"}"#,
+        )
+        .unwrap();
+        let pin = vault
+            .store(SecretPurpose::RemotePairing, submitted("654321"))
+            .await
+            .unwrap();
+        let account = vault
+            .store(SecretPurpose::SyncAccount, submitted("current"))
+            .await
+            .unwrap();
+        {
+            let mut map = items.0.lock().unwrap();
+            map.insert(
+                "synthetic/sync.session_token".into(),
+                b"old".as_slice().into(),
+            );
+            map.insert(
+                "synthetic/web_search.config".into(),
+                b"{broken".as_slice().into(),
+            );
+        }
+        let store = store.with_legacy_credentials(path.clone());
+        store.migrate().await.unwrap();
+        let token = vault.reference(SecretPurpose::Marketplace);
+        assert_eq!(
+            vault.resolve(token).await.unwrap().0.as_ref(),
+            b"file-token"
+        );
+        assert_eq!(ChannelStore::load(&store).await.unwrap().channels.len(), 1);
+        assert_eq!(vault.resolve(pin).await.unwrap().0.as_ref(), b"654321");
+        assert_eq!(vault.resolve(account).await.unwrap().0.as_ref(), b"current");
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    })
+}
+
+#[test]
+fn legacy_vault_preserves_other_data_when_optional_credentials_are_malformed() {
+    block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let items = Arc::new(Items::default());
+        let (store, vault) = isolated_profile(&root, items.clone());
+        fs::write(
+            root.path().join("preferences.json"),
+            br#"{"launchAtLogin":true,"remoteInputPin":"bad"}"#,
+        )
+        .unwrap();
+        items.0.lock().unwrap().insert(
+            "synthetic/credentials.v2".into(),
+            b"{broken".as_slice().into(),
+        );
+        store.migrate().await.unwrap();
+        assert!(
+            PreferenceStore::load(&store)
+                .await
+                .unwrap()
+                .unwrap()
+                .settings
+                .launch_at_login
+        );
+        assert!(matches!(
+            vault
+                .resolve(vault.reference(SecretPurpose::RemotePairing))
+                .await,
+            Err(CredentialError::Missing)
+        ));
+        assert_eq!(
+            items.0.lock().unwrap()["synthetic/credentials.v2"].as_ref(),
+            b"{broken"
+        );
+    })
+}
+
 #[test]
 fn chunked_legacy_vault_and_sqlite_recover_after_partial_input() {
+    check_chunked_vault(|value| value.as_bytes().into());
+    check_chunked_vault(windows_password);
+}
+
+fn check_chunked_vault(encode: fn(&str) -> Box<[u8]>) {
     block_on(async {
         let root = tempfile::tempdir().unwrap();
         let vault = Vault::default();
@@ -1025,17 +1306,14 @@ fn chunked_legacy_vault_and_sqlite_recover_after_partial_input() {
             },
             "web_search": "private-search-settings"
         })
-        .to_string()
-        .into_bytes();
+        .to_string();
+        let raw = encode(&raw);
         let (a, b) = raw.split_at(24);
         {
             let mut map = vault.items.0.lock().unwrap();
             map.insert("sync.session_token".into(), b"token".to_vec().into());
             map.insert("sync.dav_password".into(), b"password".to_vec().into());
-            map.insert(
-                "credentials.v1".into(),
-                manifest.to_string().into_bytes().into(),
-            );
+            map.insert("credentials.v1".into(), encode(&manifest.to_string()));
             map.insert("credentials.v1.chunk.g1.0".into(), a.into());
         }
         assert_eq!(store.migrate().await, Err(MigrationError::SourceUnreadable));
@@ -1068,10 +1346,7 @@ fn chunked_legacy_vault_and_sqlite_recover_after_partial_input() {
             map["official.migration.v1/sync.session_token"].as_ref(),
             b"token"
         );
-        assert_eq!(
-            vault.adopted.lock().unwrap()["SyncAccount"].as_ref(),
-            b"token"
-        );
+        assert!(!vault.adopted.lock().unwrap().contains_key("SyncAccount"));
         let ChannelTarget::Cloud(cloud) = &cfg.channels[0].target else {
             panic!()
         };

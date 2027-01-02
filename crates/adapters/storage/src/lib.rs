@@ -40,6 +40,7 @@ pub struct Storage {
     channel_writer: futures::lock::Mutex<()>,
     db: Arc<Mutex<Connection>>,
     legacy: PathBuf,
+    legacy_credentials: Option<PathBuf>,
     identity: String,
     items: Arc<dyn SecureItems>,
     adopt: Arc<Adopt>,
@@ -68,6 +69,12 @@ impl From<serde_json::Error> for Failure {
 }
 
 impl Storage {
+    /// Older releases on some platforms kept credentials outside the profile.
+    pub fn with_legacy_credentials(mut self, path: PathBuf) -> Self {
+        self.legacy_credentials = Some(path);
+        self
+    }
+
     /// Register before the first migration. No filesystem paths are shared.
     pub fn with_heic_decoder(mut self, decoder: Arc<HeicDecoder>) -> Self {
         self.heic = Some(decoder);
@@ -99,6 +106,7 @@ impl Storage {
             heic: None,
             db: Arc::new(Mutex::new(db)),
             legacy: legacy.into(),
+            legacy_credentials: None,
             identity: identity.into(),
             items,
             vault,

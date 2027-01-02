@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 pub struct Client {
     requests: reqwest::Client,
+    endpoint: catalog::Endpoint,
     http: Arc<dyn Http>,
     vault: Arc<dyn CredentialVault>,
     credential: CredentialRef,
@@ -33,6 +34,7 @@ impl Client {
     ) -> Result<Self, MarketplaceError> {
         Ok(Self {
             requests: http::transport()?,
+            endpoint: catalog::endpoint(|| None, None),
             http,
             vault,
             credential,

@@ -68,7 +68,7 @@ impl market::Http for Download {
             assert_eq!(request.method(), reqwest::Method::GET);
             assert_eq!(
                 request.url().as_str(),
-                format!("https://apic.openless.top/packs/{LISTING}/download")
+                format!("https://market.example.org/v1/packs/{LISTING}/download")
             );
             assert!(!request.headers().contains_key("authorization"));
             Ok(market::Response {
@@ -97,7 +97,7 @@ async fn official_profile_resumes_after_locked_vault_and_roundtrips_marketplace(
         CREATE TABLE style_pack(id TEXT PRIMARY KEY,seq INTEGER,payload TEXT);",
     )
     .unwrap();
-    db.execute("INSERT INTO store_document VALUES('preferences.json',?)",[json!({"language":"ja","themeMode":"dark","autoUpdateCheck":false,"activeAsrProvider":"local","activeStylePackId":"custom"}).to_string()]).unwrap();
+    db.execute("INSERT INTO store_document VALUES('preferences.json',?)",[json!({"language":"ja","themeMode":"dark","autoUpdateCheck":false,"activeAsrProvider":"local","activeStylePackId":"custom","marketplaceBaseUrl":"https://market.example.org/v1/"}).to_string()]).unwrap();
     for (table, row) in [
         (
             "history_session",
@@ -143,10 +143,18 @@ async fn official_profile_resumes_after_locked_vault_and_roundtrips_marketplace(
         )
         .await
         .unwrap();
+    let profile = Profile {
+        data,
+        legacy,
+        legacy_credentials: None,
+        cache: home.path().join("cache"),
+        identity: identity.into(),
+        isolated: true,
+    };
     let open = || {
         let vault = Arc::new(Vault::new(identity, items.clone()));
         (
-            storage(&data, &legacy, identity, items.clone(), vault.clone()).unwrap(),
+            storage(&profile, items.clone(), vault.clone()).unwrap(),
             vault,
         )
     };
@@ -223,7 +231,8 @@ async fn official_profile_resumes_after_locked_vault_and_roundtrips_marketplace(
             vault.reference(SecretPurpose::Marketplace),
             Arc::new(StyleArchive),
         )
-        .unwrap();
+        .unwrap()
+        .with_marketplace_base_url(move || store.marketplace_base_url(), None);
         let imported = client
             .download(ListingId(LISTING.into()), None)
             .await
@@ -265,6 +274,7 @@ async fn check_startup() {
     use openless_desktop_ui_kit::Client;
     let profile = Profile::resolve().unwrap();
     assert!(profile.isolated);
+    assert!(profile.legacy_credentials.is_none());
     let instance = Arc::new(os::Instance::under(&profile.data));
     let intent = CliIntent::ShowMain;
     assert_eq!(
