@@ -9,3 +9,7 @@ openless-credentials-contract = { workspace = true }
 openless-sync-client = { workspace = true }
 openless-sync-contract = { workspace = true }
 openless-values = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+zeroize = { workspace = true }

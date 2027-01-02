@@ -8,3 +8,15 @@ publish.workspace = true
 openless-lifecycle-contract = { workspace = true }
 openless-sync-contract = { workspace = true }
 openless-values = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-providers-contract = { workspace = true }
+base64 = { workspace = true }
+minisign-verify = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+percent-encoding = { workspace = true }
+
+[dev-dependencies]
+minisign = { workspace = true }

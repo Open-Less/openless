@@ -12,3 +12,16 @@ openless-lifecycle-contract = { workspace = true }
 openless-providers-contract = { workspace = true }
 openless-sync-contract = { workspace = true }
 openless-values = { workspace = true }
+chacha20poly1305 = { workspace = true }
+futures = { workspace = true }
+getrandom = { workspace = true }
+hound = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+time = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

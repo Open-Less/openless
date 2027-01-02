@@ -3,6 +3,15 @@ name = "openless-sync-client"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license = "AGPL-3.0-only"
 
 [dependencies]
 openless-sync-protocol = { workspace = true }
+base64 = { workspace = true }
+reqwest = { workspace = true }
+roxmltree = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+zeroize = { workspace = true }

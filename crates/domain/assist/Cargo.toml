@@ -8,3 +8,6 @@ publish.workspace = true
 openless-assist-contract = { workspace = true }
 openless-dictation-contract = { workspace = true }
 openless-values = { workspace = true }
+openless-providers-contract = { workspace = true }
+similar = { workspace = true }
+unicode-segmentation = { workspace = true }

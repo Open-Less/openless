@@ -9,3 +9,12 @@ openless-credentials-contract = { workspace = true }
 openless-knowledge-contract = { workspace = true }
 openless-marketplace-contract = { workspace = true }
 openless-values = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+http-body-util = { workspace = true }

@@ -7,3 +7,5 @@ publish.workspace = true
 [dependencies]
 openless-dictation-contract = { workspace = true }
 openless-values = { workspace = true }
+openless-providers-contract = { workspace = true }
+zhconv = { workspace = true }

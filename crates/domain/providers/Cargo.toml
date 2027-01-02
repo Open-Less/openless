@@ -7,3 +7,8 @@ publish.workspace = true
 [dependencies]
 openless-providers-contract = { workspace = true }
 openless-values = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+openless-credentials-contract = { workspace = true }

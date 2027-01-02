@@ -7,3 +7,8 @@ publish.workspace = true
 [dependencies]
 openless-knowledge-contract = { workspace = true }
 openless-values = { workspace = true }
+serde_json = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+futures = { workspace = true }

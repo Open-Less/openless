@@ -1,1 +1,246 @@
+//! Single-peer remote input. The application owns the transport, clock and dictation sink.
+mod codec;
+mod pairing;
 
+pub use codec::FrameCodec;
+use openless_credentials_contract::{
+    CredentialRef, CredentialVault, ProtectedInput, SecretPurpose,
+};
+use openless_remote_contract::*;
+use openless_values::{AudioFrame, MonotonicTick, SequenceNo, SessionId};
+pub use pairing::PinVerifier;
+use std::collections::HashSet;
+use zeroize::Zeroizing;
+
+pub struct Remote<'a> {
+    vault: &'a dyn CredentialVault,
+    authenticator: &'a dyn PairingAuthenticator,
+    state: RemoteState,
+    code: Option<CredentialRef>,
+    attempts: pairing::Attempts,
+    sessions: HashSet<SessionId>,
+}
+
+impl<'a> Remote<'a> {
+    pub fn new(
+        vault: &'a dyn CredentialVault,
+        authenticator: &'a dyn PairingAuthenticator,
+    ) -> Self {
+        Self {
+            vault,
+            authenticator,
+            state: RemoteState::Offline,
+            code: None,
+            attempts: pairing::Attempts::default(),
+            sessions: HashSet::new(),
+        }
+    }
+
+    pub fn state(&self) -> RemoteState {
+        self.state.clone()
+    }
+
+    /// Call at the advertised deadline even when the transport is idle.
+    pub async fn expire(&mut self, now: MonotonicTick) -> Result<(), RemoteError> {
+        if let RemoteState::Pairing { expires_at } = self.state
+            && now >= expires_at
+        {
+            self.retire().await?;
+        }
+        Ok(())
+    }
+
+    async fn retire(&mut self) -> Result<(), RemoteError> {
+        self.state = RemoteState::Offline;
+        if let Some(key) = self.code.clone() {
+            self.vault
+                .remove(key)
+                .await
+                .map_err(|_| RemoteError::AuthenticationUnavailable)?;
+            self.code = None;
+        }
+        Ok(())
+    }
+
+    pub async fn command(
+        &mut self,
+        command: RemoteCommand,
+        now: MonotonicTick,
+    ) -> Result<Option<RemoteReply>, RemoteError> {
+        match command {
+            RemoteCommand::EnablePairing { pin, expires_at } => {
+                let mut pin = Zeroizing::new(pin.0);
+                if !matches!(
+                    self.state,
+                    RemoteState::Offline | RemoteState::Pairing { .. }
+                ) || !pairing::valid(&pin)
+                    || expires_at <= now
+                {
+                    return Err(RemoteError::AuthenticationUnavailable);
+                }
+                self.retire().await?;
+                let code = self
+                    .vault
+                    .store(
+                        SecretPurpose::RemotePairing,
+                        ProtectedInput(std::mem::take(&mut *pin)),
+                    )
+                    .await
+                    .map_err(|_| RemoteError::AuthenticationUnavailable)?;
+                self.attempts = pairing::Attempts::default();
+                self.code = Some(code);
+                self.state = RemoteState::Pairing { expires_at };
+            }
+            RemoteCommand::DisablePairing => {
+                if self.code.is_some() {
+                    self.retire().await?;
+                }
+            }
+            RemoteCommand::Disconnect(peer) => {
+                self.disconnect(peer)?;
+                return Ok(Some(RemoteReply::Disconnect(peer)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn disconnect(&mut self, peer: openless_values::DeviceId) -> Result<(), RemoteError> {
+        match self.state {
+            RemoteState::Paired(id)
+            | RemoteState::Streaming {
+                source: RemoteSession { peer: id, .. },
+                ..
+            } if id == peer => {
+                self.state = RemoteState::Offline;
+                self.sessions.clear();
+                Ok(())
+            }
+            _ => Err(RemoteError::SessionExpired),
+        }
+    }
+
+    async fn pair(
+        &mut self,
+        request: PairingAttempt,
+        clock: impl Fn() -> MonotonicTick,
+    ) -> Result<RemoteReply, RemoteError> {
+        let mut pin = Zeroizing::new(request.pin.0);
+        let now = clock();
+        let RemoteState::Pairing { expires_at } = self.state else {
+            return Err(RemoteError::SessionExpired);
+        };
+        if now >= expires_at {
+            self.retire().await?;
+            return Err(RemoteError::SessionExpired);
+        }
+        self.attempts.check(request.peer, now)?;
+        let key = self
+            .code
+            .clone()
+            .ok_or(RemoteError::AuthenticationUnavailable)?;
+        let decision = self
+            .authenticator
+            .verify(key, ProtectedInput(std::mem::take(&mut *pin)))
+            .await?;
+        let finished = clock();
+        if finished >= expires_at || finished < now {
+            self.retire().await?;
+            return Err(RemoteError::SessionExpired);
+        }
+        match decision {
+            PairingDecision::Accepted => {
+                self.retire().await?;
+                self.state = RemoteState::Paired(request.peer);
+            }
+            PairingDecision::Rejected if self.attempts.reject(request.peer, finished) => {
+                self.retire().await?
+            }
+            _ => {}
+        }
+        Ok(RemoteReply::Pairing {
+            operation: request.operation,
+            decision,
+        })
+    }
+
+    /// A returned frame is ready to forward exactly once. Acknowledgements carry
+    /// the next sequence expected, including for empty streams.
+    pub async fn receive(
+        &mut self,
+        input: RemoteInput,
+        clock: impl Fn() -> MonotonicTick,
+    ) -> Result<(Option<RemoteReply>, Option<AudioFrame>), RemoteError> {
+        let (source, next_sequence, frame) = match input {
+            RemoteInput::Pair(attempt) => {
+                return Ok((Some(self.pair(attempt, clock).await?), None));
+            }
+            RemoteInput::Disconnected(peer) => {
+                self.disconnect(peer)?;
+                return Ok((None, None));
+            }
+            RemoteInput::Start(source) => {
+                if self.state != RemoteState::Paired(source.peer)
+                    || !self.sessions.insert(source.session)
+                {
+                    return Err(RemoteError::SessionExpired);
+                }
+                (source, SequenceNo(0), None)
+            }
+            RemoteInput::Audio { source, frame } => {
+                self.check_sequence(source, frame.sequence)?;
+                codec::validate(&frame)?;
+                let next = frame
+                    .sequence
+                    .0
+                    .checked_add(1)
+                    .ok_or(RemoteError::InvalidFrame)?;
+                (source, SequenceNo(next), Some(frame))
+            }
+            RemoteInput::End {
+                source,
+                next_sequence,
+            } => {
+                self.check_sequence(source, next_sequence)?;
+                self.state = RemoteState::Paired(source.peer);
+                return Ok((
+                    Some(RemoteReply::Acknowledge {
+                        source,
+                        next_sequence,
+                    }),
+                    None,
+                ));
+            }
+        };
+        self.state = RemoteState::Streaming {
+            source,
+            next_sequence,
+        };
+        Ok((
+            Some(RemoteReply::Acknowledge {
+                source,
+                next_sequence,
+            }),
+            frame,
+        ))
+    }
+
+    fn check_sequence(
+        &self,
+        source: RemoteSession,
+        sequence: SequenceNo,
+    ) -> Result<(), RemoteError> {
+        match self.state {
+            RemoteState::Streaming {
+                source: active,
+                next_sequence,
+            } if active == source => {
+                if sequence == next_sequence {
+                    Ok(())
+                } else {
+                    Err(RemoteError::InvalidFrame)
+                }
+            }
+            _ => Err(RemoteError::SessionExpired),
+        }
+    }
+}

@@ -74,3 +74,42 @@ openless-desktop-views = { path = "crates/adapters/desktop-views" }
 openless-os-macos = { path = "crates/adapters/os-macos" }
 openless-os-windows = { path = "crates/adapters/os-windows" }
 openless-os-linux = { path = "crates/adapters/os-linux" }
+
+argon2 = { version = "0.5", features = ["zeroize"] }
+base64 = "0.22.1"
+bzip2 = "0.6"
+chacha20poly1305 = { version = "0.11", features = ["getrandom"] }
+ed25519-dalek = "3.0.0"
+flate2 = "1"
+futures = "0.3.31"
+futures-util = { version = "0.3.31", features = ["sink"] }
+getrandom = "0.4"
+hkdf = "0.12"
+hound = "3.5.1"
+http-body-util = "0.1"
+minisign = "0.7.9"
+minisign-verify = "0.2.4"
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+percent-encoding = "2.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "stream", "json"] }
+roxmltree = "0.21"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+semver = "1.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.145", features = ["raw_value"] }
+sha2 = "0.10.9"
+similar = { version = "2.7", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+tar = "0.4.44"
+tempfile = "3.23.0"
+thiserror = "2"
+time = { version = "0.3.44", features = ["parsing"] }
+tokio = { version = "1.43", features = ["rt", "macros", "time", "sync", "process", "io-util", "fs"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+unicode-segmentation = "1.12"
+url = "2.5.7"
+uuid = { version = "1.11", features = ["v4"] }
+x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+zeroize = { version = "1.8.1", features = ["derive"] }
+zhconv = "0.3.3"
+zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
