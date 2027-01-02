@@ -35,6 +35,10 @@ class ImePrivacyBypassTest {
             InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply { isAccessible = true }.set(service, connection)
             val context = OpenLessImeService::class.java.getDeclaredMethod("captureCursorContext").apply { isAccessible = true }.invoke(service)
             assertNull(context)
+            assertFalse(service.allowLiveCursorContext(computer = false))
+            preferences.writeText("{\"cursorContextEnabled\":true}")
+            assertTrue(service.allowLiveCursorContext(computer = false))
+            assertFalse(service.allowLiveCursorContext(computer = true))
             assertEquals(0, reads)
         } finally {
             if (original == null) preferences.delete() else preferences.writeBytes(original)

@@ -70,6 +70,16 @@ internal class ImeCameraOcrOverlayView(
     private var hint: TextView? = null
     private var resultPanel: ImeOcrResultPanel? = null
     private var usingSystemCamera = false
+    private var systemOutput: File? = null
+
+    private fun releaseSystemOutput(delete: Boolean = true) {
+        val file = systemOutput ?: return
+        systemOutput = null
+        if (ImePhotoCapture.pendingOutput() == file) ImePhotoCapture.storePendingOutput(null)
+        if (delete) file.delete()
+    }
+    /** The camera app covered this window at least once in the current hand-off. */
+    private var leftForSystemCamera = false
     private var capturing = false
     private var recognizing = false
     private var closed = false
@@ -402,14 +412,17 @@ internal class ImeCameraOcrOverlayView(
     internal fun startSystemCameraFallback(reason: String) {
         if (closed || destroyed || usingSystemCamera) return
         usingSystemCamera = true
+        leftForSystemCamera = false
         cameraStarting = false
         cameraBound = false
         boundPreview = null
         hint?.visibility = View.VISIBLE
         hint?.text = "$reason，正在打开系统相机…"
         val output = ImePhotoCapture.captureFile(context)
+        systemOutput = output
         val intent = ImePhotoCapture.systemCameraIntent(context, output)
         if (intent == null) {
+            releaseSystemOutput()
             usingSystemCamera = false
             hint?.text = "$reason，相机不可用，请检查相机权限或设备"
             shutter?.text = "重试"
@@ -421,18 +434,32 @@ internal class ImeCameraOcrOverlayView(
         }
         ImePhotoCapture.storePendingOutput(output)
         kotlin.runCatching { context.startActivity(intent) }
-            .onFailure { fail("无法打开相机：${it.message ?: "未知错误"}") }
+            .onFailure {
+                // A failed hand-off must not leave the card wedged in system-camera
+                // mode with a stale output file; fail() closes through onClose().
+                releaseSystemOutput()
+                usingSystemCamera = false
+                fail("无法打开相机：${it.message ?: "未知错误"}")
+            }
+        // The card stays attached while the camera app covers it, so the poll
+        // has to start here: onAttachedToWindow already ran before this.
+        if (usingSystemCamera && !closed && !destroyed) {
+            removeCallbacks(systemCameraPoll)
+            systemCameraPollAttempts = 0
+            postDelayed(systemCameraPoll, SYSTEM_CAMERA_POLL_MS)
+        }
     }
 
     /** Returns to the CameraX preview after a fallback failure, without finishing. */
     internal fun resetForRetry() {
         if (closed || destroyed) return
         usingSystemCamera = false
+        leftForSystemCamera = false
         imageCapture = null
         cameraBound = false
         boundPreview = null
         cameraStarting = false
-        ImePhotoCapture.storePendingOutput(null)
+        releaseSystemOutput()
         removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
         showCaptureStep("正在打开相机…", "拍照")
@@ -461,12 +488,13 @@ internal class ImeCameraOcrOverlayView(
                     capturing = false
                     // Camera fix (a278cam): late camera callback after close/release()/editor
                     // switch must not revive OCR on a detached view.
-                    if (closed || destroyed) return
+                    if (closed || destroyed || recognizing) { output.delete(); return }
                     recognizeFile(output)
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     capturing = false
+                    output.delete()
                     if (closed || destroyed) return
                     shutter?.isEnabled = true
                     shutter?.alpha = 1f
@@ -483,15 +511,15 @@ internal class ImeCameraOcrOverlayView(
     private val systemCameraPoll = object : Runnable {
         override fun run() {
             if (closed || destroyed || !usingSystemCamera) return
-            val output = ImePhotoCapture.pendingOutput()
+            val output = systemOutput
             if (output != null && output.isFile && output.length() > 0L) {
                 recognizeFile(output)
                 return
             }
-            if (++systemCameraPollAttempts >= SYSTEM_CAMERA_POLL_MAX_ATTEMPTS) {
-                cancel()
-                return
-            }
+            // Never close on a timer: while the camera app covers us the user
+            // may still be framing. A photo-less return is decided by the
+            // visibility/focus transition and closes through onClose().
+            if (++systemCameraPollAttempts >= SYSTEM_CAMERA_POLL_MAX_ATTEMPTS) return
             postDelayed(this, SYSTEM_CAMERA_POLL_MS)
         }
     }
@@ -514,6 +542,41 @@ internal class ImeCameraOcrOverlayView(
             resultPanel?.visibility != View.VISIBLE && ImeCameraPermission.granted(context)) {
             startCamera()
         }
+    }
+
+    /**
+     * The camera app covering this window is the only reason the card survives a
+     * window hide. Coming back without a photo is a cancelled capture: it closes
+     * this card through [onClose] (which removes only this overlay) and never
+     * hides the keyboard behind the user.
+     */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) {
+            if (usingSystemCamera) leftForSystemCamera = true
+            return
+        }
+        checkSystemCameraReturn()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) {
+            if (usingSystemCamera) leftForSystemCamera = true
+            return
+        }
+        checkSystemCameraReturn()
+    }
+
+    /** Test-visible seam for the photo-less system-camera return. */
+    internal fun checkSystemCameraReturn() {
+        if (closed || destroyed || !usingSystemCamera || !leftForSystemCamera) return
+        val output = systemOutput
+        if (output != null && output.isFile && output.length() > 0L) {
+            recognizeFile(output)
+            return
+        }
+        cancel()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -546,6 +609,7 @@ internal class ImeCameraOcrOverlayView(
     internal fun recognizeFile(file: File) {
         if (closed || destroyed || recognizing) return
         recognizing = true
+        if (file == systemOutput) releaseSystemOutput(delete = false)
         usingSystemCamera = false
         cameraStarting = false
         cameraBound = false
@@ -660,7 +724,7 @@ internal class ImeCameraOcrOverlayView(
         cameraStarting = false
         cameraBound = false
         boundPreview = null
-        ImePhotoCapture.storePendingOutput(null)
+        releaseSystemOutput()
         removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
         showCaptureStep("正在打开相机…", "拍照")
@@ -862,6 +926,8 @@ internal class ImeCameraOcrOverlayView(
 
     internal fun fail(message: String) {
         if (closed) return
+        removeCallbacks(systemCameraPoll)
+        releaseSystemOutput()
         deliver(ImePhotoCaptureBus.Outcome.Failed(message))
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         closeView()
@@ -870,6 +936,9 @@ internal class ImeCameraOcrOverlayView(
     internal fun cancel() {
         if (closed) return
         invalidatePolishResult()
+        // A cancelled hand-off must not leave its output file for the next card.
+        removeCallbacks(systemCameraPoll)
+        releaseSystemOutput()
         deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         closeView()
     }
@@ -897,6 +966,7 @@ internal class ImeCameraOcrOverlayView(
     internal fun release() {
         if (destroyed) return
         destroyed = true
+        releaseSystemOutput()
         closed = true
         invalidatePolishResult()
         removeCallbacks(systemCameraPoll)

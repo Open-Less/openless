@@ -81,7 +81,10 @@ internal class ImeExpandedCandidates(
 
     fun buildActions() {
         fun page(direction: Int) = viewport.smoothScrollBy(0, direction * (viewport.height / dp(46)).coerceAtLeast(1) * dp(46))
-        listOf(button("back", "返回", "Back", collapse), button("delete", "删除", "Del") { delete() }, mode,
+        listOf(button("back", "返回", "Back", collapse), button("delete", "删除", "Del") {
+            val path = selected
+            if (path == null) delete() else selectPath(parentPath(path))
+        }, mode,
             button("up", "上翻", "Up") { page(-1) }, button("down", "下翻", "Down") { page(1) })
             .forEach { right.addView(it, LayoutParams(-1, 0, 1f)) }
         // The owner may have enabled the mode before the first expansion.
@@ -101,34 +104,45 @@ internal class ImeExpandedCandidates(
         rebuildRail()
     }
 
+    private fun parentPath(path: String) = path.substringBeforeLast('\'', "").ifEmpty { null }
+
+    private fun selectPath(next: String?) {
+        selected = next
+        rebuildRail()
+        filter(source, next)
+    }
+
     private fun rebuildRail() {
         val draft = source
         val path = selected
         val spelling = railSpelling
-        val remaining = if (path == null) spelling else ImePinyinRecall.remainder(spelling, path).orEmpty()
-        val prefixes = ImePinyinRecall.boundaries(remaining)
+        fun after(lock: String?) = if (lock == null) spelling else ImePinyinRecall.remainder(spelling, lock).orEmpty()
+        val remaining = after(path)
+        // At the end, offer replacements for the last lock, not extensions of it.
+        val base = if (path != null && remaining.isEmpty()) parentPath(path) else path
+        val prefixes = ImePinyinRecall.boundaries(remaining.ifEmpty { after(base) })
         choices.removeAllViews()
         left.scrollTo(0, 0)
         left.visibility = if (path == null && prefixes.isEmpty()) GONE else VISIBLE
         fun choose(next: String?) {
             if (source != draft || railSpelling != spelling || selected != path) return
-            selected = next
-            rebuildRail()
-            filter(draft, next)
+            selectPath(next)
         }
         // Advance the spelling cursor independently of choosing a Han conversion.
         // The checked syllable undoes one step; no implicit editor write.
         if (path != null) {
             val last = path.substringAfterLast('\'')
             val undo = button("undo-prefix", last, last) {
-                choose(path.substringBeforeLast('\'', "").ifEmpty { null })
+                choose(parentPath(path))
             }
             undo.isSelected = true
             choices.addView(undo, LayoutParams(-1, dp(46)))
         }
         for (prefix in prefixes) {
+            val next = if (base == null) prefix else "$base'$prefix"
+            if (next == path) continue // Already shown as the checked undo button.
             val item = button("prefix-$prefix", prefix, prefix) {
-                choose(if (path == null) prefix else "$path'$prefix")
+                choose(next)
             }
             choices.addView(item, LayoutParams(-1, dp(46)))
         }

@@ -71,7 +71,14 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     private var usingSystemCamera = false
     private var capturing = false
     private var recognizing = false
-    private var finished = false
+    @Volatile private var finished = false
+    private var pendingCapture: File? = null
+
+    private fun releaseCapture(file: File, delete: Boolean) {
+        if (pendingCapture == file) pendingCapture = null
+        if (ImePhotoCapture.pendingOutput() == file) ImePhotoCapture.storePendingOutput(null)
+        if (delete) file.delete()
+    }
     private var cameraStarting = false
     private var cameraBound = false
     private var systemCameraPollAttempts = 0
@@ -433,6 +440,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             shutter?.setOnClickListener { resetForRetry() }
             return
         }
+        pendingCapture = output
         ImePhotoCapture.storePendingOutput(output)
         kotlin.runCatching { startActivityForResult(intent, REQUEST_SYSTEM_CAMERA) }
             .onFailure { fail("无法打开相机：${it.message ?: "未知错误"}") }
@@ -446,7 +454,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         cameraBound = false
         boundPreview = null
         cameraStarting = false
-        ImePhotoCapture.storePendingOutput(null)
+        pendingCapture?.let { releaseCapture(it, delete = true) }
         window.decorView.removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
         showCaptureStep("正在打开相机…", "拍照")
@@ -468,6 +476,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         shutter?.alpha = .55f
         hint?.text = "拍照中…"
         val output = ImePhotoCapture.captureFile(this)
+        pendingCapture = output
         val options = ImageCapture.OutputFileOptions.Builder(output).build()
         capture.takePicture(options, ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
@@ -478,6 +487,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
                 override fun onError(exception: ImageCaptureException) {
                     capturing = false
+                    releaseCapture(output, delete = true)
                     shutter?.isEnabled = true
                     shutter?.alpha = 1f
                     fail("拍照失败：${exception.message ?: "未知错误"}")
@@ -546,7 +556,12 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
     /** Decodes, rotates (EXIF), bounds and OCRs one captured file off the UI thread. */
     internal fun recognizeFile(file: File) {
-        if (finished || recognizing) return
+        if (finished || destroyed) {
+            releaseCapture(file, delete = true)
+            return
+        }
+        if (recognizing) return
+        releaseCapture(file, delete = false)
         recognizing = true
         usingSystemCamera = false
         cameraStarting = false
@@ -561,7 +576,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 runOnUiThread { recognizing = false; showCaptureError("照片读取失败，请重拍") }
                 return@Thread
             }
-            val engine = obtainOcrEngine()
+            val engine = obtainOcrEngine() ?: run { bitmap.recycle(); return@Thread }
             val readiness = runCatching { engine.readiness() }.getOrElse {
                 ImeOcrReadiness.Unavailable("识别引擎不可用：${it.message ?: it.javaClass.simpleName}")
             }
@@ -649,7 +664,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         cameraStarting = false
         cameraBound = false
         boundPreview = null
-        ImePhotoCapture.storePendingOutput(null)
+        pendingCapture?.let { releaseCapture(it, delete = true) }
         window.decorView.removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
         showCaptureStep("正在打开相机…", "拍照")
@@ -782,7 +797,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         Thread {
             val engine = runCatching { ImeOcrEngineFactory.create(applicationContext) }.getOrNull()
             val accepted = synchronized(ocrEngineLock) {
-                if (destroyed || finished || engine == null) false else {
+                if (destroyed || finished || engine == null || ocrEngine != null) false else {
                     ocrEngine = engine
                     true
                 }
@@ -799,7 +814,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     }
 
     /** Returns the warmed engine, waiting briefly if the warm-up thread is still creating it. */
-    private fun obtainOcrEngine(): ImeOcrEngine {
+    private fun obtainOcrEngine(): ImeOcrEngine? {
         ocrEngine?.let { return it }
         if (ocrWarmStarted) {
             runCatching { ocrEngineReady.get(2, java.util.concurrent.TimeUnit.SECONDS) }
@@ -807,12 +822,11 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         }
         synchronized(ocrEngineLock) {
             ocrEngine?.let { return it }
-            if (!ocrWarmStarted) ocrWarmStarted = true
+            if (destroyed || finished) return null
+            ocrWarmStarted = true
             val engine = ImeOcrEngineFactory.create(applicationContext)
-            if (!destroyed && !finished) {
-                ocrEngine = engine
-                ocrEngineReady.complete(engine)
-            }
+            ocrEngine = engine
+            ocrEngineReady.complete(engine)
             return engine
         }
     }
@@ -832,6 +846,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         if (finished) return
         finished = true
         invalidatePolishResult()
+        pendingCapture?.let { releaseCapture(it, delete = true) }
         ImePhotoCapture.onOutcomeConsumed()
         ImePhotoCaptureBus.deliver(outcome)
     }
@@ -878,6 +893,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         if (!finished && !commitStaged) deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         window.decorView.removeCallbacks(systemCameraPoll)
         boundPreview = null
+        pendingCapture?.let { releaseCapture(it, delete = true) }
         ImePhotoCapture.onOutcomeConsumed()
         resultPanel?.clear()
         resultBitmap?.recycle()

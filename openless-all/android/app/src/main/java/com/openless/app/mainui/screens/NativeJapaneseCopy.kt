@@ -911,6 +911,8 @@ Fade ink (retain recognition strokes)|筆跡を薄くする（認識用の筆跡
 Experimental rollout master switch (off by default)|実験機能の総合スイッチ（既定でオフ）
 Streaming speech draft (one final polish)|リアルタイム音声下書き（最後に1回文章調整）
 Session personalization (normal fields only)|セッションの個人化（通常の入力欄のみ）
+Rank32 reranking (refocus to apply)|Rank32 の候補並べ替え（再フォーカス時に適用）
+To keep your full Pinyin choices after restart, turn on the experimental master switch, Session personalization and Rank32 reranking separately, then refocus a normal text field.|全拼（フルピンイン）で選んだ候補を再起動後も記憶するには、実験機能の総合スイッチ、セッションの個人化、Rank32 の候補並べ替えをそれぞれオンにし、通常の入力欄に再度フォーカスしてください。
 Calibrate touch on raw confirmation|原文確定時にタッチ位置を補正
 Traditional output (off: simplified)|繁体字出力（オフ：簡体字）
 T9|T9 配列

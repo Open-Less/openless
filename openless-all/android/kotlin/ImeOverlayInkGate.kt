@@ -49,7 +49,7 @@ internal class ImeOverlayInkGate(private val activationSlop: Float) {
         if (hypot(dx, dy) <= threshold) return false
         // Mirrors the arbiter's own swipe condition, so ink never converts a drag the
         // key would already have committed to its secondary character.
-        if (upSwipeReserved && dy < 0f && -dy > abs(dx) * SWIPE_RISE) return false
+        if (upSwipeReserved && dy < 0f && -dy > abs(dx) * SWIPE_RISE) { armed = false; return false }
         armed = false
         claiming = true
         return true

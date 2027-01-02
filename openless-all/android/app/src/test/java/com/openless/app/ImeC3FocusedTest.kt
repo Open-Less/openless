@@ -66,13 +66,13 @@ class ImeC3FocusedTest {
             header.refreshToolbar()
             val editor = ImeToolbarEditor(c, ImePalette.resolve(false), prefs) {}
             val slot = editor.findViewWithTag<ViewGroup>("ime-toolbar-slot-$id")
-            val preview = (slot.getChildAt(0) as ViewGroup).getChildAt(0)
+            val preview = slot.getChildAt(0)
             val actual = ink(header.findViewWithTag("ime-toolbar-$id"))
             assertTrue(id, actual.any { it > 0 })
             assertTrue("$id preview differs from runtime", actual == ink(preview))
         }
     }
-    @Test fun symbolsLeaveAnUnobstructedBackTargetAndHideClipboardSuggestion() = fixture { c, header ->
+    @Test fun symbolsLeaveAnUnobstructedBackTargetAlongsideClipboardSuggestion() = fixture { c, header ->
         val actions = mutableListOf<ImeKeyAction>()
         val panel = ImeTypingPanel(c, ImePalette.resolve(false), header, { actions += it }, {}, { false }, {})
         c.setContentView(android.widget.FrameLayout(c).apply {
@@ -81,18 +81,20 @@ class ImeC3FocusedTest {
         panel.setClipboardSuggestion("copy", {}, {})
         panel.renderKeyboard(ImeKeyboardLayer.SYMBOLS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
         imePresentationFrame(); layout(panel)
-        val back = header.findViewWithTag<View>("ime-toolbar-more")
-        // The symbol page hides the shared top-left chevron and owns the whole strip.
-        assertEquals(View.GONE, back.visibility)
-        assertFalse(back.isShown)
+        // Quick symbols use the ordinary toolbar; the return key lives in the bottom row.
+        assertTrue(header.findViewWithTag<View>("ime-toolbar-more").isShown)
         assertFalse(header.findViewWithTag<View>("ime-toolbar-fixed-slots").isShown)
-        assertFalse(header.findViewWithTag<View>("ime-toolbar-clipboard-capsule").isShown)
-        val row = panel.findViewWithTag<View>("ime-symbol-shortcuts")
-        assertTrue(row.isShown)
-        assertTrue("row=${row.left}", row.left < panel.width / 6)
-        val close = panel.findViewWithTag<View>("ime-symbols-close")
+        assertTrue(header.findViewWithTag<View>("ime-toolbar-clipboard-capsule").isShown)
+        val first = panel.findViewWithTag<View>("ime-key-symbol_quick_0_0")
+        assertTrue(first.isShown && first.left < panel.width / 6)
+        val close = panel.findViewWithTag<View>("ime-key-symbol_return")
         assertTrue(close.isShown)
-        close.performClick()
+        assertEquals("返回字母键盘", close.contentDescription)
+        val bounds = Rect(0, 0, close.width, close.height)
+        panel.offsetDescendantRectToMyCoords(close, bounds)
+        assertTrue(!bounds.isEmpty && bounds.left < panel.width / 6 && bounds.bottom <= panel.height)
+        touch(panel, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY())
+        touch(panel, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY())
         imePresentationFrame()
         assertEquals(listOf(ImeKeyAction.ToggleNumbers), actions)
     }

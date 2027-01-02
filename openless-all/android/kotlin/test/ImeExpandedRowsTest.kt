@@ -28,30 +28,28 @@ class ImeExpandedRowsTest {
     @Test fun longLabelRoundsUpToWholeColumns() {
         val grid = rows(3, intArrayOf(40, 250, 40))
         assertEquals(0, grid.row[0]); assertEquals(100, grid.width[0])
-        assertEquals(1, grid.row[1]); assertEquals(0, grid.left[1]); assertEquals(300, grid.width[1])
+        assertEquals(0, grid.row[1]); assertEquals(100, grid.left[1]); assertEquals(300, grid.width[1])
         assertEquals(3, grid.span[1])
-        assertEquals(2, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(100, grid.width[2])
-        assertEquals(3, grid.rowCount)
+        assertEquals(1, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(100, grid.width[2])
+        assertEquals(2, grid.rowCount)
     }
 
     @Test fun measuredWidthsRoundUpToEqualColumns() {
         val grid = rows(3, intArrayOf(40, 120, 160))
         assertEquals(0, grid.left[0]); assertEquals(100, grid.width[0])
-        assertEquals(100, grid.left[1]); assertEquals(200, grid.width[1])
-        assertEquals(300, grid.left[2]); assertEquals(200, grid.width[2])
-        assertEquals(1, grid.rowCount)
-        assertEquals(2, grid.span[1]); assertEquals(2, grid.span[2])
+        assertEquals(100, grid.left[1]); assertEquals(300, grid.width[1])
+        assertEquals(0, grid.left[2]); assertEquals(200, grid.width[2])
+        assertEquals(2, grid.rowCount)
+        assertEquals(3, grid.span[1]); assertEquals(2, grid.span[2])
     }
 
     @Test fun anItemThatCannotFitTheRestOfTheRowWrapsInsteadOfStraddling() {
-        // Two short labels fill columns 0-1; the 250px label needs 250 of the
-        // remaining 200px, so it starts a new row at left 0 and the next
-        // short label shares that row (250 + 100 <= 400).
+        // Three columns plus one narrow label exactly fill the second row.
         val grid = rows(4, intArrayOf(40, 40, 250, 40))
         assertEquals(0, grid.row[0]); assertEquals(0, grid.left[0])
         assertEquals(0, grid.row[1]); assertEquals(100, grid.left[1])
-        assertEquals(1, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(250, grid.width[2])
-        assertEquals(1, grid.row[3]); assertEquals(250, grid.left[3]); assertEquals(100, grid.width[3])
+        assertEquals(1, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(300, grid.width[2])
+        assertEquals(1, grid.row[3]); assertEquals(300, grid.left[3]); assertEquals(100, grid.width[3])
         assertEquals(2, grid.rowCount)
         assertEquals(3, grid.span[2])
     }
@@ -99,7 +97,7 @@ class ImeExpandedRowsTest {
             width = { 180 }, wrappedLines = { _, _ -> 5 }, graphemes = { 3 })
         for (i in 0 until grid.count) {
             assertEquals(1, grid.lines[i])
-            assertEquals(3, grid.span[i])
+            assertEquals(4, grid.span[i])
         }
         for (r in 0 until grid.rowCount) assertEquals(46, grid.rowHeight[r])
         assertEquals(46 * grid.rowCount, grid.height)
@@ -112,8 +110,9 @@ class ImeExpandedRowsTest {
         // height. It now spans/widens horizontally and stays one line tall.
         val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
             width = { 180 }, wrappedLines = { _, _ -> 3 }, graphemes = { 3 })
-        assertEquals(180, grid.width[0])
-        assertEquals(3, grid.span[0])
+        assertEquals(240, grid.width[0])
+        assertEquals(4, grid.span[0])
+        assertEquals(0..0, grid.visible(0, 46))
         assertEquals(1, grid.lines[0])
         assertEquals(46, grid.rowHeight[0])
         assertEquals(1, grid.row[1])
@@ -122,12 +121,13 @@ class ImeExpandedRowsTest {
 
     @Test fun paddedNaturalWidthDecidesTheMeasuredCellWidth() {
         // desired 96 + padding 4 = 100 fits one 100px base cell exactly;
-        // desired 97 + padding 4 = 101 widens the cell to 101px.
+        // 97 + 4 needs two columns, then stretches across the last empty slot.
         val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { intArrayOf(96, 97)[it] }, wrappedLines = { _, _ -> 1 },
             graphemes = { intArrayOf(6, 7)[it] }, measurePadding = 4)
         assertEquals(100, grid.width[0])
-        assertEquals(101, grid.width[1])
+        assertEquals(300, grid.width[1])
+        assertEquals(3, grid.span[1])
         assertEquals(100, grid.left[1])
         assertEquals(1, grid.rowCount)
     }
@@ -148,5 +148,23 @@ class ImeExpandedRowsTest {
         assertEquals(0, grid.rowCount)
         assertEquals(0, grid.height)
         assertTrue(grid.visible(0, 500).isEmpty())
+    }
+
+    @Test fun fourthCellThatCannotFitStretchesThirdCellToFillRow() {
+        // 四格行已放3格，下一格需要三列放不下时，第三格拉满补齐边框，该格行尾不再留空。
+        val grid = rows(5, intArrayOf(40, 40, 40, 250, 40))
+        assertEquals(0, grid.row[2]); assertEquals(200, grid.left[2]); assertEquals(200, grid.width[2]); assertEquals(2, grid.span[2])
+        assertEquals(1, grid.row[3]); assertEquals(0, grid.left[3]); assertEquals(300, grid.width[3])
+        assertEquals(1, grid.row[4]); assertEquals(300, grid.left[4]); assertEquals(100, grid.width[4])
+        assertEquals(2, grid.rowCount)
+    }
+
+    @Test fun lastRowWithThreeCellsStretchesThirdToFillButAloneDoesNot() {
+        val three = rows(3, intArrayOf(40, 40, 40))
+        assertEquals(200, three.width[2]); assertEquals(2, three.span[2])
+        val alone = rows(2, intArrayOf(40, 40))
+        assertEquals(100, alone.width[1]); assertEquals(1, alone.span[1])
+        val full = rows(4, intArrayOf(40, 40, 40, 40))
+        for (i in 0 until 4) assertEquals(100, full.width[i])
     }
 }

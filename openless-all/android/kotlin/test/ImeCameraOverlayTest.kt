@@ -319,4 +319,60 @@ class ImeCameraOverlayTest {
         h.overlay.release()
         assertEquals(Lifecycle.State.DESTROYED, h.overlay.lifecycleStateForTest())
     }
+
+    // Photo card close (task gest): every exit must run through onClose exactly
+    // once and must never hide the keyboard. A leftover card/pending file is what
+    // made the next 拍照 tap fail to open a fresh card.
+    @Test fun closeButtonClosesThroughOnCloseOnceAndNeverHidesKeyboard() {
+        ImeOcrKeyboardGate.resetForTest()
+        ImePhotoCapture.storePendingOutput(null)
+        val h = harness(null)
+        val close = h.overlay.findViewWithTag<View>("ime-camera-close")
+        assertNotNull(close)
+        close!!.performClick()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, h.closes.size)
+        assertTrue(h.overlay.isClosedForTest())
+        // A closed card can never deliver a second close to the host.
+        close.performClick()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, h.closes.size)
+        assertFalse("closing the photo card must not hide the keyboard", ImeOcrKeyboardGate.hiddenForTest)
+    }
+
+    @Test fun systemCameraReturnWithoutPhotoClosesCardAndClearsPendingOutput() {
+        ImeOcrKeyboardGate.resetForTest()
+        val h = harness(null)
+        val output = ImePhotoCapture.captureFile(h.activity).apply { createNewFile() }
+        ImePhotoCapture.storePendingOutput(output)
+        org.robolectric.util.ReflectionHelpers.setField(h.overlay, "systemOutput", output)
+        org.robolectric.util.ReflectionHelpers.setField(h.overlay, "usingSystemCamera", true)
+        org.robolectric.util.ReflectionHelpers.setField(h.overlay, "leftForSystemCamera", true)
+        h.overlay.checkSystemCameraReturn()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, h.closes.size)
+        assertTrue(h.overlay.isClosedForTest())
+        assertNull("a cancelled hand-off leaves no output for the next card", ImePhotoCapture.pendingOutput())
+        assertFalse(output.exists())
+        assertFalse(ImeOcrKeyboardGate.hiddenForTest)
+    }
+
+    @Test fun coveredOrPhotoBearingSystemCameraReturnKeepsCardOpen() {
+        val h = harness(null)
+        val output = java.io.File(h.activity.filesDir, "gest-photo-return.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        ImePhotoCapture.storePendingOutput(output)
+        org.robolectric.util.ReflectionHelpers.setField(h.overlay, "systemOutput", output)
+        org.robolectric.util.ReflectionHelpers.setField(h.overlay, "usingSystemCamera", true)
+        // Still covered by the camera app: no transition, so no close.
+        h.overlay.checkSystemCameraReturn()
+        ShadowLooper.idleMainLooper()
+        assertTrue(h.closes.isEmpty())
+        // Returned with a photo: that is a capture, never a cancellation.
+        org.robolectric.util.ReflectionHelpers.setField(h.overlay, "leftForSystemCamera", true)
+        h.overlay.checkSystemCameraReturn()
+        ShadowLooper.idleMainLooper()
+        assertTrue("a captured photo must not be treated as a cancelled hand-off", h.closes.isEmpty())
+        ImePhotoCapture.storePendingOutput(null)
+        output.delete()
+    }
 }

@@ -55,6 +55,26 @@ class ImeTouchArbiterTest {
     @Test fun cancelledPreviewOnlyReleasesLease(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.move(7,40f,100f,10);arbiter.cancel();arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.DELETE_CANCEL).size);assertTrue(actions(ImeTouchArbiter.Action.DELETE_FINISH).isEmpty())}
     @Test fun repeatCannotTurnIntoClearOrDragDelete(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.tick(501);arbiter.move(7,20f,0f,520);arbiter.tick(2000);arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.DELETE_ONE).size);assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty());assertTrue(actions(ImeTouchArbiter.Action.DELETE_FINISH).isEmpty())}
     @Test fun slowRepeatDoesNotAccumulateBurst(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.tick(501);arbiter.tick(5000);assertEquals(2,actions(ImeTouchArbiter.Action.DELETE_ONE).size)}
+    @Test fun rapidDeleteTapsWithMinorUpwardDriftEachEmitOnce() {
+        repeat(12) {
+            down(kind = ImeTouchArbiter.Kind.DELETE)
+            arbiter.move(7, 101f, 89f, 20)
+            arbiter.up(7)
+        }
+        assertEquals(12, actions(ImeTouchArbiter.Action.TAP).size)
+        assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty())
+    }
+    @Test fun heldDeleteCanApproachOffsetHintDiagonally() {
+        down(kind = ImeTouchArbiter.Kind.DELETE)
+        arbiter.move(7, 100f, 90f, 120)
+        arbiter.tick(501)
+        arbiter.move(7, 84f, 87f, 520, clearHit = ImeTouchArbiter.ClearHit.BELOW)
+        arbiter.tick(600)
+        assertEquals(1, actions(ImeTouchArbiter.Action.DELETE_ONE).size)
+        arbiter.move(7, 76f, 40f, 620, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
+        arbiter.up(7, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
+        assertEquals(1, actions(ImeTouchArbiter.Action.CLEAR).size)
+    }
     @Test fun clearOnlyOnRelease(){
         armClear()
         assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty())

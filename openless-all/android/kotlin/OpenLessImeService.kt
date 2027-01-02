@@ -26,135 +26,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/** Service-local capture identity; no JNI or permission granting lives in this adapter. */
-internal class ImeProducerCaptureBinding(private val bridge: OpenLessProducerCaptureBridge?) {
-    companion object {
-        private val generations = java.util.concurrent.atomic.AtomicLong(0)
-    }
-    val generation: Long = generations.incrementAndGet().also { check(it > 0) }
-    private var targetEpoch = 0L
-    private var owner: CaptureProducerOwner? = null
-    private var active = false
-    private var attached = false
-    private var sensitive = true
-
-    fun bindTarget(knownEditor: Boolean, attached: Boolean, sensitive: Boolean) {
-        if (bridge == null) return
-        revoke()
-        check(targetEpoch < Long.MAX_VALUE)
-        owner = CaptureProducerOwner(CaptureProducerSource.IME, generation, ++targetEpoch)
-        update(false, knownEditor, attached, sensitive)
-    }
-
-    fun update(active: Boolean, knownEditor: Boolean, attached: Boolean, sensitive: Boolean) {
-        val target = bridge ?: return
-        if (owner == null) {
-            check(targetEpoch < Long.MAX_VALUE)
-            owner = CaptureProducerOwner(CaptureProducerSource.IME, generation, ++targetEpoch)
-        }
-        this.active = active
-        this.attached = attached && knownEditor
-        this.sensitive = sensitive || !knownEditor
-        try {
-            target.updateOwner(checkNotNull(owner), active, this.attached, this.sensitive)
-        } catch (_: Throwable) {
-            // A broken host seam cannot make an unregistered editor eligible or
-            // crash the system IME lifecycle; the next explicit bind may retry.
-            revoke()
-        }
-    }
-
-    fun canCapture(): Boolean = owner != null && active && attached && !sensitive
-
-    fun command(action: String, json: String, legacy: (String) -> String): String {
-        val target = bridge ?: return legacy(json)
-        val identity = owner ?: return "{\"ok\":false,\"error\":\"IME target is unavailable\"}"
-        if (action != "cancel" && !canCapture()) {
-            return "{\"ok\":false,\"error\":\"IME target is inactive or sensitive\"}"
-        }
-        return target.command(identity, json)
-    }
-
-    fun revoke() {
-        val identity = owner
-        owner = null
-        active = false
-        attached = false
-        sensitive = true
-        if (identity != null) runCatching { bridge?.revokeOwner(identity) }
-    }
-}
-
-/**
- * Pure expiry/validity rules for the undo-delete quick chip (M-1).
- *
- * The chip must live exactly [ttlMs] (15s). It is clickable only while all
- * of these hold: it is the current offer (same epoch), the deadline has not
- * passed, the editor is still shown, and the current field is neither a
- * field change nor a sensitive field. Any failed check revokes it, so a
- * stale click after the deadline, a focus/field switch, or entering a
- * sensitive (e.g. password) field can never restore deleted text into the
- * wrong field. Scheduling/expiry do not touch newer suggestions: a stale
- * timer is a no-op once a newer offer/epoch supersedes it.
- */
-internal class ImeUndoExpiry(
-    private val postDelayed: (Runnable, Long) -> Unit,
-    private val remove: (Runnable) -> Unit,
-    private val expire: () -> Unit,
-) {
-    companion object { const val TTL_MS: Long = 15_000L }
-
-    private val expiry = Runnable(expire)
-
-    fun schedule(ttlMs: Long = TTL_MS) {
-        cancel()
-        if (ttlMs <= 0L) return
-        postDelayed(expiry, ttlMs)
-    }
-
-    fun cancel() {
-        remove(expiry)
-    }
-}
-
-/**
- * One undo-delete offer. Value equality is only (epoch, deadline,
- * sensitive-at-offer): two offers created in the same millisecond compare
- * equal, so callbacks must use reference identity ([imeUndoOfferIsCurrent]),
- * never `==`, to tell a stale offer from its replacement.
- */
-internal data class ImeUndoOffer(
-    val epoch: Long,
-    val expiresAtMs: Long,
-    val sensitiveAtOffer: Boolean,
-)
-
-internal fun imeUndoOfferClickable(
-    offer: ImeUndoOffer?,
-    currentEpoch: Long,
-    nowMs: Long,
-    fieldSensitive: Boolean,
-    inputShown: Boolean,
-    payloadPresent: Boolean,
-): Boolean =
-    offer != null && payloadPresent && offer.epoch == currentEpoch && !offer.sensitiveAtOffer &&
-        !fieldSensitive && inputShown && nowMs < offer.expiresAtMs
-
-/**
- * Reference-identity guard for undo callbacks (click, dismiss, expiry):
- * only the still-current offer instance may act. A value-equal replacement
- * from the same millisecond is a different offer, so a stale captured
- * callback must neither commit its text nor clear the newer offer.
- * `null === null` holds, so a dismiss captured with no offer still clears
- * an empty slot (and no-ops harmlessly).
- */
-internal fun imeUndoOfferIsCurrent(current: ImeUndoOffer?, captured: ImeUndoOffer?): Boolean =
-    current === captured
-
-/** Expiry cleanup is due only for the undo chip itself at/past its deadline. */
-internal fun imeUndoExpiryDue(offer: ImeUndoOffer?, isUndoDelete: Boolean, nowMs: Long): Boolean =
-    offer != null && isUndoDelete && nowMs >= offer.expiresAtMs
-
 /** Stable system IME surface; the native host optionally supplies scoped voice transport. */
 class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlayStateListener {
     internal enum class InputMode { VOICE, STROKE, CLIPBOARD, ENGLISH }
@@ -229,7 +100,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
     private val localChinese by lazy {
-        ImeLocalChineseSession(this, ::localChineseMode, { typingPanel }, autoWrite = ::writeInk) { text ->
+        ImeLocalChineseSession(this, ::localChineseMode, { typingPanel }, autoWrite = ::writeInk,
+            onUnhandled = ::handleTypingAction) { text ->
             if (!dictationEditingLocked() && pendingKeyboardChoice == null && localChineseMode() != null) {
                 commitPinyinText(text).also {
                     if (it != ImePendingWrite.Outcome.APPLIED) updateStatus("上屏未确认，请检查输入框")
@@ -293,6 +165,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private val displayMailbox = ImeFrameMailbox<() -> Unit>(
         { frame -> displayMain.post { android.view.Choreographer.getInstance().postFrameCallback { frame() } } },
         { it() }, displayTrace)
+    internal fun allowLiveCursorContext(computer: Boolean): Boolean =
+        !computer && currentInputEditorInfo?.let {
+            ImePrivacyPolicy.allowsCursorContext(it.inputType, it.imeOptions, it.packageName)
+        } == true && OpenLessAndroidPreferences.cursorContextEnabled(this)
+
     private fun startLiveImeIfAllowed() {
         // Phrase drafts use the local draft connection, never an actor bound to the host.
         val feature = temporaryFeature
@@ -371,14 +248,35 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
                 val candidateRevision = rows.firstOrNull()?.revision
                 typingPanel?.setRetryableCandidatePagination(model.retryablePageLoader(candidateRevision), model to candidateRevision)
-                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(
+                val visibleRows = rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }
+                // Ordinary pinyin only: extension/tool drafts and sensitive fields stay untraced.
+                val tracePinyin = pinyin && feature == null && draft.isNotEmpty() && draft.all { it in 'a'..'z' || it == '\'' }
+                if (tracePinyin) {
+                    ImeDebugTrace.pinyinSegment(draft)
+                    ImeDebugTrace.candidateConsumption(draft.length, visibleRows.map { it.consumeEnd })
+                }
+                typingPanel?.submitCandidates(visibleRows.mapIndexed { index, row ->
+                    val identity = ImeCandidateIdentity(row.text,"actor:${row.id.substringBefore(':')}","${row.id}:${row.text}",Triple(model,row.id,row.revision))
+                    ImeTypingPanel.Candidate(
                     if (row.handwriting && prefs.getBoolean(ImeInkOptions.PINYIN, false)) ImeInkReader.label(row.text)
                     else decoder.label(draft, row.text), {
+                    if (tracePinyin) ImeDebugTrace.candidatePick(index, identity.source, visibleRows.size, consumeEnd = row.consumeEnd)
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null,
-                    ImeCandidateIdentity(row.text,"actor:${row.id.substringBefore(':')}","${row.id}:${row.text}",Triple(model,row.id,row.revision))) },
+                    identity) },
                     spelling.takeIf { it.isNotEmpty() }, hint, composition = spelling.takeIf { it.isNotEmpty() }?.let { Triple(model, it, candidateRevision) },
                     displayFrame = true, formatted = formatted)
+                // The strip refreshes its Send gate from the actor draft. A local
+                // computer commit only retires that draft after this render, and
+                // the port's insert callback ran earlier, so re-evaluate it here.
+                // Defer one main-loop turn: the actor's own queue slot is still
+                // occupied while this frame is posted, so a direct check would
+                // read the pre-commit busy state and leave Send disabled.
+                if (typingPanel?.computerPanelShowing == true) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        typingPanel?.computerStrip?.refreshState()
+                    }
+                }
                 typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)}, {requestSystemCode(model)})
                 // onUpdateSelection may run during a native write, before its ACK clears raw.
                 calculation = if (draft.isEmpty() && inlineAllowed()) port.last?.let { snapshot ->
@@ -395,11 +293,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.clearExperiment(preservePresentation = true); decoder.close(); liveImeDecoder = null
                 renderTypingKeyboard(); refreshLatinCandidateBar() } } },
             learning = !computer && prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
+            // Computer and tool panels own a private empty document, not the host composition.
+            localDocument = tool,
             // Cursor context / next-word prediction: password fields, hosts with
             // IME_FLAG_NO_PERSONALIZED_LEARNING and sensitive packages stay out.
-            contextEnabled = !computer && currentInputEditorInfo?.let {
-                ImePrivacyPolicy.allowsCursorContext(it.inputType, it.imeOptions, it.packageName)
-            } == true,
+            contextEnabled = allowLiveCursorContext(computer),
             calibration = !computer && prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_calibration", false), english = !computer && latinInputMode == LatinInputMode.ENGLISH,
             hostScene = currentInputEditorInfo?.let { ImeHostScene.classify(it.packageName, it.inputType, it.imeOptions) },
             rank32Enabled = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_rank32_enabled", false),
@@ -1413,6 +1311,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         ImeSystemCode.changed = codeChanged
         microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         learningMigrationComplete = ImeLearningPolicy.migrate(this)
+        ImeDebugTrace.install(this)
         refreshLanguage()
         restoreInputMode()
         restoreScriptPreference()
@@ -1467,6 +1366,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // shuts down. Never export photo text to the clipboard implicitly.
         if (pendingOcrCommit != null) finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY)
         clearPhotoCaptureState()
+        ImeDebugTrace.stop()
         super.onDestroy()
     }
 
@@ -1637,10 +1537,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     releasePanelVoice(choice.target)
                 } else startToolbarDictation(holdCapture = true)
             }
-            shell.controls.phrases = {
-                selectInputMode(InputMode.CLIPBOARD)
-                clipboardPanel?.showPhrases()
-            }
             shell.controls.delete = { if (!dictationEditingLocked()) deleteBackward() }
             shell.controls.enter = { if (!dictationEditingLocked()) sendEnterKey() }
             typingPanel?.let { shell.attachOverlay(it.preeditHeadroom) }
@@ -1696,6 +1592,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         try {
             super.onConfigurationChanged(newConfig)
             monitorHardwareCursor()
+            // Rotation is a reflow, not a rebuild: re-measure the cached view in
+            // place so the next traversal uses the new frame. The tree is only
+            // rebuilt when the footprint key (height/raise/mode/draft) changed.
+            flexShell?.requestLayout()
+            typingPanel?.requestLayout()
         } finally { changingPresentationConfiguration=false }
     }
 
@@ -2122,7 +2023,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onRepeatDelete = { valid, done ->
                 val actor=liveIme
                 if(computerOpen() && (actor == null || actor.imageInsertionReady(""))) {
-                    try { if(valid()) typingPanel?.computerStrip?.deleteDraft() } finally { done() }
+                    try {
+                        if (valid()) {
+                            val strip = typingPanel?.computerStrip
+                            when (ImeComputerConnection.backspaceRoute(
+                                hasPinyin = actor?.toolDraftText?.isNotEmpty() == true,
+                                hasDraft = strip?.session?.draft?.isNotEmpty() == true,
+                            )) {
+                                ImeComputerConnection.SpecialKeyRoute.CONSUME_PINYIN -> actor?.backspace(valid, {})
+                                ImeComputerConnection.SpecialKeyRoute.CONSUME_DRAFT -> strip?.deleteDraft()
+                                ImeComputerConnection.SpecialKeyRoute.REMOTE_BACKSPACE -> strip?.commitBackspace()
+                                ImeComputerConnection.SpecialKeyRoute.REMOTE_ENTER -> Unit
+                            }
+                        }
+                    } finally { done() }
                 } else if(actor != null && canQueueTyping(actor)) actor.backspace(valid,done)
                 else if(valid() && !dictationEditingLocked() && !liveQuarantined && latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) {
                     rimePinyinController.backspace(::renderPinyinCandidates,
@@ -2233,7 +2147,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (recording || processing || pendingKeyboardChoice != null) return
         // A disconnected strip or a handoff in progress must never fall back to the host.
         if (typingPanel?.computerPanelShowing == true || temporaryFeature == "computer") {
-            if (temporaryFeature != "computer" || liveIme == null || toolLease?.invoke() != true) return
+            if (temporaryFeature != "computer" || liveIme == null || toolLease?.invoke() != true) {
+                typingPanel?.explainComputerInputUnavailable()
+                return
+            }
         }
         if (action is ImeKeyAction.Text && lockedPinyinLetter(action.value)) {
             if (dictationEditingLocked()) return
@@ -2259,15 +2176,39 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     consumeShiftOnce(); return
                 }
                 ImeKeyAction.Backspace -> {
-                    if (temporaryFeature == "computer" && actor.imageInsertionReady("")) typingPanel?.computerStrip?.deleteDraft()
-                    else actor.backspace()
+                    if (temporaryFeature == "computer") {
+                        val strip = typingPanel?.computerStrip
+                        when (ImeComputerConnection.backspaceRoute(
+                            hasPinyin = actor.toolDraftText.isNotEmpty(),
+                            hasDraft = strip?.session?.draft?.isNotEmpty() == true,
+                        )) {
+                            ImeComputerConnection.SpecialKeyRoute.CONSUME_PINYIN -> actor.backspace()
+                            ImeComputerConnection.SpecialKeyRoute.CONSUME_DRAFT -> strip?.deleteDraft()
+                            ImeComputerConnection.SpecialKeyRoute.REMOTE_BACKSPACE -> strip?.commitBackspace()
+                            ImeComputerConnection.SpecialKeyRoute.REMOTE_ENTER -> Unit
+                        }
+                    } else actor.backspace()
                     return
                 }
                 ImeKeyAction.Space -> { actor.space(); return }
-                ImeKeyAction.Enter -> { if (liveQuarantined) return; if (actor.editingToolDraft) { actor.input("\n"); return }; if (actor.hasDraft()) {
+                ImeKeyAction.Enter -> { if (liveQuarantined) return
+                    if (temporaryFeature == "computer") {
+                        val strip = typingPanel?.computerStrip
+                        when (ImeComputerConnection.enterRoute(
+                            hasPinyin = actor.toolDraftText.isNotEmpty(),
+                            hasDraft = strip?.session?.draft?.isNotEmpty() == true,
+                        )) {
+                            ImeComputerConnection.SpecialKeyRoute.CONSUME_PINYIN -> actor.commitRaw()
+                            ImeComputerConnection.SpecialKeyRoute.CONSUME_DRAFT -> strip?.sendDraft()
+                            ImeComputerConnection.SpecialKeyRoute.REMOTE_ENTER -> strip?.commitEnter()
+                            ImeComputerConnection.SpecialKeyRoute.REMOTE_BACKSPACE -> Unit
+                        }
+                        return
+                    }
+                    if (actor.editingToolDraft) { actor.input("\n"); return }; if (actor.hasDraft()) {
                     if (latinInputMode == LatinInputMode.PINYIN) actor.commitRaw() else actor.confirm()
                     return
-                }; if (temporaryFeature == "computer" || !liveHandoff()) return }
+                }; if (!liveHandoff()) return }
                 else -> Unit
             }
         }
@@ -2298,17 +2239,29 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /** Bottom-row toggle: always jumps straight to/from Letters, regardless of which of Numbers/Symbols was showing (matches iOS's own "ABC" key). */
+    private fun finishPinyinBeforeNumbers() {
+        if (latinInputMode == LatinInputMode.PINYIN && !liveQuarantined) {
+            // Queue behind pending letters, never synthesize Enter in a tool editor.
+            val actor = liveIme
+            if (actor != null) actor.finishPinyinForSwitch() else commitRawPinyinInput()
+        }
+    }
+
     private fun handleEnglishBottomModeToggle() {
+        if (englishLayer == EnglishLayer.LETTERS) finishPinyinBeforeNumbers()
         englishLayer = if (englishLayer == EnglishLayer.LETTERS) EnglishLayer.NUMBERS else EnglishLayer.LETTERS
         if (latinInputMode == LatinInputMode.ENGLISH) shiftState = ShiftState.OFF
         autoShift = false
-        finalizeEnglishComposingWord()
+        // Finalizing English publishes an empty candidate row. During pinyin
+        // composition that invalidates the live selection handles on a 123 round trip.
+        if (latinInputMode != LatinInputMode.PINYIN) finalizeEnglishComposingWord()
         updateAutoShift(refresh = false)
         refreshInputView()
     }
 
     /** Symbol entry opens Symbols from letters/numbers; its 123 key opens the separate numeric grid. */
     private fun handleEnglishRow3ModeToggle() {
+        if (englishLayer == EnglishLayer.SYMBOLS) finishPinyinBeforeNumbers()
         englishLayer = if (englishLayer == EnglishLayer.SYMBOLS) EnglishLayer.NUMBERS else EnglishLayer.SYMBOLS
         refreshInputView()
     }
@@ -3301,7 +3254,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             context = this,
             palette = keyboardPalette(),
             englishUi = englishUi,
-            onClose = { removeCameraOcrOverlay() },
+            onClose = {
+                if (sequence == photoCaptureEpoch) tearDownCameraOverlayForEditorSwitch()
+            },
             onCommit = { text, completion -> commitFromOverlay(text, sequence, completion) },
         )
         // Topmost child of the IME surface: added last, above the keyboard
@@ -3944,24 +3899,37 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             val hint = model.statusHint()
             val allowForget = personalizedLearningAllowed() && preedit != null
             val occurrences = HashMap<String, Int>()
+            // Diagnostics stay off for extension/tool drafts and non-learning fields.
+            val traceAllowed = temporaryFeature == null
             fun active() = epoch == sessionEpoch && inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN && liveIme == null && !liveQuarantined
             val items = if (model.outcomeUnknown()) {
                 val discard = model.discardAction(::renderPinyinCandidates)
                 listOf(ImeTypingPanel.Candidate("已核对正文，放弃待确认输入", select = { if (active()) discard() }))
-            } else candidates.map { char ->
+            } else candidates.mapIndexed { index, char ->
                 val occurrence = occurrences[char] ?: 0
                 occurrences[char] = occurrence + 1
                 val identity = model.candidateIdentity(char, occurrence)
                 val select = model.candidateSelection(char, ::renderPinyinCandidates, identity)
                 val forget = if (allowForget && identity.source == "rime-local") pinyinCandidateDeletion(char, identity) else null
                 ImeTypingPanel.Candidate(outputScript(char),
-                    select = { if (active() && !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) select() },
+                    select = {
+                        if (active() && !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
+                            if (traceAllowed) ImeDebugTrace.candidatePick(index, identity.source, candidates.size)
+                            select()
+                        }
+                    },
                     forget = forget?.let { { if (active()) it() } }, identity = identity)
             }
-            panel.setCandidatePagination(model.nextPageLoader(::renderPinyinCandidates), composition)
+            val nextPage = model.nextPageLoader(::renderPinyinCandidates)
+            panel.setCandidatePagination(nextPage, composition)
             panel.setDraftCursor(model.currentCursor(), resubmit = false)
             panel.submitCandidates(items, preedit, hint, if (hint == null) composition else null,
                 displayFrame = true, formatted = model.currentPreedit())
+            if (traceAllowed && preedit != null && !model.outcomeUnknown()) {
+                ImeDebugTrace.pinyinSegment(preedit, model.currentPreedit())
+                ImeDebugTrace.pinyinMenu(preedit, items.map { it.label }, hasNext = nextPage != null,
+                    sources = items.map { it.identity.source })
+            }
             if (ImeSystemCode.peek() != null || clipOffer != null || calculation != null) renderClipboardQuickChip()
         }
     }
@@ -4155,15 +4123,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        val traceEditor = info ?: currentInputEditorInfo
+        ImeDebugTrace.hostField(traceEditor?.inputType ?: 0, traceEditor?.imeOptions ?: 0,
+            traceEditor?.packageName,
+            traceEditor?.let { ImeHostScene.classify(it.packageName, it.inputType, it.imeOptions) })
         // Rebind only after the original editor is restored. This preserves
         // the ticket across the Activity handoff without accepting a new field.
         rebindPhotoTicketAfterCapture(info)
         flushPendingOcrCommit(info)
         // A restart may follow the extension changing IME insets. A real hide or
         // target change has already revoked the lease and closed transient UI.
-        val sameVisibleTool = showResetHandled && typingPanel?.toolExtensionHeightPx?.let { it > 0 } == true &&
+        val computerPanelVisible = typingPanel?.computerPanelShowing == true
+        val sameVisibleTool = showResetHandled && !computerPanelVisible && typingPanel?.toolExtensionHeightPx?.let { it > 0 } == true &&
             liveIme?.blocked == false && !liveQuarantined && toolLease?.invoke() == true
-        if (sameVisibleTool || (restarting && (toolLease?.invoke() == true || typingPanel?.computerExtensionHeightPx?.let { it > 0 } == true))) {
+        if (computerPanelVisible || sameVisibleTool || (restarting && (toolLease?.invoke() == true || typingPanel?.computerExtensionHeightPx?.let { it > 0 } == true))) {
             showResetHandled = true
         } else resetToMainKeyboardOnShow()
         handler.post { if (isInputViewShown) {
@@ -4234,6 +4207,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onFinishInputView(finishingInput: Boolean) {
         resetHardwarePresses()
+        ImeDebugTrace.hostField(0, 0, null)
         showResetHandled = false
         if (!changingPresentationConfiguration) dismissCameraOcr()
         handler.removeCallbacks(mathProbe)
@@ -5819,16 +5793,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             val density = resources.displayMetrics.density
             val basePanel = draft?.let { (it.panelDp * density).toInt() } ?: panelHeightPx(context)
             val typing = shell?.mountedTypingPanel ?: (getChildAt(0) as? ImeTypingPanel)
-            val preferredPanel = basePanel + (typing?.toolExtensionHeightPx ?: 0) + (typing?.preeditHeadroomPx ?: 0) +
-                (typing?.numberRowExtraPx(basePanel) ?: 0)
+            val rawPanel = basePanel + (typing?.toolExtensionHeightPx ?: 0) + (typing?.preeditHeadroomPx ?: 0) +
+                (shell?.numberRowExtraPx(basePanel) ?: typing?.numberRowExtraPx(basePanel) ?: 0)
             val floating = context.getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
                 .getString("ime_keyboard_form", "Normal") == "Floating"
+            val screenW = resources.displayMetrics.widthPixels
+            val screenH = resources.displayMetrics.heightPixels
+            val preferredPanel = if (shell != null && !floating) {
+                ImeSurfaceLayout.dockedKeyboardHeight(rawPanel, screenH, screenW > screenH,
+                    (220 * density).toInt(), (48 * density).toInt())
+            } else rawPanel
             val preferredRaise = if (floating) 0 else draft?.let { (it.raiseDp * density).toInt() } ?: raiseHeightPx(context)
             val bound = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) {
                 preferredPanel + preferredRaise
             } else View.MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(0)
             // Floating resize supplies an exact content height; docked measurement
-            // remains preference-sized. Docked raise never pads floating keys.
+            // remains preference-sized in portrait. Docked raise never pads floating keys.
             val exact = View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.EXACTLY
             val raise = minOf(preferredRaise, bound)
             val panel = if (exact) (bound - raise).coerceAtLeast(0) else minOf(preferredPanel, (bound - raise).coerceAtLeast(0))

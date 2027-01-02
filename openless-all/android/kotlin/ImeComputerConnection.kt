@@ -32,7 +32,7 @@ import javax.net.ssl.X509TrustManager
 /** Process-local LAN sessions. Call connect/sendText/disconnect off the UI thread.
  * No retry after a write: losing the ACK does not mean the insertion failed. */
 object ImeComputerConnection {
-    enum class Result { OK, INVALID_INPUT, CONNECTION_FAILED, AUTH_FAILED, CERT_FAILED, UNSUPPORTED, REJECTED, UNKNOWN }
+    enum class Result { OK, CONNECTED_UNSAVED, FORGET_FAILED, HISTORY_UNAVAILABLE, INVALID_INPUT, CONNECTION_FAILED, AUTH_FAILED, LOCKED, REVOKED, CERT_FAILED, UNSUPPORTED, TARGET_UNAVAILABLE, TEXT_NOT_ALLOWED, REJECTED, UNKNOWN }
 
     internal class Target(val address: String, val clipboard: ClipboardChannel = ClipboardChannel())
     internal interface Peer {
@@ -56,8 +56,9 @@ object ImeComputerConnection {
         val target: kotlinx.coroutines.flow.StateFlow<Target?> get() = current
         val targets: kotlinx.coroutines.flow.StateFlow<List<Target>> get() = devices
 
-        fun attach(peer: Peer) {
+        fun attach(peer: Peer, accept: () -> Boolean = { true }): Boolean {
             val previous = synchronized(this) {
+                if (!accept()) return false
                 val link = Link(peer)
                 val old = links.put(peer.address, link)
                 select(link.target)
@@ -65,6 +66,7 @@ object ImeComputerConnection {
             }
             previous?.worker?.shutdown()
             previous?.peer?.close()
+            return true
         }
 
         @Synchronized fun select(device: Target): Boolean {
@@ -94,16 +96,19 @@ object ImeComputerConnection {
             peer.close()
         }
 
-        @Synchronized fun enqueue(text: String, expected: Target?, done: (Result) -> Unit): Boolean {
+        fun enqueue(text: String, expected: Target?, done: (Result) -> Unit) = enqueueBatch(text, expected, null, done)
+
+        @Synchronized fun enqueueBatch(text: String, expected: Target?, batch: InputBatch?, done: (Result) -> Unit): Boolean {
             if (expected == null || expected !== current.value || !validText(text)) return false
             val link = links[expected.address] ?: return false
             if (link.target !== expected) return false
             try {
                 link.worker.execute {
                     val result = try {
-                        if (current.value !== expected) Result.CONNECTION_FAILED
-                        else link.peer.commit(text) { current.value === expected }
+                        batch?.refusal ?: if (current.value !== expected) Result.CONNECTION_FAILED
+                            else link.peer.commit(text) { current.value === expected }
                     } catch (_: Exception) { Result.UNKNOWN }
+                    if (result == Result.TARGET_UNAVAILABLE || result == Result.TEXT_NOT_ALLOWED) batch?.refusal = result
                     if (result == Result.UNKNOWN) remove(link.peer)
                     done(result)
                 }
@@ -112,6 +117,11 @@ object ImeComputerConnection {
         }
     }
 
+    // One strip's outstanding commits, processed serially before UI callbacks run.
+    internal class InputBatch {
+        @Volatile var refusal: Result? = null
+        fun enqueue(text: String, target: Target, done: (Result) -> Unit) = router.enqueueBatch(text, target, this, done)
+    }
     private val router = Router()
     internal val target get() = router.target
     internal val targets get() = router.targets
@@ -119,6 +129,74 @@ object ImeComputerConnection {
     internal fun disconnect(device: Target) = router.disconnect(device)
     private fun prefs(context: Context) = context.getSharedPreferences("ime_computer", Context.MODE_PRIVATE)
     fun lastEndpoint(context: Context): String? = prefs(context).getString("address", null)
+    private const val SAVED = "paired.v1:"
+    private val pairingVault by lazy { AndroidKeystoreCredentialVault("openless.ime.computer.v1") }
+    internal fun savedAddresses(context: Context): List<String> = prefs(context).all.keys
+        .filter { it.startsWith(SAVED) }.map { it.removePrefix(SAVED) }.sorted()
+
+    internal data class History(val last: String?, val saved: List<String>)
+    internal fun history(context: Context) = History(lastEndpoint(context), savedAddresses(context))
+
+    // SharedPreferences holds listeners weakly. Keep this subscription until the UI detaches.
+    internal fun observeHistory(context: Context, changed: (History) -> Unit): AutoCloseable {
+        val store = prefs(context)
+        // Registration, disposal and preference callbacks all run on the UI thread.
+        // Unregistering alone cannot cancel notifications already posted by a worker.
+        var active = true
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (active && (key == null || key == "address" || key.startsWith(SAVED))) changed(history(context))
+        }
+        store.registerOnSharedPreferenceChangeListener(listener)
+        changed(history(context)) // also cover changes between composition and registration
+        return AutoCloseable {
+            active = false
+            store.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    // Only an authenticated peer may update its record. Bind each encrypted
+    // packet to the displayed endpoint and keep alternate interfaces inside it.
+    internal fun pairingRecord(address: String, pair: Pairing): String =
+        "openless-remote://$address?pin=${pair.pin}&fp=${pair.fingerprint}&ips=${pair.hosts.joinToString(",")}"
+
+    internal fun rememberPair(context: Context, address: String, pair: Pairing, previous: String?,
+        seal: (ByteArray, ByteArray) -> ByteArray = pairingVault::seal): Boolean {
+        // A reconnect to the same endpoint already used its persisted record.
+        if (previous == address) return prefs(context).edit().putString("address", address).commit()
+        val key = SAVED + address
+        val plain = pairingRecord(address, pair).toByteArray()
+        try {
+            val packet = seal(plain, key.toByteArray())
+            if (packet.firstOrNull() != CREDENTIAL_STATUS_OK) return false
+            val encoded = android.util.Base64.encodeToString(packet, 1, packet.size - 1, android.util.Base64.NO_WRAP)
+            val edit = prefs(context).edit().putString(key, encoded).putString("address", address)
+            if (previous != null) edit.remove(SAVED + previous)
+            return edit.commit()
+        } finally { plain.fill(0) }
+    }
+
+    internal fun readPair(context: Context, address: String,
+        unseal: (ByteArray, ByteArray) -> ByteArray = pairingVault::open): Pairing? = runCatching {
+        val key = SAVED + address
+        val encoded = prefs(context).getString(key, null) ?: return null
+        val plain = unseal(android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP), key.toByteArray())
+        try {
+            if (plain.firstOrNull() != CREDENTIAL_STATUS_OK) return null
+            parse(String(plain, 1, plain.size - 1, Charsets.UTF_8))
+        } finally { plain.fill(0) }
+    }.getOrNull()
+
+    @Synchronized internal fun reconnect(context: Context, address: String,
+        accept: () -> Boolean = { true }, selected: (Target) -> Unit = {}): Result {
+        val pair = readPair(context, address) ?: return Result.HISTORY_UNAVAILABLE
+        return connect(context, pair, address, accept, selected)
+    }
+
+    @Synchronized internal fun forget(context: Context, address: String): Boolean {
+        val edit = prefs(context).edit().remove(SAVED + address)
+        if (lastEndpoint(context) == address) edit.remove("address")
+        return edit.commit()
+    }
     fun endpoint(): String? = target.value?.address
     fun isConnected() = endpoint() != null
 
@@ -128,12 +206,38 @@ object ImeComputerConnection {
     fun connect(context: Context, address: String, pin: String, fingerprint: String): Result =
         connect(context, manual(address, pin, fingerprint))
 
-    @Synchronized private fun connect(context: Context, pair: Pairing?): Result {
+    // Android may report an unreachable interface as a plain SocketException.
+    // Only wrap TCP connect: TLS, authentication and writes must never be retried here.
+    internal fun tryTcp(connectSocket: () -> Unit): Boolean = try {
+        connectSocket()
+        true
+    } catch (_: java.net.SocketException) {
+        false
+    } catch (_: java.net.SocketTimeoutException) {
+        false
+    }
+
+    // Recheck ownership after every blocking stage, especially before sending hello.
+    internal fun handshakeWhileSelected(accept: () -> Boolean, tls: () -> Unit,
+        upgrade: () -> Unit, hello: () -> Unit, receive: () -> JSONObject): JSONObject? {
+        if (!accept()) return null
+        tls()
+        if (!accept()) return null
+        upgrade()
+        if (!accept()) return null
+        hello()
+        if (!accept()) return null
+        return receive()
+    }
+
+    @Synchronized private fun connect(context: Context, pair: Pairing?, previous: String? = null,
+        accept: () -> Boolean = { true }, selected: (Target) -> Unit = {}): Result {
         if (pair == null) return Result.INVALID_INPUT
         // Keep the old four-by-three-second TCP budget, but share it among
         // all advertised interfaces instead of silently dropping the fifth.
         val started = System.nanoTime()
         for ((index, host) in pair.hosts.withIndex()) {
+            if (!accept()) return Result.CONNECTION_FAILED
             val address = if (':' in host) "[$host]:${pair.port}" else "$host:${pair.port}"
             var candidate: Session? = null
             try {
@@ -148,30 +252,23 @@ object ImeComputerConnection {
                 val remainingMs = 12_000L - (System.nanoTime() - started) / 1_000_000L
                 if (remainingMs <= 0) return Result.CONNECTION_FAILED
                 val timeout = (remainingMs / (pair.hosts.size - index)).coerceIn(1L, 3000L)
-                socket.connect(InetSocketAddress(host, pair.port), timeout.toInt())
-                socket.startHandshake()
-                session.open()
-                session.send(JSONObject().put("type", "hello").put("deviceName", "OpenLess Android")
-                    .put("pin", pair.pin).put("commit_text", true).put("clipboard_text_v1", true))
-                val reply = session.nextMessage()
+                if (!tryTcp { socket.connect(InetSocketAddress(host, pair.port), timeout.toInt()) }) continue
+                val reply = handshakeWhileSelected(accept, socket::startHandshake, session::open, {
+                    session.send(JSONObject().put("type", "hello").put("deviceName", "OpenLess Android")
+                        .put("pin", pair.pin).put("commit_text", true).put("clipboard_text_v1", true))
+                }, session::nextMessage) ?: return Result.CONNECTION_FAILED
                 val result = auth(reply)
                 if (result != Result.OK) return result
                 session.clipboard.negotiate(reply)
                 socket.soTimeout = 75000 // server sends a WebSocket ping every 30s
-                prefs(context).edit().putString("address", address).apply()
-                router.attach(session)
+                if (!router.attach(session, accept)) return Result.CONNECTION_FAILED
                 candidate = null
                 session.listen()
-                return Result.OK
+                val saved = runCatching { rememberPair(context, address, pair, previous) }.getOrDefault(false)
+                target.value?.takeIf { it.clipboard === session.clipboard }?.let(selected)
+                return if (saved) Result.OK else Result.CONNECTED_UNSAVED
             } catch (_: SSLHandshakeException) {
                 return Result.CERT_FAILED
-            } catch (_: java.net.ConnectException) {
-                // Only try other advertised LAN addresses before establishing TCP.
-                if (candidate?.connected == true) return Result.CONNECTION_FAILED
-            } catch (_: java.net.NoRouteToHostException) {
-                if (candidate?.connected == true) return Result.CONNECTION_FAILED
-            } catch (_: java.net.SocketTimeoutException) {
-                if (candidate?.connected == true) return Result.CONNECTION_FAILED
             } catch (_: Exception) {
                 return Result.CONNECTION_FAILED
             } finally {
@@ -193,12 +290,36 @@ object ImeComputerConnection {
         return reply.join()
     }
 
-    internal fun validText(text: String) = validDraft(text) && (text == " " || text.isNotBlank())
+    // A lone Enter (U+000A) or Backspace (U+0008) is a real commit the peer can
+    // apply, never draft text. Embedded or other control-only text stays rejected.
+    internal fun validText(text: String) =
+        (text == "\n" || text == "\b" || validDraft(text)) &&
+            (text == " " || text == "\n" || text == "\b" || text.isNotBlank())
 
     // While editing, a run of spaces may still become a nonblank single line.
+    // A manual draft stays single-line: Enter is sent as its own commit and
+    // never embedded into the draft, so newline remains invalid in drafts.
     internal fun validDraft(text: String) = text.length in 1..4096 &&
         text.none { it.isISOControl() || it == '\u2028' || it == '\u2029' } &&
         text.toByteArray().size <= 4096 && Charsets.UTF_8.newEncoder().canEncode(text)
+
+    internal enum class SpecialKeyRoute { CONSUME_PINYIN, CONSUME_DRAFT, REMOTE_BACKSPACE, REMOTE_ENTER }
+
+    /** Backspace priority: local pinyin first, then the local manual draft,
+     *  and only when both are empty a standalone remote Backspace (U+0008). */
+    internal fun backspaceRoute(hasPinyin: Boolean, hasDraft: Boolean) = when {
+        hasPinyin -> SpecialKeyRoute.CONSUME_PINYIN
+        hasDraft -> SpecialKeyRoute.CONSUME_DRAFT
+        else -> SpecialKeyRoute.REMOTE_BACKSPACE
+    }
+
+    /** Enter priority: local pinyin first, then the local manual draft, and
+     *  only when both are empty a standalone remote Enter (U+000A). */
+    internal fun enterRoute(hasPinyin: Boolean, hasDraft: Boolean) = when {
+        hasPinyin -> SpecialKeyRoute.CONSUME_PINYIN
+        hasDraft -> SpecialKeyRoute.CONSUME_DRAFT
+        else -> SpecialKeyRoute.REMOTE_ENTER
+    }
 
     private val sensitive = Regex("密码|验证码|校验码|动态码|口令|密钥|配对码|password|passcode|passwd|otp|token|secret|private[ _-]?key|bearer|api[ _-]?key|verification[ _-]?code|\\bpin\\b", RegexOption.IGNORE_CASE)
     private val digits = Regex("\\p{Nd}{4}")
@@ -284,7 +405,11 @@ object ImeComputerConnection {
 
     internal fun auth(reply: JSONObject) = when {
         reply.opt("type") != "auth" -> Result.CONNECTION_FAILED
-        reply.opt("ok") != true -> Result.AUTH_FAILED
+        reply.opt("ok") != true -> when (reply.opt("reason")) {
+            "locked" -> Result.LOCKED
+            "revoked" -> Result.REVOKED
+            else -> Result.AUTH_FAILED
+        }
         reply.opt("commit_text") != true -> Result.UNSUPPORTED
         else -> Result.OK
     }
@@ -295,6 +420,8 @@ object ImeComputerConnection {
             true -> Result.OK
             false -> when (reply.opt("reason")) {
                 "outcome-unknown", "duplicate" -> Result.UNKNOWN
+                "target-unavailable" -> Result.TARGET_UNAVAILABLE
+                "not-authorized" -> Result.TEXT_NOT_ALLOWED
                 else -> Result.REJECTED
             }
             else -> Result.UNKNOWN
@@ -376,7 +503,6 @@ object ImeComputerConnection {
         private lateinit var input: DataInputStream
         private lateinit var output: DataOutputStream
         val replies = ArrayBlockingQueue<JSONObject>(1)
-        val connected get() = socket.isConnected
         @Volatile var closed = false
             private set
 

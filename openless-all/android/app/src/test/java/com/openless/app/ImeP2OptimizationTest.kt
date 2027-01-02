@@ -37,7 +37,8 @@ class ImeP2OptimizationTest {
             header.onTools?.invoke()
             val pager = panel.findViewWithTag<ImeToolPager>("ime-tool-pager")
             assertNotNull(pager)
-            assertEquals(1, pager.createdPageCount)
+            assertEquals(4, pager.pageCount)
+            assertEquals(pager.pageCount, pager.createdPageCount)
             val baseline = descendants(panel)
             val created = panel.uiTrace.total(ImeUiTrace.Event.VIEW_CREATE)
             repeat(100) {
@@ -56,15 +57,21 @@ class ImeP2OptimizationTest {
         }
     }
 
-    @Test fun toolPageFactoriesRunOnceOnlyOnFirstEntry() {
+    @Test fun toolTileFactoriesRunOnceAtPagerCreationAcrossPageChanges() {
         val calls = IntArray(17)
         val pager = ImeToolPager(context, ImePalette.resolve(false), 17, { index ->
             calls[index]++; View(context)
         })
-        assertEquals(8, calls.sum())
-        repeat(100) { pager.showPage(1, false); pager.showPage(0, false) }
-        assertEquals(16, calls.sum())
-        assertEquals(0, calls[16])
+        // Three common pages and two option pages are prepared before the first swipe.
+        assertEquals(5, pager.pageCount)
+        assertEquals(pager.pageCount, pager.createdPageCount)
+        assertEquals(17, pager.createdTileCount)
+        assertTrue(calls.all { it == 1 })
+        repeat(100) {
+            pager.showPage(1, false)
+            pager.showPage(0, false)
+        }
+        assertEquals(17, calls.sum())
         pager.showPage(2, false)
         assertEquals(17, calls.sum())
         assertTrue(calls.all { it == 1 })
@@ -115,16 +122,17 @@ class ImeP2OptimizationTest {
         chip.performClick()
         assertEquals(101, pasted)
         assertEquals("next-99", chip.text.toString())
+        strip.setSingleCharModeAvailable(true)
         strip.submit(listOf(ImeCandidateStrip.Item("单", {}), ImeCandidateStrip.Item("多字", {})), displayFrame = true)
         strip.findViewWithTag<View>("ime-cand-expand").performClick()
         val expanded = strip.expandedView as ViewGroup
-        fun labels(view: View): List<TextView> = if (view is TextView) listOf(view) else
-            if (view is ViewGroup) (0 until view.childCount).flatMap { labels(view.getChildAt(it)) } else emptyList()
-        val mode = labels(expanded).first { it.text.toString() == "全字" }
+        val mode = expanded.findViewWithTag<TextView>("ime-expanded-mode")
+        assertEquals(View.VISIBLE, mode.visibility)
+        assertEquals("全部", mode.text.toString())
         val modeBackground = mode.background
         repeat(100) {
             mode.performClick(); assertEquals("单字", mode.text.toString())
-            mode.performClick(); assertEquals("全字", mode.text.toString())
+            mode.performClick(); assertEquals("全部", mode.text.toString())
             assertSame(modeBackground, mode.background)
             assertTrue(strip.widthCache.size <= 512)
             assertTrue(strip.widthCache.bytes <= 256 * 1024)

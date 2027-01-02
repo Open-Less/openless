@@ -101,7 +101,8 @@ class ImeFlexAndTouchTest {
                 p.submitCandidates(listOf(ImeTypingPanel.Candidate("你好",{})),"nihao");imePresentationFrame()
                 assertEquals(View.INVISIBLE,shortcuts.visibility)
                 assertEquals(View.GONE,p.findViewWithTag<View>("ime-toolbar-hide").visibility)
-                assertEquals(if (layer == ImeKeyboardLayer.SYMBOLS) "收起面板" else "OpenLess 工具",
+                assertEquals(View.GONE, p.findViewWithTag<View>("ime-toolbar-more").visibility)
+                assertEquals("OpenLess 工具",
                     p.findViewWithTag<View>("ime-toolbar-more").contentDescription)
             }
             p.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)

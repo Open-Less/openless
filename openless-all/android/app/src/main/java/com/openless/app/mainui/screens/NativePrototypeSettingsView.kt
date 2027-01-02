@@ -28,13 +28,6 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
     private fun save(write: () -> Unit): Boolean = OpenLessMigrationState.settings(write).also {
         if (!it) NativeToast.show(activity, t("正在恢复配置，请稍后重试", "Configuration restore in progress; retry shortly"), theme)
     }
-    private fun toggle(group: MainSettingsGroup, title: String, checked: Boolean, supported: Boolean = false, change: (Boolean) -> Unit = {}) {
-        group.addControl(NativeSwitch(activity, theme).apply {
-            text = title; isChecked = checked; isEnabled = supported
-            setPadding(activity.dp(16), activity.dp(10), activity.dp(16), activity.dp(10))
-            if (supported) setOnCheckedChangeListener { _, value -> change(value) }
-        })
-    }
     init {
         orientation = VERTICAL
         when (page) {

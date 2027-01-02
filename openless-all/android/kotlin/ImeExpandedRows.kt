@@ -8,19 +8,8 @@ package com.openless.app
  * placed alone and may wrap to [maxWrappedLines], with that row's measured
  * height included in all vertical geometry.
  *
- * The horizontal size is dynamic instead: width(i) (plus [measurePadding])
- * is compared against one base grid column ([columnWidth]). A short label
- * that fits one base cell occupies exactly one base cell (narrow grid, so
- * four short labels still fill a row). A label wider than one base cell
- * gets a proportionally wider cell equal to its measured width, and a
- * label wider than the whole row ([fullWidth]) owns the whole row. Items
- * pack left to right from [left]; an item that cannot fit the remaining
- * width of its row wraps to the next row instead of straddling the
- * boundary, and the trailing space of the row stays blank.
- *
- * [span] and [lines] remain for callers that reason in grid columns: span
- * is the number of whole grid columns the measured width covers and lines
- * is always 1 because nothing wraps.
+ * Labels occupy whole columns. When a four-column row ends one slot
+ * short, extend the last label through the right border.
  */
 internal class ImeExpandedRows private constructor(
     val count: Int,
@@ -108,6 +97,10 @@ internal class ImeExpandedRows private constructor(
             var x = 0
             var y = 0
             fun close(end: Int) {
+                if (columns == 4 && x == 3 * minCell && x < rowWidth) {
+                    cellWidth[end - 1] += rowWidth - x
+                    span[end - 1]++
+                }
                 rowTop.add(y); rowHeight.add(activeHeight)
                 rowFirst.add(first); rowLast.add(end)
                 y += activeHeight; r++
@@ -118,14 +111,14 @@ internal class ImeExpandedRows private constructor(
                 val overwide = needed > rowWidth
                 val wantedSpan = if (overwide) columns
                 else ((needed + minCell - 1) / minCell).coerceIn(1, columns)
-                val wanted = wantedSpan * minCell
+                val wanted = if (wantedSpan == columns) rowWidth else wantedSpan * minCell
                 if (x > 0 && x + wanted > rowWidth) { close(i); first = i; x = 0 }
-                val w = wanted.coerceAtMost(rowWidth - x)
+                val w = if (x + wanted >= columns * minCell) rowWidth - x else wanted
                 row[i] = r; left[i] = x; cellWidth[i] = w
                 lines[i] = if (overwide) wrappedLines(i, w - measurePadding)
                     .coerceIn(1, maxWrappedLines.coerceAtLeast(1)) else 1
                 if (lines[i] > 1) activeHeight = lineHeight * lines[i]
-                span[i] = (w / minCell).coerceIn(1, columns)
+                span[i] = wantedSpan
                 x += w
                 if (overwide || x >= rowWidth) { close(i + 1); first = i + 1; x = 0 }
             }

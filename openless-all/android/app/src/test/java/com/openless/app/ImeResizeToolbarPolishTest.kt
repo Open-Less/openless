@@ -10,7 +10,7 @@ import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ScrollView
+import android.widget.ViewFlipper
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -233,8 +233,16 @@ class ImeResizeToolbarPolishTest {
             val editor = ImeToolbarEditor(c, ImePalette.resolve(false), p) { changes++ }
             c.setContentView(editor); layout(editor, h = 700)
             assertNotNull(editor.findViewWithTag<View>("ime-toolbar-slots"))
-            assertNotNull(editor.findViewWithTag<View>("ime-toolbar-catalog"))
-            assertTrue(editor.findViewWithTag<View>("ime-toolbar-catalog-scroll") is ScrollView)
+            val catalog = editor.findViewWithTag<ViewFlipper>("ime-toolbar-catalog")
+            assertEquals(2, catalog.childCount)
+            assertEquals(0, catalog.displayedChild)
+            val dots = editor.getChildAt(editor.childCount - 1) as ViewGroup
+            assertTrue(dots.getChildAt(1).performClick())
+            assertEquals(1, catalog.displayedChild)
+            assertTrue(dots.getChildAt(1).isSelected)
+            assertNotNull(catalog.currentView.findViewWithTag<View>("ime-toolbar-option-camera"))
+            assertTrue(dots.getChildAt(0).performClick())
+            assertEquals(0, catalog.displayedChild)
             editor.findViewWithTag<View>("ime-toolbar-delete-settings").performClick()
             editor.findViewWithTag<View>("ime-toolbar-option-clipboard").performClick()
             assertEquals("settings", ImeToolbarConfig.visible(p).last())

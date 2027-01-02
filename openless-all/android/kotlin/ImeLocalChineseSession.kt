@@ -13,6 +13,7 @@ internal class ImeLocalChineseSession(
     private val dictionary: (String) -> java.io.InputStream = { context.applicationContext.assets.open(it) },
     private val worker: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor(),
     private val autoWrite: ((String) -> ((String) -> Unit)?)? = null,
+    private val onUnhandled: (ImeKeyAction) -> Unit = {},
     private val commit: (String) -> ImePendingWrite.Outcome,
 ) {
     private val app = context.applicationContext
@@ -99,7 +100,8 @@ internal class ImeLocalChineseSession(
         val mode = active()
         for (action in actions) {
             if (epoch != editorEpoch || active() != mode) return
-            if (rejected) deferred.addLast(action) else handle(action)
+            if (rejected) deferred.addLast(action)
+            else if (!handle(action) && epoch == editorEpoch && active() == mode) onUnhandled(action)
         }
     }
     private fun query(mode: String, decode: () -> ImeChineseIndex.Result) {
@@ -206,7 +208,7 @@ internal class ImeLocalChineseSession(
         val boundary = action is ImeKeyAction.Text && (fullWubi || action.literalDecimal ||
             (action.value.singleOrNull()?.isLetterOrDigit() != true && action.value != "'"))
         if (pending && (boundary || action == ImeKeyAction.Space || action == ImeKeyAction.Enter ||
-                (deferred.isNotEmpty() && action is ImeKeyAction.Text))) {
+                (deferred.isNotEmpty() && (action is ImeKeyAction.Text || action == ImeKeyAction.Backspace)))) {
             if (deferred.size < 64) deferred.addLast(action)
             return true
         }

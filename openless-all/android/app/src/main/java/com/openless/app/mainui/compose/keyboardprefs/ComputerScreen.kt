@@ -46,6 +46,17 @@ import kotlinx.coroutines.withContext
 private val computerRequest = Mutex()
 
 @Composable
+internal fun rememberComputerHistory(): ImeComputerConnection.History {
+    val app = LocalContext.current.applicationContext
+    var history by remember(app) { mutableStateOf(ImeComputerConnection.history(app)) }
+    DisposableEffect(app) {
+        val subscription = ImeComputerConnection.observeHistory(app) { history = it }
+        onDispose { subscription.close() }
+    }
+    return history
+}
+
+@Composable
 internal fun ComputerScreen(back: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val zh = LocalConfiguration.current.locales[0].language == "zh"
@@ -72,11 +83,13 @@ internal fun ComputerScreen(back: () -> Unit) {
     }
     val target by client.target.collectAsState()
     val devices by client.targets.collectAsState()
-    val last = remember(devices) { client.lastEndpoint(app) }
+    val (last, saved) = rememberComputerHistory()
+    val offline = saved.filter { address -> devices.none { it.address == address } }
     var adding by remember { mutableStateOf(false) }
     val pairing = devices.isEmpty() || adding
     var manual by remember { mutableStateOf(false) }
-    var address by remember { mutableStateOf(if (devices.isEmpty()) last.orEmpty() else "") }
+    var editedAddress by remember { mutableStateOf<String?>(null) }
+    val address = editedAddress ?: if (devices.isEmpty()) last.orEmpty() else ""
     // Do not put credentials, QR data or draft text in a saved instance state.
     var pin by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("") }
@@ -141,23 +154,30 @@ internal fun ComputerScreen(back: () -> Unit) {
             try {
                 val result = withContext(Dispatchers.IO) { work() }
                 message = when (result) {
-                    Result.OK -> success.also {
+                    Result.HISTORY_UNAVAILABLE -> t("无法读取已保存的配对，请解锁后重试或重新扫码", "Unlock and retry, or scan the pairing code again")
+                    Result.FORGET_FAILED -> t("未能确认删除配对记录，请重试", "Could not confirm removal. Try again")
+                    Result.OK, Result.CONNECTED_UNSAVED -> (if (result == Result.OK) success else
+                        t("已连接，但未能确认保存配对，下次可能需要重新扫码", "Connected, but saving was not confirmed. You may need to pair again")).also {
                         if (sending) draft = ""
                         if (connecting) {
                             pin = ""
                             fingerprint = ""
-                            address = ""
+                            editedAddress = ""
                             manual = false
                             adding = false
                         }
                     }
                     Result.INVALID_INPUT -> if (sending) t("请输入单行文字，最多 4096 字节", "Enter a single line, up to 4096 bytes")
                         else t("请核对地址、配对码和证书指纹", "Check the address, pairing code and fingerprint")
-                    Result.AUTH_FAILED -> t("配对码无效，请在电脑上刷新后重试", "Refresh the pairing code on your computer")
+                    Result.AUTH_FAILED -> t("配对未通过，请核对电脑当前配对码或重新扫码", "Check the current pairing code or scan again")
+                    Result.LOCKED -> t("电脑已锁定配对，请查看电脑端提示", "Pairing locked. Check the computer")
+                    Result.REVOKED -> t("电脑已撤销授权，请重新配对", "Access revoked. Pair again")
                     Result.CERT_FAILED -> t("无法验证电脑身份，请重新扫码", "Unable to verify the computer. Scan again")
                     Result.UNSUPPORTED -> t("请在电脑端允许插入文字，或更新 OpenLess", "Allow text insertion or update OpenLess on the computer")
                     Result.CONNECTION_FAILED -> t("无法连接，请检查局域网和电脑端服务", "Check your network and the computer service")
-                    Result.REJECTED -> t("电脑未接收，请在电脑上选中可编辑文本框", "Select an editable field on your computer")
+                    Result.TARGET_UNAVAILABLE -> t("请先点击电脑上的可编辑文本框，再手动发送", "Focus an editable field on the computer, then send again")
+                    Result.TEXT_NOT_ALLOWED -> t("请检查电脑文字输入权限或结束录音，再手动发送", "Check text permission or stop recording, then send again")
+                    Result.REJECTED -> t("电脑拒绝接收，请检查输入权限", "Check text input permission on the computer")
                     Result.UNKNOWN -> t("未收到确认，请先检查电脑，避免重复输入", "No confirmation. Check the computer before retrying")
                 }
             } finally {
@@ -224,14 +244,31 @@ internal fun ComputerScreen(back: () -> Unit) {
                     manual = false
                     pin = ""
                     fingerprint = ""
-                    address = ""
+                    editedAddress = ""
                     message = ""
                 }
             }
             if (busy) note(t("正在处理…", "Working…")) else if (message.isNotEmpty()) note(message)
+            if (offline.isNotEmpty()) card {
+                heading(t("已保存的电脑", "Saved computers"))
+                offline.forEach { endpoint ->
+                    note(endpoint)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        link(t("重新连接", "Reconnect")) {
+                            request(t("已重新连接", "Reconnected"), connecting = true) { client.reconnect(app, endpoint) }
+                        }
+                        link(t("忘记电脑", "Forget computer")) {
+                            request(t("已忘记电脑", "Computer forgotten")) {
+                                if (client.forget(app, endpoint)) Result.OK else Result.FORGET_FAILED
+                            }
+                        }
+                    }
+                }
+            }
             if (pairing) card {
                 heading(if (devices.isEmpty()) t("配对电脑", "Pair a computer") else t("连接其他电脑", "Connect another computer"))
-                if (devices.isEmpty() && last != null) note(t("上次连接：$last，需重新配对", "Last used: $last. Pair again to reconnect."))
+                if (devices.isEmpty() && last != null && last !in saved) note(t("上次连接：$last，需重新配对", "Last used: $last. Pair again to reconnect."))
+                note(t("配对成功后加密保存，可断开后忘记电脑。", "Pairings are saved encrypted. Disconnect to forget a computer."))
                 note(t("手机和电脑接入同一局域网。在电脑端打开远程输入，扫描电脑上的二维码。", "Join the same local network. Open Remote Input on your computer and scan its QR code."))
                 action(t("扫码配对", "Scan pairing code")) {
                     val unavailable = t("无法扫码，请使用手动配对", "Scanner unavailable. Pair manually instead")
@@ -244,7 +281,7 @@ internal fun ComputerScreen(back: () -> Unit) {
                 }
                 link(if (manual) t("收起手动配对", "Hide manual pairing") else t("手动配对", "Pair manually")) { manual = !manual; pin = ""; fingerprint = "" }
                 if (manual) {
-                    OpenLessTextField(address, { address = it }, Modifier.fillMaxWidth(), t("电脑地址与端口", "Computer address and port"), enabled = !busy, maxLength = 256, textStyle = tokens.typography.body)
+                    OpenLessTextField(address, { editedAddress = it }, Modifier.fillMaxWidth(), t("电脑地址与端口", "Computer address and port"), enabled = !busy, maxLength = 256, textStyle = tokens.typography.body)
                     val pinLabel = t("配对码", "Pairing code")
                     OpenLessGlassSurface(modifier = Modifier.fillMaxWidth()) {
                         BasicTextField(pin, { pin = it.filter(Char::isDigit).take(6) },

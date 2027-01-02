@@ -268,9 +268,37 @@ internal object ImePhotoImages {
 
     fun thumbnail(bitmap: Bitmap): Bitmap = bound(bitmap, MAX_THUMBNAIL_DIMENSION)
 
+    internal fun sampleSize(width: Int, height: Int, maxDimension: Int): Int {
+        require(maxDimension > 0)
+        return Integer.highestOneBit((maxOf(width, height) / maxDimension).coerceAtLeast(1))
+    }
+
+    /** Consumes temporary camera outputs, never deletes an ordinary image. */
     fun loadBound(path: String, maxDimension: Int = MAX_OCR_DIMENSION): Bitmap? {
-        val decoded = runCatching { BitmapFactory.decodeFile(path) }.getOrNull() ?: return null
-        return bound(rotateByExif(decoded, File(path)), maxDimension)
+        val file = File(path)
+        try {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, options)
+            if (options.outWidth <= 0 || options.outHeight <= 0 || maxDimension <= 0) return null
+            options.inSampleSize = sampleSize(options.outWidth, options.outHeight, maxDimension)
+            options.inJustDecodeBounds = false
+            var bitmap = BitmapFactory.decodeFile(path, options) ?: return null
+            try {
+                bitmap = rotateByExif(bitmap, file)
+                return bound(bitmap, maxDimension)
+            } catch (error: Throwable) {
+                bitmap.recycle()
+                throw error
+            }
+        } catch (_: Exception) {
+            return null
+        } catch (_: OutOfMemoryError) {
+            return null
+        } finally {
+            if (ImePhotoCapture.isCaptureFile(file)) {
+                file.delete()
+            }
+        }
     }
 }
 
@@ -408,9 +436,15 @@ internal object ImePhotoCapture {
         }
     }
 
+    @Volatile private var captureDirectory: File? = null
+
+    internal fun isCaptureFile(file: File): Boolean =
+        file.absoluteFile.parentFile == captureDirectory && file.name.startsWith("ocr-") && file.extension == "jpg"
+
     internal fun captureFile(context: Context): File {
         val directory = File(context.cacheDir, "ocr-captures").apply { mkdirs() }
-        return File(directory, "ocr-${System.currentTimeMillis()}.jpg")
+        captureDirectory = directory.absoluteFile
+        return File(directory, "ocr-${java.util.UUID.randomUUID()}.jpg")
     }
 
     @Volatile private var pendingOutput: File? = null

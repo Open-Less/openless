@@ -226,6 +226,32 @@ class ImeToolPagerTest {
         assertPage(pager, 1)
     }
 
+    @Test fun tappingFloatingAfterSwipeKeepsTargetUntilClickRuns() {
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        try {
+            val pager = pager(1)
+            activity.setContentView(pager)
+            layout(pager)
+            repeat(pager.pageCount - 1) {
+                swipe(pager, pager.scroll.width * .9f, pager.scroll.width * .1f)
+            }
+            assertPage(pager, pager.pageCount - 1)
+            val tile = pager.findViewWithTag<View>("ime-tools-keyboard-form-floating")
+            val origin = IntArray(2).also { pager.scroll.getLocationOnScreen(it) }
+            val position = IntArray(2).also { tile.getLocationOnScreen(it) }
+            val x = position[0] - origin[0] + tile.width / 2f
+            val y = position[1] - origin[1] + tile.height / 2f
+            assertTrue(tile.isShown && tile.width > 0 && tile.height > 0)
+            swipe(pager, x, x, y = y)
+            assertEquals(ImeKeyboardForm.Floating.name,
+                context.getSharedPreferences("openless_ime_ui", android.content.Context.MODE_PRIVATE)
+                    .getString("ime_keyboard_form", null))
+            assertPage(pager, 0)
+        } finally {
+            activity.finish()
+        }
+    }
+
     @Test fun swipingDoesNotActivateToolsButTappingDoes() {
         var clicks = 0
         val tile = View(context).apply { setOnClickListener { clicks++ } }

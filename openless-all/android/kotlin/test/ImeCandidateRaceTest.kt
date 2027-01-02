@@ -19,6 +19,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -307,6 +309,31 @@ class ImeCandidateRaceTest {
         owner.close()
     }
 
+    @Test fun shortUnscrollableNativeMenuDiscoversLateLoaderAndEmptyMenuAllowsTap() {
+        Robolectric.buildActivity(android.app.Activity::class.java).setup().use { owner ->
+            val strip = ImeCandidateStrip(owner.get(), ImePalette.resolve(false), false)
+            owner.get().setContentView(strip)
+            strip.composing = true
+            val items = listOf(ImeCandidateStrip.Item("词", {}))
+            strip.setRetryablePagination(null, "ci")
+            strip.submit(items, "ci", composition = "ci", displayFrame = true)
+            layout(strip); layout(strip); drain()
+            var calls = 0
+            strip.setRetryablePagination({ calls++ }, "ci")
+            strip.submit(items, "ci", composition = "ci", displayFrame = true)
+            drain()
+            assertEquals(1, calls)
+            strip.setRetryablePagination({ calls++ }, "xin")
+            strip.submit(emptyList(), "xin", composition = "xin", displayFrame = true)
+            layout(strip); drain()
+            assertEquals(1, calls)
+            val more = strip.findViewWithTag<View>("ime-cand-expand")
+            assertTrue(more.isEnabled)
+            more.performClick(); more.performClick(); drain()
+            assertEquals(2, calls)
+        }
+    }
+
     @Test fun eightRowsContinueOnHorizontalScrollWithoutEagerDecode() {
         val owner = Robolectric.buildActivity(android.app.Activity::class.java).setup()
         try {
@@ -369,6 +396,172 @@ class ImeCandidateRaceTest {
             ninth.performClick()
             assertEquals(1, picked)
         } finally { owner.close() }
+    }
+
+    private enum class PairScenario { EXPAND, RAPID_SELECTION, DELAYED_PAGE, HORIZONTAL }
+
+    @Test fun horizontalNativeScrollPastTwentyKeepsLastGrantAndTail() =
+        exerciseInitialPairs(PairScenario.HORIZONTAL)
+
+    @Test fun expandedNativeInitialPairsKeepLastPageGrantAndRequeryRemainingLetter() =
+        exerciseInitialPairs(PairScenario.EXPAND)
+
+    @Test fun rapidOldRowTapsDuringReceiptCannotConsumeFreshTail() =
+        exerciseInitialPairs(PairScenario.RAPID_SELECTION)
+
+    @Test fun delayedNativePageCannotAppendAfterNewLettersAreAdmitted() =
+        exerciseInitialPairs(PairScenario.DELAYED_PAGE)
+
+    private fun exerciseInitialPairs(scenario: PairScenario) {
+        for ((raw, single) in listOf("nh" to "你", "wj" to "我", "zg" to "在")) {
+            val pageStarted = CompletableFuture<Unit>()
+            val releasePage = CompletableFuture<Unit>()
+            val receipt = CompletableFuture<Unit>()
+            val locks = LinkedBlockingQueue<String>()
+            val editor = ImeLiveSessionTest.FakeEditor()
+            val frames = LinkedBlockingQueue<Pair<String, List<ImeLiveRow>>>()
+            val token = JSONObject().put("id", "1")
+            val tail = JSONObject().put("id", "201").put("text", "余").put("consume_end", 1)
+            val candidates = List(22) { i ->
+                JSONObject().put("id", (101 + i).toString())
+                    .put("text", if (i == 21) single else "词${'一' + i}")
+                    .put("consume_end", if (i == 21) 1 else 2)
+            }
+            var draft = ""
+            var grant: JSONObject? = null
+            fun native(op: String, handle: String, payload: String): String {
+                val reply = JSONObject().put("ok", true)
+                if (op == "create") reply.put("handle", "actor")
+                if (op == "capabilities") reply.put("android_full_pinyin_v1", true)
+                    .put("rank", JSONObject().put("native_pinyin_ready", true))
+                if (op == "take") reply.put("write", grant).also { grant = null }
+                if (op != "dispatch" && op != "dispatch_revoked") return reply.toString()
+                val cmd = JSONObject(payload).getJSONObject("command")
+                val events = JSONArray()
+                fun state(rows: List<JSONObject>) {
+                    val snapshot = JSONObject().put("revision", if (draft == raw) "7" else "8").put("raw", JSONObject().put("text", draft))
+                        .put("preferred", "101").put("candidates", JSONArray(rows))
+                    events.put(JSONObject().put("event", "state").put("scope", JSONObject()).put("snapshot", snapshot))
+                }
+                when (cmd.getString("command")) {
+                    "refresh_context" -> { draft = cmd.getString("composition"); state(emptyList()) }
+                    "edit_composition" -> { draft += cmd.getString("text"); state(emptyList()) }
+                    "query_native_candidates" -> state(if (draft == raw) candidates.take(20) else listOf(tail))
+                    "extend_native_candidates" -> {
+                        if (scenario == PairScenario.DELAYED_PAGE) {
+                            pageStarted.complete(Unit)
+                            releasePage.get(5, TimeUnit.SECONDS)
+                        }
+                        val offset = cmd.getInt("offset")
+                        check(offset in 20..21 && cmd.getInt("limit") == 24)
+                        events.put(JSONObject().put("event", "native_candidate_page").put("revision", "7")
+                            .put("scope", cmd.getJSONObject("scope")).put("offset", offset).put("has_more", offset == 20)
+                            .put("candidates", JSONArray().put(candidates[offset])))
+                    }
+                    "lock_and_commit" -> {
+                        val id = cmd.getString("candidate")
+                        locks.offer(id)
+                        val picked = (candidates + tail).single { it.getString("id") == id }
+                        grant = JSONObject(picked.toString()).put("kind", "commit").put("token", token)
+                            .put("replace", JSONObject().put("start", editor.caret).put("end", editor.caret))
+                    }
+                    "ack_host_write" -> events.put(JSONObject().put("event", "acked").put("token", token)
+                        .put("outcome", cmd.getString("outcome")).put("consumed", JSONObject()))
+                }
+                return reply.put("response", JSONObject().put("version", 1).put("request", JSONObject(payload).getString("request"))
+                    .put("events", events).toString()).toString()
+            }
+            val model = ImeLiveSession(::native, editor, object : ImeLiveDecoder {
+                override val fullPinyinRecall = true
+                override fun decode(raw: String): CompletableFuture<List<String>> = error("unexpected host decode")
+            }, { source, rows, _ -> if (rows.isNotEmpty()) frames.offer(source to rows) }, {}, learning = false)
+            try {
+                model.start("{}")
+                model.input(raw)
+                if (scenario == PairScenario.DELAYED_PAGE) {
+                    val first = requireNotNull(frames.poll(5, TimeUnit.SECONDS))
+                    assertEquals(6, first.second.size)
+                    val load = requireNotNull(model.nextPageLoader())
+                    load()
+                    assertEquals(20, requireNotNull(frames.poll(5, TimeUnit.SECONDS)).second.size)
+                    val extend = requireNotNull(model.nextPageLoader())
+                    extend(); extend()
+                    pageStarted.get(5, TimeUnit.SECONDS)
+                    model.input("shi") // invalidate while the actor is extending the menu
+                    releasePage.complete(Unit)
+                    val fresh = requireNotNull(frames.poll(5, TimeUnit.SECONDS))
+                    assertEquals(raw + "shi", fresh.first)
+                    assertEquals(listOf("201"), fresh.second.map { it.id })
+                    assertEquals("8", fresh.second.single().revision)
+                    assertNull(model.retryablePageLoader("7"))
+                    assertEquals(0, editor.writes)
+                    continue
+                }
+                Robolectric.buildActivity(android.app.Activity::class.java).setup().use { owner ->
+                    val strip = ImeCandidateStrip(owner.get(), ImePalette.resolve(false), false)
+                    val host = FrameLayout(owner.get())
+                    owner.get().setContentView(host)
+                    val horizontal = scenario == PairScenario.HORIZONTAL
+                    host.addView(strip, if (horizontal) 320 else 1080, 100)
+                    host.addView(strip.expandedView, 1080, 1000)
+                    strip.composing = true
+                    val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+                    var anchor = 0
+                    for (count in listOf(6, 20, 21, 22)) {
+                        val (source, rows) = requireNotNull(frames.poll(5, TimeUnit.SECONDS)) { "$raw missing page $count" }
+                        assertEquals(raw, source)
+                        assertEquals(candidates.take(count).map { it.getString("id") }, rows.map { it.id })
+                        strip.setRetryablePagination(model.retryablePageLoader("7"), raw)
+                        strip.submit(rows.map { row -> ImeCandidateStrip.Item(row.text, { model.choose(row) },
+                            identity = ImeCandidateIdentity(row.text, "actor:${row.id}", row.id, row.revision)) },
+                            composition = raw, displayFrame = true)
+                        if (count == 6 && !horizontal) strip.setExpanded(true)
+                        repeat(2) {
+                            host.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(1100, View.MeasureSpec.EXACTLY))
+                            host.layout(0, 0, 1080, 1100)
+                            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+                        }
+                        if (horizontal) {
+                            assertEquals("$raw anchor at $count", anchor, scroll.scrollX)
+                            scroll.scrollTo(100000, 0); drain()
+                            assertTrue("$raw extent at $count", scroll.scrollX > anchor)
+                            anchor = scroll.scrollX
+                        }
+                    }
+                    assertNull(model.retryablePageLoader("7"))
+                    val last = if (horizontal) strip.findViewWithTag<TextView>("ime-cand-21")
+                        else strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-21")
+                    assertEquals(single, last.text.toString())
+                    if (scenario == PairScenario.RAPID_SELECTION) editor.receiptGate = receipt
+                    assertTrue(last.performClick())
+                    if (scenario == PairScenario.RAPID_SELECTION) {
+                        assertEquals(true, editor.receiptReady.poll(5, TimeUnit.SECONDS))
+                        assertTrue(last.performClick())
+                        assertTrue(strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-18").performClick())
+                        receipt.complete(Unit)
+                    }
+                    val (remaining, next) = requireNotNull(frames.poll(5, TimeUnit.SECONDS))
+                    assertEquals(raw.drop(1), remaining)
+                    assertEquals(listOf("201"), next.map { it.id })
+                    assertEquals(single, editor.text)
+                    assertEquals(1, editor.writes)
+                    assertEquals(-1, model.draftCursor)
+                    if (scenario == PairScenario.RAPID_SELECTION) {
+                        // This valid choice is queued behind both stale taps.
+                        model.choose(next.single())
+                        assertEquals(true, editor.receiptReady.poll(5, TimeUnit.SECONDS))
+                        assertEquals(listOf("122", "201"), locks.toList())
+                        assertEquals(single + "余", editor.text)
+                        assertEquals(2, editor.writes)
+                    }
+                }
+            } finally {
+                releasePage.complete(Unit)
+                receipt.complete(Unit)
+                model.close().get(5, TimeUnit.SECONDS)
+            }
+        }
     }
 
     @Test fun finitePageUsesRealChildrenAcrossRepeatedHorizontalAndExpansionLayouts() {
@@ -545,6 +738,130 @@ class ImeCandidateRaceTest {
             }
             assertTrue(model.isEmpty())
         } finally { model.shutdown(); drain() }
+    }
+
+    @Test fun abbreviatedPinyinSeparatesInitialsAndMapsSyntheticBoundaries() {
+        for (raw in listOf("nh", "wj", "zg")) {
+            val expected = "${raw[0]}'${raw[1]}"
+            assertEquals(expected.replace('\'', ' '), nativePinyinPreedit(raw))
+            for (preedit in listOf(raw, nativePinyinPreedit(raw))) {
+                val display = ImePinyinDisplay.from(raw, preedit)
+                assertEquals(expected, display.text)
+                assertEquals(listOf(0, 1, 1, 2), (0..display.text.length).map(display::hit))
+                assertEquals(listOf(0, 1, 3), (0..raw.length).map(display::caret))
+            }
+            val selected = ImePinyinDisplay.from("你$raw", "你$raw")
+            assertEquals("你$expected", selected.text)
+            assertEquals(listOf(0, 1, 2, 2, 3), (0..selected.text.length).map(selected::hit))
+            assertEquals(listOf(0, 1, 2, 4), (0..3).map(selected::caret))
+        }
+    }
+
+    @Test fun abbreviatedPinyinKeepsRetroflexAndManualBoundaries() {
+        for (raw in listOf("zh", "ch", "sh")) {
+            assertEquals(raw, nativePinyinPreedit(raw))
+            assertEquals(raw, ImePinyinDisplay.from(raw, raw).text)
+            val manual = "${raw[0]}'h"
+            assertEquals(manual, nativePinyinPreedit(manual))
+            val display = ImePinyinDisplay.from(manual, manual)
+            assertEquals(manual, display.text)
+            assertEquals((0..3).toList(), (0..3).map(display::hit))
+            assertEquals((0..3).toList(), (0..3).map(display::caret))
+        }
+        for ((raw, expected) in listOf("zhchsh" to "zh'ch'sh", "nh'wj" to "n'h'w'j")) {
+            val preedit = nativePinyinPreedit(raw)
+            assertEquals(expected.replace('\'', ' '), preedit?.replace('\'', ' '))
+            assertEquals(expected, ImePinyinDisplay.from(raw, preedit).text)
+        }
+        val manual = ImePinyinDisplay.from("n'h", "n h")
+        assertEquals("n'h", manual.text)
+        assertEquals((0..3).toList(), (0..3).map(manual::hit))
+        assertEquals((0..3).toList(), (0..3).map(manual::caret))
+    }
+
+    @Test fun mixedInitialsAndFullSyllablesKeepAllDisplayBoundaries() {
+        for ((raw, expected) in listOf(
+            "nhao" to "n'hao", "nhshi" to "n'h'shi", "nihsj" to "ni'h's'j",
+            "zhgshi" to "zh'g'shi", "shjhao" to "sh'j'hao", "xian" to "xian",
+        )) {
+            assertEquals(raw, expected.replace("'", ""))
+            val preedit = nativePinyinPreedit(raw)
+            assertEquals(expected, preedit?.replace(' ', '\''))
+            for (echo in listOf(raw, preedit)) {
+                val display = ImePinyinDisplay.from(raw, echo)
+                assertEquals(raw, expected, display.text)
+                for (cursor in 0..raw.length) assertEquals(raw, cursor, display.hit(display.caret(cursor)))
+            }
+        }
+    }
+
+    @Test fun omittedManualSeparatorsRemainEditableDisplayCharacters() {
+        for ((raw, echo) in listOf("z'h" to "zh", "n''h" to "n h", "ni'hao" to "nihao", "你z'h" to "你zh")) {
+            val display = ImePinyinDisplay.from(raw, echo)
+            assertEquals(raw, display.text)
+            for (cursor in 0..raw.length) {
+                assertEquals(raw, cursor, display.caret(cursor))
+                assertEquals(raw, cursor, display.hit(cursor))
+            }
+        }
+    }
+
+    @Test fun fullLengthSpellingKeepsEveryLetterAndCursorBoundary() {
+        for (length in listOf(128, 129)) {
+            for (raw in listOf("a".repeat(length), "n".repeat(length))) {
+                val expected = raw.toList().joinToString("'")
+                val preedit = nativePinyinPreedit(raw)
+                assertEquals(expected, preedit?.replace(' ', '\''))
+                for (echo in listOf(raw, preedit)) {
+                    val display = ImePinyinDisplay.from(raw, echo)
+                    assertEquals(expected, display.text)
+                    assertEquals(length, display.text.count { it != '\'' })
+                    for (cursor in 0..length) assertEquals(cursor, display.hit(display.caret(cursor)))
+                }
+            }
+        }
+        assertNull(nativePinyinPreedit("a".repeat(130)))
+        assertEquals("a".repeat(130), ImePinyinDisplay.from("a".repeat(130), "a".repeat(130)).text)
+    }
+
+    @Test fun fullCandidatePageRetainsCountAndLastSelectionAfterResize() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        var chosen = -1
+        val items = List(128) { index -> ImeCandidateStrip.Item("词$index", { chosen = index }) }
+        strip.submit(items, composition = "full-page", displayFrame = true)
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+        scroll.scrollTo(100000, 0)
+        layout(strip)
+        assertEquals(128, strip.measuredRowCount)
+        val last = strip.findViewWithTag<TextView>("ime-cand-127")
+        assertEquals("词127", last.text.toString())
+        assertTrue(last.performClick())
+        assertEquals(127, chosen)
+        strip.submit(items.take(16), composition = "short-page", displayFrame = true)
+        layout(strip); layout(strip)
+        assertEquals(16, strip.measuredRowCount)
+        assertEquals(0, scroll.scrollX)
+        strip.submit(items, composition = "full-page-again", displayFrame = true)
+        layout(strip); layout(strip)
+        assertEquals(128, strip.measuredRowCount)
+        scroll.scrollTo(100000, 0)
+        layout(strip)
+        assertEquals("词127", strip.findViewWithTag<TextView>("ime-cand-127").text.toString())
+    }
+
+    @Test fun emptyOrMismatchedPreeditPreservesLiteralTextAndCursor() {
+        for (raw in listOf("nh", "wj", "zg", "hello world", "we’re here", "n'h", "你好😀")) {
+            for (preedit in listOf(null, "", "   ", "other")) {
+                val display = ImePinyinDisplay.from(raw, preedit)
+                assertEquals(raw, display.text)
+                for (cursor in 0..raw.codePointCount(0, raw.length)) {
+                    val index = raw.offsetByCodePoints(0, cursor)
+                    assertEquals(index, display.caret(cursor))
+                    assertEquals(cursor, display.hit(index))
+                }
+            }
+        }
     }
 
     @Test fun segmentedDisplayMapsRawOffsetsAndExpandedWhitespaceMovesToEnd() {

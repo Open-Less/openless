@@ -56,16 +56,30 @@ internal object ImeKeyboardLayouts {
         enterLabel: String,
         composing: Boolean = false,
     ): List<List<ImeKeySpec>> {
-        val content = when (layer) {
-            ImeKeyboardLayer.LETTERS -> lettersRows(letterCase, language, composing)
-            ImeKeyboardLayer.NUMBERS -> numbersRows(enterLabel)
-            ImeKeyboardLayer.SYMBOLS -> symbolsRows()
-        }
         return when (layer) {
-            ImeKeyboardLayer.SYMBOLS -> symbolPage("常用")
-            ImeKeyboardLayer.NUMBERS -> content
-            else -> content + listOf(bottomRow(layer, language, enterLabel))
+            ImeKeyboardLayer.LETTERS -> lettersRows(letterCase, language, composing) + listOf(bottomRow(layer, language, enterLabel))
+            ImeKeyboardLayer.NUMBERS -> numbersRows(enterLabel)
+            ImeKeyboardLayer.SYMBOLS -> symbolQuickPage(enterLabel)
         }
+    }
+
+    fun symbolQuickPage(enterLabel: String): List<List<ImeKeySpec>> {
+        fun row(index: Int, labels: String) = labels.split(' ').mapIndexed { column, label ->
+            ImeKeySpec("symbol_quick_${index}_$column", label, ImeKeyAction.Text(label, literalDecimal = index == 0 || label == "."))
+        }
+        return listOf(
+            row(0, "1 2 3 4 5 6 7 8 9 0"),
+            row(1, "- / ： ； （ ） — “ ”"),
+            listOf(ImeKeySpec("symbol_more", "更多", ImeKeyAction.ToggleSymbols, weight = 1.5f, auxiliary = true)) +
+                row(2, "@ … ~ 、 ？ ！ .") + backspaceKey(),
+            listOf(
+                ImeKeySpec("symbol_return", "返回", ImeKeyAction.ToggleNumbers, weight = 1.65f, auxiliary = true),
+                ImeKeySpec("bottom_comma", "，", ImeKeyAction.Text("，")),
+                ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 4.7f),
+                ImeKeySpec("bottom_period", "。", ImeKeyAction.Text("。")),
+                ImeKeySpec("enter", enterLabel, ImeKeyAction.Enter, weight = 1.65f),
+            ),
+        )
     }
 
     val symbolCategories = listOf("常用", "中", "英", "括号", "货币", "数学", "拼音", "日文")
@@ -86,9 +100,11 @@ internal object ImeKeyboardLayouts {
             val keys = chunk.mapIndexed { column, value -> ImeKeySpec("symbol_page_${row}_$column", value, ImeKeyAction.Text(value)) }
             if (row == 2) listOf(ImeKeySpec("mode_numbers_row3", "123", ImeKeyAction.ToggleSymbols, weight = ROW_TOGGLE_WEIGHT, auxiliary = true)) + keys + backspaceKey() else keys
         }
-        val categories = listOf(ImeKeySpec("mode_numbers", "←", ImeKeyAction.ToggleNumbers, weight = 1.35f)) + symbolCategories.mapIndexed { index, title ->
+        // 分类行只留分类；唯一的返回是右端独立键（回字母键盘），不在顶部快捷行。
+        // ToggleNumbers 在 SYMBOLS 时服务层落 LETTERS（handleEnglishBottomModeToggle）。
+        val categories = symbolCategories.mapIndexed { index, title ->
             ImeKeySpec("symbol_category_$index", when(title) { "常用" -> "◷"; "括号" -> "{}"; "货币" -> "$¥"; "数学" -> "+−"; "拼音" -> "ǎ"; "日文" -> "あ"; else -> title }, ImeKeyAction.ToggleSymbols)
-        }
+        } + listOf(ImeKeySpec("symbol_return", "返回", ImeKeyAction.ToggleNumbers, weight = 1.35f, auxiliary = true))
         return content + listOf(categories)
     }
 

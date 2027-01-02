@@ -103,7 +103,7 @@ class ImeSevenPolishTest {
             assertEquals(1f, content.scaleX); assertEquals(1f, content.scaleY)
         }
     }
-    @Test fun toolTilesAreSmallerSpacedAndUseFlatRoundedCardsInFiveColumns() {
+    @Test fun toolTilesAreSmallerSpacedAndUseFlatRoundedCardsInFourColumns() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get()
             val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{})
@@ -118,13 +118,14 @@ class ImeSevenPolishTest {
             val slot=row.getChildAt(0) as ViewGroup
             val tile=slot.getChildAt(0)
             val density=c.resources.displayMetrics.density
-            assertEquals(5,row.childCount)
+            assertEquals(4,row.childCount)
             assertTrue(tile.width > 0)
-            assertTrue(tile.width <= (62*density).toInt())
-            assertEquals((12*density).toInt(), slot.width-tile.width)
+            val gap = (12*density).toInt()
+            assertTrue(tile.width <= (78*density).toInt() - gap)
+            assertEquals(gap, slot.width-tile.width)
             assertEquals(tile.width, tile.height)
-            assertEquals((12*density).toInt(), row.height-tile.height)
-            val last = row.getChildAt(4)
+            assertEquals(gap, row.height-tile.height)
+            val last = row.getChildAt(3)
             assertEquals(row.width.toFloat(), (slot.left + last.right).toFloat(), 1f)
             repeat(row.childCount) { index ->
                 val cell = row.getChildAt(index) as ViewGroup
@@ -137,12 +138,16 @@ class ImeSevenPolishTest {
                 val bounds = android.graphics.Rect(0,0,card.width,card.height)
                 panel.offsetDescendantRectToMyCoords(card,bounds)
                 assertTrue(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= panel.width && bounds.bottom <= panel.height)
-                // 310bb2458 removed shadows while retaining rounded white cards.
                 assertEquals(0f,card.elevation,0f)
-                val background = card.background as android.graphics.drawable.GradientDrawable
+                val inset = card.background as android.graphics.drawable.InsetDrawable
+                val padding = android.graphics.Rect()
+                inset.getPadding(padding)
+                val edge = (3*density).toInt()
+                assertEquals(android.graphics.Rect(edge,edge,edge,edge),padding)
+                val background = inset.drawable as android.graphics.drawable.GradientDrawable
                 assertEquals(android.graphics.drawable.GradientDrawable.RECTANGLE,background.shape)
-                assertEquals((16*density).toInt().toFloat(),background.cornerRadius,0f)
-                assertEquals(android.graphics.Color.WHITE,background.color!!.defaultColor)
+                assertEquals((12*density).toInt().toFloat(),background.cornerRadius,0f)
+                assertEquals(0xFFF7F7F7.toInt(),background.color!!.defaultColor)
             }
         }
     }

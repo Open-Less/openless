@@ -145,7 +145,7 @@ class ImeNavigationAcceptanceTest {
                 assertTrue(more.isShown)
                 assertEquals(View.GONE, header.findViewWithTag<View>("ime-toolbar-hide").visibility)
                 // No full-width symbol shortcut row may cover the header.
-                assertEquals(View.GONE,panel.findViewWithTag<View>("ime-symbol-shortcuts").visibility)
+                assertNull(panel.findViewWithTag<View>("ime-symbol-shortcuts"))
                 val back=all(emoji).single { it.contentDescription == "返回" }
                 assertTrue(back.isShown)
                 if(route==0) more.performClick() else back.performClick()

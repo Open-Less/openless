@@ -68,7 +68,7 @@ class ImeReferenceSurfaceTest {
             panel.findViewWithTag<View>("ime-key-mode_symbols").performClick()
             assertEquals(ImeKeyAction.ToggleSymbols, actions.last())
             panel.renderKeyboard(ImeKeyboardLayer.SYMBOLS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往", false)
-            panel.findViewWithTag<View>("ime-key-mode_numbers").performClick()
+            panel.findViewWithTag<View>("ime-key-symbol_return").performClick()
             assertEquals(ImeKeyAction.ToggleNumbers, actions.last())
             assertEquals(868, panel.height)
         }
@@ -76,23 +76,30 @@ class ImeReferenceSurfaceTest {
     @Test fun numbersAndSymbolsRetainLiteralActionsAndHaveExplicitReturn() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val context = owner.get(); val actions = mutableListOf<ImeKeyAction>()
-            val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {actions.add(it)}, {}, {false}, {})
+            val literals = mutableListOf<String>()
+            val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {actions.add(it)}, {}, {false}, {}, onLiteral = { literals.add(it) })
             context.setContentView(panel)
             for (layer in listOf(ImeKeyboardLayer.NUMBERS, ImeKeyboardLayer.SYMBOLS)) {
                 panel.renderKeyboard(layer, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往", false)
                 measure(panel)
-                panel.findViewWithTag<View>(if(layer==ImeKeyboardLayer.NUMBERS) "ime-key-mode_numbers" else "ime-symbols-close").performClick()
+                val beforeReturn = actions.size
+                panel.findViewWithTag<View>(if(layer==ImeKeyboardLayer.NUMBERS) "ime-key-mode_numbers" else "ime-key-symbol_return").performClick()
+                assertEquals(beforeReturn + 1, actions.size)
                 assertEquals(ImeKeyAction.ToggleNumbers, actions.last())
                 ImeKeyboardLayouts.rows(layer, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往").flatten().forEach {
                     if (it.action is ImeKeyAction.Text) assertEquals(it.label, it.action.value)
                 }
             }
             val beforeCategory = actions.size
-            panel.findViewWithTag<View>("ime-key-symbol_category_6").performClick()
+            assertTrue(panel.findViewWithTag<View>("ime-key-symbol_more").performClick())
+            assertTrue(panel.findViewWithTag<View>("ime-symbol-tab-拼音").performClick())
             assertEquals(beforeCategory, actions.size)
-            panel.findViewWithTag<View>("ime-key-symbol_page_0_0").performClick()
-            assertEquals(ImeKeyAction.Text("ā"), actions.last())
-            val symbols = ImeKeyboardLayouts.rows(ImeKeyboardLayer.SYMBOLS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往")
+            assertTrue(panel.findViewWithTag<View>("ime-symbol-cell-0").performClick())
+            assertEquals(listOf("ā"), literals)
+            assertEquals(beforeCategory, actions.size)
+            val quick = ImeKeyboardLayouts.rows(ImeKeyboardLayer.SYMBOLS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往")
+            assertEquals("1234567890".map { it.toString() }, quick.first().map { it.label })
+            val symbols = ImeKeyboardLayouts.symbolPage("常用")
             assertEquals(listOf("_", "—", ";", "|", "%", "+", "-", "×", "÷", "="), symbols.first().map {it.label})
             assertEquals(8, symbols.last().count {it.id.startsWith("symbol_category_")})
             for (category in ImeKeyboardLayouts.symbolCategories) {

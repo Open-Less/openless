@@ -30,6 +30,50 @@ class ImeComputerPanelTest {
         panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
     }
 
+    @Test fun failedDirectBatchKeepsOnlyUnconfirmedTextForReview() {
+        val peer = ImeComputerConnection.Target("desktop")
+        for (failure in listOf(ImeComputerConnection.Result.UNKNOWN, ImeComputerConnection.Result.CONNECTION_FAILED,
+            ImeComputerConnection.Result.TEXT_NOT_ALLOWED, ImeComputerConnection.Result.TARGET_UNAVAILABLE)) {
+            val session = ImeComputerStrip.Session(peer)
+            val values = listOf("OK", "甲", "\n", "\b", "乙")
+            session.pending = values.size
+            session.pendingBytes = values.joinToString("").toByteArray().size
+            values.forEachIndexed { index, value ->
+                val result = when (index) {
+                    0 -> ImeComputerConnection.Result.OK
+                    1 -> failure
+                    else -> ImeComputerConnection.Result.CONNECTION_FAILED
+                }
+                assertTrue(session.settle(peer, session.batch, value, true, result))
+            }
+            assertTrue(session.stopped && session.manual)
+            assertFalse(session.appendDraft("more"))
+            assertEquals("甲乙", session.draft)
+            assertEquals(0, session.pending)
+            assertEquals(0, session.pendingBytes)
+        }
+    }
+
+    @Test fun staleReceiptsCannotChangeReplacementDraftOrCounters() {
+        val peer = ImeComputerConnection.Target("desktop")
+        val session = ImeComputerStrip.Session(peer).apply {
+            manual = true
+            draft = "new"
+            pending = 1
+            pendingBytes = 3
+        }
+        val old = ImeComputerConnection.Target(peer.address)
+        assertFalse(session.settle(old, session.batch, "old", true, ImeComputerConnection.Result.UNKNOWN))
+        assertFalse(session.settle(peer, ImeComputerConnection.InputBatch(), "old", false, ImeComputerConnection.Result.OK))
+        assertFalse(session.stopped)
+        assertEquals("new", session.draft)
+        assertEquals(1, session.pending)
+        assertEquals(3, session.pendingBytes)
+        assertTrue(session.settle(peer, session.batch, "new", false, ImeComputerConnection.Result.UNKNOWN))
+        assertEquals("new", session.draft)
+        assertTrue(session.stopped)
+    }
+
     @Test fun manualDraftRejectsUnsendableEditsWithoutChangingPriorText() {
         val session = ImeComputerStrip.Session(null).apply { manual = true }
         assertTrue(session.appendDraft("  "))
@@ -97,6 +141,13 @@ class ImeComputerPanelTest {
             val status = views(panel).firstOrNull { it.tag == "ime-computer-status" }
             assertNotNull("computer strip status must exist", status)
             assertTrue((status as android.widget.TextView).text.toString().contains("配对"))
+            assertNull(panel.computerStrip)
+            panel.explainComputerInputUnavailable()
+            val hint = org.robolectric.shadows.ShadowToast.getLatestToast()
+            assertEquals("请先连接并选择电脑，再输入", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+            panel.explainComputerInputUnavailable()
+            assertSame(hint, org.robolectric.shadows.ShadowToast.getLatestToast())
+            assertNull(panel.computerStrip)
             val link = panel.findViewWithTag<android.widget.TextView>("ime-computer-connect")
             assertEquals("连接电脑", link.text.toString())
             assertTrue(link.performClick())

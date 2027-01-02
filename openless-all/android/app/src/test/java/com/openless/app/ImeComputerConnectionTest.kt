@@ -9,6 +9,23 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class ImeComputerConnectionTest {
+    @Test fun lateReconnectCannotReplaceSelectionOrReopenClosedPanel() {
+        val router = ImeComputerConnection.Router()
+        val first = Fake("first")
+        router.attach(first)
+        val original = router.target.value
+        var active = false
+        val accept = { active && original === router.target.value }
+        assertFalse(router.attach(Fake("first"), accept))
+        assertSame(original, router.target.value)
+        assertFalse(first.closed)
+        active = true
+        router.attach(Fake("second"))
+        val newer = router.target.value
+        assertFalse(router.attach(Fake("third"), accept))
+        assertSame(newer, router.target.value)
+        assertEquals(2, router.targets.value.size)
+    }
     private val client = ImeComputerConnection
     private class Fake(override val address: String, val result: Result = Result.OK) : ImeComputerConnection.Peer {
         var onRequest: (JSONObject) -> Unit = { error("unexpected request") }
@@ -25,6 +42,16 @@ class ImeComputerConnectionTest {
             check(release.await(5, TimeUnit.SECONDS))
             return result
         }
+    }
+
+    @Test fun savedPairingPrefersSuccessfulInterfaceAndKeepsAlternates() {
+        val fp = "ab".repeat(32)
+        val initial = requireNotNull(client.parse("openless-remote://192.168.1.2:8443?pin=012345&fp=$fp&ips=10.1.1.2,fd00::2"))
+        val restored = requireNotNull(client.parse(client.pairingRecord("10.1.1.2:8443", initial)))
+        assertEquals(listOf("10.1.1.2", "192.168.1.2", "fd00::2"), restored.hosts)
+        assertEquals(initial.port, restored.port)
+        assertEquals(initial.pin, restored.pin)
+        assertEquals(initial.fingerprint, restored.fingerprint)
     }
 
     @Test fun manualClipboardRequiresLivePermissionAndChecksBothDirections() = runBlocking {
@@ -202,9 +229,42 @@ class ImeComputerConnectionTest {
         assertNull(client.manual("192.168.1.2?pin=042069", "042069", fp))
     }
 
+    @Test fun cancelledReconnectDoesNotStartAnotherHandshakeStage() {
+        val stages = listOf("tls", "upgrade", "hello", "receive")
+        for (stop in 0..stages.size) {
+            val visited = mutableListOf<String>()
+            val response = JSONObject()
+            val result = client.handshakeWhileSelected({ visited.size < stop },
+                { visited.add("tls") }, { visited.add("upgrade") }, { visited.add("hello") },
+                { visited.add("receive"); response })
+            assertEquals(stages.take(stop), visited)
+            if (stop == stages.size) assertSame(response, result) else assertNull(result)
+        }
+    }
+
+    @Test fun unavailableInterfaceAllowsAnotherTcpAddressButNotTlsRetry() {
+        for (failure in listOf(java.net.SocketException(), java.net.ConnectException(),
+            java.net.NoRouteToHostException(), java.net.SocketTimeoutException())) {
+            val attempts = mutableListOf<Int>()
+            val chosen = (1..3).first { index ->
+                client.tryTcp {
+                    attempts.add(index)
+                    if (index == 1) throw failure
+                }
+            }
+            assertEquals(2, chosen)
+            assertEquals(listOf(1, 2), attempts)
+        }
+        val failure = javax.net.ssl.SSLHandshakeException("synthetic")
+        assertSame(failure, runCatching { client.tryTcp { throw failure } }.exceptionOrNull())
+    }
+
     @Test fun authenticationAndExplicitTextCapabilityAreBothRequired() {
         val reply = JSONObject().put("type", "auth").put("ok", false)
         assertEquals(Result.AUTH_FAILED, client.auth(reply))
+        assertEquals(Result.LOCKED, client.auth(reply.put("reason", "locked")))
+        assertEquals(Result.REVOKED, client.auth(reply.put("reason", "revoked")))
+        assertEquals(Result.AUTH_FAILED, client.auth(reply.put("reason", "bad-pin")))
         assertEquals(Result.UNSUPPORTED, client.auth(reply.put("ok", true)))
         assertEquals(Result.UNSUPPORTED, client.auth(reply.put("commit_text", "true")))
         assertEquals(Result.OK, client.auth(reply.put("commit_text", true)))
@@ -216,6 +276,10 @@ class ImeComputerConnectionTest {
         assertEquals(Result.UNKNOWN, client.ack(ack, "b"))
         assertEquals(Result.OK, client.ack(ack, "a"))
         assertEquals(Result.REJECTED, client.ack(ack.put("ok", false), "a"))
+        assertEquals(Result.TARGET_UNAVAILABLE, client.ack(ack.put("reason", "target-unavailable"), "a"))
+        assertEquals(Result.UNKNOWN, client.ack(ack, "b"))
+        assertEquals(Result.TEXT_NOT_ALLOWED, client.ack(ack.put("reason", "not-authorized"), "a"))
+        assertEquals(Result.UNKNOWN, client.ack(ack, "b"))
         assertEquals(Result.UNKNOWN, client.ack(ack.put("reason", "outcome-unknown"), "a"))
         assertEquals(Result.UNKNOWN, client.ack(ack.put("reason", "duplicate"), "a"))
         assertEquals(Result.UNKNOWN, client.ack(ack.put("ok", "true"), "a"))
@@ -226,9 +290,77 @@ class ImeComputerConnectionTest {
         assertTrue(client.validText("😀".repeat(1024)))
         assertFalse(client.validText("😀".repeat(1024) + "x"))
         assertTrue(client.validText(" "))
+        // A lone Enter is a sendable commit (the peer inserts a line break);
+        // embedded newlines and other controls stay invalid.
+        assertTrue(client.validText("\n"))
+        assertFalse(client.validDraft("\n"))
+        assertTrue(client.validText("\b"))
+        assertFalse(client.validDraft("\b"))
+        assertFalse(client.validText("\b\n"))
+        assertFalse(client.validText("a\bb"))
         listOf("", "  ", "\u3000", "\uD800", "a\nb", "x\u0000", "y\u0085", "z\u2028").forEach {
             assertEquals(Result.INVALID_INPUT, client.sendText(it))
         }
         assertEquals(Result.CONNECTION_FAILED, client.sendText("你好"))
+    }
+
+    @Test fun remoteSpecialKeysStayOrderedWithText() {
+        val keys = listOf("A", 8.toChar().toString(), "B", 10.toChar().toString())
+        checkBatch(keys, Result.OK, keys)
+    }
+
+    @Test fun refusedBackspaceNeverReplaysOrForwardsQueuedEnter() {
+        val keys = listOf(8.toChar().toString(), 10.toChar().toString())
+        checkBatch(keys, Result.TEXT_NOT_ALLOWED, keys.take(1))
+    }
+
+    private fun checkBatch(inputs: List<String>, result: Result, expected: List<String>) {
+        val router = ImeComputerConnection.Router()
+        val peer = Fake("test", result)
+        router.attach(peer)
+        val target = requireNotNull(router.target.value)
+        val batch = ImeComputerConnection.InputBatch()
+        val replies = CountDownLatch(inputs.size)
+        try {
+            for (text in inputs) {
+                assertTrue(router.enqueueBatch(text, target, batch) {
+                    if (it == result) replies.countDown()
+                })
+            }
+            peer.release.countDown()
+            assertTrue(replies.await(5, TimeUnit.SECONDS))
+            assertEquals(expected, peer.writes)
+            assertSame(target, router.target.value)
+        } finally {
+            peer.release.countDown()
+            router.remove(peer)
+        }
+    }
+
+    @Test fun specialKeyRoutesPrioritizeLocalDrafts() {
+        assertEquals(
+            ImeComputerConnection.SpecialKeyRoute.CONSUME_PINYIN,
+            ImeComputerConnection.backspaceRoute(hasPinyin = true, hasDraft = true),
+        )
+        assertEquals(
+            ImeComputerConnection.SpecialKeyRoute.CONSUME_DRAFT,
+            ImeComputerConnection.backspaceRoute(hasPinyin = false, hasDraft = true),
+        )
+        assertEquals(
+            ImeComputerConnection.SpecialKeyRoute.REMOTE_BACKSPACE,
+            ImeComputerConnection.backspaceRoute(hasPinyin = false, hasDraft = false),
+        )
+        assertEquals(
+            ImeComputerConnection.SpecialKeyRoute.CONSUME_PINYIN,
+            ImeComputerConnection.enterRoute(hasPinyin = true, hasDraft = true),
+        )
+        assertEquals(
+            ImeComputerConnection.SpecialKeyRoute.CONSUME_DRAFT,
+            ImeComputerConnection.enterRoute(hasPinyin = false, hasDraft = true),
+        )
+        assertEquals(
+            ImeComputerConnection.SpecialKeyRoute.REMOTE_ENTER,
+            ImeComputerConnection.enterRoute(hasPinyin = false, hasDraft = false),
+        )
     }
 }

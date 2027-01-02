@@ -12,6 +12,29 @@ import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/** The last task owns teardown; no submission can race past it. */
+internal class ImeOcrWorker(private val cleanup: () -> Unit) {
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "OpenLessPpOcr").apply { isDaemon = true }
+    }
+    @Volatile private var closed = false
+
+    @Synchronized fun submit(task: () -> Unit): Boolean {
+        if (closed) return false
+        executor.execute { task() }
+        return true
+    }
+
+    fun checkOpen() = check(!closed) { "OCR worker closed" }
+
+    @Synchronized fun close() {
+        if (closed) return
+        closed = true
+        executor.execute { cleanup() }
+        executor.shutdown()
+    }
+}
+
 /**
  * PP-OCRv6 ONNX adapter (detection DBNet + recognition SVTR/CTC).
  *
@@ -30,25 +53,21 @@ internal class ImePpOcrOnnxEngine(
     private val dictionary: List<String> = readDictionary(context),
 ) : ImeOcrEngine {
 
-    private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "OpenLessPpOcr").apply { isDaemon = true }
-    }
-
-    @Volatile private var detSession: OrtSession? = null
-    @Volatile private var recSession: OrtSession? = null
-
-    override fun close() {
-        executor.shutdown()
+    private var detSession: OrtSession? = null
+    private var recSession: OrtSession? = null
+    private val worker = ImeOcrWorker {
         runCatching { detSession?.close() }
         detSession = null
         runCatching { recSession?.close() }
         recSession = null
     }
 
+    override fun close() = worker.close()
+
     /** Pre-loads the detection/recognition sessions on the worker thread. */
     override fun warmUp() {
         if (!readiness().ready) return
-        runCatching { executor.execute { runCatching { sessions() } } }
+        worker.submit { runCatching { sessions() } }
     }
 
     override fun readiness(): ImeOcrReadiness {
@@ -70,10 +89,10 @@ internal class ImePpOcrOnnxEngine(
             callback(Result.failure(IllegalStateException(readinessMessage(readiness))))
             return
         }
-        executor.execute {
-            val result = runCatching { recognizeBlocking(bitmap) }
-            callback(result)
+        val accepted = worker.submit {
+            callback(runCatching { recognizeBlocking(bitmap) })
         }
+        if (!accepted) callback(Result.failure(IllegalStateException("OCR worker closed")))
     }
 
     private fun recognizeBlocking(bitmap: Bitmap): List<ImeOcrBlock> {
@@ -103,6 +122,7 @@ internal class ImePpOcrOnnxEngine(
 
     /** Loads and caches both ONNX sessions once; reused by [warmUp] and captures. */
     private fun sessions(): Pair<OrtSession, OrtSession> {
+        worker.checkOpen()
         val existingDet = detSession
         val existingRec = recSession
         if (existingDet != null && existingRec != null) return existingDet to existingRec

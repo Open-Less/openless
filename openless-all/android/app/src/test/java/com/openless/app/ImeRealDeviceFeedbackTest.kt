@@ -21,22 +21,30 @@ class ImeRealDeviceFeedbackTest {
     private fun all(v:View):List<View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
     private fun tool(panel:ImeTypingPanel,id:String) { ImeTypingPanel::class.java.getDeclaredMethod("openTool",String::class.java).apply{isAccessible=true}.invoke(panel,id) }
     private fun layout(v:View) { v.measure(View.MeasureSpec.makeMeasureSpec(1080,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(900,View.MeasureSpec.EXACTLY));v.layout(0,0,1080,900) }
-    @Test fun toolbarCapDisablesAddsAndRemovingReenablesThemWithoutOverflow() {
+    @Test fun toolbarCapRejectsAddsAndRemovingAllowsThemWithoutOverflow() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();val prefs=c.getSharedPreferences("openless_ime_ui",0)
             val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{})
             val panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{},{},{false},{})
             c.setContentView(panel);layout(panel);tool(panel,"customize")
             fun draft() = ImeToolbarConfig.labels.keys.filter { panel.findViewWithTag<View>("ime-toolbar-slot-$it") != null }
-            repeat(20) {
-                val visible=draft()
-                all(panel).firstOrNull{it.tag?.toString()?.startsWith("ime-toolbar-option-")==true && it.tag.toString().removePrefix("ime-toolbar-option-") !in visible && it.isEnabled}?.performClick()
-            }
-            assertEquals(ImeToolbarConfig.MAX_VISIBLE,draft().size)
             val visible=draft()
-            assertTrue(all(panel).filter{it.tag?.toString()?.startsWith("ime-toolbar-option-")==true && it.tag.toString().removePrefix("ime-toolbar-option-") !in visible}.all{!it.isEnabled})
+            assertEquals(ImeToolbarConfig.MAX_VISIBLE,visible.size)
+            for (id in ImeToolbarConfig.labels.keys - visible.toSet()) {
+                val option = panel.findViewWithTag<View>("ime-toolbar-option-$id")
+                assertEquals("${ImeToolbarConfig.labels.getValue(id)}，工具栏已满，移除一项后可添加",option.contentDescription)
+                assertTrue(option.performClick())
+                assertTrue(all(panel).filterIsInstance<android.widget.TextView>().any { it.text == "工具栏已满，请先移除一项" })
+                assertEquals(visible,draft())
+            }
             panel.findViewWithTag<View>("ime-toolbar-delete-${visible.first()}").performClick()
-            assertTrue(panel.findViewWithTag<View>("ime-toolbar-option-${visible.first()}").isEnabled)
+            assertEquals(visible.drop(1),draft())
+            val removed = visible.first()
+            val option = panel.findViewWithTag<View>("ime-toolbar-option-$removed")
+            assertTrue(option.isEnabled)
+            assertEquals("${ImeToolbarConfig.labels.getValue(removed)}，点按添加",option.contentDescription)
+            assertTrue(option.performClick())
+            assertEquals(visible,draft())
             prefs.edit().putString("ime_toolbar_hidden","").apply()
             assertEquals(ImeToolbarConfig.MAX_VISIBLE,ImeToolbarConfig.visible(prefs).size)
         }
@@ -52,27 +60,37 @@ class ImeRealDeviceFeedbackTest {
             val pager=tools.findViewWithTag<ImeToolPager>("ime-tool-pager")
             val scroll=all(tools).filterIsInstance<HorizontalScrollView>().single()
             val pages=scroll.getChildAt(0) as LinearLayout
-            // 310bb2458 uses a shared header and two rows of five tools.
-            assertEquals((ImeToolbarConfig.tools.size+9)/10,pages.childCount)
+            val commonPages = (ImeToolbarConfig.tools.size+7)/8
+            assertEquals(commonPages+2,pages.childCount)
             val seen = mutableListOf<String>()
             repeat(pages.childCount) { index ->
                 pager.showPage(index,false);layout(panel)
+                assertEquals(index,pager.selectedPage)
+                assertEquals(index*scroll.width,scroll.scrollX)
+                if (index >= commonPages) {
+                    val prefix = if (index == commonPages) "ime-tools-input-" else "ime-tools-keyboard-form-"
+                    val viewport = pages.getChildAt(index) as ViewGroup
+                    assertEquals(scroll.width,viewport.width)
+                    val grid = viewport.getChildAt(0) as ViewGroup
+                    assertEquals(2,grid.childCount)
+                    repeat(2) { assertEquals(4,(grid.getChildAt(it) as ViewGroup).childCount) }
+                    assertTrue(all(grid).any { (it.tag as? String)?.startsWith(prefix) == true && it.isShown })
+                    return@repeat
+                }
                 val page=pager.findViewWithTag<LinearLayout>("ime-tool-page-$index")
                 assertEquals(scroll.width,page.width)
                 assertEquals(2,page.childCount)
-                assertEquals(index,pager.selectedPage)
-                assertEquals(index*scroll.width,scroll.scrollX)
                 repeat(2) { rowIndex ->
                     val row = page.getChildAt(rowIndex) as ViewGroup
-                    assertEquals(5,row.childCount)
+                    assertEquals(4,row.childCount)
                     assertTrue(row.height > 0)
                     assertTrue(row.top >= page.paddingTop && row.bottom <= page.height-page.paddingBottom)
                     if (rowIndex > 0) assertTrue(page.getChildAt(rowIndex-1).bottom <= row.top)
-                    repeat(5) { column ->
+                    repeat(4) { column ->
                         val slot = row.getChildAt(column) as ViewGroup
                         assertTrue(slot.left >= 0 && slot.right <= row.width)
                         if (column > 0) assertTrue(row.getChildAt(column-1).right <= slot.left)
-                        val itemIndex = index*10+rowIndex*5+column
+                        val itemIndex = index*8+rowIndex*4+column
                         assertEquals(if (itemIndex < ImeToolbarConfig.tools.size) 1 else 0,slot.childCount)
                         if (slot.childCount == 1) {
                             val tile = slot.getChildAt(0)

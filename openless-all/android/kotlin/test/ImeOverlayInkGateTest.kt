@@ -67,4 +67,15 @@ class ImeOverlayInkGateTest {
         assertFalse(gate.armed)
         assertFalse(gate.claiming)
     }
+
+    @Test fun aReservedUpSwipeEndsInkForTheRestOfThatStream() {
+        // The gate must not stay armed and retry claim() on every later sample:
+        // a reserved up-swipe belongs to the key from the moment it is decisive,
+        // so ink can never steal a drag the key is already committing.
+        gate.begin(0, 100f, 100f, eligible = true, upSwipe = true)
+        assertFalse(gate.claim(102f, 40f, keyOwnsStream = true))
+        assertFalse(gate.armed)
+        assertFalse(gate.claim(150f, 40f, keyOwnsStream = true))
+        assertFalse(gate.claiming)
+    }
 }

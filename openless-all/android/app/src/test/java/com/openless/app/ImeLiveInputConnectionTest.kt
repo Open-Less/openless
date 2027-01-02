@@ -70,13 +70,26 @@ class ImeLiveInputConnectionTest {
             shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS)
             strip.measure(android.view.View.MeasureSpec.makeMeasureSpec(400,android.view.View.MeasureSpec.EXACTLY),android.view.View.MeasureSpec.makeMeasureSpec(40,android.view.View.MeasureSpec.EXACTLY));strip.layout(0,0,400,40)
             val button=strip.findViewWithTag<android.view.View>("ime-cand-0")
-            val event=android.view.MotionEvent.obtain(0,0,android.view.MotionEvent.ACTION_DOWN,10f,10f,0)
-            button.dispatchTouchEvent(event);event.recycle()
+            // The strip owns the display lease; a child-only click bypasses it.
+            val bounds = android.graphics.Rect()
+            button.getDrawingRect(bounds)
+            strip.offsetDescendantRectToMyCoords(button, bounds)
+            fun touch(action: Int) {
+                val event = android.view.MotionEvent.obtain(0, 0, action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                try { assertTrue(strip.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+            touch(android.view.MotionEvent.ACTION_DOWN)
+            touch(android.view.MotionEvent.ACTION_UP)
+            assertEquals(1,old);assertEquals(0,replacement)
+            touch(android.view.MotionEvent.ACTION_DOWN)
             strip.submit(listOf(ImeCandidateStrip.Item("你好",{replacement++})))
             shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS)
             assertSame(button,strip.findViewWithTag<android.view.View>("ime-cand-0"))
-            button.performClick();assertEquals(1,old);assertEquals(0,replacement)
-            button.performClick();assertEquals(1,replacement)
+            touch(android.view.MotionEvent.ACTION_UP)
+            // The original grant was revoked; neither callback may win this tap.
+            assertEquals(1,old);assertEquals(0,replacement)
+            assertSame(button,strip.findViewWithTag<android.view.View>("ime-cand-0"))
+            button.performClick();assertEquals(1,old);assertEquals(1,replacement)
         }finally{activity.pause().stop().destroy()}
     }
     @Test fun translationCompositionUnderlinesReplacesWithoutDuplicationAndConfirmsOnce() {

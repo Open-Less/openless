@@ -64,17 +64,19 @@ class ImeC4PhrasesTest {
 
     @Test fun tabsEllipsisAndPastePreservePayload() = withPanel {
         val card = view("clip-item-0") as TextView
-        assertEquals(2, card.maxLines)
-        // Grapheme-safe preview fitting (ImeGraphemeText.preview) replaced
-        // native ellipsizing so a transformation-preserved emoji cluster can
-        // never be cut mid-cluster; the card text itself carries the cut + ellipsis.
+        assertEquals(3, card.maxLines)
+        // The logical preview preserves line breaks; width fitting is grapheme-safe.
         assertNull(card.ellipsize)
-        // The preview is truncated before TextView lays it out.
-        assertEquals(text.trim().replace('\n', ' ').take(96) + "…", card.text.toString())
+        assertEquals(text.lines().take(3).joinToString("\n") + "…", card.text.toString())
         click("clip-item-0"); click("tab-phrases"); click("phrase-add")
         assertEquals(listOf<String?>(null), edits)
         click("tab-clips"); assertTrue(view("tab-clips").isSelected)
         assertEquals(listOf(text), pasted)
+        val singleLine = text.replace("\n", "")
+        panel.render(2, listOf(singleLine)); layout()
+        assertEquals(singleLine.take(96) + "…", (view("clip-item-0") as TextView).text.toString())
+        click("clip-item-0")
+        assertEquals(listOf(text, singleLine), pasted)
     }
 
     @Test fun historyRetainsNewestTwoHundredAndSwipeDeletesPersistently() {

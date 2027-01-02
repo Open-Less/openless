@@ -50,6 +50,22 @@ class NativePinyinPreeditTest {
     }
 }
 
+/** A private-panel document has no host composition span; its confirmed commit
+ *  must retire the typed draft instead of leaving a residue that blocks Send. */
+class ImeLocalDraftRetireTest {
+    @Test fun panelOwnedCommitClearsTheWholeTypedDraft() {
+        assertEquals("", retireLocalDraft("nihao", 0, true))
+        assertEquals("", retireLocalDraft("nihao", 5, true))
+        assertEquals("", retireLocalDraft("", 0, true))
+    }
+
+    @Test fun hostCommitStillHonorsTheConsumedPrefix() {
+        assertEquals("hao", retireLocalDraft("nihao", 2, false))
+        assertEquals("", retireLocalDraft("nihao", 5, false))
+        assertEquals("", retireLocalDraft("nihao", 99, false))
+    }
+}
+
 /** Requires host JNI cdylib via IME_LIVE_JNI_LIBRARY; otherwise standard Gradle tests skip it.
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
@@ -134,6 +150,176 @@ class ImeLiveSessionTest {
             assertEquals(1, h.editor.writes)
             assertEquals("你好", h.editor.text)
         } finally { h.model.close() }
+    }
+
+    @Test fun nativeOlxWeatherUpdatesEachKeyThroughJni() {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        val h = Harness(nativeDir = dir, personalization = false)
+        try {
+            val raw = "jintiantianqihenhao"
+            val leaders = mapOf(9 to "今天体", 13 to "今天天气", 19 to "今天天气很好")
+            for ((index, key) in raw.withIndex()) {
+                val prefix = raw.take(index + 1)
+                h.model.input(key.toString())
+                val rows = h.settledView { it.first == prefix && it.second.isNotEmpty() }.second
+                leaders[prefix.length]?.let { expected ->
+                    assertEquals(prefix, expected, rows.first().text)
+                    assertEquals(prefix, prefix.length, rows.first().consumeEnd)
+                }
+                assertEquals(prefix, 0, h.editor.writes)
+            }
+            assertTrue(h.decoded.isEmpty())
+        } finally { h.model.close() }
+    }
+
+    @Test fun nativeOlxRetypedWeatherRejectsOldGrantThroughJni() {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        val h = Harness(nativeDir = dir, personalization = false)
+        try {
+            val raw = "jintiantianqi"
+            h.model.input(raw)
+            val old = h.settledView { it.first == raw && it.second.isNotEmpty() }.second.first()
+            assertEquals("今天天气", old.text)
+            h.model.backspace()
+            h.settledView { it.first == raw.dropLast(1) && it.second.isNotEmpty() }
+            h.model.input(raw.takeLast(1))
+            val current = h.settledView { it.first == raw && it.second.isNotEmpty() }.second.first()
+            assertEquals(old.text, current.text)
+            assertTrue(old.revision != current.revision)
+            h.model.choose(old)
+            h.settledView { it.first == raw && it.second.firstOrNull()?.revision == current.revision }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(current)
+            h.await { it.first.isEmpty() && h.editor.text == "今天天气" }
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
+    @Test fun nativeOlxLongSentencesKeepWholeFirstThroughJni() {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        for ((raw, expected) in listOf("woxiangqubeijing" to "我想去北京", "jintiantianqihenhao" to "今天天气很好")) {
+            val h = Harness(nativeDir = dir, personalization = false)
+            try {
+                h.model.input(raw)
+                val rows = h.settledView { it.first == raw && it.second.isNotEmpty() }.second
+                assertEquals(expected, rows.first().text)
+                assertEquals(raw.length, rows.first().consumeEnd)
+                val prefix = rows[1]
+                assertTrue(expected.startsWith(prefix.text))
+                assertTrue(prefix.consumeEnd in 1 until raw.length)
+                assertEquals(0, h.editor.writes)
+                assertTrue(h.decoded.isEmpty())
+                h.model.choose(rows.first())
+                h.await { it.first.isEmpty() && h.editor.text == expected }
+                assertEquals(1, h.editor.writes)
+            } finally { h.model.close() }
+        }
+    }
+
+    @Test fun nativeOlxPrefixChoicesPreservesTailThroughJni() {
+        verifyPrefixChoices(useSpace = false)
+        verifyPrefixChoices(useSpace = true)
+    }
+
+    private fun verifyPrefixChoices(useSpace: Boolean) {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        for ((raw, top, tails) in listOf(
+            Triple("woxiangqubeijing", listOf("我想去北京", "我想去", "我想"), listOf("beijing", "qubeijing")),
+            Triple("jintiantianqihenhao", listOf("今天天气很好", "今天天气", "今天天"), listOf("henhao", "qihenhao"))
+        )) for ((offset, tail) in tails.withIndex()) {
+            val choice = offset + 1
+            val h = Harness(nativeDir = dir, personalization = false)
+            try {
+                h.model.input(raw)
+                val rows = h.settledView { it.first == raw && it.second.isNotEmpty() }.second
+                assertEquals(raw, top, rows.take(3).map { it.text })
+                assertEquals(tail, raw.drop(rows[choice].consumeEnd))
+                h.model.choose(rows[choice])
+                // Native grants commit their consumed span; only private segment rows defer the write.
+                val rest = h.settledView { it.first == tail && it.second.isNotEmpty() }.second
+                assertEquals(top[choice], h.editor.text)
+                assertEquals(1, h.editor.writes)
+                assertEquals(rest.map { it.text }.toString(), top[0].removePrefix(top[choice]), rest.first().text)
+                if (useSpace) h.model.space() else h.model.choose(rest.first())
+                h.await { it.first.isEmpty() && h.editor.text == top[0] }
+                assertEquals(2, h.editor.writes)
+                assertTrue(h.decoded.isEmpty())
+            } finally { h.model.close() }
+        }
+    }
+
+    @Test fun nativeOlxScrollKeepsLastGrantThroughJni() {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        val h = Harness(nativeDir = dir, personalization = false)
+        try {
+            h.model.input("yi")
+            var rows = h.settledView { it.first == "yi" && it.second.isNotEmpty() }.second
+            assertEquals(6, rows.size)
+            var pages = 0
+            while (true) {
+                val load = h.model.nextPageLoader() ?: break
+                val previous = rows
+                load(); load()
+                rows = h.settledView { it.first == "yi" && it.second.size > previous.size }.second
+                assertEquals(previous, rows.take(previous.size))
+                assertEquals(rows.size, rows.distinctBy { it.id }.size)
+                assertEquals(rows.size, rows.distinctBy { it.text }.size)
+                check(++pages <= 16)
+            }
+            assertEquals(16, pages)
+            assertEquals(377, rows.size)
+            assertEquals("𬺈", rows.last().text)
+            h.model.choose(rows.last())
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals("𬺈", h.editor.text)
+            assertTrue(h.decoded.isEmpty())
+        } finally { h.model.close() }
+    }
+
+    @Test fun nativeOlxNumberSwitchFlushesPendingLettersOnlyOnce() {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        val h = Harness(nativeDir = dir, personalization = false)
+        try {
+            for (letter in "nihao") h.model.input(letter.toString())
+            val first = h.model.finishPinyinForSwitch()
+            val second = h.model.finishPinyinForSwitch()
+            assertTrue(first.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(second.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals("nihao", h.editor.text)
+        } finally { h.model.close() }
+    }
+
+    @Test fun nativeOlxFilteredFrontAndWholeWordDeltasThroughJni() {
+        val dir = System.getenv("IME_PAGE_OLX")
+        assumeTrue("Requires staged OLX files", !dir.isNullOrBlank())
+        for ((raw, word, tail) in listOf(Triple("ai", "毐", ""), Triple("can", "粲", ""),
+            Triple("he", "荷", ""), Triple("aa", "锕", "a"), Triple("yizhi", "遗址", ""))) {
+            val h = Harness(nativeDir = dir, personalization = false)
+            try {
+                h.model.input(raw)
+                fun rows() = h.settledView { it.first == raw && it.second.isNotEmpty() }.second
+                val front = rows()
+                if (raw != "yizhi") assertEquals(raw, 5, front.size)
+                requireNotNull(h.model.nextPageLoader()) { "$raw cache" }.invoke()
+                val cached = rows()
+                assertTrue(raw, cached.size > front.size && cached.none { it.text == word })
+                requireNotNull(h.model.nextPageLoader()) { "$raw delta" }.invoke()
+                val extended = rows()
+                assertTrue("$raw missing $word: $extended", extended.any { it.text == word })
+                assertTrue(raw, extended.containsAll(cached))
+                h.model.choose(extended.single { it.text == word })
+                h.await { h.editor.writes == 1 && it.first == tail }
+                assertEquals(raw, word, h.editor.text)
+                assertTrue(h.decoded.isEmpty())
+            } finally { h.model.close() }
+        }
     }
 
     @Test fun nativeDisplayKeepsAuthorizedIdAndRealUnconsumedTail() {
@@ -853,6 +1039,7 @@ class ImeLiveSessionTest {
     internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
         partial: (String) -> Map<String, String> = { emptyMap() },
         hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
+        nativeDir: String? = null,
         afterNativeQuery: (String) -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
         published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false, idiomLexiconMode: Boolean = false,
         toolDecoder: ImeLiveDecoder? = null, pageFixture: ((Int) -> CompletableFuture<ImeDecodedPage>)? = null) {
@@ -914,7 +1101,7 @@ class ImeLiveSessionTest {
         },editor,toolDecoder ?: object:ImeLiveDecoder{
             override val predictionsEnabled = predictions
             override fun recordPair(previous: String, word: String) { pairs.add(previous to word) }
-            override val fullPinyinRecall = pinyinRecall != null || nativePack != null || idiomLexiconMode
+            override val fullPinyinRecall = pinyinRecall != null || nativePack != null || nativeDir != null || idiomLexiconMode
             override fun decodePage(raw: String, offset: Int, single: Boolean) =
                 pageFixture?.invoke(offset) ?: super.decodePage(raw, offset, single)
             override fun rankContext(context: String, rows: List<String>) = contextRank(rows)
@@ -929,7 +1116,7 @@ class ImeLiveSessionTest {
             override fun decodeVariant(raw:String):CompletableFuture<List<String>> = if (idiomLexiconMode) CompletableFuture.completedFuture(emptyList()) else decode(raw)
             override fun decodeGlide(raw:String):CompletableFuture<List<String>> = if (idiomLexiconMode) CompletableFuture.completedFuture(emptyList()) else decode(raw)
             override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
-        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,contextEnabled=allowContext,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null)
+        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,contextEnabled=allowContext,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null || nativeDir != null)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
             nativePack?.let { base ->
                 val manifest = JSONObject()
@@ -949,7 +1136,10 @@ class ImeLiveSessionTest {
         init {
             val config = JSONObject().put("dataset", "100").put("replica", "auto").put("asset_dir", lexicon.absolutePath)
             if (nativePack != null) config.put("native_asset_dir", lexicon.absolutePath)
-            model.start(config.toString()); await { it.first == "" }; lexicon.deleteRecursively()
+            if (nativeDir != null) config.put("native_asset_dir", nativeDir)
+            model.start(config.toString())
+            awaitView(if (nativeDir == null) 5 else 60) { it.first == "" }
+            lexicon.deleteRecursively()
         }
         // Real-assets chain: the production Rime decoder (real JVM asset files +
         // production IdiomLexicon) feeds candidates; publication, authorization
@@ -1014,8 +1204,9 @@ class ImeLiveSessionTest {
             views.clear(); model.repaint()
             return await(predicate)
         }
-        fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
-            val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
+        fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean) = awaitView(5, predicate)
+        private fun awaitView(timeoutSeconds: Long, predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
+            val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(timeoutSeconds)
             var last: Pair<String,List<ImeLiveRow>>? = null
             while(System.nanoTime()<until){val value=views.poll(100,TimeUnit.MILLISECONDS)?:continue;last=value;if(predicate(value))return value}
             error("render timeout; last=$last; text=${editor.text}; writes=${editor.writes}; deletes=${editor.deletes}")
@@ -1307,6 +1498,28 @@ class ImeLiveSessionTest {
             h.model.choose(tail.second.first { it.text == "尾巴" })
             h.await { it.first.isEmpty() && h.editor.text == "你尾巴" }
             assertEquals("你尾巴", h.editor.text)
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
+    @Test fun secondCandidateKeepsTailUntilOneVerifiedWrite() {
+        val raw = "woxiangqubeijing"
+        val h = Harness(partial = {
+            if (it == raw) mapOf("我想" to "qubeijing", "我想去" to "beijing") else emptyMap()
+        }, pinyinRecall = { when (it) {
+            raw -> listOf("我想去北京", "我想去背景")
+            "beijing" -> listOf("北京", "背景")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input(raw)
+            val rows = h.await { it.first == raw && it.second.any { row -> row.text == "我想去" } }.second
+            assertEquals(listOf("我想去北京", "我想去", "我想"), rows.take(3).map { it.text })
+            h.model.choose(rows[1])
+            val tail = h.await { it.first == "我想去beijing" && it.second.any { row -> row.text == "北京" } }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(tail.second.first { it.text == "北京" })
+            h.await { it.first.isEmpty() && h.editor.text == "我想去北京" }
             assertEquals(1, h.editor.writes)
         } finally { h.model.close() }
     }

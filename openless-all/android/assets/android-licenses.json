@@ -274,6 +274,26 @@
     },
     {
       "section": "android",
+      "name": "androidx.window:window",
+      "version": "1.5.0",
+      "license": "Apache-2.0",
+      "source": "https://www.apache.org/licenses/LICENSE-2.0",
+      "notices": [
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ]
+    },
+    {
+      "section": "android",
+      "name": "androidx.window:window-core-android",
+      "version": "1.5.0",
+      "license": "Apache-2.0",
+      "source": "https://www.apache.org/licenses/LICENSE-2.0",
+      "notices": [
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ]
+    },
+    {
+      "section": "android",
       "name": "com.google.android.datatransport:transport-api",
       "version": "2.2.1",
       "license": "Apache-2.0",
@@ -507,7 +527,7 @@
     {
       "section": "android",
       "name": "org.jetbrains.kotlinx:kotlinx-coroutines-android",
-      "version": "1.7.3",
+      "version": "1.9.0",
       "license": "Apache-2.0",
       "source": "https://www.apache.org/licenses/LICENSE-2.0",
       "notices": [
@@ -517,7 +537,7 @@
     {
       "section": "android",
       "name": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm",
-      "version": "1.7.3",
+      "version": "1.9.0",
       "license": "Apache-2.0",
       "source": "https://www.apache.org/licenses/LICENSE-2.0",
       "notices": [
@@ -527,7 +547,7 @@
     {
       "section": "android",
       "name": "org.jetbrains.kotlinx:kotlinx-coroutines-play-services",
-      "version": "1.7.3",
+      "version": "1.9.0",
       "license": "Apache-2.0",
       "source": "https://www.apache.org/licenses/LICENSE-2.0",
       "notices": [

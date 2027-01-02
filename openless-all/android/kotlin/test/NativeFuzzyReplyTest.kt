@@ -15,6 +15,12 @@ class NativeFuzzyReplyTest {
     private val response = JSONObject().put("request", "9").put("events", events)
     private fun first() = NativeFuzzyReply.first(response, "9", scope, "zhang", setOf("脏"))
 
+    @Test fun lockedPhraseRequiresFullSpanAndExactUnitCount() {
+        rows.put(row("我先", 7)).put(row("我西安", 7)).put(row("我想", 6))
+        assertEquals(listOf("我先"), NativeFuzzyReply.matching(response, "9", scope, "wo'xian", 2))
+        assertNull(NativeFuzzyReply.matching(response, "8", scope, "wo'xian", 2))
+    }
+
     @Test fun onlyNovelWholeSingleHanLabels() {
         assertEquals("张", first())
         rows.getJSONObject(3).put("consume_end", 5.1)

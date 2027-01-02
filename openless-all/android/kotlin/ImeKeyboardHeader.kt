@@ -142,7 +142,13 @@ internal class ImeKeyboardHeader(
             when {
                 symbol == "⌄" -> ImeIcons.chevron(canvas, iconPaint, width/2f, height/2f, width*.52f)
                 symbol == "⌘" -> {
-                    if (expanded) ImeIcons.chevron(canvas, iconPaint, width/2f, height/2f, width*.52f)
+                    if (expanded) {
+                        val checkpoint = canvas.save()
+                        canvas.rotate(180f, width / 2f, height / 2f)
+                        iconPaint.color = palette.text
+                        ImeIcons.chevron(canvas, iconPaint, width/2f, height/2f, width*.52f)
+                        canvas.restoreToCount(checkpoint)
+                    }
                     else {
                         val bounds = android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat())
                         val radius = minOf(width, height) * .22f

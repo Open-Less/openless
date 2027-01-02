@@ -22,7 +22,7 @@ class ImeF2FloatingTest {
     private fun ViewGroup.click(title: String) {
         val views = ArrayList<View>()
         findViewsWithText(views, title, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
-        views.single { it.contentDescription == title }.performClick()
+        views.single { it.visibility == View.VISIBLE && it.contentDescription == title }.performClick()
     }
     @Test fun railExtendsTouchableBodyAndDockRestoresOpaqueContent() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
@@ -59,8 +59,8 @@ class ImeF2FloatingTest {
             ui.rail.click("语音键盘")
             ui.render("", false, false, true, false, null)
             layout(shell)
-            val mic = (ui.voice.getChildAt(2) as ViewGroup).getChildAt(1)
-            assertEquals((70 * c.resources.displayMetrics.density).toInt(), mic.width)
+            val mic = (ui.voice.getChildAt(0) as ViewGroup).getChildAt(1)
+            assertEquals((78 * c.resources.displayMetrics.density).toInt(), mic.width)
             fun send(action: Int, dx: Float, dy: Float) {
                 val r = android.graphics.Rect()
                 mic.getDrawingRect(r)
@@ -100,15 +100,17 @@ class ImeF2FloatingTest {
             val events = mutableListOf<String>()
             val requests = mutableListOf<org.json.JSONObject>()
             ui.dictate = { events.add(it.target.name); requests.add(org.json.JSONObject().also(it::writeTo)) }
-            ui.delete = { events.add("delete") }; ui.enter = { events.add("enter") }; ui.phrases = { events.add("phrases") }
-            ui.options = { target -> java.util.concurrent.CompletableFuture.completedFuture(listOf(
-                if (target == ImeVoiceSlide.Target.POLISH) ImeFloatingChoice("work", "商务") else ImeFloatingChoice("日本語", "日语")
-            )) }
+            ui.delete = { events.add("delete") }; ui.enter = { events.add("enter") }
+            ui.options = { target -> java.util.concurrent.CompletableFuture.completedFuture(
+                if (target == ImeVoiceSlide.Target.POLISH) listOf(ImeFloatingChoice("work", "商务"), ImeFloatingChoice("daily", "日常"))
+                else listOf(ImeFloatingChoice("日本語", "日语"))
+            ) }
             ui.rail.click("语音键盘"); layout(shell)
             assertEquals(View.INVISIBLE, body.visibility); assertTrue(shell.touchBounds().height() < old.height())
             assertEquals(View.GONE, ui.rail.visibility)
             assertEquals(0, ui.rail.height)
-            val bar = ui.voice.getChildAt(2) as ViewGroup
+            val bar = ui.voice.getChildAt(0) as ViewGroup
+            val picker = bar.getChildAt(5) as ViewGroup
             val mic = bar.getChildAt(1) as ImeVoiceButton
             assertTrue(mic.width > 0)
             assertEquals(mic.width, mic.height)
@@ -119,30 +121,45 @@ class ImeF2FloatingTest {
             }
             fun pick(title: String, name: String) {
                 ui.voice.click(title); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                assertEquals(View.VISIBLE, ui.voice.getChildAt(1).visibility)
-                ui.voice.click(name); assertEquals(View.GONE, ui.voice.getChildAt(1).visibility)
+                assertEquals(View.VISIBLE, picker.visibility)
+                picker.click(name); assertEquals(View.GONE, picker.visibility)
             }
             ui.render("开始",false,false,true,false,null)
-            assertEquals(listOf("常用语", "打字键盘"), side(0)); assertEquals(listOf("退格", "回车"), side(2))
+            layout(shell)
+            assertEquals(listOf("打字键盘", "风格包"), side(0)); assertEquals(listOf("退格", "回车"), side(2))
+            val centers = listOf("回车", "退格", "风格包", "打字键盘").map { title ->
+                val views = ArrayList<View>()
+                bar.findViewsWithText(views, title, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                val button = views.single { it.visibility == View.VISIBLE && it.contentDescription == title }
+                val bounds = android.graphics.Rect()
+                button.getDrawingRect(bounds)
+                bar.offsetDescendantRectToMyCoords(button, bounds)
+                assertFalse("$title must be laid out", bounds.isEmpty)
+                bounds.exactCenterX() to bounds.exactCenterY()
+            }
+            centers.zipWithNext().forEach { (a, b) ->
+                assertTrue("Expected increasing arc centers: $centers", a.first < b.first && a.second < b.second)
+            }
+            val originalBounds = shell.touchBounds()
+            ui.voice.click("风格包"); layout(shell)
+            assertEquals(originalBounds, shell.touchBounds())
+            assertEquals(3, (picker.getChildAt(0) as ViewGroup).childCount)
+            ui.voice.click("返回"); assertEquals(View.GONE, picker.visibility)
+            ui.voice.click("风格包"); pick("润色方式", "商务")
+            assertTrue(events.isEmpty())
             mic.performClick()
+            assertEquals("work", requests.last().getString("styleId"))
             ui.render("实时预览",true,false,false,true,.4f)
             assertEquals("实时预览", ui.voice.contentDescription)
             assertFalse(ui.rail.getChildAt(0).isEnabled)
-            // 录音保持三操作：左列常用语/打字键盘保留可见（禁用态 alpha=.4、点击 no-op）
-            // 加可点的风格包选择键，右列退格/回车收起、翻译选择键接管。
-            assertEquals(listOf("常用语", "打字键盘", "风格包"), side(0)); assertEquals(listOf("翻译"), side(2))
-            val leftDisabled = (bar.getChildAt(0) as ViewGroup)
-            for (i in 0..1) { assertFalse(leftDisabled.getChildAt(i).isEnabled); assertEquals(.4f, leftDisabled.getChildAt(i).alpha, .001f) }
-            val leftEvents = events.toList()
-            (bar.getChildAt(0) as ViewGroup).getChildAt(0).performClick(); (bar.getChildAt(0) as ViewGroup).getChildAt(1).performClick()
-            assertEquals(leftEvents, events)
-            pick("风格包", "商务"); pick("翻译", "日语")
+            assertEquals(listOf("润色"), side(0)); assertEquals(listOf("翻译"), side(2))
+            pick("润色", "日常"); pick("翻译", "日语")
             ui.render("继续录音",true,false,false,true,.5f)
-            assertEquals(listOf("常用语", "打字键盘", "商务"), side(0)); assertEquals(listOf("日语"), side(2))
-            mic.performClick(); assertEquals("work", requests.last().getString("styleId"))
+            assertEquals(listOf("润色"), side(0)); assertEquals(listOf("翻译"), side(2))
+            mic.performClick(); assertEquals("daily", requests.last().getString("styleId"))
             assertEquals("日本語", requests.last().getString("imeTranslationTarget"))
             ui.render("处理中",false,true,false,true,null)
-            assertEquals(listOf("常用语", "打字键盘", "商务"), side(0)); assertEquals(listOf("日语"), side(2))
+            assertEquals(listOf("润色"), side(0)); assertEquals(listOf("翻译"), side(2))
             ui.render("完成",false,false,true,false,null)
             ui.render("再次录音",true,false,false,true,null); ui.voice.click("翻译"); mic.performClick()
             assertFalse(requests.last().has("imeTranslationTarget")); assertFalse(requests.last().has("styleId"))
@@ -151,9 +168,7 @@ class ImeF2FloatingTest {
             assertTrue(requests.last().getBoolean("imeFloatingPolish"))
             ui.render("完成",false,false,true,false,null)
             ui.voice.click("退格"); ui.voice.click("回车")
-            assertEquals(listOf("POLISH", "TRANSLATE", "TRANSLATE", "POLISH", "delete", "enter"), events)
-            ui.voice.click("常用语"); layout(shell); assertEquals("phrases", events.last()); assertEquals(View.VISIBLE, body.visibility)
-            ui.rail.click("语音键盘"); layout(shell)
+            assertEquals(listOf("POLISH", "TRANSLATE", "POLISH", "POLISH", "delete", "enter"), events)
             ui.voice.click("打字键盘"); layout(shell); assertEquals(View.VISIBLE, body.visibility); assertEquals(old, shell.touchBounds())
         }
     }

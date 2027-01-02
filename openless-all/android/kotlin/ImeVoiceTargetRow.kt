@@ -1,6 +1,5 @@
 package com.openless.app
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
@@ -12,7 +11,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** The visible, scaled child rectangles ARE the hit rectangles; gaps are never actions. */
+/** The visible child rectangles ARE the hit rectangles; gaps are never actions. */
 internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalette, english: Boolean, compact: Boolean = false) : LinearLayout(context) {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val titles = if (english) listOf("Polish", "Cancel", "Translate", "Hold")
@@ -24,21 +23,21 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
         clipChildren = false
         clipToPadding = false
         layoutDirection = LAYOUT_DIRECTION_LTR
-        setPadding(dp(6), dp(3), dp(6), dp(3))
+        setPadding(0, dp(6), 0, dp(6))
         titles.forEachIndexed { index, title ->
             addView(TextView(context).apply {
                 tag = "ime-voice-target-$index"
                 text = title
                 isSingleLine = true
-                textSize = if (compact || english) 16f else 19f
+                textSize = 16f
                 includeFontPadding = false
-                setAutoSizeTextTypeUniformWithConfiguration(10, if (compact || english) 16 else 19, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                setAutoSizeTextTypeUniformWithConfiguration(11, if (compact) 14 else 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 gravity = Gravity.CENTER
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 contentDescription = title
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                setMargins(dp(6), dp(2), dp(6), dp(2))
+                setMargins(dp(5), 0, dp(5), 0)
             })
         }
         select(ImeVoiceSlide.Target.NORMAL)
@@ -71,26 +70,14 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
     }
 
     fun select(target: ImeVoiceSlide.Target) {
-        val motion = ValueAnimator.areAnimatorsEnabled()
         for (i in 0..3) (getChildAt(i) as TextView).apply {
             val selected = target.ordinal == i + 1
-            val color = when (i) {
-                0 -> Color.rgb(99, 80, 153)
-                1 -> Color.rgb(172, 53, 64)
-                2 -> Color.rgb(38, 99, 146)
-                else -> Color.rgb(35, 114, 78)
-            }
-            // No looping/pulsing animation. Reduced Motion uses only color/weight changes.
-            // Keep a real gutter even in landscape (width grows, dp margins do not).
-            scaleX = if (selected && motion) 1f + minOf(.08f, dp(10).toFloat() / width.coerceAtLeast(1)) else 1f
-            scaleY = if (selected && motion) 1.08f else 1f
+            val color = if (target == ImeVoiceSlide.Target.CANCEL) palette.error else palette.accent
             background = GradientDrawable().apply {
-                cornerRadius = dp(40).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setColor(if (selected) color else palette.key)
-                setStroke(dp(if (selected) 2 else 1), if (selected) Color.WHITE else palette.auxiliary)
             }
             setTextColor(if (selected) Color.WHITE else palette.text)
-            elevation = dp(if (selected) 2 else 0).toFloat()
             isSelected = selected
         }
     }

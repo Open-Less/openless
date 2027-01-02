@@ -47,7 +47,8 @@ class ImeKeyboardModelsTest {
             assertEquals(10, numericRows.flatten().count { it.id.startsWith("number_") })
             assertTrue(numericRows.flatten().none { it.id.startsWith("symbol_category_") })
             val symbols = rows(layer = ImeKeyboardLayer.SYMBOLS, language = language).flatten()
-            assertEquals(ImeKeyboardLayouts.symbolCategories.size, symbols.count { it.id.startsWith("symbol_category_") })
+            assertEquals(1, symbols.count { it.id == "symbol_more" })
+            assertEquals(10, symbols.count { it.id.startsWith("symbol_quick_0_") && (it.action as ImeKeyAction.Text).literalDecimal })
             assertTrue(symbols.none { it.id.startsWith("number_") })
         }
     }

@@ -26,8 +26,8 @@ import org.robolectric.annotation.Config
 /**
  * Photo-input OCR commits often arrive after the capture card has released the
  * IME's input session. The text must be held instead of silently dropped, then
- * land in the original host editor when input restarts; a different editor or
- * an exhausted retry budget must fall back to the clipboard instead.
+ * land when the original connection resumes. A new session or exhausted retry
+ * budget returns the selection to the capture card without copying it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class, manifest = Config.NONE)
@@ -63,9 +63,12 @@ class ImePhotoOcrCommitTest {
             .apply { isAccessible = true }.set(service, info)
     }
 
-    private fun insertOcrOrCopy(service: OpenLessImeService, text: String) {
-        OpenLessImeService::class.java.getDeclaredMethod("insertOcrOrCopy", String::class.java)
-            .apply { isAccessible = true }.invoke(service, text)
+    private val results = mutableListOf<ImePhotoCaptureBus.CommitResult>()
+
+    private fun commitPhotoOcr(service: OpenLessImeService, text: String) {
+        val complete: (ImePhotoCaptureBus.CommitResult) -> Unit = { results.add(it) }
+        OpenLessImeService::class.java.getDeclaredMethod("commitPhotoOcr", String::class.java, Function1::class.java)
+            .apply { isAccessible = true }.invoke(service, text, complete)
     }
 
     private fun editorInfo(pkg: String, id: Int) = EditorInfo().apply {
@@ -87,7 +90,8 @@ class ImePhotoOcrCommitTest {
         setField(service, "photoCaptureTicket", ticket)
         setEditorInfo(service, null)
         setConnection(service, null)
-        insertOcrOrCopy(service, "识别文字")
+        commitPhotoOcr(service, "识别文字")
+        assertTrue(results.isEmpty())
         assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
         assertEquals(1, field<Int>(service, "pendingOcrCommitRetries"))
@@ -100,7 +104,23 @@ class ImePhotoOcrCommitTest {
         service.getSystemService(ClipboardManager::class.java)?.primaryClip
             ?.getItemAt(0)?.text?.toString()
 
-    @Test fun pendingOcrCommitLandsInSameEditorWhenInputRestarts() {
+    @Test fun newInputSessionReturnsPendingOcrEvenForSameEditor() {
+        val service = buildService()
+        val host = Editor(service)
+        queueWhileDetached(service, host)
+        val info = editorInfo("host.pkg", 7)
+        setConnection(service, host)
+        setEditorInfo(service, info)
+        service.onStartInput(info, false)
+
+        assertTrue(host.commits.isEmpty())
+        assertEquals("", host.document.toString())
+        assertEquals(listOf(ImePhotoCaptureBus.CommitResult.RETRY), results)
+        assertNull(clipboardText(service))
+        assertNull(field<String>(service, "pendingOcrCommit"))
+    }
+
+    @Test fun pendingOcrCommitLandsInSameEditorWhenConnectionResumes() {
         val service = buildService()
         val host = Editor(service)
         queueWhileDetached(service, host)
@@ -109,8 +129,9 @@ class ImePhotoOcrCommitTest {
         setConnection(service, host)
         val info = editorInfo("host.pkg", 7)
         setEditorInfo(service, info)
-        service.onStartInput(info, false)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
 
+        assertEquals(listOf(ImePhotoCaptureBus.CommitResult.INSERTED), results)
         assertEquals(listOf("识别文字"), host.commits)
         assertEquals("识别文字", host.document.toString())
         assertNull(clipboardText(service))
@@ -130,7 +151,8 @@ class ImePhotoOcrCommitTest {
 
         assertTrue(host.commits.isEmpty())
         assertEquals("", host.document.toString())
-        assertEquals("识别文字", clipboardText(service))
+        assertEquals(listOf(ImePhotoCaptureBus.CommitResult.RETRY), results)
+        assertNull(clipboardText(service))
         assertNull(field<String>(service, "pendingOcrCommit"))
     }
 
@@ -147,11 +169,12 @@ class ImePhotoOcrCommitTest {
         assertTrue(original.commits.isEmpty())
         assertTrue(replacement.commits.isEmpty())
         assertEquals("", replacement.document.toString())
-        assertEquals("识别文字", clipboardText(service))
+        assertEquals(listOf(ImePhotoCaptureBus.CommitResult.RETRY), results)
+        assertNull(clipboardText(service))
         assertNull(field<String>(service, "pendingOcrCommit"))
     }
 
-    @Test fun pendingOcrCommitFallsBackToClipboardAfterRetryBudget() {
+    @Test fun pendingOcrCommitReturnsToCaptureCardAfterRetryBudget() {
         val service = buildService()
         // Keep the ticket's weakly referenced launch connection alive throughout.
         val host = Editor(service)
@@ -160,6 +183,7 @@ class ImePhotoOcrCommitTest {
         // One retry already ran. The 149th must still wait; the 150th resolves.
         main.idleFor(Duration.ofMillis(148 * 200L))
         assertEquals(149, field<Int>(service, "pendingOcrCommitRetries"))
+        assertTrue(results.isEmpty())
         assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
         assertNull(clipboardText(service))
         main.idleFor(Duration.ofMillis(200))
@@ -167,7 +191,8 @@ class ImePhotoOcrCommitTest {
         assertTrue(host.commits.isEmpty())
         assertEquals("", host.document.toString())
 
-        assertEquals("识别文字", clipboardText(service))
+        assertEquals(listOf(ImePhotoCaptureBus.CommitResult.RETRY), results)
+        assertNull(clipboardText(service))
         assertNull(field<String>(service, "pendingOcrCommit"))
     }
 }

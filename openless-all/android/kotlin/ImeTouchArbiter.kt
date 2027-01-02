@@ -59,7 +59,9 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         if (s.state == State.SUPPRESSED) return
         if (s.behavior.cancelOnKeyExit && !sameKey) { suppress(s); return }
         val dx = x - s.x; val dy = y - s.y; val p = s.policy
-        if(!s.behavior.lenientHold && (abs(dx) > p.slop || abs(dy) > p.slop)) s.exceededHoldBudget = true
+        // A small upward roll on release is common when tapping delete repeatedly.
+        val upSlop = if (s.behavior.kind == Kind.DELETE) p.slop * 1.5f else p.slop
+        if (!s.behavior.lenientHold && (abs(dx) > p.slop || dy > p.slop || -dy > upSlop)) s.exceededHoldBudget = true
         if (!inside && s.state != State.POPUP && s.state != State.VOICE) { suppress(s); return }
         when (s.state) {
             State.DELETE_CLEAR -> if (s.multi || clearHit != ClearHit.INSIDE) { suppress(s); return }
@@ -68,7 +70,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
                     s.behavior.kind == Kind.DELETE && -dx >= p.deleteEnter && -dx > abs(dy) * 1.3f -> {
                         s.state = State.DELETE_PREVIEW; feedback(s, "delete")
                     }
-                    s.behavior.kind == Kind.DELETE && -dy > p.slop -> { suppress(s); return }
+                    s.behavior.kind == Kind.DELETE && -dy > upSlop -> { suppress(s); return }
                     s.behavior.cursor && abs(dx) > p.cursorEnter && abs(dx) > abs(dy) * 1.2f -> {
                         s.state = State.CURSOR; s.lastX = x; feedback(s, "cursor")
                     }
@@ -96,7 +98,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
                 clearHit == ClearHit.INSIDE -> {
                     s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
                 }
-                abs(dx) > maxOf(p.slop, -dy) -> { suppress(s); return }
+                // BELOW already checks horizontal bounds; the hint can be offset at the edge.
                 else -> s.state = State.DELETE_APPROACH
             }
             State.VOICE -> effect(s, Action.CHOICE, if (-dy > p.clearEnter) 1 else 0)

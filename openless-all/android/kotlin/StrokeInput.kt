@@ -17,19 +17,19 @@ internal class StrokeInputRepository(context: Context) {
     private val userFrequency = StrokeUserFrequency.strokeCodes(context)
 
     // Confined to the query executor. TSV is in Unicode order, not frequency order.
-    private val strokeEntries by lazy {
+    private val strokeIndex by lazy {
         val counts = appContext.assets.open("stroke-frequency.tsv").bufferedReader().useLines { lines ->
             lines.associate { it.substringBefore('\t') to (it.substringAfter('\t').toLongOrNull() ?: 0L) }
         }
         appContext.assets.open("stroke.dict.tsv").bufferedReader().useLines { lines ->
             lines.map { it.substringBefore('\t') to it.substringAfter('\t') }
-                .sortedByDescending { counts[it.first] ?: 0L }.toList()
+                .sortedByDescending { counts[it.first] ?: 0L }.toList().let(::StrokeIndex)
         }
     }
     private val queryEpoch = AtomicInteger(0)
 
     fun preloadAsync() {
-        executor.execute { runCatching { strokeEntries } }
+        executor.execute { runCatching { strokeIndex } }
     }
 
     fun searchAsync(pattern: String, predictionContext: String, callback: (List<String>) -> Unit) {
@@ -68,26 +68,81 @@ internal class StrokeInputRepository(context: Context) {
     }
 
     internal fun fallbackCandidates(pattern: String): List<String> =
-        strokeMatches(pattern, strokeEntries, MAX_CANDIDATES)
+        strokeIndex.matches(pattern, MAX_CANDIDATES)
 
     private companion object {
         const val MAX_CANDIDATES = 36
     }
 }
 
-/** Exact characters precede longer completions, preserving frequency within both groups. */
-internal fun strokeMatches(pattern: String, entries: List<Pair<String, String>>, limit: Int): List<String> {
-    if (pattern.isEmpty() || limit <= 0 || pattern.any { it !in "hspnz*" }) return emptyList()
-    val exact = linkedSetOf<String>()
-    val longer = linkedSetOf<String>()
-    for ((word, code) in entries) {
-        if (code.length != pattern.length && longer.size >= limit) continue
-        if (!strokeCodeMatches(pattern, code)) continue
-        if (code.length == pattern.length) exact += word else longer += word
-        if (exact.size == limit) break
+/** Both exact and completion scans follow frequency order (the bit number). */
+internal class StrokeIndex(private val entries: List<Pair<String, String>>) {
+    // Bound memory independently of the longest code; verify remaining strokes on survivors.
+    private val positions = Array(8) { Array(5) { java.util.BitSet(entries.size) } }
+
+    // Short prefixes have many completions but often very few exact matches.
+    private val exactLengths = Array(positions.size) { java.util.BitSet(entries.size) }
+    private val rows = java.util.BitSet(entries.size)
+    private val exactRows = java.util.BitSet(entries.size)
+
+    init {
+        entries.forEachIndexed { row, (_, code) ->
+            if (code.length in 1..exactLengths.size) exactLengths[code.length - 1].set(row)
+            for (i in 0 until minOf(code.length, positions.size)) {
+                val key = "hspnz".indexOf(code[i])
+                if (key >= 0) positions[i][key].set(row)
+            }
+        }
     }
-    return (exact + longer).take(limit)
+
+    // The repository uses one query executor; guard reusable scratch for other callers too.
+    @Synchronized
+    fun matches(pattern: String, limit: Int): List<String> {
+        if (pattern.isEmpty() || limit <= 0 || pattern.any { it !in "hspnz*" }) return emptyList()
+        rows.set(0, entries.size)
+        for (i in 0 until minOf(pattern.length, positions.size)) {
+            if (pattern[i] != '*') rows.and(positions[i]["hspnz".indexOf(pattern[i])])
+        }
+        if (pattern.length <= exactLengths.size) {
+            exactRows.clear()
+            exactRows.or(exactLengths[pattern.length - 1])
+            exactRows.and(rows)
+            val result = linkedSetOf<String>()
+            collect(exactRows, pattern, limit, result)
+            if (result.size < limit) {
+                rows.andNot(exactRows)
+                collect(rows, pattern, limit, result)
+            }
+            return result.toList()
+        }
+
+        val exact = linkedSetOf<String>()
+        val longer = linkedSetOf<String>()
+        var row = rows.nextSetBit(0)
+        while (row >= 0) {
+            val (word, code) = entries[row]
+            row = rows.nextSetBit(row + 1)
+            if (code.length != pattern.length && longer.size >= limit) continue
+            if (!strokeCodeMatches(pattern, code)) continue
+            if (code.length == pattern.length) exact += word else longer += word
+            if (exact.size == limit) break
+        }
+        return (exact + longer).take(limit)
+    }
+
+    private fun collect(mask: java.util.BitSet, pattern: String, limit: Int, result: MutableSet<String>) {
+        var row = mask.nextSetBit(0)
+        while (row >= 0 && result.size < limit) {
+            val (word, code) = entries[row]
+            // Wildcards do not constrain the bitmap, so shorter codes can survive.
+            if (strokeCodeMatches(pattern, code)) result += word
+            row = mask.nextSetBit(row + 1)
+        }
+    }
 }
+
+internal fun strokeMatches(pattern: String, entries: List<Pair<String, String>>, limit: Int): List<String> =
+    StrokeIndex(entries).matches(pattern, limit)
 
 internal fun filterStrokeEntries(
     pattern: String,

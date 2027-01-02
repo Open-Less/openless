@@ -24,7 +24,7 @@ class ImeWeTypeVisualTest {
         assertEquals(0xFFA5AAB3.toInt(), light.pressed); assertEquals(0xFF343438.toInt(), dark.pressed)
         assertEquals(0xFFB2B6BD.toInt(), light.auxiliary); assertEquals(0xFF3A3A3F.toInt(), dark.auxiliary)
         assertEquals(0xFFD3D5DA.toInt(), light.surface)
-        assertEquals(0xFF1CC58E.toInt(), light.accent); assertEquals(0xFF23C891.toInt(), dark.accent)
+        assertEquals(0xFF2B5EED.toInt(), light.accent); assertEquals(0xFF0A84FF.toInt(), dark.accent)
         assertEquals(0xFFC9CCD1.toInt(), light.gradientEnd); assertEquals(0xFF1D1D20.toInt(), dark.gradientEnd)
         assertEquals(0x4D000000, light.secondaryLabel); assertEquals(0x4DFFFFFF, dark.secondaryLabel)
         assertEquals(16f, light.keyRadius(1080f, 628f), 0f)
@@ -53,10 +53,13 @@ class ImeWeTypeVisualTest {
                 assertEquals(0, bitmap.getPixel(x, voice.top))
                 assertEquals(0, bitmap.getPixel(x, voice.top - 1))
             }
-            val mic = (voice.getChildAt(2) as android.view.ViewGroup).getChildAt(1)
+            val actions = voice.getChildAt(0) as android.view.ViewGroup
+            val mic = (0 until actions.childCount).map { actions.getChildAt(it) }.filterIsInstance<ImeVoiceButton>().single()
             assertTrue(mic.elevation > 0)
             assertEquals(mic.width, mic.height)
-            assertTrue(bitmap.getPixel(voice.left + voice.width / 2, voice.bottom - mic.height / 2) != 0)
+            val bounds = android.graphics.Rect(0, 0, mic.width, mic.height)
+            shell.offsetDescendantRectToMyCoords(mic, bounds)
+            assertTrue(bitmap.getPixel(bounds.centerX(), bounds.centerY()) != 0)
             prefs.edit().clear().commit()
         }
     }

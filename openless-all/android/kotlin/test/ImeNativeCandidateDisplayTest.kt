@@ -5,6 +5,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImeNativeCandidateDisplayTest {
+    @Test fun mergedMenuKeepsVerifiedPrefixesAheadOfAlternativesAfterPaging() {
+        val raw = "woxiangqubeijing"
+        val first = row("1", "我想去北京")
+        val alt = row("2", "我想去背景")
+        val literal = row("0", raw)
+        val bad = row("3", "我想去", 8)
+        val short = row("segment:0", "我想", 7)
+        val word = row("segment:1", "我想去", 9)
+        fun menu(rows: List<JSONObject>) = ImeChineseCandidateOrder.liveMenu(raw, rows,
+            { it.optInt("consume_end", -1) }) { it.getString("text") }
+        val merged = menu(listOf(first, alt, bad, literal, short, word))
+        assertEquals(listOf(first, word, short, literal, alt, bad), merged)
+        assertSame(word, merged[1])
+        assertEquals("beijing", raw.drop(merged[1].getInt("consume_end")))
+        val more = menu(merged + row("4", "我向去北京"))
+        assertEquals(merged.take(4), more.take(4))
+        assertEquals(more, menu(more))
+    }
+
+    @Test fun sentencePrefixesKeepTheirExactGrants() {
+        fun check(raw: String, top: String, alt: String, longer: String, end: Int, short: String, cut: Int) {
+            val first = row("1", top, raw.length)
+            val other = row("2", alt, raw.length)
+            val bad = row("3", longer, end - 1)
+            val a = row("4", short, cut)
+            val b = row("5", longer, end)
+            val ordered = ImeChineseCandidateOrder.nativeMenu(raw, listOf(first, other, bad, a, b))
+            assertEquals(listOf(first, b, a, other, bad), ordered)
+            assertSame(b, ordered[1])
+            assertSame(a, ordered[2])
+        }
+        check("woxiangqubeijing", "我想去北京", "我想去背景", "我想去", 9, "我想", 7)
+        check("jintiantianqihenhao", "今天天气很好", "今天天气很号", "今天天气", 13, "今天天", 11)
+    }
+
     @Test fun firstPageRestoresOnlyAnAuthorizedFirstSyllableAndKeepsTheOtherHandles() {
         for ((raw, end) in listOf("nihao" to 2, "ni'hao" to 3)) {
             val words = listOf("你好", "拟好", "尼好", "泥好", "腻好", "逆好").mapIndexed { i, text ->

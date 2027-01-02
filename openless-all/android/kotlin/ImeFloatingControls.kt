@@ -6,7 +6,8 @@ import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
-import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.openless.app.ImeVoiceSlide.Target
@@ -36,9 +37,7 @@ internal class ImeFloatingControls(private val context: Context, private val col
     var dictate: (ImeFloatingRelease) -> Unit = {}
     var delete: () -> Unit = {}
     var enter: () -> Unit = {}
-    var phrases: () -> Unit = {}
     private var release = ImeFloatingRelease(null, false, null)
-    private var menu: Target? = null
     private var generation = 0
     private var recording = false
     var options: (Target) -> CompletableFuture<List<ImeFloatingChoice>> = { target ->
@@ -65,7 +64,15 @@ internal class ImeFloatingControls(private val context: Context, private val col
         override fun getAccessibilityClassName() = android.widget.ImageButton::class.java.name
         override fun onDraw(canvas: Canvas) {
             paint.color = if (isPressed || isFocused) colors.accent else colors.text
-            ImeIcons.tool(canvas, paint, tag as String, width / 2f, height / 2f, minOf(dp(23), width, height).toFloat())
+            if (id == "brush") {
+                val scale = minOf(width, height) / 48f
+                canvas.save(); canvas.scale(scale, scale)
+                paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.8f
+                canvas.drawRoundRect(17f, 13f, 31f, 21f, 1f, 1f, paint)
+                canvas.drawRoundRect(16f, 21f, 32f, 26f, 1f, 1f, paint)
+                canvas.drawRoundRect(22f, 26f, 26f, 35f, 2f, 2f, paint)
+                canvas.restore()
+            } else ImeIcons.tool(canvas, paint, tag as String, width / 2f, height / 2f, minOf(dp(23), width, height).toFloat())
         }
     }
     private val mode = icon("voice", "语音键盘", switch)
@@ -75,21 +82,31 @@ internal class ImeFloatingControls(private val context: Context, private val col
         isClickable = true; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         addView(mode, dp(48), -1); cell(View(context)); addView(dockButton, dp(48), -1)
     }
-    private val dragSpace = View(context).apply { isClickable = true }
-    fun canDragVoice(localY: Float) = picker.visibility != View.VISIBLE || localY !in picker.top.toFloat()..picker.bottom.toFloat()
-    val voiceHeight get() = dp(if (picker.visibility == View.VISIBLE) 148 else 104)
-    private val voiceSurface = if (colors.dark) 0xFF121416.toInt() else android.graphics.Color.WHITE
-    private val controlSurface = if (colors.dark) 0xFF24282B.toInt() else 0xFFF3F6F7.toInt()
-    private val mic = ImeVoiceButton(context, colors.copy(key = voiceSurface, separator = colors.accent)) {
+    fun canDragVoice(localX: Float) = picker.visibility != View.VISIBLE || localX < actions.left + picker.left
+    val voiceHeight get() = dp(156)
+    private val controlSurface = if (colors.dark) 0xF22A3342.toInt() else 0xF2F2F7FF.toInt()
+    private val edge = if (colors.dark) 0x508597B6 else 0xB0FFFFFF.toInt()
+    private fun glass() = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+        if (colors.dark) intArrayOf(0xF0435064.toInt(), 0xE72A3342.toInt(), 0xF01F2632.toInt())
+        else intArrayOf(0xEFFFFFFF.toInt(), 0xC5F4FAFF.toInt(), 0xDDE4EEFA.toInt())
+    ).apply {
+        shape = GradientDrawable.OVAL
+        setStroke(dp(1), edge)
+    }
+    private val micGlass = glass()
+    private val spectrum = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        gradientType = GradientDrawable.SWEEP_GRADIENT
+        setColors(intArrayOf(0xFF59DFFF.toInt(), 0xFF657EFF.toInt(), 0xFFAC69FF.toInt(),
+            0xFFFF82C4.toInt(), 0xFFFFCE97.toInt(), 0xFF59DFFF.toInt()))
+    }
+    private val mic = ImeVoiceButton(context, colors.copy(key = controlSurface, separator = edge)) {
         if (it == ImeVoiceGesture.TAP) dictate(release)
     }.apply {
-        elevation = dp(3).toFloat()
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(controlSurface)
-        }
+        elevation = dp(4).toFloat()
+        background = micGlass
     }
-    private val common = icon("clipboard", "常用语") { switch(); phrases() }
+    private val brush = icon("brush", "风格包") { tools() }
     private val typing = icon("modes", "打字键盘", switch)
     private val erase = icon("erase", "退格") { delete() }
     private val newline = icon("enter", "回车") { enter() }
@@ -97,107 +114,179 @@ internal class ImeFloatingControls(private val context: Context, private val col
         text = title; contentDescription = title; gravity = Gravity.CENTER; textSize = 14f
         setTextColor(colors.text); background = surface(controlSurface); isFocusable = true
         setPadding(dp(8), 0, dp(8), 0); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
-        setOnClickListener { action() }
+        setOnClickListener { if (isEnabled) action() }
     }
-    private val polish = pill("风格包") { open(Target.POLISH) }
+    private val polish = pill("润色") { open(Target.POLISH) }
     private val translate = pill("翻译") { open(Target.TRANSLATE) }
-    private val choices = row()
-    private val picker = HorizontalScrollView(context).apply {
-        isHorizontalScrollBarEnabled = false; visibility = View.GONE; addView(choices)
+    private val choices = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val picker = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false; visibility = View.GONE; addView(choices)
+        setOnScrollChangeListener { _, _, y, _, _ ->
+            val first = y / unit(51).coerceAtLeast(1)
+            for (i in 0 until choices.childCount) choices.getChildAt(i).translationX = if (i == first) 0f else unit(26).toFloat()
+        }
+    }
+    private val back = pill("←", ::closeMenu).apply {
+        contentDescription = "返回"; textSize = 24f; background = glass(); visibility = View.GONE
     }
     private fun closeMenu() {
-        generation++; menu = null; picker.visibility = View.GONE; choices.removeAllViews()
+        generation++; picker.visibility = View.GONE; back.visibility = View.GONE
+        choices.removeAllViews()
+        for (button in listOf(brush, typing, erase, newline)) button.visibility = if (recording) View.GONE else View.VISIBLE
+        for (button in listOf(polish, translate)) button.visibility = if (recording) View.VISIBLE else View.GONE
+        preview.visibility = if (recording && preview.text.isNotBlank()) View.VISIBLE else View.GONE
+    }
+    private fun showChoices() {
+        closeMenu()
+        for (button in listOf(brush, typing, erase, newline, polish, translate, preview)) button.visibility = View.GONE
+        back.visibility = View.VISIBLE; picker.visibility = View.VISIBLE; picker.scrollTo(0, 0)
+    }
+    private fun choice(label: String, selected: Boolean = false, run: () -> Unit) {
+        val button = pill(label, run).apply {
+            textSize = 13f; maxLines = 1; isSelected = selected
+            setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            if (selected) setTextColor(colors.accent)
+            translationX = if (choices.childCount == 0) 0f else unit(26).toFloat()
+        }
+        choices.addView(button, LinearLayout.LayoutParams(unit(68), unit(46)).apply {
+            if (choices.childCount > 0) topMargin = unit(5)
+        })
+    }
+    private fun tools() {
+        showChoices()
+        choice("悬浮键盘") { typing.performClick() }
+        choice(release.style?.name ?: "润色方式", release.style != null) { open(Target.POLISH) }
+        choice(release.language?.name ?: "翻译语言", release.translate) { open(Target.TRANSLATE) }
     }
     private fun open(target: Target) {
-        val collapse = menu == target
-        closeMenu()
-        if (collapse) return
-        menu = target
-        if (target == Target.TRANSLATE) {
-            release = release.copy(translate = true)
-            translate.setTextColor(colors.accent)
-        }
+        showChoices()
         val token = generation
-        picker.visibility = View.VISIBLE; picker.scrollTo(0, 0)
-        fun status(label: String) { choices.addView(pill(label, ::closeMenu), -2, dp(40)) }
-        status("加载中…")
+        val style = target == Target.POLISH
+        val selected = if (style) release.style else release.language
+        choice("加载中…", run = ::closeMenu)
         options(target).whenComplete { rows, error -> picker.post {
             if (generation != token) return@post
             choices.removeAllViews()
-            if (target == Target.TRANSLATE) {
-                choices.addView(pill("不翻译") {
-                    release = release.copy(translate = false, language = null)
-                    translate.text = "翻译"; translate.contentDescription = "翻译"
-                    translate.setTextColor(colors.text); closeMenu()
-                }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
-            }
-            if (error != null || rows.isNullOrEmpty()) status(if (target == Target.POLISH) "保留当前风格" else "保留当前语言")
+            if (error != null || rows.isNullOrEmpty()) choice("暂无选项", run = ::closeMenu)
             else rows.forEach { option ->
-                val button = pill(option.name) {
-                    if (generation != token) return@pill
-                    if (target == Target.POLISH) release = release.copy(style = option)
-                    else release = release.copy(language = option)
-                    val label = if (target == Target.POLISH) polish else translate
-                    label.text = option.name; label.contentDescription = option.name
-                    closeMenu()
+                val same = option.id == selected?.id
+                choice(option.name, same) {
+                    if (generation == token) {
+                        val next = if (same) null else option
+                        release = if (style) release.copy(style = next)
+                            else release.copy(translate = next != null, language = next)
+                        closeMenu()
+                    }
                 }
-                choices.addView(button, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
             }
         } }
     }
-    private fun side(first: View, second: View, selector: View) = row().apply {
-        orientation = LinearLayout.VERTICAL
+    private var orbitScale = 1f
+    private fun unit(value: Int) = (dp(value) * orbitScale).toInt()
+    private fun orbit(x: Int, y: Int, w: Int = 48, h: Int = 48) =
+        FrameLayout.LayoutParams(unit(w), unit(h), Gravity.LEFT or Gravity.TOP).apply {
+            leftMargin = unit(x)
+            topMargin = unit(y)
+        }
+
+    private fun group(first: View, second: View, selector: TextView) = FrameLayout(context).apply {
         clipChildren = false
         for (button in listOf(first, second, selector)) {
             button.elevation = dp(2).toFloat()
-            button.background = surface(controlSurface)
-            addView(button, LinearLayout.LayoutParams(if (button === selector) -1 else dp(40), dp(40)).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
-            })
+            button.background = glass()
+            addView(button)
         }
+        selector.setPadding(dp(4), 0, dp(4), 0)
+        selector.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         selector.visibility = View.GONE
     }
-    private val actions = row().apply {
+
+    // Fan out around the mic at rest. Keep its hit box fixed across capture transitions.
+    private fun positionTools() {
+        // 148 dp square, scaled from the reference centres on a 340 × 342 canvas.
+        mic.layoutParams = orbit(0, 70, 78, 78)
+        newline.layoutParams = orbit(0, 0)
+        erase.layoutParams = orbit(54, 6)
+        brush.layoutParams = orbit(95, 47)
+        typing.layoutParams = orbit(100, 100)
+        back.layoutParams = orbit(0, 0)
+        picker.layoutParams = orbit(54, 0, 94, 148)
+        polish.layoutParams = orbit(50, 13)
+        translate.layoutParams = orbit(100, 43)
+        preview.layoutParams = orbit(80, 102, 68, 38)
+    }
+    private val preview = TextView(context).apply {
+        visibility = View.GONE
+        gravity = Gravity.CENTER
+        textSize = 13f
+        setTextColor(colors.text)
+        setSingleLine()
+        ellipsize = android.text.TextUtils.TruncateAt.START
+        setPadding(dp(6), 0, dp(6), 0)
+        background = surface(controlSurface, 12)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val actions = object : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val side = minOf(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec), dp(148))
+            val scale = side.toFloat() / dp(148)
+            if (scale != orbitScale) {
+                orbitScale = scale
+                positionTools()
+            }
+            val exact = MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY)
+            super.onMeasure(exact, exact)
+        }
+    }.apply {
         clipChildren = false
-        cell(side(common, typing, polish)); addView(mic, dp(70), dp(70)); cell(side(erase, newline, translate))
+        addView(group(typing, brush, polish))
+        addView(mic)
+        addView(group(erase, newline, translate))
+        addView(preview)
+        addView(back); addView(picker)
+        positionTools()
     }
     val voice = row().apply {
         tag = "ime-floating-voice"; orientation = LinearLayout.VERTICAL
         isClickable = true
-        setPadding(dp(4), dp(8), dp(4), dp(8))
+        setPadding(dp(4), dp(4), dp(4), dp(4))
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         clipToPadding = false
-        addView(dragSpace, LinearLayout.LayoutParams(-1, 0, 1f))
-        addView(picker, -1, dp(44)); addView(actions, -1, dp(88))
+        addView(actions, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     fun showVoice(active: Boolean) {
         mode.tag = if (active) "modes" else "voice"
         mode.contentDescription = if (active) "打字键盘" else "语音键盘"
         rail.visibility = if (active) View.GONE else View.VISIBLE
         mode.invalidate()
-        if (!active) closeMenu()
+        if (!active) { closeMenu(); release = ImeFloatingRelease(null, false, null) }
     }
-    private val idleButtons = listOf(mode, dockButton, common, typing, erase, newline)
+    private val idleButtons = listOf(mode, dockButton, brush, typing, erase, newline)
     fun render(message: String, capture: Boolean, busy: Boolean, canStart: Boolean, owned: Boolean, level: Float?) {
         val idle = ImeFloatingPolicy.switchAllowed(capture, busy)
         for (button in idleButtons) { button.isEnabled = idle; button.alpha = if (idle) 1f else .4f }
         val selecting = (capture || busy) && owned
         polish.isEnabled = selecting && !busy
         translate.isEnabled = selecting && !busy
-        if (busy && menu != null) closeMenu()
+        if (busy && picker.visibility == View.VISIBLE) closeMenu()
         if (recording != selecting) {
             recording = selecting
-            closeMenu(); release = ImeFloatingRelease(null, false, null)
-            // 录音保持时保留左侧三个操作键（常用语/打字键盘/风格包）：左列两键仅禁用不隐藏，
-            // 右列仍按原行为收起。禁用态由上方 idleButtons 设置，点击不会穿透录音锁。
-            for (button in listOf(common, typing)) button.visibility = View.VISIBLE
-            for (button in listOf(erase, newline)) button.visibility = if (selecting) View.GONE else View.VISIBLE
-            for ((button, title) in listOf(polish to "风格包", translate to "翻译")) {
+            closeMenu()
+            if (!selecting) release = ImeFloatingRelease(null, false, null)
+            for (button in listOf(typing, brush, erase, newline)) button.visibility = if (selecting) View.GONE else View.VISIBLE
+            for ((button, title) in listOf(polish to "润色", translate to "翻译")) {
                 button.visibility = if (selecting) View.VISIBLE else View.GONE
-                button.text = title; button.contentDescription = title
+                button.text = title
+                button.contentDescription = button.text
                 button.setTextColor(if (button === polish) colors.accent else colors.text)
             }
         }
+        val selection = listOfNotNull(release.style?.name, release.language?.name).joinToString(" → ")
+        val lastLine = if (selecting) selection.ifBlank { message.substringAfterLast('\n') } else ""
+        if (preview.text != lastLine) preview.text = lastLine
+        preview.visibility = if (picker.visibility == View.VISIBLE || lastLine.isBlank()) View.GONE else View.VISIBLE
+        val ring = if (capture && owned && !busy) spectrum else micGlass
+        if (mic.background !== ring) mic.background = ring
         mic.isRecording = capture; mic.isProcessing = busy; mic.isEnabled = if (capture) owned else idle && canStart
         mic.contentDescription = if (capture) "结束听写" else "开始听写"
         if (level != null) mic.audioLevel = level

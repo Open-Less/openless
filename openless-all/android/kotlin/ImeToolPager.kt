@@ -1,7 +1,7 @@
 package com.openless.app
 
 import android.content.Context
-import android.graphics.Color
+import android.graphics.drawable.InsetDrawable
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
@@ -41,32 +41,42 @@ internal class ImeToolPager(
     private val indicators: View = object : View(context) {
         private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: android.graphics.Canvas) {
-            val left = dp(16).toFloat()
-            val trackWidth = (width - 2f * left).coerceAtLeast(1f)
-            val top = (height - dp(4)) / 2f
-            val radius = dp(2).toFloat()
-            paint.color = (palette.accent and 0x00ffffff) or 0x33000000
-            canvas.drawRoundRect(left, top, left + trackWidth, top + dp(4), radius, radius, paint)
-            val thumbWidth = trackWidth / pageCount
-            val progress = if (scroll.width > 0 && pageCount > 1)
-                scroll.scrollX.toFloat() / (scroll.width * (pageCount - 1)) else 0f
-            val thumbLeft = left + (trackWidth - thumbWidth) * progress.coerceIn(0f, 1f)
-            paint.color = palette.accent
-            canvas.drawRoundRect(thumbLeft, top, thumbLeft + thumbWidth, top + dp(4), radius, radius, paint)
+            val step = dotStep()
+            val radius = step * 3f / 14f
+            val cy = height / 2f
+            val first = (width - step * (pageCount - 1)) / 2f
+            repeat(pageCount) { index ->
+                val active = index == selectedPage
+                val cx = first + index * step
+                val half = if (active) 2 * radius else radius
+                paint.color = if (active) palette.accent else (palette.text and 0x00ffffff) or 0x22000000
+                canvas.drawRoundRect(cx - half, cy - radius, cx + half, cy + radius, radius, radius, paint)
+            }
+        }
+        private fun dotStep() = minOf(dp(14).toFloat(), width.toFloat() / pageCount).coerceAtLeast(1f)
+        private var startedOnDots = false
+        private fun pageAt(x: Float): Int {
+            val step = dotStep()
+            val offset = x - (width - step * pageCount) / 2f
+            // Keep one coordinate scale throughout the drag, including beyond the dots.
+            if (startedOnDots) return (offset / step).toInt().coerceIn(0, pageCount - 1)
+            val fraction = ((x - dp(16)) / (width - dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
+            return (fraction * (pageCount - 1) + .5f).toInt()
         }
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (ImeMotionGate.blocked(this@ImeToolPager)) return true
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+                MotionEvent.ACTION_DOWN -> {
+                    startedOnDots = abs(event.x - width / 2f) <= dotStep() * pageCount / 2f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
                 MotionEvent.ACTION_UP -> {
-                    val fraction = ((event.x - dp(16)) / (width - dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    showPage((fraction * (pageCount - 1) + .5f).toInt())
+                    showPage(pageAt(event.x))
                     performClick()
                     parent?.requestDisallowInterceptTouchEvent(false)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val fraction = ((event.x - dp(16)) / (width - dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    showPage((fraction * (pageCount - 1) + .5f).toInt(), false)
+                    showPage(pageAt(event.x), false)
                 }
                 MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
             }
@@ -127,7 +137,9 @@ internal class ImeToolPager(
                         if (distance > 0) maxOf(nearestPage, startPage + 1) else minOf(nearestPage, startPage - 1)
                     else -> startPage
                 }
-                showPage(target)
+                // A child may have posted performClick on UP. Rebuilding an already
+                // settled page would detach its option cards before that click runs.
+                if (target != selectedPage || scrollX != selectedPage * width) showPage(target)
                 tracker?.recycle(); tracker = null
             }
             return handled
@@ -156,71 +168,50 @@ internal class ImeToolPager(
         showPage(0, false)
     }
 
-    private var sharedHeader = false
-    fun attachTabs(slot: FrameLayout) {
-        val header = getChildAt(0) as FrameLayout
-        val tabs = header.getChildAt(0)
-        header.removeView(tabs)
-        header.visibility = GONE
-        sharedHeader = true
-        slot.addView(tabs, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER))
-    }
-
-    private fun buildHeaderRow(): View = FrameLayout(context).apply {
+    private fun buildHeaderRow(): View = LinearLayout(context).apply {
         tag = "ime-tools-header"
-        val tabs = buildTabs()
-        addView(tabs, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER_HORIZONTAL or Gravity.TOP))
-    }
-
-    private fun buildTabs(): LinearLayout {
-        val trackColor = if (palette.dark) palette.auxiliary else 0xFFE6E8EC.toInt()
-        val selectedBg = if (palette.dark) palette.key else Color.WHITE
-        val track = LinearLayout(context).apply {
+        val tabs = LinearLayout(context).apply {
             tag = "ime-tools-tabs"
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(trackColor)
-            }
-            setOnClickListener { }
+            setPadding(dp(20), 0, dp(20), 0)
         }
+        addView(tabs, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         tabLabels.forEachIndexed { index, label ->
-            val tab = TextView(context).apply {
+            val tab = object : TextView(context) {
+                private val linePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    super.onDraw(canvas)
+                    if (index != selectedTab) return
+                    val half = paint.measureText(text.toString()) / 2f
+                    linePaint.color = currentTextColor
+                    canvas.save()
+                    canvas.translate(scrollX.toFloat(), scrollY.toFloat())
+                    canvas.drawRect(width / 2f - half, (height - dp(2)).toFloat(),
+                        width / 2f + half, height.toFloat(), linePaint)
+                    canvas.restore()
+                }
+            }.apply {
                 tag = "ime-tools-tab-$index"
                 text = label
-                textSize = 12f
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 isSingleLine = true
-                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
-                setPadding(dp(8), 0, dp(8), 0)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(13).toFloat()
-                    setColor(Color.TRANSPARENT)
-                }
+                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
                 isFocusable = true
-                isClickable = true
                 setOnClickListener { selectTab(index) }
             }
             tabViews += tab
-            track.addView(tab, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            tabs.addView(tab, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
-        paintTabs(selectedBg)
-        return track
+        paintTabs()
     }
 
-    private fun paintTabs(selectedBg: Int) {
+    private fun paintTabs() {
         tabViews.forEachIndexed { index, tab ->
             val active = index == selectedTab
             tab.isSelected = active
-            tab.setTextColor(if (active) palette.text else palette.secondaryText)
+            tab.setTextColor(if (active) palette.accent else palette.secondaryText)
             tab.setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
-            (tab.background as? GradientDrawable)?.setColor(if (active) selectedBg else Color.TRANSPARENT)
-            tab.contentDescription = if (active) "${
-                tabLabels[index]
-            }，已选中" else tabLabels[index]
+            tab.contentDescription = if (active) "${tabLabels[index]}，已选中" else tabLabels[index]
         }
     }
 
@@ -299,16 +290,14 @@ internal class ImeToolPager(
                     }.apply { setBounds(0, 0, dp(22), dp(22)) }
                     setCompoundDrawables(null, glyph, null, null)
                     compoundDrawablePadding = dp(4)
-                    setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+                    setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
                     setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
                     isSelected = active
                     isFocusable = true
                     isClickable = true
                     contentDescription = "$label，${if (active) "已选中" else "点击切换"}"
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(14).toFloat()
-                        setColor(if (active) (palette.accent and 0x00ffffff) or 0x22000000 else palette.key)
-                    }
+                    background = tileBackground()
+                    setPadding(dp(4), dp(3), dp(4), dp(3))
                     setOnClickListener { if (!ImeMotionGate.blocked(this@ImeToolPager) && isAttachedToWindow && isShown) action() }
                 }
                 row.addView(FrameLayout(context).apply {
@@ -396,12 +385,15 @@ internal class ImeToolPager(
         trace?.record(ImeUiTrace.Event.VIEW_CREATE, viewCount(page))
     }
 
+    // Inset only the painted card so the full touch target stays available.
+    private fun tileBackground() = InsetDrawable(GradientDrawable().apply {
+        cornerRadius = dp(12).toFloat()
+        setColor(if (palette.dark) palette.key else 0xFFF7F7F7.toInt())
+    }, dp(3))
+
     private fun styleTile(item: View): View {
-        // Round white card on the grey panel surface; keep the caller's icon + label children.
-        item.background = GradientDrawable().apply {
-            cornerRadius = dp(16).toFloat()
-            setColor(if (palette.dark) palette.key else Color.WHITE)
-        }
+        item.background = tileBackground()
+        item.setPadding(dp(4), dp(3), dp(4), dp(3))
         item.elevation = 0f
         (item as? ViewGroup)?.let { group ->
             for (childIndex in 0 until group.childCount) {
@@ -410,6 +402,8 @@ internal class ImeToolPager(
                     child.setTextColor(palette.secondaryText)
                     child.includeFontPadding = false
                     child.gravity = Gravity.CENTER
+                    child.setPadding(0, 0, 0, dp(4))
+                    child.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
                 }
             }
         }
@@ -419,10 +413,10 @@ internal class ImeToolPager(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val pageWidth = View.MeasureSpec.getSize(widthMeasureSpec)
         val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
-        val chromeHeight = (if (sharedHeader) 0 else dp(IME_TOOLBAR_ROW_DP)) + dp(24)
+        val chromeHeight = dp(IME_TOOLBAR_ROW_DP) + dp(24)
         val availableWidth = (pageWidth - 2 * dp(IME_PAGE_PADDING_DP)).coerceAtLeast(1)
         val availableHeight = (View.MeasureSpec.getSize(heightMeasureSpec) - chromeHeight - 2 * dp(4)).coerceAtLeast(1)
-        val pitch = minOf(dp(IME_TILE_DP) + gap, availableWidth / columns, availableHeight / 2).coerceAtLeast(1)
+        val pitch = minOf(dp(78), availableWidth / columns, availableHeight / 2).coerceAtLeast(1)
         val side = (pitch - gap).coerceAtLeast(1)
         for (index in 0 until pages.childCount) {
             val viewport = pages.getChildAt(index) as FrameLayout
@@ -469,7 +463,7 @@ internal class ImeToolPager(
             next == commonPageCount -> 1
             else -> 2
         }
-        paintTabs(if (palette.dark) palette.key else Color.WHITE)
+        paintTabs()
         // Re-read the active input choice and form when returning to the menu.
         for (optionPage in commonPageCount until pageCount) {
             (pages.getChildAt(optionPage) as FrameLayout).removeAllViews()

@@ -33,7 +33,10 @@ class KeyboardSchemesTest {
         assertEquals(0, values.enabledCount)
         assertEquals(setOf("ime_model_l2", "public_dictionary_updates"), values.flags.filterValues { it }.keys)
         assertTrue(prefs.all.isEmpty())
-        for (key in ImeLocalTerms.packs.map { it.key } + listOf("ime_model_l2", "ime_model_l3", "public_dictionary_updates", "cloud_pinyin_enabled")) {
+        assertFalse(values.flags.containsKey("cloud_pinyin_enabled"))
+        assertFalse(store.toggle("cloud_pinyin_enabled", true))
+        assertFalse(prefs.contains("cloud_pinyin_enabled"))
+        for (key in ImeLocalTerms.packs.map { it.key } + listOf("ime_model_l2", "ime_model_l3", "public_dictionary_updates")) {
             val next = !values.flags.getValue(key)
             assertTrue(store.toggle(key, next))
             assertEquals(next, prefs.getBoolean(key, !next))

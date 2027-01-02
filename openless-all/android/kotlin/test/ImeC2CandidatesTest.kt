@@ -207,6 +207,28 @@ class ImeC2CandidatesTest {
         assertEquals(listOf("xi"), choices)
     }
 
+    @Test fun finalSyllableCanBeReplacedAndDeleteUnwindsLocksBeforeEditing() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        strip.submit(listOf(ImeCandidateStrip.Item("我先", {})))
+        val root = strip.expandedView
+        root.bind("woxian")
+        strip.findViewWithTag<View>("ime-cand-expand").performClick(); layout(root)
+        val paths = mutableListOf<String?>()
+        var deletes = 0
+        root.filter = { source, path -> assertEquals("woxian", source); paths.add(path) }
+        root.delete = { deletes++ }
+        fun tap(id: String) = root.findViewWithTag<View>("ime-expanded-$id").performClick()
+        tap("prefix-wo")
+        tap("prefix-xian")
+        tap("prefix-xi")
+        tap("prefix-an")
+        repeat(3) { tap("delete") }
+        assertEquals(listOf("wo", "wo'xian", "wo'xi", "wo'xi'an", "wo'xi", "wo", null), paths)
+        assertEquals(0, deletes)
+        tap("delete")
+        assertEquals(1, deletes)
+    }
+
     @Test fun leftRailOffersLegalLeadingBoundariesAndClearsSelectionOnEdit() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         strip.submit(listOf(ImeCandidateStrip.Item("西安", {})))

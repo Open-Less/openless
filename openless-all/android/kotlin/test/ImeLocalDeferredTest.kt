@@ -16,6 +16,26 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [34], application = android.app.Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ImeLocalDeferredTest {
+    @Test fun deferredBackspaceAndSecondEnterReachTheHostOnlyAfterThePendingBoundary() {
+        for (last in listOf(ImeKeyAction.Backspace, ImeKeyAction.Enter)) {
+            val worker = Executors.newSingleThreadExecutor()
+            val events = mutableListOf<Any>()
+            val session = ImeLocalChineseSession(RuntimeEnvironment.getApplication(), { "double" }, { null },
+                dictionary = { error("missing") }, worker = worker, onUnhandled = { events.add(it) }) {
+                events.add(it); ImePendingWrite.Outcome.APPLIED
+            }
+            try {
+                session.handle(ImeKeyAction.Text("n"))
+                session.handle(ImeKeyAction.Enter)
+                session.handle(last)
+                assertEquals("n", session.rawPinyin)
+                worker.submit {}.get(5, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(listOf<Any>("n", last), events)
+            } finally { session.close() }
+        }
+    }
+
     @Test fun editorResetDuringCommitDropsOldQueuedKeys() {
         val worker = Executors.newSingleThreadExecutor()
         val writes = mutableListOf<String>()

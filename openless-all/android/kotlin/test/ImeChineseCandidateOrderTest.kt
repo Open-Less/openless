@@ -6,6 +6,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ImeChineseCandidateOrderTest {
+    @Test fun expandedMenuRespectsCompleteReadingAndExplicitSplits() {
+        val tail = listOf("今天", "金田", "今", "进提案")
+        assertEquals(tail, ImeChineseCandidateOrder.mergedPinyin("jintian", tail) { it })
+        val rows = listOf("我今天", "我", "握今天", "我既难题啊", "我急")
+        assertEquals(listOf("我今天", "握今天", "我急", "我"),
+            ImeChineseCandidateOrder.mergedPinyin("wojintian", rows) { it })
+        for (raw in listOf("wo'ji'nan'ti'a", "wjnta", "wojint"))
+            assertEquals(rows.toSet(), ImeChineseCandidateOrder.mergedPinyin(raw, rows) { it }.toSet())
+    }
+
+    @Test fun singleSyllableLeaderKeepsItsGrantAheadOfLateCompletions() {
+        for ((raw, labels) in listOf(
+            "zai" to listOf("在", "再", "载", "灾", "宰", "仔", "栽", "在这里的", "障碍"),
+            "gong" to listOf("功", "公", "工", "共", "贡", "供", "贡献值", "公司"),
+            "shou" to listOf("受", "收", "手", "首", "授", "守", "收购", "授权方式"),
+        )) {
+            val grants = labels.withIndex().toList()
+            val first = ImeChineseCandidateOrder.mergedPinyin(raw, grants.take(6)) { it.value }
+            val expanded = ImeChineseCandidateOrder.mergedPinyin(raw, first + grants.drop(6)) { it.value }
+            assertEquals(raw, grants, expanded)
+            assertTrue(expanded.indices.all { expanded[it] === grants[it] })
+        }
+    }
+
+    @Test fun singleHanLeaderDoesNotPinInitialsPartialOrSentenceMenus() {
+        val rows = listOf("我", "我们", "我们今天", "我今天")
+        for (raw in listOf("nh", "wj", "zg", "zh", "ch", "sh", "wjt", "wojt", "wojintian", "wo'jin'tian")) {
+            assertEquals(raw, listOf("我们今天", "我今天", "我们", "我"),
+                ImeChineseCandidateOrder.mergedPinyin(raw, rows) { it })
+        }
+        assertEquals(listOf("在这里的", "在这", "在"),
+            ImeChineseCandidateOrder.mergedPinyin("zai", listOf("在这", "在", "在这里的")) { it })
+    }
+
+    @Test fun longSentenceMergesLateRowsWithoutChangingGrants() {
+        val rows = listOf("今天天气很好", "今天", "进", "金", "浸提", "今天体", "今天天气很哈", "近体").withIndex().toList()
+        val first = ImeChineseCandidateOrder.longSentence(rows.take(6)) { it.value }
+        val result = ImeChineseCandidateOrder.longSentence(first + rows.drop(6)) { it.value }
+        // 长拼接限额穿插: 最长两条领先，随后插入短词，短词不再排到全部长拼接之后。
+        // 同组内仍按长度降序、相等保 provider 序，且对象引用不变（grant 不变）。
+        assertEquals(listOf(0, 6, 1, 5, 4, 7, 2, 3), result.map { it.index })
+        assertTrue(result.all { it === rows[it.index] })
+    }
+
+    @Test fun longSentenceKeepsShortWordsInFirstScreenAndFirstRowLongest() {
+        val rows = listOf("你好世界欢迎您", "今天天气很好", "中国人民", "大家好朋友", "你好", "中国", "世界", "你")
+        val ordered = ImeChineseCandidateOrder.longSentence(rows) { it }
+        // 首选仍为最长行；长拼接最多领先两个即插入短词，短词在前六可见。
+        assertEquals("你好世界欢迎您", ordered.first())
+        assertTrue(ordered.take(6).any { ImeChineseCandidateOrder.hanCount(it) < 3 })
+        assertEquals(ordered, ImeChineseCandidateOrder.longSentence(ordered) { it })
+        assertEquals(rows.toSet(), ordered.toSet())
+    }
+
     @Test fun chineseMenuIsStrictlyLongToShort() {
         val rows = listOf("你", "你好世界", "你好", "好", "欢迎来到北京")
         val ordered = ImeChineseCandidateOrder.byLengthDesc(rows)
@@ -88,24 +142,18 @@ class ImeChineseCandidateOrderTest {
         assertEquals(listOf("中国人", extB), ordered)
     }
 
-    @Test fun expandedSpanWrapUsesMeasuredLinesNotOneLine() {
-        // New dynamic-width contract: a wide label keeps its measured
-        // horizontal width (no wrap, no vertical growth) on a fixed
-        // single-line row height. wrappedLines/graphemes hints are ignored.
+    @Test fun consecutiveThreeColumnLabelsFillEachRow() {
         val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
             width = { 180 }, wrappedLines = { _, s -> if (s == 1) 3 else 1 }, graphemes = { 3 })
-        // 180px measured width covers 3 base columns; height stays fixed.
-        assertEquals(3, grid.span[0])
+        assertEquals(4, grid.span[0])
         assertEquals(1, grid.lines[0])
-        assertEquals(180, grid.width[0])
+        assertEquals(240, grid.width[0])
         assertEquals(46, grid.rowHeight[0])
-        // A second 180px item cannot fit the remaining 60px of row 0, so it
-        // starts a new row instead of straddling the boundary.
-        assertEquals(3, grid.span[1])
+        assertEquals(4, grid.span[1])
         assertEquals(1, grid.lines[1])
         assertEquals(1, grid.row[1])
         assertEquals(0, grid.left[1])
-        assertEquals(180, grid.width[1])
+        assertEquals(240, grid.width[1])
         assertEquals(46, grid.rowHeight[1])
         assertTrue(grid.height == 46 * grid.rowCount)
     }

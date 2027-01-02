@@ -11,6 +11,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
 
+internal fun imeNumberRowExtraPx(panelHeight: Int, toolbarHeight: Int): Int =
+    ((panelHeight - toolbarHeight).coerceAtLeast(0) * 66f / 718f + .5f).toInt()
+
 /** Owns the actual interactive rectangle for every IME page. Floating size is
  * independent of docked height; corner grips overlay the content, never extend it. */
 internal class ImeFlexShell(context: Context, private val content: View) : ViewGroup(context), SharedPreferences.OnSharedPreferenceChangeListener {
@@ -97,6 +100,12 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private var editorInsetTop: Int? = null
     val positionEditor: ImeDockedPositionEditor? get() = standaloneEditor ?: mountedTypingPanel?.positionEditor
     val mountedTypingPanel: ImeTypingPanel? get() = content.findTypingPanel()
+    // Clipboard and stroke replace the typing view, not its footprint. Keep
+    // only the row policy so a height edit still recomputes both measurements.
+    private var reserveNumberRow = false
+    fun numberRowExtraPx(panelHeight: Int): Int =
+        if (reserveNumberRow) imeNumberRowExtraPx(panelHeight, dp(54)) else 0
+
     fun showStandaloneEditor() {
         if (standaloneEditor != null || floating || hardwareOverlay) return
         cancelContentTouches()
@@ -232,6 +241,9 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         controls.rail.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(railHeight, MeasureSpec.EXACTLY))
         applyOpacity()
         val typingPanel = content.findTypingPanel()
+        if (typingPanel != null) {
+            reserveNumberRow = typingPanel.numberRowExtraPx(dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP)) > 0
+        }
         val extension = typingPanel?.toolExtensionHeightPx ?: 0
         // Raised editors own the space above the keys. On short displays give up
         // unused spelling headroom before compressing the keyboard itself.
@@ -249,7 +261,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             visualHeight = minOf(dp(bar?.heightDp ?: 40), maxHeight)
             content.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
         } else if (voiceMode) {
-            visualWidth = minOf(dp(210), safeWidth)
+            visualWidth = minOf(dp(164), safeWidth)
             visualHeight = minOf(controls.voiceHeight, maxHeight)
             controls.voice.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
         } else if (floating) {
@@ -274,7 +286,21 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             val maximum = dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP)
             // A wrap-content IME must already have room for the raised editor.
             // Otherwise opening it grows the window and moves the inset boundary.
-            maximum + dp(OpenLessImeService.MAX_KEYBOARD_RAISE_DP) + (typingPanel?.numberRowExtraPx(maximum) ?: 0) +
+            // Landscape: the stored 420dp ceiling cannot fit a short screen.
+            // Budget only what this orientation can actually show (plus the
+            // raised-editor allowance), so the window does not stretch past
+            // the screen and then squish the keys back down in onLayout.
+            val landscape = safeFrame.width > safeFrame.height
+            val usable = (safeFrame.height - overhang).coerceAtLeast(1)
+            val orientationCap = ImeSurfaceLayout.dockedKeyboardHeight(
+                preferred = maximum,
+                screenHeight = safeFrame.height,
+                landscape = landscape,
+                minimumKeyboard = dp(220),
+                editorMargin = dp(48),
+            )
+            val boundedMaximum = if (landscape) minOf(maximum, orientationCap.coerceAtMost(usable)) else maximum
+            boundedMaximum + dp(OpenLessImeService.MAX_KEYBOARD_RAISE_DP) + numberRowExtraPx(boundedMaximum) +
                 dp(maxOf(ImeToolEditor.HEIGHT_DP, ImeTypingPanel.COMPUTER_EXTENSION_HEIGHT_DP))
         } else visualHeight
         val h = resolveSize(if (floating || hardware) available else maxOf(bodyBudget, visualHeight) + overhang + safeFrame.top + bottomInset, heightMeasureSpec)
@@ -315,10 +341,19 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         }
         val railHeight = if (floating) controls.rail.measuredHeight else 0
         val room = (minOf(height,safeFrame.bottom) - safeFrame.top - railReserve - visualHeight).coerceAtLeast(0)
-        lift = lift.coerceIn(0f, room.toFloat())
+        // Re-anchor after rotation without persisting the clamp: the stored
+        // portrait lift must survive a round-trip through landscape.
+        val anchoredLift = ImeSurfaceLayout.floatingPosition(
+            offsetXFraction = offsetX,
+            liftPx = lift.toInt(),
+            frameWidth = safeFrame.width,
+            frameHeight = minOf(height, safeFrame.bottom) - safeFrame.top - railReserve,
+            cardWidth = visualWidth,
+            cardHeight = visualHeight,
+        ).second.toFloat()
         val x = safeFrame.left + when (form) { ImeKeyboardForm.Right -> gap; ImeKeyboardForm.Floating -> resizeBounds?.left?.minus(safeFrame.left)?.coerceIn(0, gap) ?: (gap * offsetX.coerceIn(0f, 1f)).toInt(); else -> 0 }
         val y = if (floating) {
-            safeFrame.top + railReserve + (resizeBounds?.top?.minus(safeFrame.top + railReserve)?.coerceIn(0, room) ?: (room - lift.toInt()))
+            safeFrame.top + railReserve + (resizeBounds?.top?.minus(safeFrame.top + railReserve)?.coerceIn(0, room) ?: (room - anchoredLift.toInt()))
         } else {
             // Bottom-anchor the body within the dock; the slot lies above it.
             (height - visualHeight - bottomInset).coerceAtLeast(safeFrame.top)
@@ -391,7 +426,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                 }
                 eligible = resizing || (controls.rail.visibility == VISIBLE && e.y >= controls.rail.top && e.y < controls.rail.bottom) ||
                     (!voiceMode && toolbarHit(e.x, e.y)) ||
-                    (voiceMode && visualBounds.contains(e.x.toInt(), e.y.toInt()) && controls.canDragVoice(e.y - visualBounds.top))
+                    (voiceMode && visualBounds.contains(e.x.toInt(), e.y.toInt()) && controls.canDragVoice(e.x - visualBounds.left))
                 dragging = false
                 resizeLeft = e.x < visualBounds.exactCenterX()
                 resizeTop = e.y < visualBounds.exactCenterY()

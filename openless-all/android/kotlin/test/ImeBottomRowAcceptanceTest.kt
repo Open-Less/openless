@@ -119,6 +119,36 @@ class ImeBottomRowAcceptanceTest {
         }
     }
 
+    @Test fun digitRowMatchesFirstLetterRowAfterResizeAndLayerRoundTrip() {
+        context.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean("ime_number_row", true).commit()
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
+        fun render(layer: ImeKeyboardLayer, h: Int) {
+            panel.renderKeyboard(layer, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false, "pinyin26")
+            panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+            panel.layout(0, 0, 1080, h)
+        }
+        fun bounds(key: View) = Rect(0, 0, key.width, key.height).also { panel.offsetDescendantRectToMyCoords(key, it) }
+        fun checkRows(h: Int): List<Rect> {
+            val digits = (0..9).map { requireNotNull(panel.findViewWithTag<View>("ime-key-top_number_$it")) }
+            val grid = digits.first().parent as ViewGroup
+            val letters = (10..19).map { grid.getChildAt(it) }
+            for ((digit, letter) in digits.zip(letters)) {
+                assertTrue("$h ${digit.tag}", digit.height > 0 && digit.visibility == View.VISIBLE)
+                assertEquals("$h ${digit.tag} vs ${letter.tag}", letter.height, digit.height)
+                assertTrue(bounds(digit).top >= 0 && bounds(digit).bottom <= bounds(letter).top)
+            }
+            return (digits + letters).map(::bounds)
+        }
+        for (h in listOf(900, 641, 480, 639, 901, 900)) {
+            render(ImeKeyboardLayer.LETTERS, h)
+            val before = checkRows(h)
+            render(ImeKeyboardLayer.NUMBERS, h)
+            render(ImeKeyboardLayer.LETTERS, h)
+            assertEquals("layer round trip at $h", before, checkRows(h))
+        }
+    }
+
     @Test fun pinyin26WithNumberRowKeepsBottomFunctionKeysVisibleAndClickable() {
         context.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean("ime_number_row", true).commit()
         val actions = mutableListOf<ImeKeyAction>()
@@ -160,14 +190,14 @@ class ImeBottomRowAcceptanceTest {
         keys[0].performClick()
         assertEquals(listOf(ImeKeyAction.ToggleSymbols), actions)
         render(ImeKeyboardLayer.SYMBOLS)
-        assertNotNull(panel.findViewWithTag<View>("ime-key-symbol_category_0"))
+        assertNotNull(panel.findViewWithTag<View>("ime-key-symbol_more"))
         assertNull(panel.findViewWithTag<View>("ime-key-number_1"))
         render(ImeKeyboardLayer.LETTERS)
         panel.findViewWithTag<View>("ime-key-mode_numbers").performClick()
         assertEquals(listOf(ImeKeyAction.ToggleSymbols, ImeKeyAction.ToggleNumbers), actions)
         render(ImeKeyboardLayer.NUMBERS)
         for (digit in 0..9) assertNotNull(panel.findViewWithTag<View>("ime-key-number_$digit"))
-        assertNull(panel.findViewWithTag<View>("ime-key-symbol_category_0"))
+        assertNull(panel.findViewWithTag<View>("ime-key-symbol_more"))
         // Tools are unrelated to layer rendering and remain unallocated until opened.
         assertNull(panel.findViewWithTag<ImeToolPager>("ime-tool-pager"))
     }

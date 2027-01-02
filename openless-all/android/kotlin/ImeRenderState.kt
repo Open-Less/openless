@@ -122,9 +122,8 @@ internal data class ImeSemanticTokens(val palette: ImePalette) {
     val primaryLabel get() = palette.text
     // Opaque label/focus recipes remain legible on both key and panel surfaces.
     val secondaryLabel get() = if (palette.dark) 0xFFE0E0E0.toInt() else 0xFF42464D.toInt()
-    // App-theme blue selected fill (mirrors ImePalette accent); opaque blue
-    // always takes a white label in both modes.
-    val selectedFill get() = if (palette.dark) 0xFF0A84FF.toInt() else 0xFF2B5EED.toInt()
+    // Darken the dark-theme blue for 4.5:1 contrast with the white label.
+    val selectedFill get() = if (palette.dark) 0xFF0071E3.toInt() else palette.accent
     val selectedLabel get() = android.graphics.Color.WHITE
     val pressedFill get() = palette.pressed
     data class Typography(val candidateSp: Float = 18.5f, val bodySp: Float = 16f,
@@ -137,7 +136,8 @@ internal data class ImeSemanticTokens(val palette: ImePalette) {
         companion object { fun resolve(reduced: Boolean) = Motion(reduced, if (reduced) 0 else 180) }
     }
     val typography = Typography()
-    val focus get() = Focus(selectedFill)
+    // Focus strokes need 3:1 against the dark key and light auxiliary surface.
+    val focus get() = Focus(if (palette.dark) 0xFF80BFFF.toInt() else 0xFF134ADB.toInt())
     val disabled = Disabled()
     fun motion(reduced: Boolean) = Motion.resolve(reduced)
     fun controlBackground(density: Float, radiusDp: Int = 14): android.graphics.drawable.StateListDrawable {

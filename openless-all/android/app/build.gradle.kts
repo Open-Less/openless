@@ -18,7 +18,8 @@ val sharedKotlin = rootProject.file("kotlin")
 val stagedKotlin = layout.buildDirectory.dir("generated/sharedKotlin")
 val stageSharedKotlin by tasks.registering(Sync::class) {
     from(sharedKotlin) {
-        include("*.kt")
+        // Production modules only. Never stage kotlin/test or kotlin/androidTest.
+        include("*.kt", "session/**/*.kt", "keyboard/**/*.kt")
     }
     into(stagedKotlin)
 }
@@ -26,7 +27,7 @@ val verifyNativeSourceIsolation by tasks.registering {
     dependsOn(stageSharedKotlin)
     doLast {
         val forbidden = listOf("android.webkit", "nativeEnsureMainWebviewWindow", "WryActivity")
-        val violations = fileTree(stagedKotlin).matching { include("*.kt") }.files.flatMap { file ->
+        val violations = fileTree(stagedKotlin).matching { include("**/*.kt") }.files.flatMap { file ->
             val text = file.readText()
             forbidden.filter(text::contains).map { token -> "${file.name}:$token" }
         }
@@ -106,7 +107,13 @@ val splitApks = providers.gradleProperty("openlessSplitApks").orElse("false").ma
 // Explicit local-only APK acceptance; never used by release/bundle or the production validator.
 val localDebugAcknowledgement = providers.gradleProperty("openlessLocalDebugAcceptance").orElse("")
 val localDebugAcceptance = localDebugAcknowledgement.get().isNotEmpty()
-val packageRevision = rootProject.file("../linux/host/package-revision").takeIf { it.exists() }?.readText()?.trim()?.toInt() ?: 1
+// Keep the checked-in revision across both Linux directory layouts. An explicit
+// CI version remains authoritative, even for a platform-only source archive.
+val packageRevision by lazy {
+    listOf("../linux/host/package-revision", "../linux/egui/package-revision")
+        .map { rootProject.file(it) }.firstOrNull { it.isFile }?.readText()?.trim()?.toInt()
+        ?: error("Missing package revision; supply -PopenlessVersionCode")
+}
 val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
     .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
     ?: error("Cannot resolve shared package version")
@@ -190,6 +197,8 @@ dependencies {
     implementation(project(":mochi-adapter"))
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity:1.10.1")
+    implementation("androidx.window:window:1.5.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.annotation:annotation:1.9.1")
     implementation("androidx.compose.runtime:runtime:1.8.3")
     implementation("androidx.compose.ui:ui:1.8.3")
@@ -221,11 +230,16 @@ tasks.register("exportRuntimeDependencies") {
     outputs.file(destination)
     outputs.upToDateWhen { false } // Dependency resolution may change without this report's own inputs.
     doLast {
-        val artifacts = configurations.getByName("debugRuntimeClasspath").resolvedConfiguration.resolvedArtifacts
+        // Local Android projects publish multiple artifact types. Filter after graph
+        // resolution so their external dependencies still appear in the report.
+        val artifacts = configurations.getByName("debugRuntimeClasspath").incoming.artifactView {
+            componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+        }.artifacts.artifacts
         val output = destination.get().asFile
         output.parentFile.mkdirs()
-        output.writeText(artifacts.map { it.moduleVersion.id }.distinct().sortedBy { it.toString() }
-            .joinToString("\n", postfix = "\n") { "${it.group}\t${it.name}\t${it.version}" })
+        output.writeText(artifacts.map { it.id.componentIdentifier as org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            .distinct().sortedBy { it.displayName }
+            .joinToString("\n", postfix = "\n") { "${it.group}\t${it.module}\t${it.version}" })
         logger.lifecycle("Android runtime dependency report: $output")
     }
 }

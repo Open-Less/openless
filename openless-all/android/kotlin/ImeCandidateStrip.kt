@@ -215,14 +215,14 @@ internal class ImeCandidateStrip(
         pageRequest = null
         // A new continuation can arrive with an otherwise identical empty frame.
         if (items.isEmpty()) applyInteractiveStates()
-        // An unchanged frame skips layout. A short grid then has no scroll
-        // event to discover a continuation that arrived after the first paint.
-        else if (newlyAvailable && (isExpanded || scroll.scrollX > 0)) post {
-            if (paginationSource == source && loadMore === loader && (isExpanded || scroll.scrollX > 0)) loadNearEnd()
+        // An unchanged frame skips layout. Short strips and grids cannot emit a
+        // scroll event. loadNearEnd still defers expensive expanded-only pages.
+        else if (newlyAvailable) post {
+            if (paginationSource == source && loadMore === loader) loadNearEnd()
         }
     }
 
-    private val canContinueEmpty get() = items.isEmpty() && expandedPageOnly &&
+    private val canContinueEmpty get() = items.isEmpty() &&
         loadMore != null && !preedit.isNullOrEmpty() && dismissPrediction == null
 
     private fun loadNearEnd(force: Boolean = false) {
@@ -384,7 +384,20 @@ internal class ImeCandidateStrip(
             if (slot.index in incoming.indices && incoming[slot.index].identity == item.identity)
                 slot.item = incoming[slot.index]
         }
-        items = exposure.offer(exposureKey, incoming) { null }
+        items = exposedItems(incoming)
+    }
+
+    private fun exposedItems(incoming: List<Item>): List<Item> {
+        val exposed = exposure.offer(exposureKey, incoming) { null }
+        // The touch lease has ended. A sorted pinyin page may now move ahead
+        // of earlier short rows, but only using grants retained by exposure.
+        if (!composing || exposed.size != incoming.size || incoming.isEmpty() ||
+            incoming.any { !it.identity.source.startsWith("actor:") }) return exposed
+        val labels = incoming.map { it.identity.contentKey }.filter(ImeChineseCandidateOrder::isChineseCandidate)
+        if (labels.isEmpty() || ImeChineseCandidateOrder.hanCount(labels.first()) < 3 ||
+            labels.none { ImeChineseCandidateOrder.hanCount(it) < 3 }) return exposed
+        val mixed = ImeChineseCandidateOrder.longSentence(exposed) { it.identity.contentKey }
+        return ImeChineseCandidateOrder.diverseHead(mixed) { it.identity.contentKey }
     }
 
     fun submit(items: List<Item>, preedit: CharSequence? = null, emptyHint: String? = null, composition: Any? = preedit?.toString(), displayFrame: Boolean = false) {
@@ -444,7 +457,7 @@ internal class ImeCandidateStrip(
                 if (expandedCreated) expandedScroll.scrollTo(0, 0)
             }
             exposureKey = next.composition
-            items = exposure.offer(next.composition, next.items.filter { it.authorized }) { null }
+            items = exposedItems(next.items.filter { it.authorized })
             preedit = next.preedit
             if (next.hint != null) emptyHintText = next.hint
             interactionDisabled = false
@@ -1386,7 +1399,6 @@ internal class ImeCandidateStrip(
             super.onDraw(canvas)
             val layout = rows ?: return
             if (layout.count == 0 || width <= 0) return
-            val colW = (width / columns).coerceAtLeast(1)
             val stroke = maxOf(1f, resources.displayMetrics.density)
             dividerPaint.strokeWidth = stroke
             val half = stroke / 2f
@@ -1394,9 +1406,7 @@ internal class ImeCandidateStrip(
             // x=0/width would otherwise lose half its width to clipping.
             val minX = if (width > stroke) half else width / 2f
             val maxX = if (width > stroke) width - half else width / 2f
-            // Vertical rules: both outer sides of every row, every measured
-            // cell boundary (cells have variable widths) and any base grid
-            // column boundary that no cell covers.
+            // Draw only measured cells. Unused columns are not tappable candidates.
             val lastRow = (layout.rowCount - 1).coerceAtLeast(0)
             for (r in 0..lastRow) {
                 val top = layout.rowTop[r].toFloat()
@@ -1406,31 +1416,19 @@ internal class ImeCandidateStrip(
                 val last = layout.rowLast[r]
                 val marks = sortedSetOf<Float>()
                 fun addMark(raw: Int) { marks.add(raw.toFloat().coerceIn(minX, maxX)) }
-                addMark(0); addMark(width)
+                if (first >= last) continue
                 for (i in first until last) {
                     val start = layout.left[i]
                     addMark(start)
                     addMark(start + layout.width[i])
                 }
-                var c = 1
-                while (c < columns) {
-                    val x = c * colW
-                    if (x >= width) break
-                    // A widened candidate owns its width: do not cut a rule
-                    // through the interior of a cell.
-                    var interior = false
-                    for (i in first until last) {
-                        val start = layout.left[i]
-                        if (x > start && x < start + layout.width[i]) { interior = true; break }
-                    }
-                    if (!interior) addMark(x)
-                    c++
-                }
                 for (x in marks) canvas.drawLine(x, top, x, bottom.toFloat(), dividerPaint)
-                // Horizontal rule under the row (the last row keeps its bottom
-                // rule so the grid reads as a closed sheet).
+                // Shared edges must also cover a wider row immediately below.
                 val y = bottom.toFloat() - half
-                canvas.drawLine(0f, y, width.toFloat(), y, dividerPaint)
+                val nextEnd = if (r < lastRow) layout.rowLast[r + 1] else last
+                val right = maxOf(layout.left[last - 1] + layout.width[last - 1],
+                    layout.left[nextEnd - 1] + layout.width[nextEnd - 1])
+                canvas.drawLine(0f, y, right.toFloat(), y, dividerPaint)
             }
         }
 

@@ -93,7 +93,8 @@ class ImeNavigationPagingUpgradeTest {
             panel.openTool("symbols");assertEquals(ImeKeyAction.ToggleSymbols,actions.last())
             repeat(2) {
                 panel.renderKeyboard(ImeKeyboardLayer.NUMBERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
-                assertEquals(View.GONE,panel.findViewWithTag<View>("ime-symbol-shortcuts").visibility)
+                assertNull(panel.findViewWithTag<View>("ime-symbol-shortcuts"))
+                assertNull(panel.findViewWithTag<View>("ime-key-symbol_more"))
                 val count=actions.size
                 panel.openTool("numbers");assertEquals(count,actions.size)
                 panel.openTool("symbols");assertEquals(ImeKeyAction.ToggleSymbols,actions.last())
@@ -103,7 +104,7 @@ class ImeNavigationPagingUpgradeTest {
                 assertEquals(listOf("7","8","9"),numbers[2].subList(1,4).map{it.label})
                 assertTrue(numbers.flatten().any{it.label=="符号" && it.action==ImeKeyAction.ToggleSymbols})
                 panel.renderKeyboard(ImeKeyboardLayer.SYMBOLS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
-                assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-symbol-shortcuts").visibility)
+                assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-key-symbol_more").visibility)
                 panel.openTool("numbers");assertEquals(ImeKeyAction.ToggleSymbols,actions.last())
                 val symbols=ImeKeyboardLayouts.symbolPage("括号").flatten()
                 assertTrue(symbols.any{it.label=="（"})

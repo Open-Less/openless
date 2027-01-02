@@ -221,6 +221,8 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         toggle(experiments, "ime_speech_draft", "语音实时草稿（一次最终润色）", "Streaming speech draft (one final polish)")
         toggle(experiments, "ime_actor_learning", "会话个性化（仅普通字段）", "Session personalization (normal fields only)")
         toggle(experiments, "ime_actor_calibration", "原文确认时校准触控", "Calibrate touch on raw confirmation")
+        experiments.footer(t("要让原生全拼在重启后记住选词，请开启实验灰度总开关，并分别开启「会话个性化」和「Rank32 候选重排」，再重新聚焦普通输入框。",
+            "To keep your full Pinyin choices after restart, turn on the experimental master switch, Session personalization and Rank32 reranking separately, then refocus a normal text field."))
         experiments.footer(t("下面专业方案、智能候选与手势仅在总开关开启并重新聚焦普通短文本框后生效。密码 / 隐私字段禁用；无法验证的编辑器保持旧路径。空格 / 候选 / 回车确认上屏，AI 结果不会自动写入。", "Professional schemes and smart gestures require the master switch and refocusing a normal short text field. Disabled in private/password fields; unverifiable editors retain the legacy path. Space/candidate/Enter confirms; AI results never insert automatically."))
         val remote = group("跨端连接", "Cross-device connection")
         row(remote, t("LAN 远程麦克风配对", "Pair LAN remote microphone"), t("扫码配对电脑，配对页确认后采集", "Scan computer pairing code; confirm before capture")) { launch(RemoteMicrophoneActivity::class.java) }

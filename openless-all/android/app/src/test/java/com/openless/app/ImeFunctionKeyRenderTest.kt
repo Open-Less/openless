@@ -199,6 +199,9 @@ class ImeFunctionKeyRenderTest {
         fun measure(enabled: Boolean, limit: Int = 0): Int {
             prefs.edit().putBoolean("ime_number_row", enabled).commit()
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+            // The shell samples the row preference before its raised host sizes the keys.
+            shell.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
             host.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(limit, if (limit == 0) View.MeasureSpec.UNSPECIFIED else View.MeasureSpec.AT_MOST))
             host.layout(0, 0, host.measuredWidth, host.measuredHeight)

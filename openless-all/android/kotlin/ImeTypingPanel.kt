@@ -23,106 +23,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 
-/**
- * Five equal columns by four equal rows with a merged cell supported through
- * [rowSpan]. Used by the T9 and stroke key surfaces so the bottom row, side
- * rails and the merged Enter stay pixel-aligned.
- */
-internal class ImeFiveColumnBoard(
-    context: Context,
-    // Optional per-column weights (relative widths); null/short/non-positive
-    // entries fall back to equal columns so existing boards are unchanged.
-    private val columnWeights: FloatArray? = null,
-    // Thumb-split row insets by row: row 1 (second grid row) outer half-key
-    // inset, mirrored from the 26-key split (isSplitInsetRow). Null keeps
-    // every slot flush, so normal T9 and stroke boards are unchanged.
-    private val splitInsetRows: BooleanArray? = null
-) : ViewGroup(context) {
-    private data class Slot(val view: View, val col: Int, val row: Int, val rowSpan: Int = 1)
-    private val slots = mutableListOf<Slot>()
-
-    private fun columnWeight(col: Int): Float {
-        val w = columnWeights?.getOrNull(col) ?: return 1f
-        return if (w > 0f && w.isFinite()) w else 1f
-    }
-
-    private fun columnLeft(col: Int, totalWidth: Float): Float {
-        val total = (0 until 5).sumOf { columnWeight(it).toDouble() }.toFloat()
-        if (total <= 0f) return col * totalWidth / 5f
-        var left = 0f
-        for (i in 0 until col) left += totalWidth * columnWeight(i) / total
-        return left
-    }
-
-    private fun columnWidth(col: Int, totalWidth: Float): Float {
-        val total = (0 until 5).sumOf { columnWeight(it).toDouble() }.toFloat()
-        if (total <= 0f) return totalWidth / 5f
-        return totalWidth * columnWeight(col) / total
-    }
-
-    init { tag = "ime-five-column-board" }
-
-    fun addSlot(view: View, col: Int, row: Int, rowSpan: Int = 1) {
-        slots.add(Slot(view, col, row, rowSpan))
-        addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    }
-
-    override fun generateDefaultLayoutParams(): ViewGroup.LayoutParams =
-        ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-
-    private fun gapPx(): Float = maxOf(3f * resources.displayMetrics.density, width / 150f)
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = MeasureSpec.getSize(heightMeasureSpec)
-        val gap = maxOf(3f * resources.displayMetrics.density, w / 150f)
-        val unitH = h / 4f
-        slots.forEach { slot ->
-            val insetW = slotInsetWidth(slot, w.toFloat())
-            val cw = (columnWidth(slot.col, w.toFloat()) - insetW - gap).toInt().coerceAtLeast(1)
-            val ch = (unitH * slot.rowSpan - gap).toInt().coerceAtLeast(1)
-            slot.view.measure(
-                MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
-            )
-        }
-        setMeasuredDimension(w, h)
-    }
-
-    /** Outer half-key inset shrinks a slot on the outer edge only. */
-    private fun slotInsetWidth(slot: Slot, totalWidth: Float): Float {
-        if (splitInsetRows?.getOrElse(slot.row) { false } != true) return 0f
-        val colW = columnWidth(slot.col, totalWidth)
-        // Row-1 (second row) keys in cols 0/4 are side rails; cols 1/3 are
-        // the outer keys of each thumb half in split T9 (cols 2 is the
-        // seam column and stays flush, mirroring the 26-key split seam).
-        return if (slot.col == 0 || slot.col == 4 || slot.col == 1 || slot.col == 3) colW * 0.25f else 0f
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val gap = gapPx()
-        val unitH = height / 4f
-        slots.forEach { slot ->
-            val colLeft = columnLeft(slot.col, width.toFloat())
-            val colRight = colLeft + columnWidth(slot.col, width.toFloat())
-            val insetW = slotInsetWidth(slot, width.toFloat())
-            val left = (colLeft + gap / 2f + if (slot.col == 0 || slot.col == 1) insetW else 0f).toInt()
-            val right = (colRight - gap / 2f - if (slot.col == 4 || slot.col == 3) insetW else 0f).toInt().coerceAtLeast(left + 1)
-            val top = (slot.row * unitH + gap / 2f).toInt()
-            val bottom = ((slot.row + slot.rowSpan) * unitH - gap / 2f).toInt().coerceAtLeast(top + 1)
-            slot.view.layout(left, top, right, bottom)
-        }
-    }
-}
-
-// Leave time for native microphone startup without recording on ordinary taps.
-// Respect explicit keyboard preferences and extended system accessibility timeouts.
-internal fun spaceVoiceHoldMs(prefs: android.content.SharedPreferences): Long {
-    val system = ViewConfiguration.getLongPressTimeout()
-    val fallback = if (system > 500) system else 250
-    return prefs.getInt("ime_hold_delay", fallback).coerceIn(200, 1000).toLong()
-}
-
 internal class ImeTypingPanel(
     context: Context,
     private val palette: ImePalette,
@@ -269,12 +169,8 @@ internal class ImeTypingPanel(
         pillParams.height = (baseHeight + extra).toInt().coerceAtMost(dp(48))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // Header logo ends at 158/1080. Keep overlaid rows outside its hit area,
-        // except the symbol page which hides the top-left chevron.
         val contentWidth = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
         val backInset = contentWidth / 6
-        val symbolHeader = currentLayer == ImeKeyboardLayer.SYMBOLS && symbolQuickRow.visibility == VISIBLE
-        (symbolQuickRow.layoutParams as FrameLayout.LayoutParams).leftMargin = if (symbolHeader) 0 else backInset
         (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasReplacingPanel() || currentLayer != ImeKeyboardLayer.LETTERS) backInset else 0
         (liveSuggestionStrip.layoutParams as FrameLayout.LayoutParams).marginStart = backInset
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -397,243 +293,19 @@ internal class ImeTypingPanel(
     }
 
     // The replacement keyboards are siblings of KeyGrid, not recipients of its arbiter.
-    private var cancelSpace: (() -> Unit)? = null
-    private fun bindSpace(key: View, onSwipeUp: (() -> Unit)? = null) {
-        key.contentDescription = if (english) "Space, hold to speak" else "空格，按住说话"
-        var pointer = -1
-        var attempted = false
-        var speaking = false
-        var swipeArmed = false
-        var downX = 0f
-        var downY = 0f
-        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        fun qualifiesSwipe(dx: Float, dy: Float): Boolean {
-            val threshold = maxOf(dpf(8f), slop * .5f)
-            return dy < -threshold && -dy >= abs(dx) * .45f
-        }
-        val hold = Runnable {
-            if (pointer >= 0 && key.isShown && key.isAttachedToWindow) {
-                attempted = true
-                speaking = beginVoiceSlide(key.y)
-                if (speaking && pointer < 0) finishVoiceSlide(true)
-            }
-        }
-        fun finish(cancel: Boolean) {
-            if (pointer < 0) return
-            pointer = -1
-            key.removeCallbacks(hold)
-            key.isPressed = false
-            key.parent?.requestDisallowInterceptTouchEvent(false)
-            cancelSpace = null
-            val swipe = swipeArmed && !cancel && !attempted && !listening && !processing
-            swipeArmed = false
-            post { val refresh = pendingT9; pendingT9 = null; refresh?.invoke() }
-            if (speaking) finishVoiceSlide(cancel)
-            else if (swipe && onSwipeUp != null) onSwipeUp()
-            else if (!cancel && !attempted && !listening && !processing) key.performClick()
-        }
-        key.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) = Unit
-            override fun onViewDetachedFromWindow(v: View) = finish(true)
-        })
-        key.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> if (!listening && !processing && !holdingVoice) {
-                    cancelSpace?.invoke()
-                    pointer = e.getPointerId(0)
-                    attempted = false
-                    speaking = false
-                    swipeArmed = false
-                    downX = e.x; downY = e.y
-                    cancelSpace = { finish(true) }
-                    key.isPressed = true
-                    key.parent?.requestDisallowInterceptTouchEvent(true)
-                    key.postDelayed(hold, spaceVoiceHoldMs(uxPrefs))
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> finish(true)
-                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (pointer >= 0) {
-                    if (e.getPointerId(0) != pointer) finish(true)
-                    else {
-                        if (onSwipeUp != null && !speaking && !attempted) {
-                            val dx = e.x - downX
-                            val dy = e.y - downY
-                            if (!swipeArmed && qualifiesSwipe(dx, dy)) {
-                                swipeArmed = true
-                                key.removeCallbacks(hold)
-                                key.isPressed = false
-                            }
-                        }
-                        if (speaking) updateVoiceSlide(e.rawX, e.rawY)
-                        else if (!swipeArmed && (e.x !in -dpf(8f)..key.width+dpf(8f) || e.y !in -dpf(8f)..key.height+dpf(8f))) finish(true)
-                        if (e.actionMasked == MotionEvent.ACTION_UP) finish(false)
-                    }
-                }
-            }
-            true
-        }
-    }
-    private fun holdDelay() = uxPrefs.getInt("ime_hold_delay", ViewConfiguration.getLongPressTimeout()).coerceIn(200, 1000).toLong()
-
-    /** Short tap toggles the language via the view's own click; hold or swipe up opens the mode popup. */
-    private fun bindLanguageModeKey(view: View) {
-        val handler = Handler(Looper.getMainLooper())
-        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        var pointer = -1
-        var downX = 0f
-        var downY = 0f
-        var opened = false
-        var moved = false
-        fun qualifies(dx: Float, dy: Float): Boolean {
-            val threshold = maxOf(dpf(10f), slop * .5f)
-            return dy < -threshold && -dy >= abs(dx) * .45f
-        }
-        val holdRunnable = Runnable {
-            if (pointer >= 0 && view.isAttachedToWindow && view.isShown && !listening && !processing) {
-                opened = true
-                view.isPressed = false
-                showKeyboardModePopup(view)
-            }
-        }
-        fun reset() {
-            handler.removeCallbacks(holdRunnable)
-            pointer = -1
-            opened = false
-            view.isPressed = false
-            view.parent?.requestDisallowInterceptTouchEvent(false)
-        }
-        languageModeCancels[view] = { reset() }
-        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) = Unit
-            override fun onViewDetachedFromWindow(v: View) {
-                reset()
-                languageModeCancels.remove(v)
-            }
-        })
-        view.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    reset()
-                    if (listening || processing) return@setOnTouchListener true
-                    pointer = e.getPointerId(0)
-                    downX = e.x; downY = e.y
-                    moved = false
-                    view.isPressed = true
-                    view.parent?.requestDisallowInterceptTouchEvent(true)
-                    handler.postDelayed(holdRunnable, holdDelay())
-                }
-                MotionEvent.ACTION_MOVE -> if (pointer >= 0) {
-                    if (e.getPointerId(e.actionIndex) != pointer) { reset(); return@setOnTouchListener true }
-                    val dx = e.x - downX
-                    val dy = e.y - downY
-                    if (abs(dx) > slop || abs(dy) > slop) moved = true
-                    if (!opened && qualifies(dx, dy)) {
-                        opened = true
-                        handler.removeCallbacks(holdRunnable)
-                        view.isPressed = false
-                        showKeyboardModePopup(view)
-                    }
-                    // The same finger keeps sliding: move the popup highlight.
-                    if (opened) modePopup?.slideHighlight(e.rawX, e.rawY)
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (pointer >= 0 && e.getPointerId(e.actionIndex) == pointer) {
-                        val dx = e.x - downX
-                        val dy = e.y - downY
-                        val wasOpened = opened
-                        val swipe = !wasOpened && qualifies(dx, dy)
-                        val inside = e.x >= 0 && e.y >= 0 && e.x < view.width && e.y < view.height
-                        val wasMoved = moved
-                        // Release commits a slid highlight; with no movement the
-                        // popup stays up for a tap (and the key never toggles).
-                        val committed = if (wasOpened || swipe) {
-                            modePopup?.slideHighlight(e.rawX, e.rawY) == true &&
-                                modePopup?.commitSlideHighlight() == true
-                        } else false
-                        if (wasOpened || swipe) {
-                            if (!committed && !wasOpened && swipe) showKeyboardModePopup(view)
-                        } else if (inside && !wasMoved && !listening && !processing) view.performClick()
-                        reset()
-                    } else reset()
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> reset()
-                MotionEvent.ACTION_POINTER_UP -> if (pointer >= 0 && e.getPointerId(e.actionIndex) == pointer) reset()
-            }
-            true
-        }
-    }
-
-    /** T9 digit key: tap = pinyin digit, hold/swipe up = literal digit with a generous up-swipe corridor. */
-    private fun bindT9KeyGesture(view: View, spec: ImeKeySpec) {
-        val digit = spec.secondary?.takeIf { it.length == 1 && it[0].isDigit() } ?: return
-        val handler = Handler(Looper.getMainLooper())
-        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        var pointer = -1
-        var downX = 0f
-        var downY = 0f
-        var moved = false
-        var swiped = false
-        var held = false
-        fun threshold(): Float = maxOf(dpf(8f), slop * .5f)
-        fun qualifies(dx: Float, dy: Float): Boolean = dy < -threshold() && -dy >= abs(dx) * .45f
-        val holdRunnable = Runnable {
-            if (pointer >= 0 && view.isAttachedToWindow && view.isShown && !held && !swiped) {
-                held = true
-                view.isPressed = false
-                onAction(ImeKeyAction.Text(digit, literalDecimal = true))
-            }
-        }
-        fun reset() {
-            handler.removeCallbacks(holdRunnable)
-            pointer = -1
-            moved = false
-            swiped = false
-            held = false
-            view.isPressed = false
-            view.parent?.requestDisallowInterceptTouchEvent(false)
-        }
-        view.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    reset()
-                    if (listening || processing) return@setOnTouchListener true
-                    pointer = e.getPointerId(0)
-                    downX = e.x; downY = e.y
-                    view.isPressed = true
-                    view.parent?.requestDisallowInterceptTouchEvent(true)
-                    handler.postDelayed(holdRunnable, holdDelay())
-                }
-                MotionEvent.ACTION_MOVE -> if (pointer >= 0) {
-                    if (e.getPointerId(e.actionIndex) != pointer) { reset(); return@setOnTouchListener true }
-                    val dx = e.x - downX
-                    val dy = e.y - downY
-                    if (abs(dx) > slop || abs(dy) > slop) moved = true
-                    if (!swiped && !held && qualifies(dx, dy)) {
-                        swiped = true
-                        handler.removeCallbacks(holdRunnable)
-                        view.isPressed = false
-                    }
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (pointer >= 0 && e.getPointerId(e.actionIndex) == pointer) {
-                        val dx = e.x - downX
-                        val dy = e.y - downY
-                        val wasHeld = held
-                        val swipe = swiped || qualifies(dx, dy)
-                        val inside = e.x >= 0 && e.y >= 0 && e.x < view.width && e.y < view.height
-                        reset()
-                        when {
-                            wasHeld -> Unit
-                            swipe -> onAction(ImeKeyAction.Text(digit, literalDecimal = true))
-                            inside && !moved && !listening && !processing -> view.performClick()
-                            else -> Unit
-                        }
-                    } else reset()
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> reset()
-                MotionEvent.ACTION_POINTER_UP -> if (pointer >= 0 && e.getPointerId(e.actionIndex) == pointer) reset()
-            }
-            true
-        }
+    private val replacementKeys: ImeReplacementKeyGestures by lazy {
+        ImeReplacementKeyGestures(
+            context, uxPrefs,
+            blocked = { listening || processing },
+            holdingVoice = { holdingVoice },
+            beginVoiceSlide = ::beginVoiceSlide,
+            updateVoiceSlide = ::updateVoiceSlide,
+            finishVoiceSlide = ::finishVoiceSlide,
+            scheduleRefresh = { post { val refresh = pendingT9; pendingT9 = null; refresh?.invoke() } },
+            showKeyboardModePopup = { showKeyboardModePopup(it) },
+            modePopup = { modePopup },
+            onAction = onAction,
+        )
     }
 
     private fun showVoiceTargets() {
@@ -974,6 +646,18 @@ internal class ImeTypingPanel(
                     android.widget.Toast.makeText(context, if (english) "Connection settings unavailable" else "无法打开连接设置", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }, close = { closePanels() })
+        // An offline panel has no private input actor until the user connects.
+        strip.activateInput = activate@{
+            if (!computerPanelShowing || computerPanelFrame.getChildAt(0) !== strip) return@activate false
+            if (!featureOpen) {
+                val owner = onRequestFeature("computer") ?: return@activate false
+                featureOpen = true
+                setStudioOwner(owner)
+            }
+            // Activation may have started the computer session; the session port
+            // resolves its strip lazily, so visible does not need a rebuild.
+            computerPanelFrame.visibility == VISIBLE
+        }
         computerPanelFrame.removeAllViews()
         computerPanelFrame.addView(strip, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(8), dp(4), dp(8), dp(4)) })
         computerPanelFrame.visibility = VISIBLE
@@ -981,6 +665,10 @@ internal class ImeTypingPanel(
 
     internal val computerStrip: ImeComputerStrip?
         get() = (computerPanelFrame.getChildAt(0) as? ImeComputerStrip)?.takeIf { featureOpen && computerPanelShowing }
+    // Feedback only: an offline strip must not become a commit destination.
+    internal fun explainComputerInputUnavailable() {
+        if (computerPanelShowing) (computerPanelFrame.getChildAt(0) as? ImeComputerStrip)?.explainUnavailable()
+    }
 
     /** True while the raised 输入到电脑 strip is showing. */
     internal val computerPanelShowing: Boolean get() = computerPanelFrame.visibility == VISIBLE
@@ -1158,7 +846,7 @@ internal class ImeTypingPanel(
             }
             control("中/英", 1.1f) { onAction(ImeKeyAction.Language) }.apply {
                 tag = "ime-handwriting-language"
-                bindLanguageModeKey(this)
+                replacementKeys.bindLanguageModeKey(this)
             }
             control("空格", 2f) { send(ImeKeyAction.Space) }.apply {
                 val mic = context.getDrawable(android.R.drawable.ic_btn_speak_now)?.mutate()?.apply {
@@ -1168,7 +856,7 @@ internal class ImeTypingPanel(
                 setCompoundDrawables(mic, null, null, null)
                 setPadding(dp(6), 0, dp(6), 0)
                 tag = "ime-handwriting-space"
-                bindSpace(this)
+                replacementKeys.bindSpace(this, english)
             }
             control("半/全") {
                 fullWidth = !fullWidth
@@ -1195,14 +883,13 @@ internal class ImeTypingPanel(
         background = keyboardBackgroundCached()
         // Split/thumb form changes the key geometry itself (duplicated G/V and split Space).
         if (grid.childCount > 0) {
-            val base = if (currentLayer == ImeKeyboardLayer.SYMBOLS) ImeKeyboardLayouts.symbolPage(symbolCategory)
-                else ImeKeyboardLayouts.rows(currentLayer, currentLanguage, currentLetterCase, lastEnterLabel, !candidatePreedit.isNullOrEmpty())
-            val formed = if (currentLayer == ImeKeyboardLayer.LETTERS && keyboardForm == ImeKeyboardForm.Split) splitLayout(base) else base
+            val base = ImeKeyboardLayouts.rows(currentLayer, currentLanguage, currentLetterCase, lastEnterLabel, !candidatePreedit.isNullOrEmpty())
+            val formed = if (currentLayer == ImeKeyboardLayer.LETTERS && keyboardForm == ImeKeyboardForm.Split) splitThumbLayout(base) else base
             val layout = if (currentLayer == ImeKeyboardLayer.LETTERS && uxPrefs.getBoolean("ime_number_row", false))
                 listOf("1234567890".mapIndexed { i, c -> ImeKeySpec("top_number_$i", c.toString(), ImeKeyAction.Text(c.toString())) }) + formed
                 else formed
             lastLayout = layout
-            grid.setKeys(layout, currentLayer == ImeKeyboardLayer.LETTERS)
+            grid.setKeys(layout, currentLayer != ImeKeyboardLayer.NUMBERS)
         }
         // T9 thumb split hangs off the same form pref: rebuild the T9
         // surface so Split<->Normal takes effect without a mode re-entry.
@@ -1215,28 +902,6 @@ internal class ImeTypingPanel(
         grid.requestLayout();requestLayout();invalidate();onPresentationChanged?.invoke()
     }
 
-    /** Split/thumb layout: duplicate G and V at the centre seam and split Space left/right. */
-    private fun splitLayout(rows: List<List<ImeKeySpec>>): List<List<ImeKeySpec>> = rows.map { row ->
-        val gIndex = row.indexOfFirst { it.id == "letters_r2_c5" }
-        val vIndex = row.indexOfFirst { it.id == "letters_r3_c4" }
-        val spaceIndex = row.indexOfFirst { it.id == "space" && it.action == ImeKeyAction.Space }
-        when {
-            gIndex >= 0 -> row.take(gIndex + 1) + row[gIndex].copy(id = "letters_r2_g_right") + row.drop(gIndex + 1)
-            vIndex >= 0 -> {
-                val shiftIndex = row.indexOfFirst { it.id == "shift" || it.id == "syllable_separator" }
-                val adjusted = row.mapIndexed { index, spec ->
-                    when {
-                        index == shiftIndex -> spec.copy(weight = 1f)
-                        spec.action == ImeKeyAction.Backspace -> spec.copy(weight = 1f)
-                        else -> spec
-                    }
-                }
-                adjusted.take(vIndex + 1) + adjusted[vIndex].copy(id = "letters_r3_v_right") + adjusted.drop(vIndex + 1)
-            }
-            spaceIndex >= 0 -> row.take(spaceIndex + 1) + row[spaceIndex].copy(id = "space_right") + row.drop(spaceIndex + 1)
-            else -> row
-        }
-    }
     internal fun setLocalFont(font:ImeLocalFont) {
         grid.cancelTouch();localFont=font
         fun apply(view:View) { if(view is TextView)view.typeface=displayTypeface();if(view is ViewGroup)for(i in 0 until view.childCount)apply(view.getChildAt(i)) }
@@ -1244,7 +909,13 @@ internal class ImeTypingPanel(
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
-        if(w!=oldw||h!=oldh){compactHeader?.cancelInteractions();cancelSpace?.invoke();cancelT9Delete?.invoke();grid.cancelTouch();inkPointer=false;letterInk.reset();val (left,right)=if(shellManaged)0 to 0 else keyboardForm.insets(w,floatingOffset);setPadding(left,0,right,paddingBottom);positionHandControls();grid.requestLayout()}
+        if(w!=oldw||h!=oldh){
+            // Rotation must reflow, not restart: only active touches and ink die;
+            // the content layer re-measures itself from the new size.
+            compactHeader?.cancelInteractions();replacementKeys.cancelSpaceGesture();cancelT9Delete?.invoke();grid.cancelTouch();inkPointer=false;letterInk.reset()
+            val (left,right)=if(shellManaged)0 to 0 else keyboardForm.insets(w,floatingOffset)
+            setPadding(left,0,right,paddingBottom);positionHandControls();grid.requestLayout()
+        }
     }
     var onLocalCard:((ImeLiveSession)->Unit)?=null
     private val experimentActions=LinearLayout(context).apply{visibility=GONE}
@@ -1267,7 +938,7 @@ internal class ImeTypingPanel(
             hintMode = null
             grid.refreshKeyVisuals()
         }
-        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;dismissToolPopups();studioOwner=null;toolEditor=null;toolAiBusy=false;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;dismissToolPopups();studioOwner=null;toolEditor=null;toolAiBusy=false;pageSymbols=defaultPageSymbols;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         // Legacy experimental actions are not an extension toolbar. Their visibility
         // must never depend on opening translation/polish (or alter the key height).
@@ -1277,7 +948,6 @@ internal class ImeTypingPanel(
     private val defaultPageSymbols=listOf("，","。","？","！","、","；","：","…")
     private val numericRailIds=listOf("numeric_symbol_+","numeric_symbol_-","numeric_symbol_*","numeric_symbol_/")
     private var pageSymbols=defaultPageSymbols
-    private val symbolQuickRow=LinearLayout(context).apply{tag="ime-symbol-shortcuts";orientation=HORIZONTAL;visibility=GONE}
     private var symbolsVisible=false
     private var symbolHeld=false
     private var pendingT9:(()->Unit)?=null
@@ -1285,38 +955,25 @@ internal class ImeTypingPanel(
     // setKeyboardForm rebuild (Split<->Normal) restores it instead of
     // silently dropping the t9 syllables the service just submitted.
     private var t9Syllables: List<Candidate> = emptyList()
-    private fun symbolTouch(view:View,event:MotionEvent):Boolean {when(event.actionMasked){MotionEvent.ACTION_DOWN->symbolHeld=true;MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{symbolHeld=false;view.post{val pending=pendingT9;pendingT9=null;pending?.invoke();paintPageSymbols()}}};return false}
+    private fun symbolTouch(view:View,event:MotionEvent):Boolean {when(event.actionMasked){MotionEvent.ACTION_DOWN->symbolHeld=true;MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{symbolHeld=false;view.post{val pending=pendingT9;pendingT9=null;pending?.invoke()}}};return false}
     fun refreshSymbolLayouts(owner:ImeLiveSession){owner.symbolLayout("sidebar"){updateSymbols("sidebar",it,owner)};owner.symbolLayout("page"){updateSymbols("page",it,owner)}}
     private fun sendSymbol(channel:String,symbol:String){val owner=studioOwner?:return;owner.symbolInput(channel,symbol){updateSymbols(channel,it,owner)}}
     private fun updateSymbols(channel:String,values:List<String>,owner:ImeLiveSession) {
         if (channel != "page") return // The four rail positions never follow usage ranking.
-        post { if (studioOwner === owner) { pageSymbols = values; paintPageSymbols() } }
+        post { if (studioOwner === owner) pageSymbols = values }
     }
-    private fun paintPageSymbols(){
-        if(!symbolsVisible){symbolQuickRow.visibility=GONE;compactHeader?.setTopLeftHidden(false);return}
-        if(grid.pointerIsActive()||symbolHeld)return
-        symbolQuickRow.removeAllViews();symbolQuickRow.visibility=if(hasSubPanel() || compactHeader?.equationVisible == true || mathRows())GONE else VISIBLE
-        val values = if (studioOwner == null) listOf("?", "'", "×", ":", ".", "-", "/") else pageSymbols
-        values.take(8).forEach { symbol ->
-            symbolQuickRow.addView(label(symbol,19f).apply {
-                gravity=Gravity.CENTER; setOnTouchListener{v,e->symbolTouch(v,e)}
-                setOnClickListener { if(!listening&&!processing) {
-                    if(studioOwner == null) onAction(ImeKeyAction.Text(symbol)) else sendSymbol("page",symbol)
-                } }
-            }, LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
-        }
-        symbolQuickRow.addView(label("返回", 14f).apply {
-            tag="ime-symbols-close"; contentDescription="返回字母键盘"
-            gravity = Gravity.CENTER
-            setTextColor(palette.accent)
-            setOnClickListener { if(!listening&&!processing) onAction(ImeKeyAction.ToggleNumbers) }
-        }, LayoutParams(dp(48),LayoutParams.MATCH_PARENT))
-        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
+    private fun showMoreSymbols() {
+        if (listening || processing || currentLayer != ImeKeyboardLayer.SYMBOLS) return
+        showLocal(ImeSymbolMorePanel(context, palette,
+            onSymbol = { value -> !listening && !processing && onLiteral(value) },
+            onBack = { closePanels() },
+            recent = if (studioOwner == null) emptyList() else pageSymbols))
+        topSlot.visibility = GONE
     }
     private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
         t9Syllables = syllables
-        if(symbolHeld || t9DeleteActive || keyboardSwipe.tracking || cancelSpace != null){pendingT9={setExperimentalT9(enabled,syllables)};return}
+        if(symbolHeld || t9DeleteActive || keyboardSwipe.tracking || replacementKeys.spaceActive){pendingT9={setExperimentalT9(enabled,syllables)};return}
         if (!enabled && t9Panel.childCount == 0 && t9Panel.visibility == GONE) return
         t9Panel.removeAllViews();t9Panel.visibility=if(enabled)VISIBLE else GONE
         if(!enabled)return
@@ -1374,7 +1031,7 @@ internal class ImeTypingPanel(
                 value == "⌫" -> bindT9Delete(key)
                 action == ImeKeyAction.Space -> {
                     key.tag = "ime-t9-space"
-                    bindSpace(key) { onAction(ImeKeyAction.Text("0", literalDecimal = true)) }
+                    replacementKeys.bindSpace(key, english) { onAction(ImeKeyAction.Text("0", literalDecimal = true)) }
                     key.contentDescription = if (english) "Space 0, swipe up for 0, hold to speak" else "空格 0，上滑输入0，按住说话"
                 }
                 value == "中/EN" || value == "键盘" -> {
@@ -1384,12 +1041,12 @@ internal class ImeTypingPanel(
                     // Unified with the 26-key, handwriting and stroke surfaces:
                     // a short tap toggles 中/英; hold or swipe up opens the
                     // compact mode/form popup anchored above this key.
-                    bindLanguageModeKey(key)
+                    replacementKeys.bindLanguageModeKey(key)
                 }
                 value == "123" -> {
                     key.contentDescription = if (english) "123 numeric nine-key" else "123 数字九键"
                 }
-                secondary?.firstOrNull()?.isDigit() == true -> bindT9KeyGesture(key, spec)
+                secondary?.firstOrNull()?.isDigit() == true -> replacementKeys.bindT9KeyGesture(key, spec)
             }
             return key
         }
@@ -1657,7 +1314,7 @@ internal class ImeTypingPanel(
     }
     private val preeditClear = label("✕", 18f)
     private var spelling = ImePinyinDisplay.from("", null)
-    private val preview = PreviewBubble(context)
+    private val preview = ImeKeyPreviewBubble(context, palette, { width }, { displayTypeface() })
     private val body = FrameLayout(context).apply { tag="ime-keyboard-body" }
     private val clearHintBar = label("清空全部文字", 11f).apply {
         tag = "ime-clear-hint-bar"; visibility = GONE; elevation = dpf(8f)
@@ -1671,8 +1328,6 @@ internal class ImeTypingPanel(
         background = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setColor(palette.accent) }
         setTextColor(Color.WHITE)
     }
-    // In-flight T9/handwriting 中/英 hold/swipe gestures reset together with the panel.
-    private val languageModeCancels = java.util.IdentityHashMap<View, () -> Unit>()
     private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(body, palette,
         { !listening && !processing && isShown }, { onAction(ImeKeyAction.Language) },
         { choice -> closePanels(); onKeyboardChoice(choice) }, onFeedback) }
@@ -1789,7 +1444,7 @@ internal class ImeTypingPanel(
     internal fun numberRowExtraPx(panelHeight: Int): Int {
         if (localMode == "pinyin9" || localMode == "handwriting" ||
             !uxPrefs.getBoolean("ime_number_row", false)) return 0
-        return ((panelHeight - dp(54)).coerceAtLeast(0) * 66f / 718f + .5f).toInt()
+        return imeNumberRowExtraPx(panelHeight, dp(54))
     }
     internal val preeditHeadroom: FrameLayout = object : FrameLayout(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -1865,7 +1520,6 @@ internal class ImeTypingPanel(
         preeditLabel.contentDescription = if (english) "Edit pinyin, cursor $pos: $raw" else "编辑拼音，光标 $pos：$raw"
     }
     private var english = interfaceEnglish
-    private var symbolCategory = "常用"
     private var lastEnterLabel = "Enter"
     private var currentLayer = ImeKeyboardLayer.LETTERS
     private var currentLanguage = ImeTypingLanguage.ENGLISH
@@ -2007,9 +1661,6 @@ internal class ImeTypingPanel(
         addView(aiPanelFrame, LayoutParams(LayoutParams.MATCH_PARENT, dp(180)))
         addView(computerPanelFrame, LayoutParams(LayoutParams.MATCH_PARENT, dp(COMPUTER_EXTENSION_HEIGHT_DP)))
         topSlot.addView(liveSuggestionStrip, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {marginStart=dp(54)})
-        topSlot.addView(symbolQuickRow, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        symbolQuickRow.setPadding(dp(12), 0, dp(12), 0)
-        symbolQuickRow.setBackgroundColor(palette.surface)
         addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(54)))
 
         compactHeader = header as? ImeKeyboardHeader
@@ -2018,9 +1669,8 @@ internal class ImeTypingPanel(
         compactHeader?.onToolbarAction = onToolbarRoute ?: ::openTool
         compactHeader?.onTools = {
             if (!listening && !processing) {
-                if (hasSubPanel() || candidateExpanded || currentLayer == ImeKeyboardLayer.SYMBOLS) {
+                if (hasSubPanel() || candidateExpanded) {
                     closePanels()
-                    if (currentLayer == ImeKeyboardLayer.SYMBOLS) onAction(ImeKeyAction.ToggleNumbers)
                 } else {
                     compactHeader?.cancelInteractions();cancelT9Delete?.invoke();grid.cancelTouch(); candidateStrip.closeExpanded(); ensureTools(); (toolsPanel.getChildAt(0) as ImeToolPager).openDefaultPage(); toolsPanel.visibility = VISIBLE
                     updateGridAccessibility()
@@ -2087,9 +1737,7 @@ internal class ImeTypingPanel(
                 }, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
                 setOnClickListener { if (!listening && !processing) { action() } }
             }
-        }, uiTrace).also { pager ->
-            if (compactHeader != null) pager.attachTabs(topSlot)
-        }, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }, uiTrace), FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     private fun createVoiceSheet() = ImeVoiceOverlay(context, palette).also {
@@ -2163,8 +1811,7 @@ internal class ImeTypingPanel(
         val savedForm = uxPrefs.getString("ime_keyboard_form", null)
         val desiredForm = ImeKeyboardForm.entries.firstOrNull { it.name == savedForm }
         if (desiredForm != null && desiredForm != keyboardForm && !grid.pointerIsActive()) setKeyboardForm(desiredForm)
-        val pageVisible=layer==ImeKeyboardLayer.SYMBOLS
-        if(pageVisible!=symbolsVisible){symbolsVisible=pageVisible;if(pageVisible){val owner=studioOwner;owner?.symbolLayout("page"){rows->post{if(studioOwner===owner){pageSymbols=rows;paintPageSymbols()}}}};paintPageSymbols()}
+        symbolsVisible = layer == ImeKeyboardLayer.SYMBOLS
         currentLanguage = language
         hardwareBar.setLanguage(language == ImeTypingLanguage.PINYIN)
         currentLetterCase = letterCase
@@ -2173,12 +1820,12 @@ internal class ImeTypingPanel(
         if (localMode == "pinyin9") t9Panel.visibility = if (layer == ImeKeyboardLayer.LETTERS) VISIBLE else GONE
         if (localMode == "handwriting") studioInkFrame.visibility = if (layer == ImeKeyboardLayer.LETTERS) VISIBLE else GONE
         lastEnterLabel = enterLabel
-        val baseLayout = if (layer == ImeKeyboardLayer.SYMBOLS) ImeKeyboardLayouts.symbolPage(symbolCategory) else ImeKeyboardLayouts.rows(layer, language, letterCase, enterLabel, !candidatePreedit.isNullOrEmpty())
-        val formedLayout = if (layer == ImeKeyboardLayer.LETTERS && keyboardForm == ImeKeyboardForm.Split) splitLayout(baseLayout) else baseLayout
+        val baseLayout = ImeKeyboardLayouts.rows(layer, language, letterCase, enterLabel, !candidatePreedit.isNullOrEmpty())
+        val formedLayout = if (layer == ImeKeyboardLayer.LETTERS && keyboardForm == ImeKeyboardForm.Split) splitThumbLayout(baseLayout) else baseLayout
         val layout = if(layer==ImeKeyboardLayer.LETTERS && uxPrefs.getBoolean("ime_number_row",false)) listOf("1234567890".mapIndexed { i,c -> ImeKeySpec("top_number_$i",c.toString(),ImeKeyAction.Text(c.toString())) })+formedLayout else formedLayout
         if (layout != lastLayout) {
             lastLayout = layout
-            grid.setKeys(layout, layer == ImeKeyboardLayer.LETTERS)
+            grid.setKeys(layout, layer != ImeKeyboardLayer.NUMBERS)
         } else if (styleChanged) {
             grid.refreshKeyVisuals()
         }
@@ -2416,13 +2063,9 @@ internal class ImeTypingPanel(
         val math = mathRows()
         val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()
         val showMath = math && !hasSubPanel() && currentLayer != ImeKeyboardLayer.LETTERS
-        symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && compactHeader?.urgentVisible != true && !math) VISIBLE else GONE
-        // The symbol page owns the whole top strip; the emoji panel keeps the
-        // shared logo as a second exit route alongside its own back button.
-        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
         liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
         candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
-        compactHeader?.setPanelExpanded(hasReplacingPanel() || candidateExpanded || currentLayer == ImeKeyboardLayer.SYMBOLS,
+        compactHeader?.setPanelExpanded(hasReplacingPanel() || candidateExpanded,
             allowChip = !hasReplacingPanel() && !candidateExpanded)
         compactHeader?.setCandidatesActive(candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty())
     }
@@ -2538,10 +2181,10 @@ internal class ImeTypingPanel(
         studioOwner?.invalidateTouchLayout()
         sideGesture.cancel()
         compactHeader?.cancelInteractions()
-        cancelSpace?.invoke()
+        replacementKeys.cancelSpaceGesture()
         finishVoiceSlide(true)
         cancelT9Delete?.invoke()
-        languageModeCancels.values.forEach { it() }
+        replacementKeys.cancelLanguageGestures()
         dismissKeyboardModePopup()
         grid.cancelTouch(reason)
         voiceRenderState = null
@@ -2565,14 +2208,13 @@ internal class ImeTypingPanel(
     }
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) { cancelSpace?.invoke(); sideGesture.cancel();compactHeader?.cancelInteractions(); cancelT9Delete?.invoke(); languageModeCancels.values.forEach { it() }; grid.cancelTouch() }
+        if (visibility != VISIBLE) { replacementKeys.cancelSpaceGesture(); sideGesture.cancel();compactHeader?.cancelInteractions(); cancelT9Delete?.invoke(); replacementKeys.cancelLanguageGestures(); grid.cancelTouch() }
     }
 
     private fun updateGridAccessibility() {
         // A nested panel replaces the symbol shortcuts, but keeps the shared back arrow.
         val nested = hasReplacingPanel() || candidateExpanded
-        topSlot.findViewWithTag<View>("ime-tools-tabs")?.visibility = toolsPanel.visibility
-        compactHeader?.setPanelExpanded(nested || currentLayer == ImeKeyboardLayer.SYMBOLS, allowChip = !nested)
+        compactHeader?.setPanelExpanded(nested, allowChip = !nested)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE
         if (!isFloatingForm) { val bg = keyboardBackgroundCached(); if (background !== bg) background = bg }
@@ -2624,72 +2266,6 @@ internal class ImeTypingPanel(
         spelling = ImePinyinDisplay.from(trimmed, null)
         paintDraft()
         updatePreeditVisibility()
-    }
-
-    private inner class PreviewBubble(context: Context) : View(context) {
-        private var glyph: String = ""
-        private var accentHighlight: Boolean = false
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-        }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        private val rect = RectF()
-        private val outline = Path()
-
-        init {
-            isClickable = false
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            elevation = 20f
-        }
-
-        fun show(value: String, accented: Boolean) {
-            glyph = value
-            accentHighlight = accented
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val scale = (this@ImeTypingPanel.width / 1080f).coerceAtLeast(0.1f)
-            val pad = 0.5f
-            val radius: Float
-            if (accentHighlight) {
-                // Swipe-up preview: clean horizontal rectangle matching long-press choiceBubble style (single item).
-                val boxHeight = minOf(92f * scale, height - 2f * pad).coerceAtLeast(1f)
-                val bottom = (height - 40f * scale).coerceAtMost(height - pad).coerceAtLeast(pad + boxHeight)
-                rect.set(pad, bottom - boxHeight, width - pad, bottom)
-                radius = dpf(11f)
-            } else {
-                // Key-press preview: white, slightly tall near-square box with the display glyph.
-                val boxWidth = minOf(128f * scale, width - 2f * pad).coerceAtLeast(1f)
-                val boxHeight = minOf(140f * scale, height - 2f * pad).coerceAtLeast(1f)
-                val cx = width / 2f
-                rect.set(cx - boxWidth / 2f, pad, cx + boxWidth / 2f, pad + boxHeight)
-                radius = kotlin.math.round(18f * scale)
-            }
-            outline.reset()
-            outline.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            bgPaint.color = if (accentHighlight) palette.accent else Color.WHITE
-            canvas.drawPath(outline, bgPaint)
-            borderPaint.color = if (accentHighlight) palette.separator else 0x1F000000
-            borderPaint.strokeWidth = 1f
-            if (!accentHighlight) canvas.drawPath(outline, borderPaint)
-
-            textPaint.typeface=displayTypeface()
-            textPaint.color = if (accentHighlight) palette.surface else 0xFF111111.toInt()
-            textPaint.textSize = when {
-                glyph.length > 1 -> 44f
-                glyph.firstOrNull()?.isLowerCase() == true -> 82f
-                glyph.firstOrNull()?.isDigit() == true -> 70f
-                else -> 78f
-            } * scale
-            val fm = textPaint.fontMetrics
-            val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(glyph, rect.centerX(), baseline, textPaint)
-        }
     }
 
     /** Canvas-drawn keycap extending TextView for accessibility and exact glyph centering. */
@@ -2828,27 +2404,7 @@ internal class ImeTypingPanel(
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            val categoryIndex = spec.id.removePrefix("symbol_category_").toIntOrNull()
-            if (spec.id.startsWith("symbol_category_") && categoryIndex != null) {
-                val active = ImeKeyboardLayouts.symbolCategories.getOrNull(categoryIndex) == symbolCategory
-                if (active) {
-                    fillPaint.color = (palette.accent and 0x00ffffff) or 0x22000000
-                    canvas.drawCircle(w/2f, h/2f, minOf(w,h)*.46f, fillPaint)
-                }
-                primaryPaint.color = if (active) palette.accent else palette.secondaryText
-                primaryPaint.textAlign = Paint.Align.CENTER
-                if (needsFit(spec.label)) {
-                    primaryPaint.typeface = displayTypeface()
-                    primaryPaint.textSize = minOf(w*.48f, h*.48f)
-                    primaryPaint.getFontMetrics(metrics)
-                    primaryBaseline = h/2f - (metrics.ascent + metrics.descent)/2f
-                    markFit(spec.label)
-                }
-                canvas.drawText(spec.label, w/2f, primaryBaseline, primaryPaint)
-                return
-            }
-            val isReturnToLetters = spec.id == "mode_numbers" && currentLayer != ImeKeyboardLayer.LETTERS
-            val isEnter = isReturnToLetters || (spec.action == ImeKeyAction.Enter && spec.label.lowercase() !in setOf("换行", "回车", "return", "enter", "↵"))
+            val isEnter = (spec.action == ImeKeyAction.Enter && spec.label.lowercase() !in setOf("换行", "回车", "return", "enter", "↵"))
             val isFunction = spec.auxiliary || spec.action == ImeKeyAction.Enter
             val isShiftActive = spec.action == ImeKeyAction.Shift && spec.shiftCase != ImeLetterCase.LOWER
             val designScale = minOf(grid.width / 1080f, grid.height / 628f).coerceAtLeast(0.1f)
@@ -3099,8 +2655,10 @@ internal class ImeTypingPanel(
 
     }
 
-    private fun accessibilityLabel(spec: ImeKeySpec): String = if (spec.id.startsWith("symbol_category_")) {
-        "符号分类：" + ImeKeyboardLayouts.symbolCategories.getOrNull(spec.id.removePrefix("symbol_category_").toIntOrNull() ?: -1).orEmpty()
+    private fun accessibilityLabel(spec: ImeKeySpec): String = if (spec.id == "symbol_more") {
+        if (english) "More symbols" else "更多符号"
+    } else if (spec.id == "symbol_return") {
+        if (english) "Back to letters" else "返回字母键盘"
     } else when (spec.action) {
         ImeKeyAction.Backspace -> if (english) "Backspace" else "退格"
         ImeKeyAction.Shift -> if (spec.label == "⇪") {
@@ -3394,7 +2952,7 @@ internal class ImeTypingPanel(
                     key.invalidate()
                     if(arbiter.session(effect.pointer) == null) captures.remove(effect.pointer)
                     if (capture.trail != null) invalidate()
-                    if(!arbiter.active) { handler.removeCallbacks(pulse); post { paintPageSymbols() } }
+                    if (!arbiter.active) handler.removeCallbacks(pulse)
                 }
 
             }
@@ -3895,7 +3453,7 @@ internal class ImeTypingPanel(
             val key = keyById[result.resolved]
             if (key == null) {
                 arbiter.down(pointerId,ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.FUNCTION),
-                    ImeTouchArbiter.Policy(touchSlop,dpf(26f),dpf(18f),dpf(38f),dpf(48f),dpf(14f),holdDelay(),40),x,y,time,hit=false)
+                    ImeTouchArbiter.Policy(touchSlop,dpf(26f),dpf(18f),dpf(38f),dpf(48f),dpf(14f),replacementKeys.holdDelay(),40),x,y,time,hit=false)
                 return
             }
             val spec = specOf(key) ?: return
@@ -3916,8 +3474,8 @@ internal class ImeTypingPanel(
             // an upward drift stays inert so an accidental slide never pops the
             // mode list (T9/stroke keep their slide picker instead).
             val behavior = ImeTouchArbiter.Behavior(kind,
-                normal && spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols", true),
-                (normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols", true)) || languagePopup,
+                spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols", true),
+                (spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols", true)) || languagePopup,
                 spaceCursor || letterCursor,
                 kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"),
                 lenientHold = languagePopup)
@@ -3927,7 +3485,7 @@ internal class ImeTypingPanel(
             val holdSlop = if (inkEnabled && letter) inkActivation(true) else touchSlop
             val policy = ImeTouchArbiter.Policy(holdSlop,swipeDistance,
                 maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(30f) else dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),
-                if (kind == ImeTouchArbiter.Kind.SPACE) spaceVoiceHoldMs(uxPrefs) else holdDelay(),
+                if (kind == ImeTouchArbiter.Kind.SPACE) spaceVoiceHoldMs(uxPrefs) else replacementKeys.holdDelay(),
                 this@ImeTypingPanel.policy.repeatIntervalMs,
                 uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())
             arbiter.down(pointerId,behavior,policy,x,y,time,physicalMulti=physicalPointerCount>1)
@@ -3941,14 +3499,7 @@ internal class ImeTypingPanel(
             // The mode/form key is pure presentation: open the popup here instead
             // of forwarding a text action to the service.
             if (spec.action == ImeKeyAction.ShowKeyboardModes) { showKeyboardModePopup(); return }
-            if (spec.id.startsWith("symbol_category_")) {
-                if (listening || processing) return
-                val index = spec.id.removePrefix("symbol_category_").toIntOrNull() ?: return
-                symbolCategory = ImeKeyboardLayouts.symbolCategories.getOrNull(index) ?: return
-                renderKeyboard(ImeKeyboardLayer.SYMBOLS, currentLanguage, currentLetterCase, lastEnterLabel, english, hintMode)
-                onFeedback()
-                return
-            }
+            if (spec.id == "symbol_more") { showMoreSymbols(); return }
             val action = if (secondary && spec.secondary != null) ImeKeyAction.Text(spec.secondary) else spec.action
             val text = action as? ImeKeyAction.Text
             // Digits and arithmetic operators must use the same literal path. Mixing
@@ -4103,7 +3654,7 @@ internal class ImeTypingPanel(
             choices=emptyList();choiceIndex=0;choiceBubble.visibility=GONE
             preview.animate().cancel(); preview.alpha=1f
             visualOwner=null;pressed=null;preview.visibility=INVISIBLE;hideClearPreview()
-            if (cancelSpace == null) {
+            if (!replacementKeys.spaceActive) {
                 holdingVoice=false;voiceCancelled=false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
@@ -4123,39 +3674,6 @@ internal class ImeTypingPanel(
         override fun onDetachedFromWindow() {
             cancelTouch()
             super.onDetachedFromWindow()
-        }
-    }
-
-    internal class LevelView(context: Context, palette: ImePalette) : View(context) {
-        private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-        private val samples = FloatArray(16)
-        private val displayed = FloatArray(samples.size)
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accent; strokeCap = Paint.Cap.ROUND }
-        fun push(value: Float) {
-            samples.copyInto(samples, 1, 0, samples.lastIndex)
-            samples[0] = kotlin.math.sqrt(value)
-            postInvalidateOnAnimation()
-        }
-        fun clear() { samples.fill(0f); displayed.fill(0f); invalidate() }
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val spacing = minOf(width / 32f, dp(9).toFloat())
-            paint.strokeWidth = spacing * .56f
-            val animate = android.animation.ValueAnimator.areAnimatorsEnabled()
-            var settling = false
-            val mid = height / 2f
-            for (i in samples.indices) {
-                val delta = samples[i] - displayed[i]
-                if (animate && kotlin.math.abs(delta) > .01f) {
-                    displayed[i] += delta * (if (delta > 0) .48f else .25f)
-                    settling = true
-                } else displayed[i] = samples[i]
-                val half = dp(1) + minOf(height * .4f, dp(36).toFloat()) * displayed[i]
-                val offset = i * spacing
-                canvas.drawLine(width / 2f + offset, mid - half, width / 2f + offset, mid + half, paint)
-                if (i != 0) canvas.drawLine(width / 2f - offset, mid - half, width / 2f - offset, mid + half, paint)
-            }
-            if (settling) postInvalidateOnAnimation()
         }
     }
 }

@@ -96,6 +96,44 @@ class ImeD4SurfaceTest {
         copy("不应预览"); assertNull(chip())
     }
 
+    @Test fun symbolCategoryChangesKeysWithoutLeavingUntilReturn() {
+        val actions = mutableListOf<ImeKeyAction>()
+        val keyboard = ImeTypingPanel(service, palette, header, { actions.add(it) }, {}, { false }, {})
+        keyboard.renderKeyboard(ImeKeyboardLayer.SYMBOLS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "回车", false)
+        fun key(id: String) = checkNotNull(keyboard.findViewWithTag<TextView>("ime-key-$id"))
+        assertTrue(key("symbol_more").performClick())
+        fun control(tag: String) = checkNotNull(keyboard.findViewWithTag<TextView>("ime-symbol-$tag"))
+        val math = control("tab-数学")
+        assertEquals("符号分类：数学", math.contentDescription.toString())
+        assertTrue(math.performClick())
+        assertEquals("+", control("cell-0").text.toString())
+        assertTrue(control("rail-3").performClick())
+        assertTrue(actions.isEmpty())
+        val back = key("symbol_return")
+        assertEquals("返回字母键盘", back.contentDescription.toString())
+        assertTrue(back.performClick())
+        assertEquals(listOf(ImeKeyAction.ToggleNumbers), actions)
+    }
+
+    @Test fun symbolLockAndPageBoundariesRespectCommitResult() {
+        val values = mutableListOf<String>()
+        var backs = 0
+        val more = ImeSymbolMorePanel(service, palette, { values.add(it); values.size > 1 }, { backs++ })
+        fun control(tag: String) = checkNotNull(more.findViewWithTag<TextView>("ime-symbol-$tag"))
+        assertFalse(control("rail-1").isEnabled)
+        control("cell-0").performClick()
+        assertEquals(0, backs)
+        control("rail-0").performClick()
+        control("rail-2").performClick()
+        control("cell-0").performClick()
+        assertEquals(0, backs)
+        control("rail-1").performClick()
+        control("rail-0").performClick()
+        control("cell-0").performClick()
+        assertEquals(listOf("×", "—", "×"), values)
+        assertEquals(1, backs)
+    }
+
     @Test fun selectionUpdatesCalculateAndBothChipsAppendOnlyTheMissingSuffix() {
         attach()
         for (id in listOf("ime-math-result", "ime-math-equation")) {
@@ -110,7 +148,7 @@ class ImeD4SurfaceTest {
             val button = checkNotNull(header.findViewWithTag<TextView>(id))
             assertEquals(if(id.endsWith("result")) "=46" else "12+34=46", button.text)
             assertEquals(View.VISIBLE, (button.parent as View).visibility)
-            assertEquals(View.GONE, panel.findViewWithTag<View>("ime-symbol-shortcuts").visibility)
+            assertNull(panel.findViewWithTag<View>("ime-symbol-shortcuts"))
             button.performClick(); button.performClick()
             assertEquals("12+34=46",connection.editable.toString())
         }

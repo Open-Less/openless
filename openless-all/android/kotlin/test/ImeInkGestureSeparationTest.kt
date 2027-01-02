@@ -136,4 +136,35 @@ class ImeInkGestureSeparationTest {
             assertNull(getField<ImeLazyInkOverlay>(panel, "letterInk").content)
         }
     }
+
+    // Task gest: with Glide selected every letter capture owns a glide buffer,
+    // so the old `normal = path == null` gate silently disabled the key's own
+    // up-swipe and long press. An up-swipe must still commit the secondary.
+    @Test fun upSwipeOnALetterStillCommitsItsSecondaryWhileGlideOwnsThePath() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val actions = mutableListOf<ImeKeyAction>()
+            val prefs = owner.get().getSharedPreferences("openless_ime_ui", 0)
+            prefs.edit().clear()
+                .putString("ime_letter_gesture_mode", ImeLetterGestureMode.Glide.name)
+                .putInt("ime_hold_delay", 250)
+                .putBoolean("ime_swipe_symbols", true)
+                .putBoolean("ime_long_press_symbols", true)
+                .putBoolean("ime_letter_cursor", true)
+                .putBoolean("ime_number_row", false)
+                .commit()
+            val panel = ImeTypingPanel(owner.get(), ImePalette.resolve(false), View(owner.get()),
+                { actions.add(it) }, {}, { false }, {},
+                collectLetterTrace = { true }, preferGlide = { true })
+            owner.get().setContentView(panel)
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.ENGLISH, ImeLetterCase.LOWER, "Enter", false)
+            layout(panel)
+            val (x, y) = center(panel, "ime-key-letters_r1_c1")
+            touch(panel, android.view.MotionEvent.ACTION_DOWN, x, y, 120)
+            touch(panel, android.view.MotionEvent.ACTION_MOVE, x + 4f, y - 70f, 160)
+            touch(panel, android.view.MotionEvent.ACTION_UP, x + 4f, y - 70f, 200)
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue("an up-swipe must commit the key's secondary character",
+                actions.contains(ImeKeyAction.Text("1")))
+        }
+    }
 }
