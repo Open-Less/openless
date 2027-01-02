@@ -122,6 +122,7 @@ pub struct MenuItem {
 pub struct Presentation {
     pub main: Scene,
     pub capsule: Option<Overlay>,
+    pub display_target: openless_facade::lifecycle::DisplayTarget,
     pub preview: Option<Overlay>,
     pub assistant: Option<Overlay>,
     pub tray: Vec<MenuItem>,

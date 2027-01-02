@@ -9,7 +9,11 @@ use openless_desktop_ui_kit::{
 use openless_desktop_views::MenuItem;
 use openless_desktop_views::{Desktop, Effect, HostEvent, Presentation, Surface};
 #[cfg(target_os = "macos")]
+use os::shell_ready;
+#[cfg(target_os = "macos")]
 use serde_json::{Value, json};
+#[cfg(not(target_os = "macos"))]
+use std::future::pending as shell_ready;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -56,6 +60,7 @@ struct Windows {
     visible: bool,
     activate: bool,
     assistant: bool,
+    preview: bool,
     #[cfg(target_os = "macos")]
     tray: Vec<u8>,
     #[cfg(target_os = "macos")]
@@ -103,25 +108,23 @@ impl Windows {
             _ => {}
         }
     }
-    fn frames(&mut self, rendered: Presentation) -> Vec<WindowScene> {
+    #[cfg(target_os = "macos")]
+    fn sync_tray(&mut self, tray: &[MenuItem]) {
+        let items = serde_json::to_vec(&menu(tray)).expect("tray JSON");
+        if self.tray != items && (self.status || os::tray("OpenLess")) && os::menu(&items) {
+            self.tray = items;
+            self.status = true
+        }
+    }
+    fn frames(&mut self, rendered: Presentation, displays: &[u32]) -> Vec<WindowScene> {
         let Presentation {
             main,
             capsule,
             assistant,
             preview,
             suggestions,
-            #[cfg(target_os = "macos")]
-            tray,
             ..
         } = rendered;
-        #[cfg(target_os = "macos")]
-        {
-            let items = serde_json::to_vec(&menu(&tray)).expect("tray JSON");
-            if self.tray != items && (self.status || os::tray("OpenLess")) && os::menu(&items) {
-                self.tray = items;
-                self.status = true
-            }
-        }
         let mut frames = vec![WindowScene {
             id: 1,
             style: WindowStyle::Native {
@@ -132,9 +135,14 @@ impl Windows {
             placement: Some(Placement::Centered([1060., 740.])),
             activate: std::mem::take(&mut self.activate),
         }];
-        let was_open = self.assistant;
-        self.assistant = assistant.is_some();
-        for (id, surface) in [(2, capsule), (3, preview), (4, assistant), (5, suggestions)] {
+        let preview_open = std::mem::replace(&mut self.preview, preview.is_some());
+        let assistant_open = std::mem::replace(&mut self.assistant, assistant.is_some());
+        for (id, surface, was_open) in [
+            (2, capsule, false),
+            (3, preview, preview_open),
+            (4, assistant, assistant_open),
+            (5, suggestions, false),
+        ] {
             let Some(panel) = surface else { continue };
             let style = if panel.focusable {
                 WindowStyle::Panel
@@ -143,13 +151,38 @@ impl Windows {
                     input_regions: panel.input_regions,
                 }
             };
-            let placement = if matches!(id, 2 | 5) {
-                Placement::Bottom {
-                    size: panel.size,
-                    inset: 22.,
+            let (id, placement) = match (id, displays) {
+                (2, [first, others @ ..]) => {
+                    let on_display = |display| {
+                        (
+                            CAPSULE_DISPLAY_BASE + u64::from(display),
+                            Placement::BottomOn {
+                                size: panel.size,
+                                inset: 22.,
+                                display,
+                            },
+                        )
+                    };
+                    for &display in others {
+                        let (id, placement) = on_display(display);
+                        frames.push(WindowScene {
+                            id,
+                            style: style.clone(),
+                            scene: panel.scene.clone(),
+                            placement: Some(placement),
+                            activate: false,
+                        });
+                    }
+                    on_display(*first)
                 }
-            } else {
-                Placement::Centered(panel.size)
+                (2 | 5, _) => (
+                    id,
+                    Placement::Bottom {
+                        size: panel.size,
+                        inset: 22.,
+                    },
+                ),
+                _ => (id, Placement::Centered(panel.size)),
             };
             frames.push(WindowScene {
                 id,
@@ -162,6 +195,8 @@ impl Windows {
         frames
     }
 }
+// Display-specific identities keep the same capsule mounted when another display leaves.
+const CAPSULE_DISPLAY_BASE: u64 = 1 << 32;
 #[cfg(target_os = "macos")]
 fn menu(rows: &[MenuItem]) -> Vec<Value> {
     rows.iter()
@@ -179,7 +214,7 @@ fn menu(rows: &[MenuItem]) -> Vec<Value> {
 fn surface(id: u64) -> Surface {
     match id {
         1 => Surface::Main,
-        2 => Surface::Capsule,
+        2 | CAPSULE_DISPLAY_BASE.. => Surface::Capsule,
         3 => Surface::Preview,
         4 => Surface::Assistant,
         5 => Surface::Suggestions,
@@ -198,6 +233,8 @@ pub fn run(
     let mut running = None;
     let mut day = os::DeviceClock.local_day();
     let mut first_frame = false;
+    #[cfg(target_os = "macos")]
+    let mut screens = None;
     let mut tick = tokio::time::interval(Duration::from_millis(160));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let updates = async move || {
@@ -237,8 +274,11 @@ pub fn run(
         tokio::select! {
             Some(request) = requests.next() => native.request(request),
             Some(event) = windows.next() => native.event(desktop, event),
+            () = shell_ready() => {},
             () = desktop.next() => {},
             _ = tick.tick() => {
+                #[cfg(target_os = "macos")]
+                { screens = None; }
                 let now = os::DeviceClock.wall_time();
                 desktop.host(HostEvent::Tick { now, uptime: os::DeviceClock.monotonic() });
                 let today = os::DeviceClock.local_day();
@@ -285,7 +325,32 @@ pub fn run(
                 }
             }
         }
-        Some(native.frames(desktop.render()))
+        let rendered = desktop.render();
+        #[cfg(target_os = "macos")]
+        let displays = {
+            native.sync_tray(&rendered.tray);
+            // Sample placement once per timer tick, not on every audio meter event.
+            if rendered.capsule.is_none() || host.isolated {
+                screens = None;
+            } else if !matches!(&screens, Some((target, _)) if *target == rendered.display_target) {
+                let snapshot = os::Displays::current(rendered.display_target);
+                let ids = if snapshot.needs_window_query() {
+                    tokio::task::spawn_blocking(move || snapshot.resolve())
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    snapshot.resolve()
+                };
+                screens = Some((rendered.display_target, ids));
+            }
+            screens
+                .as_ref()
+                .map(|(_, ids)| ids.as_slice())
+                .unwrap_or_default()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let displays = &[];
+        Some(native.frames(rendered, displays))
     };
     kit::run_windows(
         Vec::new(),
@@ -296,4 +361,77 @@ pub fn run(
     )
     .map_err(|_| "native window")?;
     failure.take().map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openless_desktop_views::Overlay;
+
+    fn presentation() -> Presentation {
+        Presentation {
+            main: kit::Scene::new(vec![]),
+            capsule: None,
+            display_target: Default::default(),
+            preview: None,
+            assistant: None,
+            tray: vec![],
+            suggestions: None,
+            suggestion_position: Default::default(),
+        }
+    }
+
+    #[test]
+    fn capsule_mirrors_preserve_input_regions_without_activating_or_losing_the_source() {
+        let mut windows = Windows::default();
+        let pill = [30., 58., 150., 42.];
+        let mut rendered = presentation();
+        rendered.capsule = Some(Overlay {
+            scene: kit::Scene::new(vec![]),
+            size: [210., 100.],
+            input_regions: vec![pill],
+            focusable: false,
+        });
+        let frames = windows.frames(rendered, &[93, 47]);
+        let mut displays = vec![];
+        for frame in frames.iter().filter(|f| surface(f.id) == Surface::Capsule) {
+            assert!(!frame.activate);
+            assert!(
+                matches!(&frame.style, WindowStyle::Overlay { input_regions } if input_regions == &[pill])
+            );
+            let Some(Placement::BottomOn { display, .. }) = frame.placement else {
+                panic!()
+            };
+            displays.push(display);
+        }
+        displays.sort_unstable();
+        assert_eq!(displays, [47, 93]);
+    }
+
+    #[test]
+    fn preview_and_assistant_activate_only_on_their_own_open_transition() {
+        let mut windows = Windows::default();
+        let panel = || Overlay {
+            scene: kit::Scene::new(vec![]),
+            size: [300., 180.],
+            input_regions: vec![],
+            focusable: true,
+        };
+        let mut activations = |preview: bool, assistant: bool| {
+            let mut rendered = presentation();
+            rendered.preview = preview.then(panel);
+            rendered.assistant = assistant.then(panel);
+            windows
+                .frames(rendered, &[])
+                .into_iter()
+                .filter(|frame| frame.activate)
+                .map(|frame| surface(frame.id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(activations(true, false), [Surface::Preview]);
+        assert!(activations(true, false).is_empty());
+        assert_eq!(activations(true, true), [Surface::Assistant]);
+        assert!(activations(false, true).is_empty());
+        assert_eq!(activations(true, true), [Surface::Preview]);
+    }
 }

@@ -2,16 +2,19 @@ use crate::{Accessibility, Document, editor};
 use openless_dictation_contract::*;
 use openless_os_common::CaptureControls;
 use openless_values::BoxFuture;
-use std::sync::Arc;
+use std::{ffi::c_void, sync::Arc};
 
 unsafe extern "C" {
-    fn ol_mute(restore: u32) -> u32;
+    fn ol_capture_output(cue: bool) -> *mut c_void;
+    fn ol_end_output(handle: *mut c_void);
     fn ol_insertion(restore: bool, paste: bool);
 }
-struct Output(u32);
+struct Output(*mut c_void);
+// The lease has one owner. Its native destructor synchronizes with cue completion.
+unsafe impl Send for Output {}
 impl Drop for Output {
     fn drop(&mut self) {
-        unsafe { ol_mute(self.0) };
+        unsafe { ol_end_output(self.0) };
     }
 }
 
@@ -32,16 +35,14 @@ impl CaptureControls for Controls {
                 insertion.mode == InsertionMode::Paste,
             )
         }
-        if cue {
-            crate::cue()
-        }
-        if !mute {
-            return Ok(None);
-        }
-        match unsafe { ol_mute(0) } {
-            0 => Err(AudioError::DeviceLost),
-            u32::MAX => Ok(None),
-            n => Ok(Some(Box::new(Output(n)))),
+        if mute {
+            // Output mute is best-effort and independent of microphone availability.
+            Ok(Some(Box::new(Output(unsafe { ol_capture_output(cue) }))))
+        } else {
+            if cue {
+                crate::cue()
+            }
+            Ok(None)
         }
     }
     fn end_cue(&self) {

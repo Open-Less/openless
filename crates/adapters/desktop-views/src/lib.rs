@@ -188,6 +188,10 @@ impl Desktop {
         let mut presentation = Presentation {
             main,
             capsule,
+            display_target: self
+                .preferences()
+                .map(|p| p.settings.desktop.display_target)
+                .unwrap_or_default(),
             preview,
             assistant,
             tray: self.tray(&tray_ui),

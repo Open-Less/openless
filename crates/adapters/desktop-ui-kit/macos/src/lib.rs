@@ -19,6 +19,7 @@ struct Entry {
 unsafe extern "C" {
     fn ol_application_menu();
     fn ol_titlebar_drag(view: *mut c_void);
+    fn ol_window_visible(view: *mut c_void, visible: bool) -> bool;
     fn ol_ax_create(
         view: *mut c_void,
         owner: *const c_void,
@@ -26,6 +27,18 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn ol_ax_present(tree: *mut c_void, nodes: *const Entry, count: usize);
     fn ol_ax_release(tree: *mut c_void);
+}
+
+/// Change the ordering of a live AppKit window without closing its content view.
+pub fn set_window_visible(window: &impl HasWindowHandle, visible: bool) -> bool {
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return false;
+    };
+    // The view belongs to the borrowed handle for the duration of this call.
+    unsafe { ol_window_visible(raw.ns_view.as_ptr(), visible) }
 }
 
 /// Install standard responder-chain actions on the application thread.

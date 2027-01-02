@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <stdatomic.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 
 static id readAX(AXUIElementRef element,CFStringRef field) {
     CFTypeRef value=NULL;
@@ -11,10 +12,11 @@ static id readAX(AXUIElementRef element,CFStringRef field) {
 @interface OLFocus:NSObject
 @property(nonatomic,strong) id element;
 @property(nonatomic,strong) id window;
-@property(nonatomic,copy) NSString *app,*value,*selected,*domain,*document;
+@property(nonatomic,copy) NSString *app,*value,*selected,*domain,*document,*role;
 @property(nonatomic) pid_t pid;
 @property(nonatomic) NSRange selection,edited;
 @property(nonatomic) BOOL terminal;
+@property(nonatomic) uint64_t inputEpoch;
 @end
 @implementation OLFocus
 @end
@@ -55,7 +57,20 @@ char *ol_target_identity(void *handle) {
     }
 }
 
+// A range-less editor cannot expose a cursor move, so also bind the
+// receipt to intervening clicks and keystrokes (excluding modifier changes).
+static uint64_t cursorEpoch(void) {
+    return (uint64_t)CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventKeyDown) +
+        CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventLeftMouseDown) +
+        CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventRightMouseDown);
+}
+
+static BOOL precise(OLFocus *focus) {
+    return focus.value && focus.selection.location != NSNotFound;
+}
+
 static OLFocus *snapshot(void) {
+    if (IsSecureEventInputEnabled()) return nil;
     NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!front.active || !mayAccess(front.bundleIdentifier)) return nil;
     AXUIElementRef system=AXUIElementCreateSystemWide();
@@ -73,18 +88,37 @@ static OLFocus *snapshot(void) {
     result.app=process.bundleIdentifier ?: process.localizedName;
     result.pid=pid;
     result.terminal=[@[@"com.apple.Terminal",@"com.googlecode.iterm2",@"com.mitchellh.ghostty",@"dev.warp.Warp-Stable",@"net.kovidgoyal.kitty",@"org.alacritty"] containsObject:result.app];
-    if (!result.window || !result.app.length) return nil;
+    id role = readAX(field,kAXRoleAttribute);
+    if (![role isKindOfClass:NSString.class]) return nil;
+    result.role = role;
+    if (!result.window && result.terminal && [result.role isEqual:(__bridge NSString *)kAXWindowRole])
+        result.window = focused;
+    if (!result.window || !result.app.length || [readAX(field,kAXEnabledAttribute) isEqual:@NO]) return nil;
     id raw=readAX(field,kAXValueAttribute);
     id range=readAX(field,kAXSelectedTextRangeAttribute);
-    CFRange selected;
-    if (![raw isKindOfClass:NSString.class] || !range ||
-        CFGetTypeID((__bridge CFTypeRef)range)!=AXValueGetTypeID() ||
-        !AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&selected) ||
-        selected.location<0 || selected.length<0 || (NSUInteger)selected.location>[raw length] ||
-        (NSUInteger)selected.length>[raw length]-(NSUInteger)selected.location) return nil;
-    result.value=raw;
-    result.selection=NSMakeRange(selected.location,selected.length);
-    result.selected=[result.value substringWithRange:result.selection];
+    if (raw && ![raw isKindOfClass:NSString.class]) return nil;
+    result.value = raw;
+    result.selection = NSMakeRange(NSNotFound, 0);
+    if (range) {
+        CFRange selected;
+        if (CFGetTypeID((__bridge CFTypeRef)range)!=AXValueGetTypeID() ||
+            !AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&selected) ||
+            selected.location<0 || selected.length<0 ||
+            (raw && ((NSUInteger)selected.location>[raw length] ||
+             (NSUInteger)selected.length>[raw length]-(NSUInteger)selected.location))) return nil;
+        result.selection=NSMakeRange(selected.location,selected.length);
+    }
+    if (precise(result)) {
+        result.selected=[result.value substringWithRange:result.selection];
+    } else {
+        // Missing AX text is common in terminal and web-backed editors.
+        // Never use an opaque receipt to overwrite a known selection.
+        if (!result.terminal && ![@[@"AXTextField", @"AXTextArea", @"AXComboBox"] containsObject:result.role]) return nil;
+        id selected = readAX(field,kAXSelectedTextAttribute);
+        if (result.selection.length || (selected && ![selected isEqual:@""])) return nil;
+        result.selected = @"";
+        result.inputEpoch = cursorEpoch();
+    }
     result.edited=result.selection;
     id document=readAX((__bridge AXUIElementRef)result.window,kAXDocumentAttribute);
     if ([document isKindOfClass:NSString.class]) {
@@ -92,12 +126,16 @@ static OLFocus *snapshot(void) {
         NSURL *url=[NSURL URLWithString:document];
         if ([@[@"https",@"http"] containsObject:url.scheme]) result.domain=url.host;
     }
-    return mayAccess(process.bundleIdentifier) ? result : nil;
+    return !IsSecureEventInputEnabled() && mayAccess(process.bundleIdentifier) ? result : nil;
 }
 
 static BOOL same(OLFocus *a,OLFocus *b,BOOL exact) {
-    return a && b && a.pid==b.pid && (a.document==b.document || [a.document isEqual:b.document]) && [a.window isEqual:b.window] && [a.element isEqual:b.element] &&
-        (!exact || ([a.value isEqual:b.value] && NSEqualRanges(a.selection,b.selection)));
+    return a && b && a.pid==b.pid && [a.app isEqual:b.app] &&
+        (a.document==b.document || [a.document isEqual:b.document]) &&
+        (a.role==b.role || [a.role isEqual:b.role]) &&
+        [a.window isEqual:b.window] && [a.element isEqual:b.element] &&
+        (!exact || ((a.value==b.value || [a.value isEqual:b.value]) &&
+                    NSEqualRanges(a.selection,b.selection) && a.inputEpoch==b.inputEpoch));
 }
 
 void *ol_capture(char **selected) {
@@ -113,7 +151,7 @@ void ol_release(void *handle){CFRelease(handle);}
 void *ol_continuation(void *handle) {
     @autoreleasepool {
         OLFocus *edited=(__bridge OLFocus*)handle, *now=snapshot();
-        if (!same(edited,now,YES) || now.terminal || now.selection.length ||
+        if (!same(edited,now,YES) || !precise(now) || now.terminal || now.selection.length ||
             now.selection.location!=NSMaxRange(edited.edited)) return NULL;
         return (void*)CFBridgingRetain(now);
     }
@@ -146,7 +184,7 @@ void *ol_icon(void *handle,size_t *len) {
 char *ol_observed(void *handle) {
     @autoreleasepool {
         OLFocus *s=(__bridge OLFocus*)handle,*current=snapshot();
-        if (!same(s,current,NO)) return NULL;
+        if (!same(s,current,NO) || !precise(s) || !precise(current)) return NULL;
         NSString *before=[s.value substringToIndex:s.edited.location];
         NSString *after=[s.value substringFromIndex:NSMaxRange(s.edited)];
         if (![current.value hasPrefix:before] || ![current.value hasSuffix:after] ||
@@ -155,17 +193,26 @@ char *ol_observed(void *handle) {
     }
 }
 
-static BOOL writeItem(NSPasteboardItem *item) {
+static NSInteger writeItem(NSPasteboardItem *item, NSInteger expected, NSArray *saved) {
     NSPasteboard *board = NSPasteboard.generalPasteboard;
-    [item setString:@"OpenLess" forType:@"com.openless.copy"];
-    [board clearContents];
-    return [board writeObjects:@[item]];
+    if (![item setString:@"OpenLess" forType:@"com.openless.copy"] ||
+        ![item setData:NSData.data forType:@"org.nspasteboard.TransientType"] ||
+        ![item setData:NSData.data forType:@"org.nspasteboard.AutoGeneratedType"] ||
+        expected < 0 || board.changeCount != expected) return -1;
+    NSInteger owned = [board clearContents];
+    if (owned < 0 || board.changeCount != owned) return -1;
+    if (![board writeObjects:@[item]]) {
+        if (saved.count && board.changeCount == owned) [board writeObjects:saved];
+        return -1;
+    }
+    return board.changeCount == owned ? owned : -1;
 }
 
 bool ol_copy(const char *text) {
     @autoreleasepool {
         NSPasteboardItem *item = [NSPasteboardItem new];
-        return [item setString:@(text) forType:NSPasteboardTypeString] && writeItem(item);
+        return [item setString:@(text) forType:NSPasteboardTypeString] &&
+            writeItem(item, NSPasteboard.generalPasteboard.changeCount, nil) >= 0;
     }
 }
 
@@ -203,18 +250,51 @@ static NSArray<NSPasteboardItem *> *previousItems(NSPasteboard *board) {
     return copies;
 }
 
-static int directedPaste(OLFocus *s, NSPasteboardItem *item) {
+// Posting the key pair is not a receipt. Only a changed, exact value and
+// the expected post-edit caret can authorize continuation or restoration.
+static int confirmPaste(OLFocus *s, NSString *text, void **next) {
+    if (!next || !text || !s.value) return -2;
+    NSRange replaced = s.selection;
+    if (replaced.location == NSNotFound) {
+        if (s.value.length) return -2;
+        replaced = NSMakeRange(0, 0);
+    }
+    NSString *expected = [s.value stringByReplacingCharactersInRange:replaced withString:text];
+    if ([expected isEqual:s.value]) return -2;
+    NSRange inserted = NSMakeRange(replaced.location, text.length);
+    for (int i = 0; i < 12; i++) {
+        @autoreleasepool {
+            if (i) [NSThread sleepForTimeInterval:0.01];
+            OLFocus *after = snapshot();
+            if (!same(s, after, NO)) return -2;
+            if ([expected isEqual:after.value] &&
+                (NSEqualRanges(after.selection, NSMakeRange(NSMaxRange(inserted), 0)) ||
+                 (s.selection.location == NSNotFound && after.selection.location == NSNotFound))) {
+                after.edited = inserted;
+                *next = (void *)CFBridgingRetain(after);
+                return 1;
+            }
+            if (![s.value isEqual:after.value] && ![expected isEqual:after.value]) return -2;
+        }
+    }
+    return -2;
+}
+
+static int directedPaste(OLFocus *s, NSPasteboardItem *item, NSString *text, void **next) {
     if (!same(s,snapshot(),YES)) return 0;
-    if (!CGPreflightPostEventAccess()) return -1;
+    if (!CGPreflightPostEventAccess() || IsSecureEventInputEnabled()) return -1;
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     NSInteger before = board.changeCount;
     NSArray *saved = previousItems(board);
-    if (!same(s,snapshot(),YES) || before != board.changeCount) return 0;
-    if (!writeItem(item)) return -1;
-    NSInteger written = board.changeCount;
+    if (!same(s,snapshot(),YES)) return 0;
+    NSInteger written = writeItem(item,before,saved);
+    if (written < 0) return -1;
     CGEventRef down = CGEventCreateKeyboardEvent(NULL,9,true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL,9,false);
-    const bool sent = down && up && same(s,snapshot(),YES) && written == board.changeCount;
+    const bool currentTarget = same(s,snapshot(),YES);
+    const bool sent = down && up && currentTarget && written == board.changeCount &&
+        [board.types containsObject:@"com.openless.copy"] &&
+        CGPreflightPostEventAccess() && !IsSecureEventInputEnabled();
     if (sent) {
         CGEventSetFlags(down,kCGEventFlagMaskCommand);
         CGEventSetFlags(up,kCGEventFlagMaskCommand);
@@ -231,8 +311,8 @@ static int directedPaste(OLFocus *s, NSPasteboardItem *item) {
             if (saved.count) [current writeObjects:saved];
         });
     }
-    // Native paste has no synchronous delivery receipt. Never replay or submit.
-    return sent ? -2 : 0;
+    if (!sent) return currentTarget ? -1 : 0;
+    return confirmPaste(s, text, next);
 }
 
 typedef struct {int kind;const void *data;size_t len;} OLPiece;
@@ -264,7 +344,7 @@ int ol_mixed(void *handle, const OLPiece *parts, size_t count) {
         NSPasteboardItem *item = [NSPasteboardItem new];
         NSData *rtfd = [content RTFDFromRange:NSMakeRange(0,content.length) documentAttributes:@{}];
         if (!rtfd || ![item setData:rtfd forType:NSPasteboardTypeRTFD]) return -1;
-        return directedPaste(s,item);
+        return directedPaste(s,item,nil,NULL);
     }
 }
 int ol_replace(void *handle,const char *replacement,void **next) {
@@ -272,14 +352,15 @@ int ol_replace(void *handle,const char *replacement,void **next) {
         OLFocus *s=(__bridge OLFocus*)handle;
         if (!same(s,snapshot(),YES)) return 0;
         AXUIElementRef field=(__bridge AXUIElementRef)s.element;
-        if (s.terminal || (forcePaste && NSEqualRanges(s.edited,s.selection))) {
-            if (s.terminal && s.edited.length) return -1;
+        Boolean writable=false;
+        BOOL direct = precise(s) && !s.terminal &&
+            AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute,&writable)==kAXErrorSuccess && writable;
+        if (!direct || (forcePaste && NSEqualRanges(s.edited,s.selection))) {
+            if (!NSEqualRanges(s.edited,s.selection) || (s.terminal && s.edited.length)) return -1;
             NSPasteboardItem *item = [NSPasteboardItem new];
             if (![item setString:@(replacement) forType:NSPasteboardTypeString]) return -1;
-            return directedPaste(s,item);
+            return directedPaste(s,item,@(replacement),next);
         }
-        Boolean writable=false;
-        if (AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute,&writable)!=kAXErrorSuccess || !writable) return -1;
         NSString *text=@(replacement);
         NSString *expected=[s.value stringByReplacingCharactersInRange:s.edited withString:text];
         if (!NSEqualRanges(s.selection,s.edited)) {
@@ -293,7 +374,7 @@ int ol_replace(void *handle,const char *replacement,void **next) {
         if (!same(s,current,NO) || ![s.value isEqual:current.value] || !NSEqualRanges(current.selection,s.edited)) return 0;
         if (AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute,(__bridge CFStringRef)text)!=kAXErrorSuccess) return -2;
         OLFocus *after=snapshot();
-        if (!same(s,after,NO) || ![expected isEqual:after.value]) return -2;
+        if (!same(s,after,NO) || !precise(after) || ![expected isEqual:after.value]) return -2;
         after.edited=NSMakeRange(s.edited.location,text.length);
         *next=(void*)CFBridgingRetain(after);
         return 1;
@@ -307,20 +388,18 @@ int ol_writable(void *handle) {
         Boolean writable = false;
         AXError status = AXUIElementIsAttributeSettable((__bridge AXUIElementRef)s.element,kAXSelectedTextAttribute,&writable);
         if (!same(s,snapshot(),YES)) return -1;
-        return status == kAXErrorSuccess && writable;
+        return (precise(s) && !s.terminal && status == kAXErrorSuccess && writable) ||
+            ((!s.terminal || !s.selection.length) && CGPreflightPostEventAccess() && !IsSecureEventInputEnabled());
     }
 }
 
 uint64_t ol_input_count(void) {
-    return (uint64_t)CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventKeyDown) +
-        CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventFlagsChanged) +
-        CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventLeftMouseDown) +
-        CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventRightMouseDown);
+    return cursorEpoch() + CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,kCGEventFlagsChanged);
 }
 bool ol_enter(void *handle, uint64_t sequence) {
     @autoreleasepool {
         OLFocus *s = (__bridge OLFocus *)handle;
-        if (s.terminal || s.selection.length || !CGPreflightPostEventAccess() || !same(s,snapshot(),YES) || sequence != ol_input_count()) return false;
+        if (!precise(s) || s.terminal || s.selection.length || !CGPreflightPostEventAccess() || !same(s,snapshot(),YES) || sequence != ol_input_count()) return false;
         CGEventRef down = CGEventCreateKeyboardEvent(NULL,36,true);
         CGEventRef up = CGEventCreateKeyboardEvent(NULL,36,false);
         bool sent = down && up && same(s,snapshot(),YES) && sequence == ol_input_count();

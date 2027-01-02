@@ -62,3 +62,6 @@ impl RunEntry {
 mod native;
 #[cfg(target_os = "windows")]
 pub use native::*;
+
+#[cfg(any(test, target_os = "windows"))]
+mod registry;

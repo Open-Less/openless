@@ -55,6 +55,10 @@ mod desktop;
 #[cfg(target_os = "macos")]
 pub use desktop::*;
 #[cfg(target_os = "macos")]
+mod displays;
+#[cfg(target_os = "macos")]
+pub use displays::Displays;
+#[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
 pub use capture::*;

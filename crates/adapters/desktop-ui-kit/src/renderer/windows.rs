@@ -21,7 +21,7 @@ impl Mounted {
         }
         match (&self.style, &next.style) {
             (WindowStyle::Native { visible, .. }, WindowStyle::Native { visible: new, .. }) => {
-                visible == new
+                cfg!(target_os = "macos") || visible == new
             }
             _ => self.placement == next.placement,
         }
@@ -37,13 +37,34 @@ impl Mounted {
         self.handle
             .update(cx, |_, window, cx| {
                 match &style {
-                    WindowStyle::Native { title, .. } => window.set_window_title(title),
+                    WindowStyle::Native { title, visible } => {
+                        if let WindowStyle::Native {
+                            title: previous,
+                            visible: was_visible,
+                        } = &self.style
+                        {
+                            if previous != title {
+                                window.set_window_title(title);
+                            }
+                            if was_visible != visible {
+                                #[cfg(target_os = "macos")]
+                                if !accessibility::set_window_visible(window, *visible) {
+                                    return Err("native window visibility".to_owned());
+                                }
+                            }
+                        }
+                    }
                     WindowStyle::Overlay { input_regions } => {
                         window.set_input_regions(input_regions)
                     }
                     WindowStyle::Panel => (),
                 }
-                if activate && !matches!(style, WindowStyle::Overlay { .. }) {
+                if activate
+                    && matches!(
+                        style,
+                        WindowStyle::Panel | WindowStyle::Native { visible: true, .. }
+                    )
+                {
                     cx.activate(false);
                     window.activate_window();
                 }
@@ -56,8 +77,9 @@ impl Mounted {
                     surface.prepare(window, cx);
                     cx.notify();
                 });
+                Ok::<_, String>(())
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())??;
         self.style = style;
         Ok(())
     }
@@ -111,7 +133,19 @@ impl Mounted {
             }
         };
         if let Some(where_to) = placement {
-            options.window_bounds = Some(placement_bounds(where_to, cx)?);
+            let display = match where_to {
+                Placement::BottomOn { display, .. } => cx
+                    .displays()
+                    .into_iter()
+                    .find(|d| u32::from(d.id()) == display),
+                _ => None,
+            }
+            .or_else(|| cx.primary_display());
+            options.display_id = display.as_ref().map(|d| d.id());
+            options.window_bounds = Some(placement_bounds(
+                where_to,
+                display.map(|d| d.bounds().size),
+            )?);
         }
         if activate
             && !matches!(
@@ -203,17 +237,20 @@ fn observe(id: Id, window: &mut Window, event: Handler, cx: &mut Context<Surface
     .detach();
 }
 
-fn placement_bounds(position: Placement, cx: &App) -> Result<WindowBounds, String> {
+fn placement_bounds(
+    position: Placement,
+    screen: Option<gpui::Size<gpui::Pixels>>,
+) -> Result<WindowBounds, String> {
     let [x, y, w, h] = match position {
         Placement::At(rect) => rect,
-        Placement::Centered([w, h]) | Placement::Bottom { size: [w, h], .. } => {
-            let screen = cx
-                .primary_display()
-                .ok_or("no desktop display")?
-                .bounds()
-                .size;
+        Placement::Centered([w, h])
+        | Placement::Bottom { size: [w, h], .. }
+        | Placement::BottomOn { size: [w, h], .. } => {
+            let screen = screen.ok_or("no desktop display")?;
             let top = match position {
-                Placement::Bottom { inset, .. } => f32::from(screen.height) - h - inset,
+                Placement::Bottom { inset, .. } | Placement::BottomOn { inset, .. } => {
+                    f32::from(screen.height) - h - inset
+                }
                 _ => (f32::from(screen.height) - h) * 0.5,
             };
             [(f32::from(screen.width) - w) * 0.5, top.max(0.), w, h]

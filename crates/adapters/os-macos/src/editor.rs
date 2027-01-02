@@ -206,3 +206,42 @@ pub(crate) async fn auto_enter(
 unsafe extern "C" {
     fn ol_input_count() -> u64;
 }
+
+#[test]
+fn paste_requires_same_target_and_verified_readback() {
+    use std::process::Command;
+    let scratch = tempfile::tempdir().unwrap();
+    let executable = scratch.path().join("editor");
+    let compiler = Command::new("/usr/bin/clang")
+        .args([
+            "-fobjc-arc",
+            "-fblocks",
+            "-framework",
+            "AppKit",
+            "-framework",
+            "ApplicationServices",
+            "-framework",
+            "Carbon",
+            "tests/editor.m",
+            "-o",
+        ])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        compiler.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiler.stderr)
+    );
+    let test = Command::new(executable)
+        .current_dir(scratch.path())
+        .env("HOME", scratch.path())
+        .env("CFFIXED_USER_HOME", scratch.path())
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+}

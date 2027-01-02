@@ -2,6 +2,9 @@
 //! Windows and Linux share the facade, renderer, input, editor, audio, tray and IPC.
 //! Native GUI acceptance, file dialogs, tutorial playback, interactive shortcut
 //! capture and signed installation remain pending on their respective hosts.
+//! Windows still needs UI Automation and TSF coverage beyond Win32 edit controls.
+//! Linux needs Wayland portal integration for compositor-authorized global shortcuts
+//! and input outside the current Fcitx integration.
 #![forbid(unsafe_code)]
 mod effects;
 #[cfg(target_os = "macos")]

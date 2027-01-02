@@ -77,6 +77,13 @@ impl Input {
     }
     /// Native flags also cover a modifier already held when the hook was installed.
     pub fn dispatch_with_modifiers(&self, key: Key, pressed: bool, modified: bool) -> bool {
+        self.deliver(key, pressed, modified, false)
+    }
+    /// Reserve a system action only if an explicit binding receives its key.
+    pub fn intercept_registered(&self, key: Key, pressed: bool) -> bool {
+        self.deliver(key, pressed, false, true)
+    }
+    fn deliver(&self, key: Key, pressed: bool, modified: bool, exclusive: bool) -> bool {
         let Ok(mut guard) = self.listener.lock() else {
             return false;
         };
@@ -127,18 +134,19 @@ impl Input {
             }
         }
         let escape = key == Key::Escape;
+        let registered = if escape {
+            state.recording
+        } else {
+            state
+                .keys
+                .iter()
+                .any(|binding| binding.matches_physical(&key))
+        };
+        let consume = escape || (exclusive && registered);
         if pressed {
             if state.down.contains(&key) {
-                return escape;
+                return consume;
             }
-            let registered = if escape {
-                state.recording
-            } else {
-                state
-                    .keys
-                    .iter()
-                    .any(|binding| binding.matches_physical(&key))
-            };
             // A second key must invalidate an in-flight standalone modifier
             // gesture. No unrelated key is forwarded outside an active chord.
             let chord_held = state.down.iter().any(|held| {
@@ -169,7 +177,7 @@ impl Input {
             state.down.clear();
             return false;
         }
-        escape
+        consume
     }
 }
 impl HotkeySource for Input {
@@ -228,7 +236,16 @@ pub fn physical_key(usage: u16) -> Option<Key> {
         230 => Key::Alt(Side::Right),
         231 => Key::Meta(Side::Right),
         41 => Key::Escape,
+        42 => Key::Named("Backspace".into()),
         44 => Key::Named("Space".into()),
+        45..=49 => Key::Named(["-", "=", "[", "]", "\\"][usize::from(usage - 45)].into()),
+        51..=56 => Key::Named([";", "'", "`", ",", ".", "/"][usize::from(usage - 51)].into()),
+        57 => Key::Named("CapsLock".into()),
+        76 => Key::Named("Delete".into()),
+        79..=82 => Key::Named(
+            ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"][usize::from(usage - 79)].into(),
+        ),
+        104..=111 => Key::Named(format!("F{}", usage - 91)),
         40 => Key::Named("Enter".into()),
         43 => Key::Named("Tab".into()),
         4..=29 => Key::Named(((usage as u8 - 4 + b'A') as char).to_string()),

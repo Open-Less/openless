@@ -39,30 +39,31 @@ unsigned ol_identity(const wchar_t *exe) {
     return flags;
 }
 
-int ol_login(const wchar_t *command,int enable) {
-    static auto key=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    wchar_t stored[261]={};
-    DWORD bytes=sizeof(stored);
-    auto result=RegGetValueW(HKEY_CURRENT_USER,key,L"OpenLess",RRF_RT_REG_SZ,nullptr,stored,&bytes);
-    bool registered=result==ERROR_SUCCESS;
-    if ((registered && _wcsicmp(stored,command)!=0) || (!registered && result!=ERROR_FILE_NOT_FOUND)) return -1;
-    if (enable<0 || bool(enable)==registered) return int(registered);
-    if (enable) {
-        auto length=DWORD((wcslen(command)+1)*sizeof(wchar_t));
-        result=RegSetKeyValueW(HKEY_CURRENT_USER,key,L"OpenLess",REG_SZ,command,length);
-    } else result=RegDeleteKeyValueW(HKEY_CURRENT_USER,key,L"OpenLess");
-    return result==ERROR_SUCCESS ? enable : -1;
+static constexpr auto runKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+int ol_read_login(wchar_t *command, DWORD capacity) {
+    DWORD bytes = capacity * sizeof(wchar_t);
+    auto result = RegGetValueW(HKEY_CURRENT_USER,runKey,L"OpenLess",RRF_RT_REG_SZ,nullptr,command,&bytes);
+    if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) return 0;
+    return result == ERROR_SUCCESS ? 1 : -1;
 }
 
-int ol_mic() {
-    constexpr auto key=L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
-    for (auto root : {HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER}) {
-        wchar_t access[32]={};
-        DWORD size=sizeof(access);
-        if (RegGetValueW(root,key,L"Value",RRF_RT_REG_SZ,nullptr,access,&size)==ERROR_SUCCESS &&
-            !_wcsicmp(access,L"Deny")) return 0;
+bool ol_write_login(const wchar_t *command) {
+    if (!command) {
+        auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER,runKey,L"OpenLess");
+        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND;
     }
-    return 1;
+    auto length = DWORD((wcslen(command)+1)*sizeof(wchar_t));
+    return RegSetKeyValueW(HKEY_CURRENT_USER,runKey,L"OpenLess",REG_SZ,command,length) == ERROR_SUCCESS;
+}
+
+bool ol_mic_denied(bool machine, bool desktop) {
+    constexpr auto key = L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
+    const auto path = std::wstring(key) + (desktop ? L"\\NonPackaged" : L"");
+    wchar_t access[32]={};
+    DWORD size=sizeof(access);
+    auto root = machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+    return RegGetValueW(root,path.c_str(),L"Value",RRF_RT_REG_SZ,nullptr,access,&size)==ERROR_SUCCESS &&
+        !_wcsicmp(access,L"Deny");
 }
 
 bool ol_open(const wchar_t *command,bool reveal) {

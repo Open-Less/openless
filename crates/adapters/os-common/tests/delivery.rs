@@ -11,7 +11,13 @@ struct Field {
     caret: usize,
 }
 #[derive(Clone)]
-struct Fake(Arc<Mutex<(Field, u32, bool)>>);
+struct Fake(Arc<Mutex<(Field, u32, Dispatch)>>);
+#[derive(Clone, Copy, PartialEq)]
+enum Dispatch {
+    Confirm,
+    Refuse,
+    Unknown,
+}
 impl Editor for Fake {
     type Focus = Field;
     const CAN_CONTINUE: bool = true;
@@ -43,9 +49,12 @@ impl Editor for Fake {
         if state.0 != *target {
             return Ok(Mutation::Changed);
         }
+        if state.2 == Dispatch::Refuse {
+            return Ok(Mutation::Rejected);
+        }
         state.1 += 1;
         state.0.text = text.to_owned();
-        if state.2 {
+        if state.2 == Dispatch::Unknown {
             return Ok(Mutation::Uncertain);
         }
         Ok(Mutation::Confirmed(state.0.clone()))
@@ -86,7 +95,7 @@ fn caret_and_app_drift_abort_replay_is_idempotent_and_undo_needs_exact_edit() {
             caret: 0,
         },
         0,
-        false,
+        Dispatch::Confirm,
     ))));
     let host = Document::new(fake.clone());
     block_on(async {
@@ -162,7 +171,7 @@ fn caret_and_app_drift_abort_replay_is_idempotent_and_undo_needs_exact_edit() {
         ));
         assert_eq!(fake.0.lock().unwrap().1, 3);
         let target = host.selection().await.unwrap().target;
-        fake.0.lock().unwrap().2 = true;
+        fake.0.lock().unwrap().2 = Dispatch::Unknown;
         for _ in 0..2 {
             assert_eq!(
                 host.apply(OperationId(6), target, "unconfirmed".into())
@@ -174,11 +183,13 @@ fn caret_and_app_drift_abort_replay_is_idempotent_and_undo_needs_exact_edit() {
     });
 }
 
-#[derive(Default)]
-struct Copies(Mutex<Vec<String>>);
+struct Copies(Mutex<Vec<String>>, bool);
 impl Clipboard for Copies {
     fn copy(&self, text: String) -> openless_values::BoxFuture<'_, Result<(), HostError>> {
         Box::pin(async move {
+            if self.1 {
+                return Err(HostError::Unavailable);
+            }
             self.0.lock().unwrap().push(text);
             Ok(())
         })
@@ -191,7 +202,13 @@ fn engine_binds_a_document_once_and_only_mutates_the_captured_editor() {
     use openless_providers_contract::{TextStatus, TextUpdate};
     use openless_values::{AudioFrame, MonotonicTick, SequenceNo};
     block_on(async {
-        for drifted in [false, true] {
+        for (dispatch, drifted, copy_denied) in [
+            (Dispatch::Confirm, false, false),
+            (Dispatch::Confirm, true, false),
+            (Dispatch::Refuse, false, false),
+            (Dispatch::Refuse, false, true),
+            (Dispatch::Unknown, false, false),
+        ] {
             let fake = Fake(Arc::new(Mutex::new((
                 Field {
                     app: 7,
@@ -199,10 +216,10 @@ fn engine_binds_a_document_once_and_only_mutates_the_captured_editor() {
                     caret: 0,
                 },
                 0,
-                false,
+                dispatch,
             ))));
             let host = Document::new(fake.clone());
-            let copies = Copies::default();
+            let copies = Copies(Mutex::default(), copy_denied);
             let destination = Destination {
                 document: &host,
                 context: &host,
@@ -257,8 +274,25 @@ fn engine_binds_a_document_once_and_only_mutates_the_captured_editor() {
                 .await
                 .unwrap();
             let editor = fake.0.lock().unwrap();
-            if drifted {
-                assert_eq!(result, Flush::Copied(Reason::TargetChanged));
+            if copy_denied {
+                assert_eq!(
+                    result,
+                    Flush::CopyFailed(Reason::Refused, HostError::Unavailable)
+                );
+                assert_eq!(editor.1, 0);
+                assert_eq!(engine.remaining(), "spoken");
+            } else if dispatch == Dispatch::Unknown {
+                assert_eq!(result, Flush::Uncertain);
+                assert_eq!(editor.1, 1);
+                assert_eq!(engine.remaining(), "spoken");
+                assert!(copies.0.lock().unwrap().is_empty());
+            } else if drifted || dispatch == Dispatch::Refuse {
+                let reason = if drifted {
+                    Reason::TargetChanged
+                } else {
+                    Reason::Refused
+                };
+                assert_eq!(result, Flush::Copied(reason));
                 assert_eq!(editor.1, 0);
                 assert_eq!(editor.0.text, "identical");
                 assert_eq!(*copies.0.lock().unwrap(), ["spoken"]);
@@ -282,7 +316,7 @@ fn mixed_delivery_rechecks_the_owner_and_caret_and_never_retries_after_unknown()
                 caret: 5,
             },
             0,
-            false,
+            Dispatch::Confirm,
         ))));
         let document = Document::new(editor.clone());
         let parts = || {
@@ -309,7 +343,7 @@ fn mixed_delivery_rechecks_the_owner_and_caret_and_never_retries_after_unknown()
         );
         assert_eq!(editor.0.lock().unwrap().1, 0);
         let target = document.selection().await.unwrap().target;
-        editor.0.lock().unwrap().2 = true;
+        editor.0.lock().unwrap().2 = Dispatch::Unknown;
         for _ in 0..2 {
             assert_eq!(
                 document

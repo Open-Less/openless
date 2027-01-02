@@ -1,5 +1,14 @@
 #import <AppKit/AppKit.h>
 
+bool ol_window_visible(void *view, bool visible) {
+    if (!NSThread.isMainThread || !view) return false;
+    NSWindow *window = ((__bridge NSView *)view).window;
+    if (!window) return false;
+    if (visible) [window orderFront:nil];
+    else [window orderOut:nil];
+    return true;
+}
+
 void ol_titlebar_drag(void *view) {
     if (!NSThread.isMainThread || !view) return;
     NSWindow *window = ((__bridge NSView *)view).window;

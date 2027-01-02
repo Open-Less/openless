@@ -15,7 +15,15 @@ pub enum WindowStyle {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Placement {
     Centered([f32; 2]),
-    Bottom { size: [f32; 2], inset: f32 },
+    Bottom {
+        size: [f32; 2],
+        inset: f32,
+    },
+    BottomOn {
+        size: [f32; 2],
+        inset: f32,
+        display: u32,
+    },
     At([f32; 4]),
 }
 

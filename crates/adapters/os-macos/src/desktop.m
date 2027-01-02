@@ -138,20 +138,70 @@ void *ol_application_icon(const char *bundle, size_t *length) {
 }
 
 #import <CoreAudio/CoreAudio.h>
-// A lease records the exact output we muted. Device changes cannot unmute another output.
-uint32_t ol_mute(uint32_t restore) {
+// Only a successful change gives the session ownership of a device to restore.
+static AudioDeviceID changeMute(AudioDeviceID restore) {
     AudioDeviceID device = restore;
     UInt32 size = sizeof(device);
     if (!restore) {
         AudioObjectPropertyAddress output = {kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
-        if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&output,0,NULL,&size,&device)) return 0;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&output,0,NULL,&size,&device) ||
+            device == kAudioObjectUnknown) return 0;
     }
     AudioObjectPropertyAddress property = {kAudioDevicePropertyMute,kAudioObjectPropertyScopeOutput,kAudioObjectPropertyElementMain};
+    Boolean settable = false;
+    if (!AudioObjectHasProperty(device,&property) ||
+        AudioObjectIsPropertySettable(device,&property,&settable) || !settable) return 0;
     UInt32 muted = 0;
     size = sizeof(muted);
-    if (AudioObjectGetPropertyData(device,&property,0,NULL,&size,&muted)) return 0;
-    if (muted == !restore) return UINT32_MAX;
+    if (AudioObjectGetPropertyData(device,&property,0,NULL,&size,&muted) ||
+        size != sizeof(muted) || (muted != 0) == !restore) return 0;
     muted = !restore;
-    if (AudioObjectSetPropertyData(device,&property,0,NULL,size,&muted)) return 0;
-    return device;
+    return AudioObjectSetPropertyData(device,&property,0,NULL,size,&muted) ? 0 : device;
+}
+
+@interface OLCaptureOutput : NSObject <NSSoundDelegate>
+@end
+@implementation OLCaptureOutput {
+    NSSound *cue;
+    AudioDeviceID device;
+    BOOL ended;
+}
+- (void)mute {
+    @synchronized(self) {
+        if (!ended && !device) device = changeMute(0);
+    }
+}
+- (void)play {
+    @synchronized(self) {
+        if (ended) return;
+        cue = [[NSSound soundNamed:@"Tink"] copy];
+        cue.delegate = self;
+        if (![cue play]) [self mute];
+    }
+}
+- (void)sound:(NSSound *)sound didFinishPlaying:(BOOL)success {
+    [self mute];
+}
+- (void)end {
+    // Recording can finish on a worker before the main queue plays the cue.
+    @synchronized(self) {
+        ended = YES;
+        if (device) changeMute(device);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->cue.delegate = nil;
+        [self->cue stop];
+    });
+}
+@end
+
+void *ol_capture_output(bool cue) {
+    OLCaptureOutput *output = [OLCaptureOutput new];
+    if (cue) dispatch_async(dispatch_get_main_queue(), ^{ [output play]; });
+    else [output mute];
+    return (__bridge_retained void *)output;
+}
+void ol_end_output(void *handle) {
+    OLCaptureOutput *output = (__bridge_transfer OLCaptureOutput *)handle;
+    [output end];
 }

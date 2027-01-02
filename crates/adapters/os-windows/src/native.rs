@@ -17,8 +17,9 @@ unsafe extern "C" {
     fn ol_free(ptr: *mut c_void);
     fn ol_folder(roaming: bool) -> *mut u16;
     fn ol_identity(exe: *const u16) -> u32;
-    fn ol_login(command: *const u16, enable: i32) -> i32;
-    fn ol_mic() -> i32;
+    fn ol_read_login(command: *mut u16, capacity: u32) -> i32;
+    fn ol_write_login(command: *const u16) -> bool;
+    fn ol_mic_denied(machine: bool, desktop: bool) -> bool;
     fn ol_open(value: *const u16, reveal: bool) -> bool;
     fn ol_dpi() -> bool;
     fn ol_scale(hwnd: isize) -> u32;
@@ -83,33 +84,47 @@ impl ApplicationIdentity for Installation {
     }
 }
 
-fn startup(enable: i32) -> BoxFuture<'static, Result<RegistrationStatus, PlatformError>> {
+fn startup(enable: Option<bool>) -> BoxFuture<'static, Result<RegistrationStatus, PlatformError>> {
     Box::pin(async move {
         let entry = RunEntry::new(&executable()?)?;
-        match unsafe { ol_login(wide(entry.command()).as_ptr(), enable) } {
-            1 => Ok(RegistrationStatus::Enabled),
-            0 => Ok(RegistrationStatus::Disabled),
-            _ => Err(PlatformError::PermissionDenied),
-        }
+        let mut command = [0u16; 261];
+        let stored = match unsafe { ol_read_login(command.as_mut_ptr(), command.len() as u32) } {
+            0 => None,
+            1 => {
+                let length = command
+                    .iter()
+                    .position(|c| *c == 0)
+                    .ok_or(PlatformError::Unavailable)?;
+                Some(
+                    String::from_utf16(&command[..length])
+                        .map_err(|_| PlatformError::Unavailable)?,
+                )
+            }
+            _ => return Err(PlatformError::PermissionDenied),
+        };
+        entry.startup(stored.as_deref(), enable, |new| unsafe {
+            match new {
+                Some(value) => ol_write_login(wide(value).as_ptr()),
+                None => ol_write_login(std::ptr::null()),
+            }
+        })
     })
 }
 impl StartupRegistration for Installation {
     fn status(&self) -> BoxFuture<'_, Result<RegistrationStatus, PlatformError>> {
-        startup(-1)
+        startup(None)
     }
     fn set_enabled(&self, on: bool) -> BoxFuture<'_, Result<RegistrationStatus, PlatformError>> {
-        startup(on.into())
+        startup(Some(on))
     }
 }
 impl PermissionManager for Installation {
     fn status(&self, p: Permission) -> BoxFuture<'_, Result<PermissionStatus, PlatformError>> {
         Box::pin(async move {
             Ok(if p == Permission::Microphone {
-                if unsafe { ol_mic() } == 1 {
-                    PermissionStatus::Granted
-                } else {
-                    PermissionStatus::Denied
-                }
+                crate::registry::microphone(|machine, desktop| unsafe {
+                    ol_mic_denied(machine, desktop)
+                })
             } else {
                 PermissionStatus::NotRequired
             })

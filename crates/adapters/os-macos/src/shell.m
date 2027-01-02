@@ -51,12 +51,30 @@ bool ol_menu(const void *json, size_t length) {
     return true;
 }
 
+@interface OLNotifications : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation OLNotifications
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))complete {
+    complete(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+}
+@end
+
 bool ol_notify(const char *title, const char *body) {
     if (!NSBundle.mainBundle.bundleIdentifier) return false;
+    // The center holds a weak delegate, independent of tray visibility.
+    static OLNotifications *presenter;
+    static dispatch_once_t once;
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    dispatch_once(&once, ^{
+        presenter = [OLNotifications new];
+        center.delegate = presenter;
+    });
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = @(title);
     content.body = @(body);
     UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil];
-    [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:request withCompletionHandler:nil];
+    [center addNotificationRequest:request withCompletionHandler:nil];
     return true;
 }
