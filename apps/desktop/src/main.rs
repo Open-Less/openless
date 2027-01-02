@@ -130,7 +130,7 @@ fn assemble(
     let document = Arc::new(os::Document::new(host::Editor));
     let diagnostics = Diagnostics::new(isolated, document.clone());
     #[cfg(target_os = "macos")]
-    let diagnostics = diagnostics.with_hotkeys(os::listening);
+    let diagnostics = diagnostics.with_hotkey_retry(os::retry_hotkeys);
     let diagnostics = Arc::new(diagnostics);
 
     let identity = &profile.identity;
@@ -177,15 +177,16 @@ fn assemble(
         dav,
     ));
     let attachments = Arc::new(os::Attachments::default());
-    let actions = Arc::new(Actions::default());
+    let actions = Actions::default();
+    #[cfg(target_os = "macos")]
+    let actions = actions.with_search_paths(os::agent_search_paths());
+    let actions = Arc::new(actions);
     let audio = Arc::new(os::audio::audio(None));
     #[cfg(target_os = "macos")]
-    let updates = Arc::new(Updates::new(
-        VERSION,
-        isolated,
-        os::UPDATE_TARGET,
-        os::install_update,
-    ));
+    let updates = Arc::new(Updates::new(VERSION, isolated, os::UPDATE_TARGET, {
+        let cache = profile.cache.clone();
+        move |archive| os::install_update(archive, &cache)
+    }));
     #[cfg(not(target_os = "macos"))]
     let updates = Arc::new(Updates::manual(VERSION, isolated, host::UPDATE_TARGET));
     let releases = updates.policy().map_err(|_| "signed update policy")?;

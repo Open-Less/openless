@@ -1,10 +1,13 @@
 //! Explicitly enabled HTTPS listener. A peer owns one reply channel and one
 //! opaque session token. The application validates pairing and sequencing.
+mod browser;
 mod identity;
+mod recovery;
 mod socket;
 mod web;
 
 use RemoteError::*;
+use browser::Browser;
 use openless_credentials_contract::{ProtectedInput, SecureItems};
 use openless_lifecycle_contract::Clock;
 use openless_remote_contract::*;
@@ -29,7 +32,8 @@ type Sink = mpsc::Sender<Result<RemoteInput, RemoteError>>;
 type Identity = (Arc<dyn SecureItems>, String);
 
 struct Link {
-    device: RemoteDevice,
+    browser: Browser,
+    resume: bool,
     pairing: OperationId,
     paired: bool,
     session: Option<SessionId>,
@@ -42,6 +46,8 @@ struct State {
     incoming: Option<Sink>,
     link: Option<Link>,
     revoked: Vec<DeviceId>,
+    browsers: Vec<Browser>,
+    recovery: recovery::Recovery,
 }
 
 struct Listener {
@@ -93,7 +99,10 @@ impl Remote {
         {
             let mut state = self.state.lock().map_err(|_| TransportUnavailable)?;
             state.link = None;
-            state.revoked = config.revoked;
+            state.revoked.extend(config.revoked);
+            state.revoked.sort_unstable();
+            state.revoked.dedup();
+            state.recovery = Default::default();
         }
         if !config.enabled {
             return Ok(());
@@ -114,6 +123,16 @@ impl Remote {
             return Err(TransportUnavailable);
         }
         let tls = identity::prepare(self.identity.as_ref(), &ips).await?;
+        let saved = match &self.identity {
+            Some(identity) => Some(Browser::load(identity).await?),
+            None => None,
+        };
+        {
+            let mut state = self.state.lock().map_err(|_| TransportUnavailable)?;
+            let mut browsers = saved.unwrap_or_else(|| std::mem::take(&mut state.browsers));
+            browsers.retain(|b| b.valid() && !state.revoked.contains(&b.id()));
+            state.browsers = browsers;
+        }
         let bind = if self.isolated {
             Ipv4Addr::LOCALHOST
         } else {
@@ -169,27 +188,33 @@ impl RemoteTransport for Remote {
                 return Ok(RemoteService::default());
             };
             let mut status = listener.service.clone();
-            if let Some(link) = self
-                .state
-                .lock()
-                .map_err(|_| TransportUnavailable)?
-                .link
-                .as_ref()
-                .filter(|l| l.paired)
-            {
-                status.devices.push(link.device.clone());
-            }
+            let state = self.state.lock().map_err(|_| TransportUnavailable)?;
+            status.devices = state
+                .browsers
+                .iter()
+                .filter(|b| b.valid())
+                .map(|b| b.device())
+                .collect();
             Ok(status)
         })
     }
     fn revoke(&self, peer: DeviceId) -> BoxFuture<'_, Result<(), RemoteError>> {
         Box::pin(async move {
-            let mut state = self.state.lock().map_err(|_| TransportUnavailable)?;
-            if !state.revoked.contains(&peer) {
-                state.revoked.push(peer);
-            }
-            if state.link.as_ref().is_some_and(|l| l.device.id == peer) {
-                state.link = None;
+            let _listener = self.listener.lock().await;
+            let devices = {
+                let mut state = self.state.lock().map_err(|_| TransportUnavailable)?;
+                if !state.revoked.contains(&peer) {
+                    state.revoked.push(peer);
+                }
+                if state.link.as_ref().is_some_and(|l| l.browser.id() == peer) {
+                    state.link = None;
+                }
+                state.browsers.retain(|b| b.id() != peer);
+                state.recovery.revoke(peer);
+                state.browsers.clone()
+            };
+            if let Some(identity) = &self.identity {
+                Browser::save(identity, devices).await?;
             }
             Ok(())
         })
@@ -207,36 +232,75 @@ impl RemoteTransport for Remote {
             .link
             .as_ref()
             .filter(|link| {
-                link.device.id == source.peer && link.paired && link.session == Some(source.session)
+                link.browser.id() == source.peer
+                    && link.paired
+                    && link.session == Some(source.session)
             })
             .map(|link| link.insert)
+            // Finishing a stopped recording after a network loss is safe only
+            // when the text stays in history and the authenticated reply cache.
+            .or_else(|| state.recovery.pending(source).then_some(false))
             .ok_or(SessionExpired)
     }
     fn send(&self, reply: RemoteReply) -> BoxFuture<'_, Result<(), RemoteError>> {
         Box::pin(async move {
+            if let RemoteReply::Pairing {
+                operation,
+                decision,
+            } = reply
+            {
+                let _listener = self.listener.lock().await;
+                let (messages, saved) = {
+                    let mut state = self.state.lock().map_err(|_| TransportUnavailable)?;
+                    let link = state
+                        .link
+                        .as_mut()
+                        .filter(|l| l.pairing == operation && !l.paired)
+                        .ok_or(SessionExpired)?;
+                    link.paired = decision == PairingDecision::Accepted;
+                    let messages = link.messages.clone();
+                    let saved = if link.paired && !link.resume {
+                        let browser = link.browser;
+                        browser.remember(&mut state.browsers);
+                        Some(state.browsers.clone())
+                    } else {
+                        None
+                    };
+                    (messages, saved)
+                };
+                if let (Some(identity), Some(saved)) = (&self.identity, saved) {
+                    // An unavailable keychain limits reconnect to this listener's lifetime.
+                    let _ = Browser::save(identity, saved).await;
+                }
+                return messages.try_send(reply).map_err(|_| TransportUnavailable);
+            }
             let mut state = self.state.lock().map_err(|_| TransportUnavailable)?;
-            if let RemoteReply::Disconnect(peer) = reply {
-                if state.link.as_ref().is_some_and(|l| l.device.id == peer) {
-                    state.link = None;
+            let (source, recovered) = match &reply {
+                RemoteReply::Disconnect(peer) => {
+                    if state.link.as_ref().is_some_and(|l| l.browser.id() == *peer) {
+                        state.link = None;
+                        state.recovery.disconnect(*peer);
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            let link = state.link.as_mut().ok_or(SessionExpired)?;
-            match &reply {
-                RemoteReply::Pairing {
-                    operation,
-                    decision,
-                } if *operation == link.pairing => {
-                    link.paired = *decision == PairingDecision::Accepted;
+                RemoteReply::Completed { source, text, .. } => {
+                    (*source, state.recovery.finish(*source, Some(text)))
                 }
-                RemoteReply::Completed { source, .. }
-                | RemoteReply::Failed(source)
-                | RemoteReply::Acknowledge { source, .. }
-                    if link.paired
-                        && source.peer == link.device.id
-                        && Some(source.session) == link.session => {}
-                _ => return Err(SessionExpired),
-            }
+                RemoteReply::Failed(source) => (*source, state.recovery.finish(*source, None)),
+                RemoteReply::Acknowledge { source, .. } => (*source, false),
+                RemoteReply::Pairing { .. } => unreachable!(),
+            };
+            let Some(link) = state.link.as_ref().filter(|link| {
+                link.paired
+                    && source.peer == link.browser.id()
+                    && Some(source.session) == link.session
+            }) else {
+                return if recovered {
+                    Ok(())
+                } else {
+                    Err(SessionExpired)
+                };
+            };
             link.messages
                 .try_send(reply)
                 .map_err(|_| TransportUnavailable)

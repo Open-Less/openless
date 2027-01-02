@@ -71,6 +71,7 @@ fn enable(pin_text: &str) -> RemoteCommand {
 }
 fn pair(peer: DeviceId, value: &str) -> RemoteInput {
     RemoteInput::Pair(PairingAttempt {
+        origin: None,
         operation: OperationId(11),
         peer,
         pin: pin(value),

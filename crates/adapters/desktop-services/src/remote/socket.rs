@@ -22,6 +22,7 @@ struct Channel {
     inbox: Sink,
     outbox: mpsc::Receiver<RemoteReply>,
     peer: DeviceId,
+    operation: OperationId,
     clock: Option<Arc<dyn Clock>>,
     start: Instant,
 }
@@ -39,6 +40,8 @@ pub(super) async fn connect(
     upgrade: OnUpgrade,
     state: Arc<Mutex<State>>,
     clock: Option<Arc<dyn Clock>>,
+    addr: Ipv4Addr,
+    browser: Browser,
 ) {
     let Ok(io) = upgrade.await else { return };
     let config = WebSocketConfig::default()
@@ -51,26 +54,29 @@ pub(super) async fn connect(
     };
     let Some(hello) = parse(hello) else { return };
     let Some(pin) = hello["pin"].as_str().filter(|p| {
-        hello["type"] == "hello" && p.len() == 6 && p.bytes().all(|v| v.is_ascii_digit())
+        hello["type"] == "hello"
+            && (p.is_empty() || (p.len() == 6 && p.bytes().all(|v| v.is_ascii_digit())))
     }) else {
         let _ = connection
             .send(message(json!({"type":"auth","ok":false})))
             .await;
         return;
     };
-    let peer = DeviceId(rand::random());
+    let peer = browser.id();
+    let resume = pin.is_empty();
     let operation = OperationId(rand::random());
     let (messages, outbox) = mpsc::channel(64);
     let inbox = state.lock().ok().and_then(|mut state| {
         let inbox = state.incoming.clone().filter(|ch| !ch.is_closed())?;
-        if state.link.is_some() || state.revoked.contains(&peer) {
+        if state.link.is_some()
+            || state.revoked.contains(&peer)
+            || (resume && !browser.trusted(&state.browsers))
+        {
             return None;
         }
         state.link = Some(Link {
-            device: RemoteDevice {
-                id: peer,
-                name: "Web".into(),
-            },
+            browser,
+            resume,
             pairing: operation,
             paired: false,
             session: None,
@@ -91,27 +97,30 @@ pub(super) async fn connect(
         inbox,
         outbox,
         peer,
+        operation,
         clock,
         start: Instant::now(),
     };
-    let attempt = PairingAttempt {
-        operation,
-        peer,
-        pin: ProtectedInput(pin.as_bytes().into()),
+    let attempt = if resume {
+        RemoteInput::Resume { operation, peer }
+    } else {
+        RemoteInput::Pair(PairingAttempt {
+            operation,
+            peer,
+            origin: Some(addr.into()),
+            pin: ProtectedInput(pin.as_bytes().into()),
+        })
     };
-    if channel
-        .inbox
-        .send(Ok(RemoteInput::Pair(attempt)))
-        .await
-        .is_ok()
-    {
+    drop(hello);
+    if channel.inbox.send(Ok(attempt)).await.is_ok() {
         let _ = channel.run().await;
     }
     let paired = state
         .lock()
         .ok()
         .and_then(|mut state| {
-            if state.link.as_ref()?.device.id == peer {
+            if state.link.as_ref()?.pairing == operation {
+                state.recovery.disconnect(peer);
                 state.link.take()
             } else {
                 None
@@ -138,21 +147,26 @@ impl Channel {
         let link = state
             .link
             .as_mut()
-            .filter(|link| link.device.id == self.peer)?;
+            .filter(|link| link.pairing == self.operation)?;
         f(link);
         Some(())
     }
     async fn run(&mut self) -> Option<()> {
-        let accepted = matches!(
-            timeout(Duration::from_secs(15), self.outbox.recv()).await,
-            Ok(Some(RemoteReply::Pairing {
-                decision: PairingDecision::Accepted,
-                ..
-            }))
-        );
-        self.write(json!({"type":"auth","ok":accepted})).await?;
-        if !accepted {
+        let Ok(Some(RemoteReply::Pairing { decision, .. })) =
+            timeout(Duration::from_secs(15), self.outbox.recv()).await
+        else {
             return None;
+        };
+        match decision {
+            PairingDecision::Accepted => self.write(json!({"type":"auth","ok":true})).await?,
+            PairingDecision::Rejected => {
+                return self.write(json!({"type":"auth","ok":false})).await;
+            }
+            PairingDecision::Locked => {
+                return self
+                    .write(json!({"type":"auth","ok":false,"reason":"locked"}))
+                    .await;
+            }
         }
         let mut active = None;
         let mut pending = None;
@@ -165,7 +179,8 @@ impl Channel {
                         RemoteReply::Acknowledge{source,next_sequence}=>{
                             if next_sequence.0==0 && let Some((started,token))=pending.take() && source==started {
 
-                                self.write(json!({"type":"started","sessionId":token})).await?;
+                                let key = self.state.lock().ok()?.recovery.begin(source,token);
+                                self.write(json!({"type":"started","sessionId":token.to_string(),"recoveryKey":key.to_string()})).await?;
                             }
                         }
                         RemoteReply::Failed(source)=>{
@@ -227,11 +242,12 @@ impl Channel {
                             }
                             sequence = 0;
                             active = Some((source, *token.as_bytes()));
-                            pending = Some((source, token.to_string()));
+                            pending = Some((source, token));
                             RemoteInput::Start(source)
                         }
                         "stop" => {
                             let (source, _) = active.take()?;
+                            self.state.lock().ok()?.recovery.stop(source)?;
                             self.write(json!({"type":"status","kind":"transcribing"}))
                                 .await?;
                             RemoteInput::End {
@@ -239,8 +255,20 @@ impl Channel {
                                 next_sequence: SequenceNo(sequence),
                             }
                         }
-                        "cancel" => return None,
-                        "recover" => continue,
+                        "cancel" => {
+                            let Some((source, _)) = active.take() else {
+                                continue;
+                            };
+                            pending = None;
+                            self.change(|l| l.session = None)?;
+                            self.state.lock().ok()?.recovery.disconnect(self.peer);
+                            RemoteInput::Cancel(source)
+                        }
+                        "recover" => {
+                            let reply = self.state.lock().ok()?.recovery.reply(self.peer, &value);
+                            self.write(reply).await?;
+                            continue;
+                        }
                         _ => return None,
                     }
                 }

@@ -9,7 +9,11 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use std::{convert::Infallible, time::Duration};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 use uuid::Uuid;
 
@@ -57,7 +61,7 @@ pub(super) async fn serve(
     let server = Arc::new(Server {
         state,
         clock,
-        urls,
+        urls: urls.into_iter().map(|url| origin(&url)).collect(),
         shutdown,
         profile: profile(&tls.certificate),
         der: tls.certificate.into(),
@@ -80,14 +84,15 @@ pub(super) async fn serve(
         let server = server.clone();
         let mut cancel = server.shutdown.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let permit = Arc::new(permit);
             let connection = async move {
                 let Ok(client) = accept.accept(client).await else {
                     return;
                 };
                 let handler = service_fn(move |req| {
                     let server = server.clone();
-                    async move { Ok::<_, Infallible>(server.respond(req)) }
+                    let permit = permit.clone();
+                    async move { Ok::<_, Infallible>(server.respond(req, addr, permit)) }
                 });
                 let _ = http1::Builder::new()
                     .keep_alive(false)
@@ -119,13 +124,25 @@ macro_rules! asset {
     };
 }
 
+fn origin(url: &str) -> String {
+    url.strip_suffix(":443")
+        .filter(|url| !url.trim_start_matches("https://").contains(':'))
+        .unwrap_or(url)
+        .to_owned()
+}
+
 impl Server {
-    fn respond(&self, mut req: Request<Incoming>) -> Reply {
+    fn respond(
+        &self,
+        mut req: Request<Incoming>,
+        addr: Ipv4Addr,
+        permit: Arc<OwnedSemaphorePermit>,
+    ) -> Reply {
         let Some(host) = req.headers().get("host").and_then(|v| v.to_str().ok()) else {
             return error(400);
         };
-        let origin = format!("https://{host}");
-        if req.method() != "GET" || !self.urls.contains(&origin) || *self.shutdown.borrow() {
+        let expected = origin(&format!("https://{host}"));
+        if req.method() != "GET" || !self.urls.contains(&expected) || *self.shutdown.borrow() {
             return error(403);
         }
         let (mime, data) = match req.uri().path() {
@@ -138,25 +155,38 @@ impl Server {
             "/cert.cer" => ("application/x-x509-ca-cert", self.der.clone()),
             "/cert.mobileconfig" => ("application/x-apple-aspen-config", self.profile.clone()),
             "/ws" => {
-                if req.headers().get("origin").and_then(|v| v.to_str().ok())
-                    != Some(origin.as_str())
+                if req
+                    .headers()
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok())
+                    .map(origin)
+                    != Some(expected)
                 {
                     return error(403);
                 }
-                let Ok(response) = create_response_with_body(&req, Full::<Bytes>::default) else {
+                let Ok(mut response) = create_response_with_body(&req, Full::<Bytes>::default)
+                else {
                     return error(400);
                 };
+                let (browser, cookie) = match self.state.lock() {
+                    Ok(state) => Browser::handshake(req.headers(), &state.browsers),
+                    Err(_) => return error(503),
+                };
+                if let Some(cookie) = cookie {
+                    response.headers_mut().insert("set-cookie", cookie);
+                }
                 let upgrade = hyper::upgrade::on(&mut req);
                 let state = self.state.clone();
                 let clock = self.clock.clone();
                 let mut cancel = self.shutdown.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if *cancel.borrow() {
                         return;
                     }
                     tokio::select! {
                         _=cancel.changed()=>{},
-                        _=socket::connect(upgrade,state,clock)=>{},
+                        _=socket::connect(upgrade,state,clock,addr,browser)=>{},
                     }
                 });
                 return response;

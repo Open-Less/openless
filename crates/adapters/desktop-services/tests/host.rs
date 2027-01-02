@@ -1,38 +1,36 @@
-use openless_assist_contract::*;
+use openless_credentials_contract::*;
 use openless_desktop_services::*;
+
+#[derive(Default)]
+struct Items(std::sync::Mutex<std::collections::HashMap<String, Box<[u8]>>>);
+
+impl SecureItems for Items {
+    fn read(&self, key: ItemKey) -> VaultResult<'_, ProtectedValue> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .get(&key.account)
+                .cloned()
+                .map(ProtectedValue)
+                .ok_or(CredentialError::Missing)
+        })
+    }
+    fn write(&self, key: ItemKey, value: ProtectedValue) -> VaultResult<'_, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().insert(key.account, value.0);
+            Ok(())
+        })
+    }
+    fn remove(&self, key: ItemKey) -> VaultResult<'_, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().remove(&key.account);
+            Ok(())
+        })
+    }
+}
 use openless_lifecycle_contract::*;
 use openless_remote_contract::*;
-use openless_values::{LocationId, OperationId};
-
-#[tokio::test]
-async fn coding_actions_are_bound_to_picked_workspaces_and_mcp_requires_an_endpoint() {
-    let actions = Actions::default();
-    let request = |workspace| AuthorizedAction {
-        proposal: ActionProposal {
-            operation: OperationId(3),
-            action: Action::CodingAgent {
-                instruction: "pwd".into(),
-                workspace,
-            },
-            risk: Risk::ReadOnly,
-        },
-        authorization: Authorization::Policy,
-    };
-    assert_eq!(
-        actions.execute(request(LocationId(0))).await,
-        Err(AssistError::Unauthorized)
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let approved = actions.grant(dir.path()).unwrap();
-    assert_eq!(
-        actions.execute(request(approved)).await.unwrap().trim(),
-        dir.path().canonicalize().unwrap().to_str().unwrap()
-    );
-    assert_eq!(
-        actions.check("file:///invalid".into(), "tool".into()).await,
-        Ok(ServerHealth::Unreachable)
-    );
-}
 
 #[tokio::test]
 async fn isolated_mode_keeps_updates_offline_and_remote_disabled_by_default() {
@@ -64,15 +62,14 @@ async fn remote_https_certificate_and_websocket_cover_one_revocable_phone_sessio
         Connector, connect_async_tls_with_config,
         tungstenite::{Message, client::IntoClientRequest},
     };
-    let remote = Remote::new(true);
-    remote
-        .configure(RemoteConfig {
-            enabled: true,
-            port: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let items = Arc::new(Items::default());
+    let remote = Remote::new(true).with_identity(items.clone(), "fixture".into());
+    let config = RemoteConfig {
+        enabled: true,
+        port: 0,
+        ..Default::default()
+    };
+    remote.configure(config.clone()).await.unwrap();
     let state = remote.status().await.unwrap();
     let url = &state.urls[0];
     let untrusted = reqwest::Client::builder()
@@ -119,42 +116,115 @@ async fn remote_https_certificate_and_websocket_cover_one_revocable_phone_sessio
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
-    let mut request = format!("{}/ws", url.replace("https://", "wss://"))
-        .into_client_request()
-        .unwrap();
-    request.headers_mut().insert("origin", url.parse().unwrap());
-    let mut incoming = remote.incoming();
-    let (mut phone, _) =
-        connect_async_tls_with_config(request, None, true, Some(Connector::Rustls(Arc::new(tls))))
-            .await
+    let tls = Arc::new(tls);
+    let connect = |url: &str, cookie: Option<&str>| {
+        let mut request = format!("{}/ws", url.replace("https://", "wss://"))
+            .into_client_request()
             .unwrap();
+        request.headers_mut().insert("origin", url.parse().unwrap());
+        if let Some(cookie) = cookie {
+            request
+                .headers_mut()
+                .insert("cookie", cookie.parse().unwrap());
+        }
+        connect_async_tls_with_config(request, None, true, Some(Connector::Rustls(tls.clone())))
+    };
+    let mut incoming = remote.incoming();
+    let (mut phone, handshake) = connect(url, None).await.unwrap();
+    assert!(
+        handshake.headers().contains_key("set-cookie"),
+        "browser must receive a reconnect credential"
+    );
+    let header = handshake.headers()["set-cookie"].to_str().unwrap();
+    for flag in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+        assert!(header.split("; ").any(|v| v == flag));
+    }
+    let cookie = header.split(';').next().unwrap();
     let read = |m: Message| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap();
+    let write = |data: Value| Message::text(data.to_string());
+    async fn event(
+        incoming: &mut openless_values::BoxStream<'static, Result<RemoteInput, RemoteError>>,
+    ) -> RemoteInput {
+        poll_fn(|cx| incoming.as_mut().poll_next(cx))
+            .await
+            .unwrap()
+            .unwrap()
+    }
     tokio::time::timeout(Duration::from_secs(10),async {
-        phone.send(Message::text(json!({"type":"hello","pin":"061234"}).to_string())).await.unwrap();
-        let RemoteInput::Pair(pair)=poll_fn(|cx|incoming.as_mut().poll_next(cx)).await.unwrap().unwrap() else {panic!()};
+        phone.send(write(json!({"type":"hello","pin":"061234"}))).await.unwrap();
+        let RemoteInput::Pair(pair)=event(&mut incoming).await else {panic!()};
         assert_eq!(pair.pin.0.as_ref(),b"061234");
+        assert_eq!(pair.origin,Some(std::net::Ipv4Addr::LOCALHOST.into()));
         remote.send(RemoteReply::Pairing{operation:pair.operation,decision:PairingDecision::Accepted}).await.unwrap();
         assert_eq!(read(phone.next().await.unwrap().unwrap())["ok"],true);
-        phone.send(Message::text(r#"{"type":"set_insert","value":false}"#)).await.unwrap();
-        phone.send(Message::text(r#"{"type":"start"}"#)).await.unwrap();
-        let RemoteInput::Start(source)=poll_fn(|cx|incoming.as_mut().poll_next(cx)).await.unwrap().unwrap() else {panic!()};
+
+        phone.send(write(json!({"type":"start"}))).await.unwrap();
+        let RemoteInput::Start(first)=event(&mut incoming).await else {panic!()};
+        remote.send(RemoteReply::Acknowledge{source:first,next_sequence:SequenceNo(0)}).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["type"],"started");
+        phone.send(write(json!({"type":"cancel"}))).await.unwrap();
+        assert!(matches!(event(&mut incoming).await,RemoteInput::Cancel(s) if s==first));
+        assert_eq!(remote.insert_on_host(first),Err(RemoteError::SessionExpired));
+
+        phone.send(write(json!({"type":"set_insert","value":false}))).await.unwrap();
+        phone.send(write(json!({"type":"start"}))).await.unwrap();
+        let RemoteInput::Start(source)=event(&mut incoming).await else {panic!()};
         assert!(!remote.insert_on_host(source).unwrap());
         remote.send(RemoteReply::Acknowledge{source,next_sequence:SequenceNo(0)}).await.unwrap();
         let started=read(phone.next().await.unwrap().unwrap());
         let token=uuid::Uuid::parse_str(started["sessionId"].as_str().unwrap()).unwrap();
         let packet=FrameCodec::new(source,*token.as_bytes()).encode(SequenceNo(0),&NormalizedPcm(vec![122,43])).unwrap();
         phone.send(Message::Binary(packet.into())).await.unwrap();
-        assert!(matches!(poll_fn(|cx|incoming.as_mut().poll_next(cx)).await.unwrap(),Ok(RemoteInput::Audio{frame,..}) if frame.samples.len()==2));
-        phone.send(Message::text(r#"{"type":"stop"}"#)).await.unwrap();
-        assert!(matches!(poll_fn(|cx|incoming.as_mut().poll_next(cx)).await.unwrap(),Ok(RemoteInput::End{next_sequence:SequenceNo(1),..})));
+        assert!(matches!(event(&mut incoming).await,RemoteInput::Audio{frame,..} if frame.samples.len()==2));
+        phone.send(write(json!({"type":"stop"}))).await.unwrap();
+        assert!(matches!(event(&mut incoming).await,RemoteInput::End{next_sequence:SequenceNo(1),..}));
         assert_eq!(read(phone.next().await.unwrap().unwrap())["kind"],"transcribing");
+        let recover = json!({"type":"recover","sessionId":started["sessionId"],"recoveryKey":started["recoveryKey"]});
+        phone.send(write(recover.clone())).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["recovery"]["kind"],"pending");
         remote.send(RemoteReply::Completed{source,text:"synthetic".into(),inserted:false}).await.unwrap();
         assert_eq!(read(phone.next().await.unwrap().unwrap())["text"],"synthetic");
         assert_eq!(read(phone.next().await.unwrap().unwrap())["insertedChars"],0);
+        phone.close(None).await.unwrap();
+        assert!(matches!(event(&mut incoming).await,RemoteInput::Disconnected(peer) if peer==source.peer));
+
+        let (mut phone,_) = connect(url,Some(cookie)).await.unwrap();
+        let hello = || write(json!({"type":"hello","pin":""}));
+        phone.send(hello()).await.unwrap();
+        let RemoteInput::Resume{operation,peer} = event(&mut incoming).await else {panic!()};
+        assert_eq!(peer,source.peer);
+        remote.send(RemoteReply::Pairing{operation,decision:PairingDecision::Accepted}).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["ok"],true);
+        phone.send(write(json!({"type":"recover","sessionId":started["sessionId"]}))).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["recovery"]["kind"],"unavailable");
+        phone.send(write(recover)).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["recovery"],json!({"kind":"completed","text":"synthetic"}));
+        remote.configure(RemoteConfig::default()).await.unwrap();
+        assert!(!remote.status().await.unwrap().running);
+
+        let remote = Remote::new(true).with_identity(items,"fixture".into());
+        remote.configure(config).await.unwrap();
+        let restored = remote.status().await.unwrap();
+        assert_eq!(restored.fingerprint,state.fingerprint);
+        assert_eq!(restored.devices[0].id,peer);
+        let mut incoming = remote.incoming();
+        let (mut phone,_) = connect(&restored.urls[0],Some(cookie)).await.unwrap();
+        phone.send(hello()).await.unwrap();
+        let RemoteInput::Resume{operation,peer:remembered} = event(&mut incoming).await else {panic!()};
+        assert_eq!(remembered,peer);
+        remote.send(RemoteReply::Pairing{operation,decision:PairingDecision::Accepted}).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["ok"],true);
         remote.revoke(source.peer).await.unwrap();
         assert!(remote.status().await.unwrap().devices.is_empty());
         assert_eq!(remote.insert_on_host(source),Err(RemoteError::SessionExpired));
-        remote.configure(RemoteConfig::default()).await.unwrap();
-        assert!(!remote.status().await.unwrap().running);
+        let (mut phone,_) = connect(&restored.urls[0],Some(cookie)).await.unwrap();
+        phone.send(hello()).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap())["ok"],false);
+
+        let (mut phone,_) = connect(&restored.urls[0],None).await.unwrap();
+        phone.send(write(json!({"type":"hello","pin":"061234"}))).await.unwrap();
+        let RemoteInput::Pair(pair)=event(&mut incoming).await else {panic!()};
+        remote.send(RemoteReply::Pairing{operation:pair.operation,decision:PairingDecision::Locked}).await.unwrap();
+        assert_eq!(read(phone.next().await.unwrap().unwrap()),json!({"type":"auth","ok":false,"reason":"locked"}));
     }).await.unwrap();
 }

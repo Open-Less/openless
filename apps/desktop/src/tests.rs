@@ -323,3 +323,28 @@ async fn check_startup() {
 }
 
 mod live;
+
+#[tokio::test]
+async fn hotkey_diagnostics_retry_the_listener_without_crossing_profile_isolation() {
+    use openless_lifecycle_contract::Diagnostics as _;
+    let document = Arc::new(os::Document::new(host::Editor));
+    let permitted = Arc::new(AtomicBool::new(false));
+    let access = permitted.clone();
+    let diagnostics = Diagnostics::new(false, document.clone())
+        .with_hotkey_retry(move || access.load(Ordering::SeqCst));
+    assert_eq!(
+        diagnostics.diagnose(Diagnostic::RetryHotkeys).await,
+        Err(PlatformError::Unavailable)
+    );
+    permitted.store(true, Ordering::SeqCst);
+    assert_eq!(
+        diagnostics.diagnose(Diagnostic::RetryHotkeys).await,
+        Ok(DiagnosticResult::HotkeysReady)
+    );
+    let isolated = Diagnostics::new(true, document)
+        .with_hotkey_retry(|| panic!("isolated profile cannot install a native tap"));
+    assert_eq!(
+        isolated.diagnose(Diagnostic::RetryHotkeys).await,
+        Err(PlatformError::Unavailable)
+    );
+}

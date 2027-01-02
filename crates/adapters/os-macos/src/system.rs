@@ -6,7 +6,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, IsTerminal, Write},
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
@@ -41,6 +41,28 @@ pub(super) fn take(ptr: *mut c_char) -> Option<String> {
 }
 fn cstring(value: &str) -> Result<CString, PlatformError> {
     CString::new(value).map_err(|_| PlatformError::Unsupported)
+}
+
+/// Finder launches do not inherit the user's interactive shell PATH.
+pub fn agent_search_paths() -> Vec<PathBuf> {
+    let mut paths = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    if let Some(home) = take(unsafe { ol_home() }) {
+        let home = Path::new(&home);
+        paths.extend(
+            [
+                ".local/bin",
+                ".npm-global/bin",
+                ".npm/bin",
+                ".bun/bin",
+                ".opencode/bin",
+            ]
+            .map(|relative| home.join(relative)),
+        );
+    }
+    paths
 }
 
 impl Directories {

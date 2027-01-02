@@ -53,6 +53,10 @@ bool ol_tap(bool enable) {
         }
         CFRunLoopAddSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
         CGEventTapEnable(tap,true);
+        if (!CFMachPortIsValid(tap) || !CGEventTapIsEnabled(tap)) {
+            ol_tap(false);
+            return false;
+        }
     } else if(!enable && tap) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
         CFMachPortInvalidate(tap);
@@ -60,4 +64,21 @@ bool ol_tap(bool enable) {
         source=NULL; tap=NULL;
     }
     return true;
+}
+
+// The speech actor owns the subscription. Never start an orphaned tap after
+// that subscription failed or was dropped while the diagnostic was pending.
+bool ol_retry_tap(void) {
+    if (!NSThread.isMainThread) {
+        __block bool ok = false;
+        dispatch_sync(dispatch_get_main_queue(), ^{ ok = ol_retry_tap(); });
+        return ok;
+    }
+    if (!tap) return false;
+    if (CFMachPortIsValid(tap)) {
+        if (!CGEventTapIsEnabled(tap)) CGEventTapEnable(tap, true);
+        if (CGEventTapIsEnabled(tap)) return true;
+    }
+    ol_tap(false);
+    return ol_tap(true);
 }

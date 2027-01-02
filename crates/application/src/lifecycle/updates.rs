@@ -40,18 +40,24 @@ impl Lifecycle {
                 }
             }
             LifecycleCommand::InstallUpdate { version } => {
-                if self
+                let (update, channel) = self
                     .release
                     .as_ref()
-                    .is_none_or(|(v, _)| v.version != version)
-                {
-                    return Err(InvalidInput);
-                }
+                    .filter(|(v, _)| v.version == version)
+                    .ok_or(InvalidInput)?;
                 job.commit()?;
-                let (update, channel) = self.release.take().unwrap();
                 self.update = UpdateState::Installing;
                 self.publish(core);
-                p.installer.verify_and_install(update, channel).await
+                let result = p
+                    .installer
+                    .verify_and_install(update.clone(), *channel)
+                    .await;
+                if result == Err(UpdateError::Offline) {
+                    self.update = UpdateState::Available { version };
+                    return Err(OperationError::Update(UpdateError::Offline));
+                }
+                self.release = None;
+                result
             }
             _ => unreachable!(),
         };

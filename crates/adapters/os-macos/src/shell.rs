@@ -2,22 +2,19 @@ use openless_dictation_contract::{HostError, Key};
 use openless_os_common::{Input, physical_key};
 use std::{
     ffi::{CString, c_char},
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, OnceLock},
 };
 
 unsafe extern "C" {
     fn ol_tap(enabled: bool) -> bool;
+    fn ol_retry_tap() -> bool;
     fn ol_tray(text: *const c_char, icon: *const u8, len: usize) -> bool;
     fn ol_menu(data: *const u8, len: usize) -> bool;
     fn ol_notify(title: *const c_char, text: *const c_char) -> bool;
 }
 
-static TAPPED: AtomicBool = AtomicBool::new(false);
-pub fn listening() -> bool {
-    TAPPED.load(Ordering::Acquire)
+pub fn retry_hotkeys() -> bool {
+    !crate::isolated() && unsafe { ol_retry_tap() }
 }
 pub fn input() -> &'static Input {
     static INPUT: OnceLock<Input> = OnceLock::new();
@@ -27,11 +24,9 @@ pub fn input() -> &'static Input {
                 if crate::isolated() || !unsafe { ol_tap(true) } {
                     return Err(HostError::PermissionDenied);
                 }
-                TAPPED.store(true, Ordering::Release);
                 Ok(())
             },
             || {
-                TAPPED.store(false, Ordering::Release);
                 unsafe { ol_tap(false) };
             },
         )

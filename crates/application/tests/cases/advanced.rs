@@ -291,6 +291,7 @@ async fn late_binding_notices_permission_reactivation_and_diagnostics_share_stat
     assert!(
         matches!(app.run(Lifecycle(LifecycleCommand::Diagnose(Diagnostic::Hotwords))).await,Ok(OperationOutput::Diagnostic(DiagnosticResult::Hotwords(v))) if v==["Ferris"])
     );
+    lab.keys.close();
     assert!(matches!(
         app.run(Lifecycle(LifecycleCommand::Diagnose(
             Diagnostic::RetryHotkeys
@@ -298,6 +299,7 @@ async fn late_binding_notices_permission_reactivation_and_diagnostics_share_stat
         .await,
         Ok(OperationOutput::Diagnostic(DiagnosticResult::HotkeysReady))
     ));
+    assert!(lab.keys.active());
     lab.granted.store(false, SeqCst);
     app.done(Lifecycle(LifecycleCommand::RecheckPermissions))
         .await;
@@ -488,6 +490,7 @@ async fn remote_pin_is_private_rotates_and_never_readmits_a_revoked_device() {
     let peer = DeviceId(66);
     let attempt = |op| {
         Ok(RemoteInput::Pair(PairingAttempt {
+            origin: None,
             operation: OperationId(op),
             peer,
             pin: input("123457"),

@@ -11,7 +11,7 @@ use UpdateError::{Incompatible, InvalidSignature, RollbackRejected};
 
 const MANIFEST_LIMIT: usize = 1024 * 1024;
 const SIGNATURE_LIMIT: usize = 8192;
-const ARCHIVE_LIMIT: usize = 768 * 1024 * 1024;
+pub const UPDATE_ARCHIVE_LIMIT: usize = 768 * 1024 * 1024;
 
 pub use openless_lifecycle_contract::UpdateChannel;
 
@@ -137,6 +137,15 @@ impl ReleasePolicy {
         update: &SignedUpdate,
         chunks: impl IntoIterator<Item = &'a [u8]>,
     ) -> Result<(), UpdateError> {
+        self.verify_chunks(update, chunks.into_iter().map(Ok))
+    }
+
+    /// Propagate a failed read even when the preceding bytes form a valid signature.
+    pub fn verify_chunks<B: AsRef<[u8]>>(
+        &self,
+        update: &SignedUpdate,
+        chunks: impl IntoIterator<Item = Result<B, UpdateError>>,
+    ) -> Result<(), UpdateError> {
         if !self.newer(&update.version)? {
             return Err(RollbackRejected);
         }
@@ -145,12 +154,14 @@ impl ReleasePolicy {
             .key
             .verify_stream(&signature)
             .map_err(|_| InvalidSignature)?;
-        let mut available = ARCHIVE_LIMIT;
+        let mut available = UPDATE_ARCHIVE_LIMIT;
         for chunk in chunks {
+            let bytes = chunk?;
+            let chunk = bytes.as_ref();
             available = available.checked_sub(chunk.len()).ok_or(Incompatible)?;
             verifier.update(chunk);
         }
-        if available == ARCHIVE_LIMIT {
+        if available == UPDATE_ARCHIVE_LIMIT {
             return Err(InvalidSignature);
         }
         verifier.finalize().map_err(|_| InvalidSignature)

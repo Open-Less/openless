@@ -4,6 +4,8 @@ use openless_values::{AudioFrame, DeviceId, MonotonicTick, OperationId, Sequence
 pub struct PairingAttempt {
     pub operation: OperationId,
     pub peer: DeviceId,
+    /// The transport supplies the observed address independently of the browser credential.
+    pub origin: Option<std::net::IpAddr>,
     pub pin: ProtectedInput,
 }
 
@@ -11,6 +13,7 @@ pub struct PairingAttempt {
 pub enum PairingDecision {
     Accepted,
     Rejected,
+    Locked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +25,12 @@ pub struct RemoteSession {
 /// AudioFrame.sequence is the sole ordering key within a remote session.
 pub enum RemoteInput {
     Pair(PairingAttempt),
+    /// Only emitted after the transport authenticates a saved, unexpired credential.
+    Resume {
+        operation: OperationId,
+        peer: DeviceId,
+    },
+    Cancel(RemoteSession),
     Start(RemoteSession),
     Audio {
         source: RemoteSession,

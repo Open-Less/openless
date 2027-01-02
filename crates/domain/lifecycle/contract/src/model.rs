@@ -418,6 +418,7 @@ pub enum PlatformError {
 }
 
 /// The installer must bind the signature to both the version and artifact.
+#[derive(Clone)]
 pub struct SignedUpdate {
     pub version: String,
     pub artifact: LocationId,

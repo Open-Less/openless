@@ -78,6 +78,19 @@ impl Core {
         let clock = &self.ports.lifecycle.clock;
         loop {
             let before = remote.state();
+            if ready && matches!(before, RemoteState::Offline) {
+                // A trusted browser can return without opening another PIN window.
+                let remembered = p
+                    .remote
+                    .status()
+                    .await
+                    .is_ok_and(|s| s.running && !s.devices.is_empty());
+                if remembered && incoming.is_none() {
+                    incoming = Some(p.remote.incoming());
+                } else if !remembered {
+                    incoming = None;
+                }
+            }
             let timeout = match before {
                 RemoteState::Pairing { expires_at, .. } => clock.sleep_until(expires_at),
                 _ => Box::pin(pending()) as BoxFuture<'_, ()>,
@@ -142,12 +155,8 @@ impl Core {
                 }
             };
             let state = remote.state();
-            match state {
-                RemoteState::Offline => incoming = None,
-                RemoteState::Pairing { .. } if incoming.is_none() => {
-                    incoming = Some(p.remote.incoming())
-                }
-                _ => {}
+            if matches!(state, RemoteState::Pairing { .. }) && incoming.is_none() {
+                incoming = Some(p.remote.incoming());
             }
             if let Some(source) = streaming(&before)
                 && matches!(state, RemoteState::Offline)
@@ -208,6 +217,21 @@ impl Core {
                 {
                     transport.configure(previous).await.map_err(Fault)?;
                     return Err(error);
+                }
+                // Reconfiguring replaces the listener and closes every previous socket.
+                if let RemoteState::Paired(peer)
+                | RemoteState::Streaming {
+                    source: RemoteSession { peer, .. },
+                    ..
+                } = remote.state()
+                {
+                    remote
+                        .command(
+                            RemoteCommand::Disconnect(peer),
+                            self.ports.lifecycle.clock.monotonic(),
+                        )
+                        .await
+                        .map_err(Fault)?;
                 }
                 self.changed(Feature::Remote);
                 RemoteCommand::Configure(config)
@@ -313,15 +337,46 @@ impl Core {
         let before = remote.state();
         let start = matches!(packet, RemoteInput::Start(_));
         let end = matches!(packet, RemoteInput::End { .. });
-        let (reply, frame) = remote
-            .receive(packet, || clock.monotonic())
-            .await
-            .map_err(Fault)?;
+        let cancel = matches!(packet, RemoteInput::Cancel(_));
+        let operation = match &packet {
+            RemoteInput::Pair(attempt) => Some(attempt.operation),
+            RemoteInput::Resume { operation, .. } => Some(*operation),
+            _ => None,
+        };
+        let (reply, frame) = match remote.receive(packet, || clock.monotonic()).await {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(operation) = operation {
+                    let decision = match error {
+                        RemoteError::RateLimited => PairingDecision::Locked,
+                        _ => PairingDecision::Rejected,
+                    };
+                    self.ports
+                        .assistance
+                        .remote
+                        .send(RemoteReply::Pairing {
+                            operation,
+                            decision,
+                        })
+                        .await
+                        .map_err(Fault)?;
+                    if matches!(
+                        error,
+                        RemoteError::RateLimited | RemoteError::SessionExpired
+                    ) {
+                        return Ok(());
+                    }
+                }
+                return Err(Fault(error));
+            }
+        };
         let job = Job::new(self.id());
         let input = if start {
             Some(Input::RemoteStart(
                 streaming(&remote.state()).ok_or(Fault(RemoteError::SessionExpired))?,
             ))
+        } else if cancel {
+            streaming(&before).map(Input::RemoteAbort)
         } else if end {
             streaming(&before).map(Input::RemoteEnd)
         } else {

@@ -120,7 +120,7 @@ ml-dsa = { version = "0.1", features = ["zeroize"] }
 mp4 = "0.14.0"
 openh264 = { version = "0.9.3", default-features = false, features = ["source"] }
 percent-encoding = "2.3"
-rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "x509-parser"] }
 raw-window-handle = "0.6"
 regex = "1.12"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "stream", "json"] }

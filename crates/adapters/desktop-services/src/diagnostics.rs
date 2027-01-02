@@ -10,7 +10,7 @@ pub struct Diagnostics {
     isolated: bool,
     document: Arc<dyn HostDocument>,
     foreground: Arc<dyn ForegroundContext>,
-    hotkeys: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    retry_hotkeys: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     start: Instant,
     storage: OnceLock<u64>,
     core: OnceLock<u64>,
@@ -27,7 +27,7 @@ impl Diagnostics {
             isolated,
             document: document.clone(),
             foreground: document,
-            hotkeys: None,
+            retry_hotkeys: None,
             start: Instant::now(),
             storage: OnceLock::new(),
             core: OnceLock::new(),
@@ -35,8 +35,8 @@ impl Diagnostics {
             frame: OnceLock::new(),
         }
     }
-    pub fn with_hotkeys(mut self, ready: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        self.hotkeys = Some(Box::new(ready));
+    pub fn with_hotkey_retry(mut self, retry: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.retry_hotkeys = Some(Box::new(retry));
         self
     }
     fn record(&self, slot: &OnceLock<u64>) {
@@ -76,9 +76,9 @@ impl openless_lifecycle_contract::Diagnostics for Diagnostics {
                 }),
                 Diagnostic::Hotwords => Err(Unsupported),
                 Diagnostic::RetryHotkeys => self
-                    .hotkeys
+                    .retry_hotkeys
                     .as_ref()
-                    .is_some_and(|ready| ready())
+                    .is_some_and(|retry| !self.isolated && retry())
                     .then_some(DiagnosticResult::HotkeysReady)
                     .ok_or(Unavailable),
                 Diagnostic::Network if !self.isolated => {

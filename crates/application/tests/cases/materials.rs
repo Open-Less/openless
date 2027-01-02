@@ -575,6 +575,7 @@ async fn disabled_collection_and_remote_capture_cannot_open_clipboard_observatio
     let peer = DeviceId(999);
     lab.incoming
         .send(Ok(RemoteInput::Pair(PairingAttempt {
+            origin: None,
             operation: OperationId(99),
             peer,
             pin: input("123456"),

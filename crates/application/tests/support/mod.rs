@@ -214,6 +214,7 @@ pub struct Lab {
     pub beta: Mutex<Option<SignedUpdate>>,
     pub checked_channels: Mutex<Vec<UpdateChannel>>,
     pub public_key: String,
+    pub download_offline: AtomicBool,
     pub installed: Mutex<Vec<String>>,
     pub epoch: AtomicU64,
 }
@@ -550,6 +551,7 @@ impl Lab {
                 .to_string()
                 .into_bytes(),
             })),
+            download_offline: Default::default(),
             installed: Default::default(),
             epoch: 90.into(),
         })

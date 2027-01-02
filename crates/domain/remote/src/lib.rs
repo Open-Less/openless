@@ -17,6 +17,7 @@ pub struct Remote<'a> {
     authenticator: &'a dyn PairingAuthenticator,
     state: RemoteState,
     code: Option<CredentialRef>,
+    enabled: bool,
     attempts: pairing::Attempts,
     sessions: HashSet<SessionId>,
     revoked: HashSet<openless_values::DeviceId>,
@@ -32,6 +33,7 @@ impl<'a> Remote<'a> {
             authenticator,
             state: RemoteState::Offline,
             code: None,
+            enabled: false,
             attempts: pairing::Attempts::default(),
             sessions: HashSet::new(),
             revoked: HashSet::new(),
@@ -75,6 +77,7 @@ impl<'a> Remote<'a> {
                 self.sessions.clear();
             }
             RemoteCommand::Configure(config) => {
+                self.enabled = config.enabled;
                 self.revoked.extend(config.revoked);
                 if !config.enabled {
                     self.retire().await?;
@@ -175,6 +178,7 @@ impl<'a> Remote<'a> {
         request: PairingAttempt,
         clock: impl Fn() -> MonotonicTick,
     ) -> Result<RemoteReply, RemoteError> {
+        let origin = pairing::Origin::from(&request);
         let mut pin = Zeroizing::new(request.pin.0);
         if self.revoked.contains(&request.peer) {
             return Ok(RemoteReply::Pairing {
@@ -190,7 +194,7 @@ impl<'a> Remote<'a> {
             self.retire().await?;
             return Err(RemoteError::SessionExpired);
         }
-        self.attempts.check(request.peer, now)?;
+        self.attempts.check(origin, now)?;
         let key = self
             .code
             .clone()
@@ -209,7 +213,7 @@ impl<'a> Remote<'a> {
                 self.retire().await?;
                 self.state = RemoteState::Paired(request.peer);
             }
-            PairingDecision::Rejected if self.attempts.reject(request.peer, finished) => {
+            PairingDecision::Rejected if self.attempts.reject(origin, finished) => {
                 self.retire().await?
             }
             _ => {}
@@ -230,6 +234,35 @@ impl<'a> Remote<'a> {
         let (source, next_sequence, frame) = match input {
             RemoteInput::Pair(attempt) => {
                 return Ok((Some(self.pair(attempt, clock).await?), None));
+            }
+            RemoteInput::Resume { operation, peer } => {
+                let decision = if self.enabled
+                    && !self.revoked.contains(&peer)
+                    && matches!(
+                        self.state,
+                        RemoteState::Offline | RemoteState::Pairing { .. }
+                    ) {
+                    self.retire().await?;
+                    self.state = RemoteState::Paired(peer);
+                    PairingDecision::Accepted
+                } else {
+                    PairingDecision::Rejected
+                };
+                return Ok((
+                    Some(RemoteReply::Pairing {
+                        operation,
+                        decision,
+                    }),
+                    None,
+                ));
+            }
+            RemoteInput::Cancel(source) => {
+                if !matches!(self.state, RemoteState::Streaming { source: active, .. } if source == active)
+                {
+                    return Err(RemoteError::SessionExpired);
+                }
+                self.state = RemoteState::Paired(source.peer);
+                return Ok((None, None));
             }
             RemoteInput::Disconnected(peer) => {
                 self.disconnect(peer)?;

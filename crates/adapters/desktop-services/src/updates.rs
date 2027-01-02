@@ -1,16 +1,18 @@
 use UpdateError::*;
-use openless_domain_lifecycle::ReleasePolicy;
+use openless_domain_lifecycle::{ReleasePolicy, UPDATE_ARCHIVE_LIMIT};
 use openless_lifecycle_contract::*;
 use openless_values::{BoxFuture, LocationId};
 use std::{
-    io::Write,
-    path::Path,
+    fs::File,
+    io::{Read, Seek},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
+
 const PUBLIC_KEY: &str = include_str!("../../../../shared/updater.pub");
-type Install = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+type Install = Arc<dyn Fn(File) -> bool + Send + Sync>;
 
 pub struct Updates {
     installed: String,
@@ -25,7 +27,7 @@ impl Updates {
         version: &str,
         isolated: bool,
         target: (&'static str, &'static str),
-        install: impl Fn(&Path) -> bool + Send + Sync + 'static,
+        install: impl Fn(File) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
             install: Some(Arc::new(install)),
@@ -54,7 +56,13 @@ impl Updates {
         ReleasePolicy::new(&self.installed, default, &build, PUBLIC_KEY)
     }
 
-    async fn get(&self, url: &str, max: usize, seconds: u64) -> Result<Vec<u8>, UpdateError> {
+    async fn get(
+        &self,
+        url: &str,
+        max: usize,
+        seconds: u64,
+        output: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<(), UpdateError> {
         if self.isolated {
             return Err(Offline);
         }
@@ -68,14 +76,12 @@ impl Updates {
             .await
             .and_then(|r| r.error_for_status())
             .map_err(|_| Offline)?;
-        let mut data = Vec::new();
+        let mut remaining = max;
         while let Some(chunk) = response.chunk().await.map_err(|_| Offline)? {
-            if chunk.len() > max - data.len() {
-                return Err(Incompatible);
-            }
-            data.extend_from_slice(&chunk);
+            remaining = remaining.checked_sub(chunk.len()).ok_or(Incompatible)?;
+            output.write_all(&chunk).await.map_err(|_| InstallFailed)?;
         }
-        Ok(data)
+        output.flush().await.map_err(|_| InstallFailed)
     }
 }
 
@@ -94,7 +100,8 @@ impl UpdateSource for Updates {
                 self.target.0,
                 std::env::consts::ARCH
             );
-            let manifest = self.get(&url, 1024 * 1024, 12).await?;
+            let mut manifest = Vec::new();
+            self.get(&url, 1024 * 1024, 12, &mut manifest).await?;
             let policy = self.policy()?.for_channel(channel);
             let release = policy.parse(&manifest)?;
             let mut slot = self.candidate.lock().map_err(|_| Offline)?;
@@ -116,16 +123,28 @@ impl UpdateInstaller for Updates {
     ) -> BoxFuture<'_, Result<(), UpdateError>> {
         Box::pin(async move {
             let install = self.install.clone().ok_or(Incompatible)?;
-            let (_, url) = self
+            let url = self
                 .candidate
                 .lock()
                 .map_err(|_| InstallFailed)?
-                .take()
+                .as_ref()
                 .filter(|(id, _)| *id == update.artifact)
+                .map(|(_, url)| url.clone())
                 .ok_or(Incompatible)?;
-            let bytes = self.get(&url, 768 * 1024 * 1024, 300).await?;
+            let file = tempfile::tempfile().map_err(|_| InstallFailed)?;
+            let mut writer = BufWriter::with_capacity(128 * 1024, tokio::fs::File::from_std(file));
+            self.get(&url, UPDATE_ARCHIVE_LIMIT, 300, &mut writer)
+                .await?;
+            let file = writer.into_inner().into_std().await;
             let policy = self.policy()?.for_channel(channel);
-            tokio::task::spawn_blocking(move || install_signed(&policy, &update, &bytes, &*install))
+            // A newer check may have superseded this download. Claim only the
+            // matching completed artifact, once, before invoking native code.
+            self.candidate
+                .lock()
+                .map_err(|_| InstallFailed)?
+                .take_if(|(id, _)| *id == update.artifact)
+                .ok_or(Incompatible)?;
+            tokio::task::spawn_blocking(move || install_signed(&policy, &update, file, &*install))
                 .await
                 .map_err(|_| InstallFailed)?
         })
@@ -135,15 +154,25 @@ impl UpdateInstaller for Updates {
 fn install_signed(
     policy: &ReleasePolicy,
     update: &SignedUpdate,
-    bytes: &[u8],
-    install: &dyn Fn(&Path) -> bool,
+    mut file: File,
+    install: &dyn Fn(File) -> bool,
 ) -> Result<(), UpdateError> {
-    policy.verify(update, [bytes])?;
-    let mut file = tempfile::NamedTempFile::new().map_err(|_| InstallFailed)?;
-    file.write_all(bytes)
-        .and_then(|_| file.as_file().sync_all())
-        .map_err(|_| InstallFailed)?;
-    install(file.path()).then_some(()).ok_or(InstallFailed)
+    file.sync_all().map_err(|_| InstallFailed)?;
+    file.rewind().map_err(|_| InstallFailed)?;
+    let chunks = std::iter::from_fn(|| {
+        let mut bytes = vec![0; 128 * 1024];
+        match file.read(&mut bytes) {
+            Ok(0) => None,
+            Ok(n) => {
+                bytes.truncate(n);
+                Some(Ok(bytes))
+            }
+            Err(_) => Some(Err(InstallFailed)),
+        }
+    });
+    policy.verify_chunks(update, chunks)?;
+    file.rewind().map_err(|_| InstallFailed)?;
+    install(file).then_some(()).ok_or(InstallFailed)
 }
 
 #[cfg(test)]
@@ -152,12 +181,32 @@ mod tests {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use minisign::{KeyPair, sign};
 
+    #[tokio::test]
+    async fn signed_update_retains_the_candidate_when_the_download_is_offline() {
+        let updates = Updates::new("1.0.0", true, ("example", ".zip"), |_| panic!("offline"));
+        *updates.candidate.lock().unwrap() =
+            Some((LocationId(4), "https://example.invalid/".into()));
+        let update = || SignedUpdate {
+            artifact: LocationId(4),
+            version: "1.1.0".into(),
+            signature: vec![],
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                updates
+                    .verify_and_install(update(), UpdateChannel::Stable)
+                    .await,
+                Err(Offline)
+            );
+        }
+    }
+
     #[test]
     fn native_installer_only_receives_the_exact_signed_artifact() {
         let keys = KeyPair::generate_unencrypted_keypair().unwrap();
         let key = STANDARD.encode(keys.pk.to_box().unwrap().to_string());
         let policy = ReleasePolicy::new("1.0.0", UpdateChannel::Stable, "Example", &key).unwrap();
-        let bytes = b"isolated synthetic installer";
+        let bytes = vec![42; 300 * 1024];
         let signature = sign(
             Some(&keys.pk),
             &keys.sk,
@@ -171,12 +220,21 @@ mod tests {
             version: "1.1.0".into(),
             signature: signature.to_string().into_bytes(),
         };
+        let download = |data: &[u8]| {
+            let mut file = tempfile::tempfile().unwrap();
+            std::io::Write::write_all(&mut file, data).unwrap();
+            file
+        };
         assert_eq!(
-            install_signed(&policy, &update, b"changed", &|_| panic!("must not run")),
+            install_signed(&policy, &update, download(b"changed"), &|_| panic!(
+                "must not run"
+            )),
             Err(InvalidSignature)
         );
-        install_signed(&policy, &update, bytes, &|path| {
-            std::fs::read(path).unwrap() == bytes
+        install_signed(&policy, &update, download(&bytes), &|mut file| {
+            let mut actual = Vec::new();
+            file.read_to_end(&mut actual).unwrap();
+            actual == bytes
         })
         .unwrap();
     }

@@ -16,6 +16,7 @@ async fn paired_remote_audio_obeys_sequence_and_reaches_one_delivery_without_the
     };
     let pair = |pin: &str| {
         RemoteInput::Pair(PairingAttempt {
+            origin: None,
             operation: OperationId(8),
             peer: source.peer,
             pin: input(pin),
@@ -273,6 +274,7 @@ async fn remote_listener_lifetime_matches_pairing_and_authenticated_session() {
     app.done(enable(100)).await;
     lab.incoming
         .send(Ok(RemoteInput::Pair(PairingAttempt {
+            origin: None,
             operation: OperationId(17),
             peer: DeviceId(3),
             pin: input("123456"),
@@ -444,6 +446,7 @@ async fn pin_generation_receiver_lifetime_and_forget_all_survive_restarts() {
     async fn pair(lab: &Lab, pin: &str, id: u64, op: u64, expected: PairingDecision) {
         lab.incoming
             .send(Ok(RemoteInput::Pair(PairingAttempt {
+                origin: None,
                 operation: OperationId(op),
                 pin: input(pin),
                 peer: DeviceId(id),
@@ -547,4 +550,57 @@ async fn pin_generation_receiver_lifetime_and_forget_all_survive_restarts() {
     pair(&lab, &pin, 5, 13, PairingDecision::Rejected).await;
     pair(&lab, &pin, 6, 14, PairingDecision::Rejected).await;
     pair(&lab, &pin, 7, 15, PairingDecision::Accepted).await;
+}
+
+#[tokio::test]
+async fn remote_retries_share_an_address_budget_and_a_saved_phone_can_cancel_and_return() {
+    let lab = Lab::new();
+    lab.settings.lock().unwrap().settings.desktop.remote.enabled = true;
+    let app = lab.client().await;
+    app.done(Remote(RemoteCommand::BeginPairing(input("061234"))))
+        .await;
+    for id in 1..=6 {
+        let operation = OperationId(id);
+        lab.incoming
+            .send(Ok(RemoteInput::Pair(PairingAttempt {
+                operation,
+                peer: DeviceId(id),
+                origin: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+                pin: input("000000"),
+            })))
+            .await;
+        let expected = if id == 6 {
+            PairingDecision::Locked
+        } else {
+            PairingDecision::Rejected
+        };
+        settle(|| matches!(lab.replies.lock().unwrap().last(), Some(RemoteReply::Pairing {operation:op,decision}) if *op==operation && *decision==expected)).await;
+    }
+    let peer = DeviceId(7);
+    lab.remembered.lock().unwrap().push(RemoteDevice {
+        id: peer,
+        name: "Phone".into(),
+    });
+    app.done(Remote(RemoteCommand::DisablePairing)).await;
+    for id in 7..=8 {
+        let operation = OperationId(id);
+        lab.incoming
+            .send(Ok(RemoteInput::Resume { operation, peer }))
+            .await;
+        settle(|| matches!(lab.replies.lock().unwrap().last(), Some(RemoteReply::Pairing {operation:op,decision:PairingDecision::Accepted}) if *op==operation)).await;
+        let source = RemoteSession {
+            peer,
+            session: SessionId(id),
+        };
+        lab.incoming.send(Ok(RemoteInput::Start(source))).await;
+        settle(|| matches!(lab.replies.lock().unwrap().last(), Some(RemoteReply::Acknowledge {source:current,..}) if *current==source)).await;
+        lab.incoming.send(Ok(RemoteInput::Cancel(source))).await;
+        settle(|| !lab.key_capture.load(SeqCst)).await;
+        if id == 7 {
+            lab.incoming.send(Ok(RemoteInput::Disconnected(peer))).await;
+        }
+    }
+    app.done(Remote(RemoteCommand::Revoke(peer))).await;
+    assert!(lab.delivered.lock().unwrap().is_empty() && lab.records.lock().unwrap().is_empty());
+    assert!(lab.remembered.lock().unwrap().is_empty());
 }

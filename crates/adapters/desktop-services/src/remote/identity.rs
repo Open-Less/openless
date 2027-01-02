@@ -79,7 +79,7 @@ pub(super) async fn prepare(
             (key, certificate)
         }
     };
-    let issuer = Issuer::new(ca, key);
+    let issuer = Issuer::from_ca_cert_der(&certificate.as_slice().into(), key).map_err(failure)?;
     let mut params =
         CertificateParams::new(ips.iter().map(ToString::to_string).collect::<Vec<_>>())
             .map_err(failure)?;

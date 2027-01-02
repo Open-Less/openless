@@ -157,6 +157,9 @@ impl UpdateInstaller for Lab {
         u: SignedUpdate,
         channel: UpdateChannel,
     ) -> BoxFuture<'_, Result<(), UpdateError>> {
+        if self.download_offline.load(SeqCst) {
+            return answer(Err(UpdateError::Offline));
+        }
         let policy = ReleasePolicy::new("1.0.0", channel, "OpenLess", &self.public_key).unwrap();
         if u.artifact != LocationId(99)
             || policy.verify(&u, [b"synthetic update".as_slice()]).is_err()

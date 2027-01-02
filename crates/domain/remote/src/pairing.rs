@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use openless_credentials_contract::{CredentialRef, CredentialVault, ProtectedInput};
-use openless_remote_contract::{PairingAuthenticator, PairingDecision, RemoteError};
+use openless_remote_contract::{
+    PairingAttempt, PairingAuthenticator, PairingDecision, RemoteError,
+};
 use openless_values::{BoxFuture, DeviceId, MonotonicTick};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -49,15 +51,29 @@ where
 
 const MINUTE: u64 = 60_000_000_000;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Origin {
+    Address(std::net::IpAddr),
+    Device(DeviceId),
+}
+
+impl From<&PairingAttempt> for Origin {
+    fn from(attempt: &PairingAttempt) -> Self {
+        attempt
+            .origin
+            .map_or(Self::Device(attempt.peer), Self::Address)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Attempts {
-    peers: HashMap<DeviceId, (u8, MonotonicTick)>,
+    peers: HashMap<Origin, (u8, MonotonicTick)>,
     recent: Vec<MonotonicTick>,
     total: u8,
 }
 
 impl Attempts {
-    pub fn check(&mut self, peer: DeviceId, now: MonotonicTick) -> Result<(), RemoteError> {
+    pub fn check(&mut self, peer: Origin, now: MonotonicTick) -> Result<(), RemoteError> {
         if let Some(&(count, last)) = self.peers.get(&peer)
             && count >= 5
         {
@@ -70,7 +86,7 @@ impl Attempts {
     }
 
     /// Retire the code on a distributed burst or a sustained series of failures.
-    pub fn reject(&mut self, peer: DeviceId, now: MonotonicTick) -> bool {
+    pub fn reject(&mut self, peer: Origin, now: MonotonicTick) -> bool {
         let entry = self.peers.entry(peer).or_insert((0, now));
         entry.0 += 1;
         entry.1 = now;

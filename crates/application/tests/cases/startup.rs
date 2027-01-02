@@ -234,10 +234,22 @@ async fn signed_update_binds_the_reviewed_artifact_and_rejects_unsigned_replacem
         .is_err()
     );
     assert!(lab.installed.lock().unwrap().is_empty());
-    app.done(Lifecycle(LifecycleCommand::InstallUpdate {
-        version: "2.0.0".into(),
-    }))
-    .await;
+    let install = || {
+        Lifecycle(LifecycleCommand::InstallUpdate {
+            version: "2.0.0".into(),
+        })
+    };
+    lab.download_offline.store(true, SeqCst);
+    assert!(matches!(
+        app.run(install()).await,
+        Err(OperationError::Update(UpdateError::Offline))
+    ));
+    assert!(matches!(
+        app.view(SnapshotRequest::Lifecycle).await,
+        Projection::Lifecycle(LifecycleState::Running { update: UpdateState::Available { version }, .. }) if version == "2.0.0"
+    ));
+    lab.download_offline.store(false, SeqCst);
+    app.done(install()).await;
     *lab.available.lock().unwrap() = Some(SignedUpdate {
         version: "4.0.0".into(),
         artifact: LocationId(100),
