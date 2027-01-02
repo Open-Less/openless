@@ -1,9 +1,14 @@
 use super::*;
 use futures::{FutureExt, StreamExt, channel::mpsc};
+#[cfg(target_os = "macos")]
+use openless_desktop_ui_kit::Intent;
 use openless_desktop_ui_kit::{
-    self as kit, Client, Intent, Placement, WindowEvent, WindowScene, WindowStyle,
+    self as kit, Client, Placement, WindowEvent, WindowScene, WindowStyle,
 };
-use openless_desktop_views::{Desktop, Effect, HostEvent, MenuItem, Presentation, Surface};
+#[cfg(target_os = "macos")]
+use openless_desktop_views::MenuItem;
+use openless_desktop_views::{Desktop, Effect, HostEvent, Presentation, Surface};
+#[cfg(target_os = "macos")]
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -15,7 +20,7 @@ use std::{
 static QUIT: AtomicBool = AtomicBool::new(false);
 
 /// Forwarded Quit must use the same draft guard as the menu and the Dock.
-pub struct Instance(pub Arc<os::Instance>);
+pub struct Instance(pub Arc<openless_os_common::Instance>);
 impl InstanceControl for Instance {
     fn claim_or_forward(
         &self,
@@ -51,7 +56,9 @@ struct Windows {
     visible: bool,
     activate: bool,
     assistant: bool,
+    #[cfg(target_os = "macos")]
     tray: Vec<u8>,
+    #[cfg(target_os = "macos")]
     status: bool,
     received_viewport: bool,
 }
@@ -60,29 +67,18 @@ impl Windows {
         self.visible = true;
         self.activate = true
     }
-    fn request(&mut self, request: os::UiRequest) {
-        use os::UiEffect;
-        let accepted = match request.effect {
-            UiEffect::Tray(state) => {
-                self.status = os::tray(os::tray_status(state));
-                self.status
+    fn request(&mut self, request: UiRequest) {
+        if let UiEffect::Window(window, action) = request.effect {
+            match (window, action) {
+                (Window::Main, WindowAction::Hide) => self.visible = false,
+                (Window::Onboarding, WindowAction::Hide) => {}
+                (Window::Main | Window::Onboarding, _) => self.show(),
+                _ => {}
             }
-            UiEffect::Window(window, action) => {
-                // Onboarding shares the main native window. The facade projection
-                // owns overlay lifetime and swaps the guide out on completion.
-                match (window, action) {
-                    (Window::Main, WindowAction::Hide) => self.visible = false,
-                    (Window::Onboarding, WindowAction::Hide) => {}
-                    (Window::Main | Window::Onboarding, _) => self.show(),
-                    _ => {}
-                }
-                true
-            }
-            UiEffect::Notify(note) => {
-                !os::isolated() && os::notify("OpenLess", os::notification_text(note))
-            }
-        };
-        request.finish(accepted.then_some(()).ok_or(PlatformError::Unavailable))
+            request.finish(Ok(()));
+        } else {
+            os::handle(request);
+        }
     }
     fn event(&mut self, desktop: &mut Desktop, event: WindowEvent) {
         match event {
@@ -99,9 +95,10 @@ impl Windows {
             }
             WindowEvent::Appearance(1, theme) => desktop.host(HostEvent::Appearance {
                 theme,
-                reduce_motion: os::reduce_motion(),
+                reduce_motion: resources::reduce_motion(),
             }),
             WindowEvent::Active(1, true) => desktop.host(HostEvent::Reactivated),
+            #[cfg(target_os = "macos")]
             WindowEvent::Active(1, false) => os::capture_shortcut(false),
             _ => {}
         }
@@ -113,13 +110,17 @@ impl Windows {
             assistant,
             preview,
             suggestions,
+            #[cfg(target_os = "macos")]
             tray,
             ..
         } = rendered;
-        let items = serde_json::to_vec(&menu(&tray)).expect("tray JSON");
-        if self.tray != items && (self.status || os::tray("OpenLess")) && os::menu(&items) {
-            self.tray = items;
-            self.status = true
+        #[cfg(target_os = "macos")]
+        {
+            let items = serde_json::to_vec(&menu(&tray)).expect("tray JSON");
+            if self.tray != items && (self.status || os::tray("OpenLess")) && os::menu(&items) {
+                self.tray = items;
+                self.status = true
+            }
         }
         let mut frames = vec![WindowScene {
             id: 1,
@@ -161,6 +162,7 @@ impl Windows {
         frames
     }
 }
+#[cfg(target_os = "macos")]
 fn menu(rows: &[MenuItem]) -> Vec<Value> {
     rows.iter()
         .map(|m| {
@@ -186,7 +188,7 @@ fn surface(id: u64) -> Surface {
 }
 
 pub fn run(
-    mut requests: mpsc::Receiver<os::UiRequest>,
+    mut requests: mpsc::Receiver<UiRequest>,
     mut launched: tokio::task::JoinHandle<Result<Connected>>,
 ) -> Result<()> {
     let (tx, mut windows) = mpsc::unbounded();
@@ -222,7 +224,7 @@ pub fn run(
                 eprintln!("OpenLess migration failed ({error:?})");
                 native.show()
             }
-            let env = resources::environment(&host.profile);
+            let env = resources::environment(&host.directories);
             let mut desktop = Desktop::new(Client::new(core), env, seed);
             desktop.host(host.note_directory());
             running = Some((desktop, host));
@@ -263,9 +265,11 @@ pub fn run(
         if QUIT.swap(false, Ordering::AcqRel) {
             desktop.host(HostEvent::QuitRequested)
         }
+        #[cfg(target_os = "macos")]
         for id in os::tray_actions() {
             desktop.input(Surface::Tray, Intent::Activate(id))
         }
+        #[cfg(target_os = "macos")]
         if let Some(chord) = os::shortcut() {
             desktop.host(HostEvent::Chord(chord))
         }

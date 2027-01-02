@@ -2,6 +2,7 @@
 //! Each operation receives its storage or platform capabilities explicitly.
 
 mod cli;
+mod defaults;
 mod disclosure;
 mod guide;
 mod settings;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["vendor/cpal", "vendor/gpui"]
+exclude = ["vendor/cpal", "vendor/gpui", "vendor/gpui_http_client"]
 members = [
     "crates/domain/values",
     "crates/domain/credentials",
@@ -22,6 +22,7 @@ members = [
     "crates/domain/lifecycle",
     "crates/application/facade",
     "crates/application",
+    "crates/application/tests/runtime",
     "crates/adapters/storage",
     "crates/adapters/credentials",
     "crates/adapters/providers",
@@ -33,6 +34,7 @@ members = [
     "crates/adapters/desktop-ui-kit/macos",
     "crates/adapters/desktop-views",
     "crates/adapters/desktop-services",
+    "crates/adapters/desktop-host",
     "crates/adapters/os-common",
     "crates/adapters/os-macos",
     "crates/adapters/os-windows",
@@ -66,6 +68,7 @@ openless-lifecycle-contract = { path = "crates/domain/lifecycle/contract" }
 openless-domain-lifecycle = { path = "crates/domain/lifecycle" }
 openless-facade = { path = "crates/application/facade" }
 openless-application = { path = "crates/application" }
+openless-test-runtime = { path = "crates/application/tests/runtime" }
 openless-adapter-storage = { path = "crates/adapters/storage" }
 openless-adapter-credentials = { path = "crates/adapters/credentials" }
 openless-adapter-providers = { path = "crates/adapters/providers" }
@@ -77,6 +80,7 @@ openless-ax-macos = { path = "crates/adapters/desktop-ui-kit/macos" }
 openless-desktop-ui-kit = { path = "crates/adapters/desktop-ui-kit" }
 openless-desktop-views = { path = "crates/adapters/desktop-views" }
 openless-desktop-services = { path = "crates/adapters/desktop-services" }
+openless-desktop-host = { path = "crates/adapters/desktop-host" }
 openless-os-common = { path = "crates/adapters/os-common" }
 openless-os-macos = { path = "crates/adapters/os-macos" }
 openless-os-windows = { path = "crates/adapters/os-windows" }
@@ -108,7 +112,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
-keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 md-5 = "0.10.6"
 minisign = "0.7.9"
 minisign-verify = "0.2.4"
@@ -139,6 +143,8 @@ tempfile = "3.23.0"
 thiserror = "2"
 time = { version = "0.3.44", features = ["parsing"] }
 tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "fs", "net"] }
+# Executor-independent channels and select! for the application.
+tokio-sync = { package = "tokio", version = "1.43", default-features = false, features = ["macros", "sync"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 unicode-normalization = "0.1"
@@ -157,3 +163,5 @@ zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
 cpal = { path = "vendor/cpal" }
 # Non-activating overlays, safe native teardown, CJK remeasurement and consistent desktop rendering.
 gpui = { path = "vendor/gpui" }
+# Avoid the unused legacy xattr backend in GPUI's archive reader on Linux.
+gpui_http_client = { path = "vendor/gpui_http_client" }

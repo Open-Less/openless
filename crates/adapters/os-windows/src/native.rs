@@ -178,9 +178,9 @@ pub fn input() -> &'static Input {
 extern "C" fn ol_key(usage: u16, down: bool, modified: bool) -> bool {
     physical_key(usage).is_some_and(|key| input().dispatch_with_modifiers(key, down, modified))
 }
-pub fn shell() -> &'static Shell {
-    static SHELL: OnceLock<Shell> = OnceLock::new();
-    SHELL.get_or_init(Shell::new)
+pub fn shell() -> &'static Arc<Shell> {
+    static SHELL: OnceLock<Arc<Shell>> = OnceLock::new();
+    SHELL.get_or_init(|| Arc::new(Shell::new()))
 }
 #[unsafe(no_mangle)]
 extern "C" fn ol_action(index: usize) {

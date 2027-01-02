@@ -1,5 +1,9 @@
 //! Target-independent bookkeeping shared by desktop adapters.
+mod attachments;
+pub use attachments::Attachments;
 pub mod audio;
+mod capture;
+pub use capture::{Capture, CaptureControls};
 mod document;
 mod input;
 mod services;

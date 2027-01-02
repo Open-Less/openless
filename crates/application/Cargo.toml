@@ -25,10 +25,11 @@ openless-providers-contract = { workspace = true }
 openless-remote-contract = { workspace = true }
 openless-sync-contract = { workspace = true }
 openless-values = { workspace = true }
-tokio = { workspace = true }
+tokio-sync = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+openless-test-runtime = { workspace = true }
 base64 = { workspace = true }
 futures = { workspace = true }
 minisign = { workspace = true }

@@ -1,32 +1,20 @@
 use super::*;
-use openless_desktop_views::{Effect, Export, HostEvent, Lesson, Link, Picker};
+#[cfg(target_os = "macos")]
+use openless_desktop_views::Lesson;
+use openless_desktop_views::{Effect, Export, HostEvent, Link, Picker};
 use openless_dictation_contract::Clipboard;
+use openless_domain_knowledge::{ICON_IMPORT_LIMIT, STYLE_IMPORT_LIMIT, VOCABULARY_IMPORT_LIMIT};
 use std::{
     fs::File,
     io::{Read, Write},
 };
 
-pub(super) struct Host {
-    pub profile: Profile,
-    pub attachments: Arc<os::Attachments>,
-    pub actions: Arc<Actions>,
-    pub models: Arc<LocalModels>,
-    pub diagnostics: Arc<Diagnostics>,
-}
-
 impl Host {
     pub fn note_directory(&self) -> HostEvent {
-        let saved = self
-            .profile
-            .defaults
-            .read("NoteDirectory")
-            .ok()
-            .flatten()
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
-            .map(LocationId);
         HostEvent::NoteDirectory(
-            saved.and_then(|id| Some((id, self.profile.location(id)?.display().to_string()))),
+            self.directories
+                .note_directory()
+                .and_then(|id| Some((id, self.directories.location(id)?.display().to_string()))),
         )
     }
     pub async fn perform(&self, effect: Effect) -> Option<HostEvent> {
@@ -38,12 +26,10 @@ impl Host {
     async fn dispatch(&self, effect: Effect) -> Result<Option<HostEvent>> {
         use Effect::*;
         Ok(match effect {
-            Copy(text) => Some(HostEvent::CopyResult(
-                os::Accessibility.copy(text).await.is_ok(),
-            )),
+            Copy(text) => Some(HostEvent::CopyResult(os::Editor.copy(text).await.is_ok())),
             CopyOriginals { request, text } => Some(HostEvent::CopiedOriginals {
                 request,
-                success: os::Accessibility.copy(text).await.is_ok(),
+                success: os::Editor.copy(text).await.is_ok(),
             }),
             OpenUrl(url) => {
                 os::open_url(&url).map_err(|_| "open URL")?;
@@ -62,7 +48,7 @@ impl Host {
                 };
                 if let Some(id) = directory {
                     let folder = self
-                        .profile
+                        .directories
                         .location(id)
                         .ok_or("recording export directory")?;
                     let mut file = tempfile::Builder::new()
@@ -78,18 +64,21 @@ impl Host {
                 None
             }
             Reveal(id) => {
-                os::reveal(&self.profile.location(id).ok_or("directory")?)
+                os::reveal(&self.directories.location(id).ok_or("directory")?)
                     .map_err(|_| "reveal directory")?;
                 None
             }
+            #[cfg(target_os = "macos")]
             CaptureShortcut => {
                 os::capture_shortcut(true);
                 None
             }
+            #[cfg(target_os = "macos")]
             CancelCapture => {
                 os::capture_shortcut(false);
                 None
             }
+            #[cfg(target_os = "macos")]
             PlayTutorial {
                 lesson,
                 position_ms,
@@ -104,41 +93,49 @@ impl Host {
                 }
                 None
             }
+            #[cfg(target_os = "macos")]
             StopTutorial => {
                 os::tutorial(None, 0);
                 None
             }
+            #[cfg(target_os = "macos")]
             Notify { title, message } => {
-                if !self.profile.isolated && !os::notify(&title, &message) {
+                if !self.isolated && !os::notify(&title, &message) {
                     return Err("notification");
                 }
                 None
             }
             SetLocale(tag) => Some(HostEvent::Resources(Arc::new(resources::Catalog::new(
-                &self.profile,
+                &self.directories,
                 &tag.0,
             )))),
             ExportDiagnostics => {
                 save("OpenLess-diagnostics.json", &self.diagnostics.report())?;
                 None
             }
+            #[cfg(target_os = "macos")]
             AudioCue => {
-                if !self.profile.isolated {
+                if !self.isolated {
                     os::cue()
                 }
                 None
             }
             SetNoteDirectory(id) => {
-                self.profile
-                    .defaults
-                    .write(
-                        "NoteDirectory",
-                        id.map(|n| n.0.to_le_bytes()).as_ref().map(|v| v.as_slice()),
-                    )
+                self.directories
+                    .set_note_directory(id)
                     .map_err(|_| "note preference")?;
                 Some(self.note_directory())
             }
+            #[cfg(target_os = "macos")]
             ClearApplicationHistory => Some(HostEvent::Applications(resources::applications())),
+            #[cfg(not(target_os = "macos"))]
+            CaptureShortcut
+            | CancelCapture
+            | PlayTutorial { .. }
+            | StopTutorial
+            | Notify { .. }
+            | AudioCue
+            | ClearApplicationHistory => return Err("native feature unavailable"),
             HideMain | ShowMain | Quit => unreachable!("window effect handled by runtime"),
         })
     }
@@ -147,7 +144,7 @@ impl Host {
             purpose,
             Picker::ModelDirectory | Picker::Workspace | Picker::NoteDirectory
         );
-        let Some(path) = os::pick(folder) else {
+        let Some(path) = os::pick(folder)? else {
             return Ok(None);
         };
         let label = path
@@ -157,38 +154,20 @@ impl Host {
             .to_owned();
         let location = match purpose {
             Picker::Workspace => self.actions.grant(&path).map_err(|_| "workspace")?,
-            Picker::Attachment(_) => {
-                let mime = match path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .as_str()
-                {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "webp" => "image/webp",
-                    "gif" => "image/gif",
-                    "pdf" => "application/pdf",
-                    "md" => "text/markdown",
-                    "txt" => "text/plain",
-                    "json" => "application/json",
-                    _ => "application/octet-stream",
-                };
-                self.attachments
-                    .grant(&path, mime.into())
-                    .map_err(|_| "attachment")?
-            }
+            Picker::Attachment(_) => self.attachments.grant(&path).map_err(|_| "attachment")?,
             Picker::NoteDirectory | Picker::ModelDirectory => {
-                let id = self.profile.grant(path.clone())?;
+                let id = self
+                    .directories
+                    .grant(path.clone())
+                    .map_err(|_| "directory")?;
                 if purpose == Picker::ModelDirectory {
-                    self.models.grant(id, path).map_err(|_| "model directory")?
+                    (self.grant_model)(id, path)?
                 }
                 id
             }
             Picker::StyleIcon { style, revision } => {
                 let png = tokio::task::spawn_blocking(move || {
-                    let bytes = read(&path, 4 * 1024 * 1024)?;
+                    let bytes = read(&path, ICON_IMPORT_LIMIT)?;
                     if path
                         .extension()
                         .is_some_and(|s| s.eq_ignore_ascii_case("svg"))
@@ -214,11 +193,11 @@ impl Host {
                 }));
             }
             Picker::StyleArchive => {
-                return Ok(Some(HostEvent::Archive(read(&path, 16 * 1024 * 1024)?)));
+                return Ok(Some(HostEvent::Archive(read(&path, STYLE_IMPORT_LIMIT)?)));
             }
             Picker::Vocabulary => {
                 return Ok(Some(HostEvent::Vocabulary(
-                    String::from_utf8(read(&path, 8 * 1024 * 1024)?)
+                    String::from_utf8(read(&path, VOCABULARY_IMPORT_LIMIT)?)
                         .map_err(|_| "vocabulary encoding")?,
                 )));
             }
@@ -231,7 +210,7 @@ impl Host {
     }
 }
 fn save(name: &str, bytes: &[u8]) -> Result<()> {
-    let Some(path) = os::save_as(name) else {
+    let Some(path) = os::save_as(name)? else {
         return Ok(());
     };
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("export directory")?)
@@ -269,8 +248,15 @@ fn destination(link: Link) -> &'static str {
             "volcengine" => "https://console.volcengine.com/speech/service/10003",
             "ark" => "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
             "deepseek" => "https://platform.deepseek.com/api_keys",
-            "openai" => "https://platform.openai.com/api-keys",
-            "bailian" | "dashscope" | "qwen" => "https://bailian.console.aliyun.com/",
+            "openai" | "openai-realtime" | "whisper" => "https://platform.openai.com/api-keys",
+            "bailian"
+            | "bailian-qwen3-realtime"
+            | "bailian-fun-asr-flash"
+            | "dashscope"
+            | "dashscope-omni"
+            | "dashscope-realtime"
+            | "dashscope-realtime-legacy"
+            | "qwen" => "https://bailian.console.aliyun.com/",
             "gemini" => "https://aistudio.google.com/apikey",
             "anthropic" => "https://console.anthropic.com/settings/keys",
             "siliconflow" => "https://cloud.siliconflow.cn/account/ak",

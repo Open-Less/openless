@@ -290,7 +290,19 @@ impl Core {
                     self.changed(Feature::Knowledge);
                     return;
                 }
-                Err(KnowledgeStoreError::Conflict { .. }) => tokio::task::yield_now().await,
+                Err(KnowledgeStoreError::Conflict { .. }) => {
+                    // Let the competing writer finish without requiring a particular executor.
+                    let mut yielded = false;
+                    std::future::poll_fn(|cx| {
+                        if yielded {
+                            return std::task::Poll::Ready(());
+                        }
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    })
+                    .await
+                }
                 Err(e) => {
                     self.events.emit(EventPayload::OperationFailed {
                         operation: self.id(),

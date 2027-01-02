@@ -1087,7 +1087,7 @@ dependencies = [
  "cocoa-foundation 0.1.2",
  "core-foundation 0.9.4",
  "core-graphics 0.23.2",
- "foreign-types 0.5.0",
+ "foreign-types",
  "libc",
  "objc",
 ]
@@ -1103,7 +1103,7 @@ dependencies = [
  "cocoa-foundation 0.2.0",
  "core-foundation 0.10.0",
  "core-graphics 0.24.0",
- "foreign-types 0.5.0",
+ "foreign-types",
  "libc",
  "objc",
 ]
@@ -1291,7 +1291,7 @@ dependencies = [
  "bitflags 1.3.2",
  "core-foundation 0.9.4",
  "core-graphics-types 0.1.3",
- "foreign-types 0.5.0",
+ "foreign-types",
  "libc",
 ]
 
@@ -1304,7 +1304,7 @@ dependencies = [
  "bitflags 2.13.4",
  "core-foundation 0.10.0",
  "core-graphics-types 0.2.0",
- "foreign-types 0.5.0",
+ "foreign-types",
  "libc",
 ]
 
@@ -1317,7 +1317,7 @@ dependencies = [
  "bitflags 2.13.4",
  "core-foundation 0.9.4",
  "core-graphics-types 0.1.3",
- "foreign-types 0.5.0",
+ "foreign-types",
  "libc",
 ]
 
@@ -1364,7 +1364,7 @@ checksum = "a593227b66cbd4007b2a050dfdd9e1d1318311409c8d600dc82ba1b15ca9c130"
 dependencies = [
  "core-foundation 0.10.0",
  "core-graphics 0.24.0",
- "foreign-types 0.5.0",
+ "foreign-types",
  "libc",
 ]
 
@@ -1712,7 +1712,6 @@ dependencies = [
  "libc",
  "num",
  "once_cell",
- "openssl",
  "sha2 0.10.9",
  "zeroize",
 ]
@@ -2349,21 +2348,12 @@ dependencies = [
 
 [[package]]
 name = "foreign-types"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1"
-dependencies = [
- "foreign-types-shared 0.1.1",
-]
-
-[[package]]
-name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d737d9aa519fb7b749cbc3b962edcf310a8dd1f4b67c91c4f83975dbdd17d965"
 dependencies = [
  "foreign-types-macros",
- "foreign-types-shared 0.3.1",
+ "foreign-types-shared",
 ]
 
 [[package]]
@@ -2376,12 +2366,6 @@ dependencies = [
  "quote",
  "syn 3.0.15",
 ]
-
-[[package]]
-name = "foreign-types-shared"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "foreign-types-shared"
@@ -2747,7 +2731,7 @@ dependencies = [
  "etagere",
  "filedescriptor",
  "flume",
- "foreign-types 0.5.0",
+ "foreign-types",
  "futures",
  "gpui-macros",
  "gpui_collections",
@@ -2898,8 +2882,6 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23822b0a6d2c5e6a42507980a0ab3848610ea908942c8ef98187f646f690335e"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -2932,7 +2914,7 @@ dependencies = [
  "core-foundation 0.10.0",
  "core-video",
  "ctor",
- "foreign-types 0.5.0",
+ "foreign-types",
  "metal",
  "objc",
 ]
@@ -3807,7 +3789,6 @@ dependencies = [
  "byteorder",
  "dbus-secret-service",
  "log",
- "openssl",
  "secret-service",
  "security-framework 2.11.1",
  "security-framework 3.7.0",
@@ -4208,7 +4189,7 @@ dependencies = [
  "bitflags 2.13.4",
  "block",
  "core-graphics-types 0.1.3",
- "foreign-types 0.5.0",
+ "foreign-types",
  "log",
  "objc",
  "paste",
@@ -5100,6 +5081,7 @@ dependencies = [
  "openless-providers-contract",
  "openless-remote-contract",
  "openless-sync-contract",
+ "openless-test-runtime",
  "openless-values",
  "tokio",
  "zeroize",
@@ -5144,9 +5126,9 @@ dependencies = [
  "openless-adapter-sync",
  "openless-application",
  "openless-credentials-contract",
+ "openless-desktop-host",
  "openless-desktop-services",
  "openless-desktop-ui-kit",
- "openless-desktop-views",
  "openless-dictation-contract",
  "openless-domain-knowledge",
  "openless-domain-lifecycle",
@@ -5163,10 +5145,35 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "openless-desktop-host"
+version = "2.0.5-Beta.5"
+dependencies = [
+ "futures",
+ "openless-adapter-storage",
+ "openless-desktop-services",
+ "openless-desktop-ui-kit",
+ "openless-desktop-views",
+ "openless-dictation-contract",
+ "openless-domain-knowledge",
+ "openless-domain-lifecycle",
+ "openless-facade",
+ "openless-knowledge-contract",
+ "openless-lifecycle-contract",
+ "openless-os-common",
+ "openless-os-linux",
+ "openless-os-macos",
+ "openless-os-windows",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
 ]
 
 [[package]]
@@ -5387,6 +5394,7 @@ dependencies = [
  "cpal",
  "futures",
  "futures-timer",
+ "hound",
  "keyring",
  "openless-assist-contract",
  "openless-credentials-contract",
@@ -5423,7 +5431,6 @@ dependencies = [
  "flate2",
  "futures",
  "futures-timer",
- "hound",
  "image",
  "openless-dictation-contract",
  "openless-lifecycle-contract",
@@ -5512,6 +5519,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-test-runtime"
+version = "2.0.5-Beta.5"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "openless-values"
 version = "2.0.5-Beta.5"
 dependencies = [
@@ -5519,57 +5533,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "openssl"
-version = "0.10.83"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5afbb421262f92493420c49d81f59a59357241666f42859ed77403785685df51"
-dependencies = [
- "bitflags 2.13.4",
- "cfg-if",
- "foreign-types 0.3.2",
- "libc",
- "openssl-macros",
- "openssl-sys",
-]
-
-[[package]]
-name = "openssl-macros"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69b95b14a57dba1226deefbd9a1199f14bd1e8fbe47f87166ce2af627c8f7842"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.15",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
-
-[[package]]
-name = "openssl-src"
-version = "400.1.1+4.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d7dbf75536463b8819db223632b7feac23407bdb4297487b19973883726e4de"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "openssl-sys"
-version = "0.9.119"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
-dependencies = [
- "cc",
- "libc",
- "openssl-src",
- "pkg-config",
- "vcpkg",
-]
 
 [[package]]
 name = "option-ext"
@@ -7889,7 +7856,7 @@ checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
- "xattr 1.7.0",
+ "xattr",
 ]
 
 [[package]]
@@ -9756,15 +9723,6 @@ dependencies = [
 
 [[package]]
 name = "xattr"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d1526bbe5aaeb5eb06885f4d987bcdfa5e23187055de9b83fe00156a821fabc"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "xattr"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
@@ -10050,7 +10008,6 @@ dependencies = [
  "libc",
  "pin-project",
  "redox_syscall 0.2.16",
- "xattr 0.2.3",
 ]
 
 [[package]]

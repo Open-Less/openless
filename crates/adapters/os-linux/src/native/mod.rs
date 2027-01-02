@@ -7,7 +7,12 @@ pub use input::input;
 use openless_lifecycle_contract::*;
 use openless_os_common::{Shell, UiEffect, UiRequest, notification_text};
 use openless_values::BoxFuture;
-use std::{path::Path, process::Command, sync::OnceLock, time::Duration};
+use std::{
+    path::Path,
+    process::Command,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 pub(super) fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -143,9 +148,9 @@ pub fn reveal(file: &Path) -> Result<(), PlatformError> {
     }
     Ok(())
 }
-pub fn shell() -> &'static Shell {
-    static SHELL: OnceLock<Shell> = OnceLock::new();
-    SHELL.get_or_init(Shell::new)
+pub fn shell() -> &'static Arc<Shell> {
+    static SHELL: OnceLock<Arc<Shell>> = OnceLock::new();
+    SHELL.get_or_init(|| Arc::new(Shell::new()))
 }
 
 /// The compositor's surface owner must apply Wayland visibility and keyboard interactivity.

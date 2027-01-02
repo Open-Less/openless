@@ -77,5 +77,24 @@
       "file": "LICENSE-APACHE",
       "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
     }
+  },
+  {
+    "package": "gpui_http_client",
+    "github": "https://github.com/zed-industries/zed",
+    "version": "0.2.2",
+    "git": "69e2130295c2649963eb639fc70b4f2ee8ea1624",
+    "path": "crates/http_client",
+    "archiveSha256": "23822b0a6d2c5e6a42507980a0ab3848610ea908942c8ef98187f646f690335e",
+    "treeSha256": "646b31724e026181a96c5b080b8752ef0b6ecfa436536c45d39a8fd1c51d3f48",
+    "patches": [
+      "Cargo.toml",
+      "OPENLESS.md"
+    ],
+    "auditedTreeSha256": "97c2610e08b947c6ff9f4e32e590c125b66c505223e108372651b41aa643502d",
+    "license": {
+      "spdx": "Apache-2.0",
+      "file": "LICENSE-APACHE",
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    }
   }
 ]

@@ -2770,3 +2770,40 @@ fn learning_and_strategy_are_migrated_and_saved_locally_only() {
         assert_eq!(saved[0].record, Some(RecordId(2)));
     })
 }
+
+#[test]
+fn approved_directories_are_local_and_native_settings_are_adopted_once() {
+    let root = tempfile::tempdir().unwrap();
+    let vault = Vault::default();
+    let notes = root.path().join("Notes");
+    std::fs::create_dir(&notes).unwrap();
+    let model = root.path().join("Models");
+    std::fs::create_dir(&model).unwrap();
+    let native = |key: &str| {
+        Ok(match key {
+            "ApprovedLocations" => Some(serde_json::to_vec(&json!({"8":notes})).unwrap()),
+            "NoteDirectory" => Some(8u64.to_le_bytes().to_vec()),
+            _ => None,
+        })
+    };
+    let open = || {
+        vault
+            .open(&root)
+            .directories(root.path().join("default"), native)
+            .unwrap()
+    };
+    let local = open();
+    assert_eq!(local.note_directory(), Some(LocationId(8)));
+    assert_eq!(local.location(LocationId(8)), Some(notes.clone()));
+    assert!(local.set_note_directory(Some(LocationId(77))).is_err());
+    let id = local.grant(model.clone()).unwrap();
+    assert_ne!(id, LocationId(8));
+    local.set_note_directory(Some(id)).unwrap();
+    drop(local);
+    let reopened = open();
+    assert_eq!(reopened.grant(model).unwrap(), id);
+    assert_eq!(reopened.note_directory(), Some(id));
+    reopened.set_note_directory(None).unwrap();
+    drop(reopened);
+    assert_eq!(open().note_directory(), None);
+}

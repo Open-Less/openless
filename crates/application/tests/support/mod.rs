@@ -10,6 +10,7 @@ use openless_marketplace_contract::*;
 use openless_providers_contract::*;
 use openless_remote_contract::*;
 use openless_sync_contract::*;
+pub use openless_test_runtime::{Stall, settle, tokio};
 use openless_values::{AudioFrame, NormalizedPcm};
 use std::{
     collections::{HashMap, VecDeque},
@@ -84,33 +85,6 @@ impl<T> Default for Pipe<T> {
     }
 }
 
-pub async fn settle(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("observable effect");
-}
-
-#[derive(Default)]
-pub struct Stall {
-    pub blocked: AtomicBool,
-    pub entered: AtomicBool,
-    pub resume: tokio::sync::Notify,
-}
-impl Stall {
-    pub fn arm(&self) {
-        self.blocked.store(true, SeqCst)
-    }
-    pub async fn wait(&self) {
-        if self.blocked.swap(false, SeqCst) {
-            self.entered.store(true, SeqCst);
-            self.resume.notified().await;
-        }
-    }
-}
 pub struct Lab {
     pub wake_answers: inference::Endpoints,
     pub wake_input: Arc<Mutex<Vec<Vec<i16>>>>,

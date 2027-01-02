@@ -7,16 +7,22 @@ pub use openless_os_common::{Attachments, Document, Instance, Keychain, SystemCl
 use openless_values::{BoxFuture, LocationId};
 use std::path::Path;
 
-pub struct Directories(Locations);
+pub struct Directories(Locations, std::path::PathBuf);
 impl Directories {
     pub fn under(local: &Path, roaming: &Path) -> Self {
         let local = local.join("OpenLess");
-        Self(Locations {
-            data: local.join("Data"),
-            cache: local.join("Cache"),
-            logs: local.join("Logs"),
-            preferences: roaming.join("OpenLess"),
-        })
+        Self(
+            Locations {
+                data: local.join("Data"),
+                cache: local.join("Cache"),
+                logs: local.join("Logs"),
+                preferences: roaming.join("OpenLess"),
+            },
+            roaming.join("OpenLess"),
+        )
+    }
+    pub fn legacy(&self) -> &Path {
+        &self.1
     }
     pub fn resolve(&self, id: LocationId) -> Option<&Path> {
         self.0.resolve(id)

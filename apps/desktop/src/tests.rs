@@ -245,7 +245,7 @@ fn isolated_host_launches_and_drains() {
             .env("OPENLESS_OWNED_TEST_CHILD", "1")
             .args([
                 "--exact",
-                "macos::tests::isolated_host_launches_and_drains",
+                "tests::isolated_host_launches_and_drains",
                 "--nocapture",
             ])
             .status()

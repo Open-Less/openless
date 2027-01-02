@@ -5,6 +5,8 @@
 //! latest 4096 completed IDs are rejected so retries cannot repeat side effects
 //! or recover another caller's private result. Resnapshot after a replay gap.
 //! Cancel is cooperative and stops at the first irreversible commit boundary.
+extern crate tokio_sync as tokio;
+
 mod assist;
 mod dictation;
 mod document;

@@ -1,3 +1,8 @@
+/// Input budgets before text decoding, rasterization or archive inspection.
+pub const ICON_IMPORT_LIMIT: u64 = 4 * 1024 * 1024;
+pub const VOCABULARY_IMPORT_LIMIT: u64 = 8 * 1024 * 1024;
+pub const STYLE_IMPORT_LIMIT: u64 = 16 * 1024 * 1024;
+
 use super::*;
 use std::collections::{HashMap, HashSet};
 

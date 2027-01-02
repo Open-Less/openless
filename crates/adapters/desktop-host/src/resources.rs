@@ -1,59 +1,24 @@
 use super::*;
 use openless_desktop_ui_kit::{Messages, Theme};
-use openless_desktop_views::{
-    ADDITIONAL_MESSAGES, CalendarYear, DateFormat, Environment, Resources,
-};
-use openless_dictation_contract::{Gesture, Key, Shortcut, Side};
+#[cfg(target_os = "macos")]
+use openless_desktop_views::CalendarYear;
+use openless_desktop_views::{ADDITIONAL_MESSAGES, DateFormat, Environment, Resources};
+use openless_dictation_contract::Shortcut;
+use openless_domain_lifecycle::Platform;
 use openless_knowledge_contract::*;
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-    sync::{Mutex, RwLock},
-};
+#[cfg(target_os = "macos")]
+use std::{collections::HashMap, sync::Mutex};
 
-pub const DISCLOSURE: Revision = Revision(1);
-
-fn shortcuts() -> Vec<(HotkeyAction, Shortcut)> {
-    [
-        (HotkeyAction::Dictation, Key::Named("Fn".into())),
-        (HotkeyAction::SkipAutoStyle, Key::Alt(Side::Left)),
-    ]
-    .into_iter()
-    .map(|(action, key)| {
-        (
-            action,
-            Shortcut {
-                chord: vec![key],
-                gesture: Gesture::Toggle,
-            },
-        )
-    })
-    .collect()
-}
 pub fn defaults() -> Preferences {
-    let mut capture = CaptureSettings {
-        shortcuts: shortcuts(),
-        ..Default::default()
-    };
-    capture.insertion.at_cursor = true;
-    Preferences {
-        capture,
-        desktop: DesktopSettings::default(),
-        appearance: Appearance::System,
-        language: LanguageTag(
-            Messages::new(&os::language(), ADDITIONAL_MESSAGES)
-                .locale()
-                .into(),
-        ),
-        launch_at_login: false,
-        voice_activation: false,
-        translation_language: None,
-        onboarding: Onboarding::Welcome,
-    }
+    os::PLATFORM.default_preferences(LanguageTag(
+        Messages::new(&os::language(), ADDITIONAL_MESSAGES)
+            .locale()
+            .into(),
+    ))
 }
 
-pub fn catalog() -> Result<LibraryCatalog> {
+pub fn catalog(platform: Platform) -> Result<LibraryCatalog> {
     let styles: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../shared/assets/desktop/builtin-styles.json"
     ))
@@ -93,14 +58,29 @@ pub fn catalog() -> Result<LibraryCatalog> {
     .map_err(|_| "application catalog")?;
     let mut applications = Vec::new();
     for row in apps["clients"].as_array().ok_or("application entries")? {
-        for id in row["identifiers"]["macosBundleIds"]
+        let field = match platform {
+            Platform::MacOs => "macosBundleIds",
+            Platform::Windows => "windowsExecutableStems",
+            Platform::Linux => "linuxExecutableStems",
+        };
+        let ids = row["identifiers"][field]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
-        {
+            .filter_map(Value::as_str);
+        let linux_id = (platform == Platform::Linux
+            && row["platforms"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|target| target == "linux")))
+        .then(|| row["id"].as_str())
+        .flatten();
+        for id in ids.chain(linux_id) {
             applications.push(CatalogApplication {
-                application: ApplicationId(id.into()),
+                application: ApplicationId(if platform == Platform::Windows {
+                    format!("{id}.exe")
+                } else {
+                    id.into()
+                }),
                 catalog_id: row["id"].as_str().ok_or("catalog identity")?.into(),
                 category: row["category"]
                     .as_str()
@@ -128,6 +108,7 @@ pub fn days(now: WallTimestamp) -> Vec<history::TimeRange> {
         })
         .collect()
 }
+#[cfg(target_os = "macos")]
 pub fn applications() -> Vec<(ApplicationId, String)> {
     let mut apps = os::applications()
         .into_iter()
@@ -136,9 +117,9 @@ pub fn applications() -> Vec<(ApplicationId, String)> {
     apps.sort_by(|a, b| a.1.cmp(&b.1));
     apps
 }
-pub fn environment(profile: &Profile) -> Environment {
+pub fn environment(directories: &Arc<ApprovedDirectories>) -> Environment {
     let now = os::DeviceClock.wall_time();
-    let resources = Arc::new(Catalog::new(profile, &os::language()));
+    let resources = Arc::new(Catalog::new(directories, &os::language()));
     let languages: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../shared/contract/language-catalog.json"
     ))
@@ -163,43 +144,64 @@ pub fn environment(profile: &Profile) -> Environment {
         uptime: os::DeviceClock.monotonic(),
         days: days(now),
         languages,
+        #[cfg(target_os = "macos")]
         applications: applications(),
-        platform: openless_desktop_views::Platform::MacOS,
+        #[cfg(not(target_os = "macos"))]
+        applications: Vec::new(),
+        platform: os::VIEW_PLATFORM,
+        #[cfg(target_os = "macos")]
         system_theme: if os::dark() {
             Theme::Dark
         } else {
             Theme::Light
         },
-        reduce_motion: os::reduce_motion(),
+        #[cfg(not(target_os = "macos"))]
+        system_theme: Theme::Light,
+        reduce_motion: reduce_motion(),
         width: 1060.,
         height: 740.,
         version: VERSION.into(),
     }
 }
 
+pub fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        os::reduce_motion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 pub struct Catalog {
     messages: Messages,
-    locations: Arc<RwLock<BTreeMap<u64, PathBuf>>>,
+    directories: Arc<ApprovedDirectories>,
+    #[cfg(target_os = "macos")]
     icons: Mutex<HashMap<String, Option<Arc<[u8]>>>>,
 }
 impl Catalog {
-    pub fn new(profile: &Profile, locale: &str) -> Self {
+    pub fn new(directories: &Arc<ApprovedDirectories>, locale: &str) -> Self {
         Self {
             messages: Messages::new(locale, ADDITIONAL_MESSAGES),
-            locations: profile.locations.clone(),
+            directories: directories.clone(),
+            #[cfg(target_os = "macos")]
             icons: Mutex::default(),
         }
     }
 }
 impl Resources for Catalog {
     fn noise_filter_available(&self, algorithm: dictation::NoiseAlgorithm) -> bool {
-        os::Capture::supports_noise_filter(algorithm)
+        Capture::supports_noise_filter(algorithm)
     }
+    #[cfg(target_os = "macos")]
     fn scoped_app_access(&self) -> bool {
         os::Accessibility::scoped_app_access()
     }
     fn default_shortcut(&self, action: HotkeyAction) -> Option<Shortcut> {
-        shortcuts()
+        os::PLATFORM
+            .default_shortcuts()
             .into_iter()
             .find_map(|(a, s)| (a == action).then_some(s))
     }
@@ -221,15 +223,9 @@ impl Resources for Catalog {
         )
     }
     fn location_label(&self, id: LocationId) -> Option<String> {
-        Some(
-            self.locations
-                .read()
-                .ok()?
-                .get(&id.0)?
-                .display()
-                .to_string(),
-        )
+        Some(self.directories.location(id)?.display().to_string())
     }
+    #[cfg(target_os = "macos")]
     fn application_icon(&self, id: &str) -> Option<Arc<[u8]>> {
         let id = id.strip_prefix("macos:").unwrap_or(id);
         self.icons
@@ -239,6 +235,7 @@ impl Resources for Catalog {
             .or_insert_with(|| os::application_icon(id).map(Arc::from))
             .clone()
     }
+    #[cfg(target_os = "macos")]
     fn calendar_year(&self, now: WallTimestamp) -> Option<CalendarYear> {
         let (start, first_weekday, day_count) = os::year(now);
         let locale = self.messages.locale();
@@ -256,9 +253,11 @@ impl Resources for Catalog {
             }),
         })
     }
+    #[cfg(target_os = "macos")]
     fn month_day(&self, when: WallTimestamp) -> String {
         os::timestamp(when, self.messages.locale(), "MMMd")
     }
+    #[cfg(target_os = "macos")]
     fn decimal(&self, v: f64) -> String {
         os::decimal(v, self.messages.locale())
     }

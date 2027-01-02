@@ -3,6 +3,8 @@
 //! Pass `Arc::new(move |purpose, input| vault.clone().adopt_input(purpose, input))`
 //! to adopt fields from legacy multi-account keychain documents without staging plaintext.
 //! Supply the same vault's read_provider callback to restrict channel exports to their own credentials.
+mod directories;
+pub use directories::ApprovedDirectories;
 mod documents;
 mod expression;
 mod history;

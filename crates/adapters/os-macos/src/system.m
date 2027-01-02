@@ -58,7 +58,11 @@ int ol_login(int enable) {
 
 void *ol_defaults(const char *domain,const char *key,const void *bytes,size_t n,bool write,size_t *len) {
     @autoreleasepool {
-        NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:@(domain)];
+        NSString *name = @(domain);
+        // Foundation rejects the current bundle identifier as a custom suite.
+        BOOL application = [name isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+        NSUserDefaults *defaults = application ? NSUserDefaults.standardUserDefaults
+                                               : [[NSUserDefaults alloc] initWithSuiteName:name];
         if (!defaults) { *len=SIZE_MAX; return NULL; }
         if (write) {
             if (bytes) [defaults setObject:[NSData dataWithBytes:bytes length:n] forKey:@(key)];
@@ -66,13 +70,27 @@ void *ol_defaults(const char *domain,const char *key,const void *bytes,size_t n,
             *len=1;
             return NULL;
         }
-        NSData *value = [defaults persistentDomainForName:@(domain)][@(key)];
+        NSData *value = application ? [defaults objectForKey:@(key)]
+                                    : [defaults persistentDomainForName:name][@(key)];
         if (value && ![value isKindOfClass:NSData.class]) { *len=SIZE_MAX; return NULL; }
         if (!value) return NULL;
         *len=value.length;
         void *result = malloc(MAX(*len,1));
         if (result && *len) memcpy(result,value.bytes,*len);
         return result;
+    }
+}
+
+void ol_startup_alert(const char *reason) {
+    @autoreleasepool {
+        if (!NSThread.isMainThread || ![NSBundle.mainBundle.bundleURL.pathExtension isEqual:@"app"]) return;
+        [NSApplication.sharedApplication activate];
+        NSAlert *alert = [NSAlert new];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = @"OpenLess could not start";
+        alert.informativeText = @(reason);
+        [alert addButtonWithTitle:@"Quit"];
+        [alert runModal];
     }
 }
 

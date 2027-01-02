@@ -3,13 +3,18 @@ use openless_lifecycle_contract::*;
 use openless_values::BoxFuture;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
+    fs::{self, OpenOptions},
+    io::{self, IsTerminal, Write},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
+    time::UNIX_EPOCH,
 };
 
 unsafe extern "C" {
     fn ol_identity(version: *mut *mut c_char) -> u32;
     fn ol_login(enable: i32) -> i32;
     fn ol_home() -> *mut c_char;
+    fn ol_startup_alert(reason: *const c_char);
     fn ol_defaults(
         suite: *const c_char,
         key: *const c_char,
@@ -42,6 +47,40 @@ impl Directories {
     pub fn current() -> Result<Self, PlatformError> {
         let home = take(unsafe { ol_home() }).ok_or(PlatformError::Unavailable)?;
         Ok(Self::under(Path::new(&home)))
+    }
+
+    fn append_startup_error(&self, message: &str) -> io::Result<()> {
+        fs::create_dir_all(&self.0.logs)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.0.logs.join("startup.log"))?;
+        let timestamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+        writeln!(file, "{timestamp} ERROR {message}")
+    }
+}
+
+/// Called on the main thread with a non-sensitive stage name, even if profile setup failed.
+pub fn report_startup_failure(reason: &'static str) {
+    let message = format!("OpenLess could not start ({reason})");
+    let _ = writeln!(io::stderr(), "{message}");
+    if isolated() {
+        return;
+    }
+    if let Ok(dirs) = Directories::current()
+        && let Err(error) = dirs.append_startup_error(&message)
+    {
+        let _ = writeln!(io::stderr(), "Could not write startup log ({error})");
+    }
+    // A command sent to the bundled executable must never wait for a modal dialog.
+    if !io::stderr().is_terminal()
+        && !std::env::args_os()
+            .skip(1)
+            .any(|arg| arg.as_encoded_bytes().starts_with(b"--"))
+        && let Ok(reason) = cstring(reason)
+    {
+        unsafe { ol_startup_alert(reason.as_ptr()) };
     }
 }
 

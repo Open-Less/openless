@@ -46,5 +46,9 @@ CREATE TABLE IF NOT EXISTS imported_app_activity(
 CREATE TEMP TABLE IF NOT EXISTS offers(singleton INTEGER PRIMARY KEY,payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS expression_evidence(singleton INTEGER PRIMARY KEY,revision INTEGER NOT NULL,signals BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS extension(document TEXT PRIMARY KEY,data BLOB NOT NULL);
+-- Absolute directory grants are device-local capabilities, never replica documents.
+CREATE TABLE IF NOT EXISTS local_directory(id INTEGER PRIMARY KEY, path TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS directory_settings(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), note INTEGER REFERENCES local_directory(id));
 PRAGMA user_version=1;
 COMMIT;

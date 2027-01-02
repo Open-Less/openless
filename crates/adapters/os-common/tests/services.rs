@@ -55,16 +55,22 @@ fn forwarding_stops_with_the_owner_and_stale_actions_never_replay() {
 #[test]
 fn attachment_grants_have_explicit_limits_and_revocation() {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("a");
+    let path = root.path().join("a.TXT");
     fs::write(&path, "text").unwrap();
     let catalog = Attachments::default();
-    let id = catalog.grant(&path, "text/plain".into()).unwrap();
+    let id = catalog.grant(&path).unwrap();
     block_on(async {
         assert!(matches!(
             catalog.read(id, 3).await,
             Err(AssistError::AttachmentTooLarge)
         ));
-        assert_eq!(catalog.read(id, 4).await.unwrap().contents, b"text");
+        let attachment = catalog.read(id, 4).await.unwrap();
+        assert_eq!(attachment.contents, b"text");
+        assert_eq!(attachment.media_type, "text/plain");
+        let image = root.path().join("sniffed.txt");
+        fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+        let png = catalog.grant(&image).unwrap();
+        assert_eq!(catalog.read(png, 8).await.unwrap().media_type, "image/png");
         catalog.revoke(id);
         for key in [id, LocationId(1)] {
             assert!(matches!(

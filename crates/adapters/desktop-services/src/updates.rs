@@ -17,7 +17,7 @@ pub struct Updates {
     target: (&'static str, &'static str),
     isolated: bool,
     candidate: Mutex<Option<(LocationId, String)>>,
-    install: Install,
+    install: Option<Install>,
 }
 
 impl Updates {
@@ -28,11 +28,19 @@ impl Updates {
         install: impl Fn(&Path) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
+            install: Some(Arc::new(install)),
+            ..Self::manual(version, isolated, target)
+        }
+    }
+
+    /// Hosts without a native signed installer can still check release metadata.
+    pub fn manual(version: &str, isolated: bool, target: (&'static str, &'static str)) -> Self {
+        Self {
             installed: version.into(),
             target,
             isolated,
             candidate: Mutex::new(None),
-            install: Arc::new(install),
+            install: None,
         }
     }
 
@@ -107,6 +115,7 @@ impl UpdateInstaller for Updates {
         channel: UpdateChannel,
     ) -> BoxFuture<'_, Result<(), UpdateError>> {
         Box::pin(async move {
+            let install = self.install.clone().ok_or(Incompatible)?;
             let (_, url) = self
                 .candidate
                 .lock()
@@ -116,7 +125,6 @@ impl UpdateInstaller for Updates {
                 .ok_or(Incompatible)?;
             let bytes = self.get(&url, 768 * 1024 * 1024, 300).await?;
             let policy = self.policy()?.for_channel(channel);
-            let install = self.install.clone();
             tokio::task::spawn_blocking(move || install_signed(&policy, &update, &bytes, &*install))
                 .await
                 .map_err(|_| InstallFailed)?

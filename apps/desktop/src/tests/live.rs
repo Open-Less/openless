@@ -207,12 +207,10 @@ async fn late_startup_binding_and_live_speech_use_the_installed_vault_and_profil
     let data = root.path().join("data");
     let identity = format!("com.openless.synthetic.{}", getrandom::u64().unwrap());
     let profile = Profile {
-        locations: Arc::new(std::sync::RwLock::new([(1, data.join("models"))].into())),
         data: data.clone(),
         cache: root.path().join("cache"),
         legacy: root.path().join("legacy"),
         isolated: true,
-        defaults: os::Defaults::suite(&identity).unwrap(),
         identity,
     };
     let instance = Arc::new(os::Instance::under(&data));

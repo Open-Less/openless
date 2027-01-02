@@ -4,6 +4,7 @@ mod icon;
 pub use icon::{MAX_ICON_BYTES, import_icon, valid_icon};
 pub mod expression;
 mod import;
+pub use import::{ICON_IMPORT_LIMIT, STYLE_IMPORT_LIMIT, VOCABULARY_IMPORT_LIMIT};
 mod learning;
 mod routing;
 pub use archive::StyleArchive;

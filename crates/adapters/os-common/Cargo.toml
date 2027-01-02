@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+hound = { workspace = true }
 openless-assist-contract = { workspace = true }
 openless-credentials-contract = { workspace = true }
 openless-dictation-contract = { workspace = true }
