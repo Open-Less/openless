@@ -32,6 +32,7 @@ members = [
     "crates/adapters/desktop-ui-kit",
     "crates/adapters/desktop-ui-kit/macos",
     "crates/adapters/desktop-views",
+    "crates/adapters/desktop-services",
     "crates/adapters/os-common",
     "crates/adapters/os-macos",
     "crates/adapters/os-windows",
@@ -40,7 +41,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 edition = "2024"
 publish = false
 
@@ -75,6 +76,7 @@ openless-sync-client = { path = "crates/adapters/sync/sync-client" }
 openless-ax-macos = { path = "crates/adapters/desktop-ui-kit/macos" }
 openless-desktop-ui-kit = { path = "crates/adapters/desktop-ui-kit" }
 openless-desktop-views = { path = "crates/adapters/desktop-views" }
+openless-desktop-services = { path = "crates/adapters/desktop-services" }
 openless-os-common = { path = "crates/adapters/os-common" }
 openless-os-macos = { path = "crates/adapters/os-macos" }
 openless-os-windows = { path = "crates/adapters/os-windows" }
@@ -100,6 +102,9 @@ gpui-component = { version = "0.5", default-features = false }
 hkdf = "0.12"
 hmac = "0.12.1"
 hound = "3.5.1"
+if-addrs = "0.14"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
@@ -111,6 +116,7 @@ ml-dsa = { version = "0.1", features = ["zeroize"] }
 mp4 = "0.14.0"
 openh264 = { version = "0.9.3", default-features = false, features = ["source"] }
 percent-encoding = "2.3"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 raw-window-handle = "0.6"
 regex = "1.12"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "stream", "json"] }
@@ -119,6 +125,7 @@ roxmltree = "0.21"
 rsa = "0.10"
 rand = "0.10"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
+same-file = "1.0"
 semver = "1.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["raw_value"] }
@@ -131,7 +138,8 @@ tar = "0.4.44"
 tempfile = "3.23.0"
 thiserror = "2"
 time = { version = "0.3.44", features = ["parsing"] }
-tokio = { version = "1.43", features = ["rt", "macros", "time", "sync", "process", "io-util", "fs", "net"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "fs", "net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1.12"

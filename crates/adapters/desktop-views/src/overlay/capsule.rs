@@ -496,10 +496,10 @@ impl Desktop {
                 .pad(0., 14.);
             stage.place(rounded(message, u, 17.), [width, height], 16., true);
         } else {
-            match self.overlay.dictation.as_ref()? {
-                DictationState::Listening {
+            match self.overlay.dictation.as_ref() {
+                Some(DictationState::Listening {
                     session, target, ..
-                } => {
+                }) => {
                     let id = *session;
                     u.dismiss(0, move |d| {
                         if d.overlay.picker {
@@ -515,7 +515,7 @@ impl Desktop {
                     }
                     stage.place(self.pill(u, Some(id)), [116., 32.], 16., true);
                 }
-                DictationState::Processing { .. } | DictationState::Delivering { .. } => {
+                Some(DictationState::Processing { .. } | DictationState::Delivering { .. }) => {
                     let label = match self.overlay.dictation.as_ref()? {
                         DictationState::Processing { target, .. }
                             if target.translate_to.is_some() =>

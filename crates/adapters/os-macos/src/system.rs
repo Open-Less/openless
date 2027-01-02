@@ -67,13 +67,29 @@ impl ApplicationIdentity for Installation {
 }
 fn login(change: i32) -> BoxFuture<'static, Result<RegistrationStatus, PlatformError>> {
     Box::pin(async move {
-        match unsafe { ol_login(change) } {
-            0 => Ok(RegistrationStatus::Disabled),
+        if change >= 0 && isolated() {
+            return Err(PlatformError::PermissionDenied);
+        }
+        let native = unsafe { ol_login(change) };
+        let status = match native {
+            0 | 4 => Ok(RegistrationStatus::Disabled),
             1 => Ok(RegistrationStatus::Enabled),
             2 => Ok(RegistrationStatus::ApprovalRequired),
             3 => Ok(RegistrationStatus::Unsupported),
             _ => Err(PlatformError::Unavailable),
+        };
+        if change < 0 {
+            let state = match native {
+                0 => "notRegistered",
+                1 => "enabled",
+                2 => "requiresApproval",
+                3 => "unavailable bundle",
+                4 => "notFound",
+                _ => "unavailable",
+            };
+            eprintln!("OpenLess SMAppService.mainApp {state} ({status:?})");
         }
+        status
     })
 }
 impl StartupRegistration for Installation {
@@ -147,6 +163,9 @@ fn permission(
     request: bool,
 ) -> BoxFuture<'static, Result<PermissionStatus, PlatformError>> {
     Box::pin(async move {
+        if request && isolated() {
+            return Err(PlatformError::PermissionDenied);
+        }
         let kind = match which {
             Permission::Microphone => 0,
             Permission::GlobalInput => 1,
@@ -173,6 +192,9 @@ impl PermissionManager for Installation {
 }
 
 pub fn open_url(link: &str) -> Result<(), PlatformError> {
+    if isolated() {
+        return Err(PlatformError::PermissionDenied);
+    }
     let url = url::Url::parse(link).map_err(|_| PlatformError::Unsupported)?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(PlatformError::Unsupported);
@@ -193,4 +215,19 @@ pub fn reveal(path: &Path) -> Result<(), PlatformError> {
     }
     .then_some(())
     .ok_or(PlatformError::Unavailable)
+}
+
+/// An explicitly isolated profile has no authority to affect other applications.
+pub fn isolated() -> bool {
+    std::env::var_os("OPENLESS_PROFILE").is_some()
+}
+
+pub fn isolate() -> Result<(), PlatformError> {
+    unsafe extern "C" {
+        fn ol_isolate() -> bool;
+    }
+    if !isolated() || !unsafe { ol_isolate() } {
+        return Err(PlatformError::PermissionDenied);
+    }
+    Ok(())
 }

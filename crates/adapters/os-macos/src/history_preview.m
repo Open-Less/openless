@@ -2,9 +2,9 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
 
-static NSData *preview(CGImageSourceRef source) {
+static NSData *preview(CGImageSourceRef source, BOOL onlyHEIC) {
     if (CGImageSourceGetCount(source) != 1 ||
-        ![(__bridge NSString *)CGImageSourceGetType(source) isEqual:@"public.heic"]) {
+        (onlyHEIC && ![(__bridge NSString *)CGImageSourceGetType(source) isEqual:@"public.heic"])) {
         return nil;
     }
     NSDictionary *meta = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
@@ -50,10 +50,18 @@ size_t ol_history_preview(const uint8_t *data, size_t size, uint8_t *out, size_t
         NSData *input = [NSData dataWithBytesNoCopy:(void *)data length:size freeWhenDone:NO];
         CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)input, NULL);
         if (!source) return 0;
-        NSData *png = preview(source);
+        NSData *png = preview(source, YES);
         CFRelease(source);
         if (!png.length || png.length > capacity) return 0;
         memcpy(out, png.bytes, png.length);
         return png.length;
     }
+}
+
+NSData *ol_copy_preview(NSData *data) {
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return nil;
+    NSData *png = preview(source, NO);
+    CFRelease(source);
+    return png;
 }

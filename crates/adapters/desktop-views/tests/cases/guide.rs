@@ -4,6 +4,7 @@ use super::*;
 fn permissions_and_first_run_follow_guide_actions_from_core() {
     let mut h = Harness::open();
     h.core.guide.replace(GuideState {
+        dismissed: false,
         service_channel: None,
         steps: vec![GuideStep::Welcome, GuideStep::Microphone],
         done: vec![],
@@ -29,6 +30,7 @@ fn permissions_and_first_run_follow_guide_actions_from_core() {
         )
     });
     h.core.guide.replace(GuideState {
+        dismissed: false,
         service_channel: None,
         steps: vec![GuideStep::Welcome, GuideStep::Microphone],
         done: vec![],
@@ -74,6 +76,7 @@ fn first_permission_grant_loads_current_page_providers_and_style_menu_immediatel
 fn language_and_setup_are_available_before_permission_gate_completes() {
     let mut h = Harness::with_gate(Some(Permission::Microphone));
     h.core.guide.replace(GuideState {
+        dismissed: false,
         service_channel: None,
         steps: vec![GuideStep::Welcome, GuideStep::Recognition],
         done: vec![],
@@ -86,6 +89,7 @@ fn language_and_setup_are_available_before_permission_gate_completes() {
     h.choose("settings.language.label", "中文");
     h.expect(|c|matches!(c,Command::Lifecycle(LifecycleCommand::ProposeSettings{expected_revision:Revision(8),settings})if settings.language==LanguageTag("zh".into())));
     h.core.guide.replace(GuideState {
+        dismissed: false,
         service_channel: Some(ChannelId(34)),
         steps: vec![GuideStep::Welcome, GuideStep::Recognition],
         done: vec![GuideStep::Welcome],
@@ -101,9 +105,44 @@ fn language_and_setup_are_available_before_permission_gate_completes() {
 }
 
 #[test]
+fn skip_opens_the_workspace_without_a_microphone_grant() {
+    let mut h = Harness::with_gate(Some(Permission::Microphone));
+    let mut guide = h.core.guide.get();
+    guide.steps = vec![GuideStep::Welcome, GuideStep::Microphone];
+    guide.step = Some(GuideStep::Microphone);
+    guide.action = GuideAction::Authorize(Permission::Microphone);
+    h.core.guide.replace(guide);
+    h.event(EventPayload::Changed(Feature::Lifecycle));
+    h.click("desktopGuide.skipAll");
+    h.expect(|c| matches!(c, Command::Lifecycle(LifecycleCommand::DismissGuide)));
+    let mut guide = h.core.guide.get();
+    guide.step = None;
+    guide.dismissed = true;
+    h.core.guide.replace(guide);
+    h.event(EventPayload::Changed(Feature::Lifecycle));
+    h.see("语音记录");
+    h.click("nav.history");
+    h.route("nav.group.style", "nav.polishMode");
+    h.see("Scholar");
+    h.click("shell.footer.settings");
+    h.click("settings.generalPages.capsuleTitle");
+    h.click("desktop.capsulePreview");
+    assert!(h.has(Surface::Capsule));
+    h.click("desktop.capsulePreview");
+    assert!(!h.has(Surface::Capsule));
+    assert!(!h.submitted(|c| matches!(
+        c,
+        Command::Dictation(_) | Command::Lifecycle(LifecycleCommand::RequestPermission(_))
+    )));
+    h.click("modal.sections.services");
+    h.see("Cloud ASR");
+}
+
+#[test]
 fn guide_identifies_accessibility_and_input_monitoring_independently() {
     let mut h = Harness::with_gate(Some(Permission::GlobalInput));
     let state = |step, permission| GuideState {
+        dismissed: false,
         service_channel: None,
         steps: vec![GuideStep::Accessibility, GuideStep::InputMonitoring],
         done: vec![],

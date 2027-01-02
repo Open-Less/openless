@@ -69,7 +69,7 @@ impl Drop for Pending {
 struct Store {
     _lock: File,
     index: PathBuf,
-    roots: HashMap<u64, PathBuf>,
+    roots: Mutex<HashMap<u64, PathBuf>>,
     default_location: LocationId,
     packages: Vec<Package>,
     downloads: Arc<dyn Downloads>,
@@ -80,6 +80,23 @@ struct Store {
 
 pub struct LocalModels(Arc<Store>);
 impl LocalModels {
+    /// A picker may add another destination while the exclusive catalog is open.
+    /// Never rebind a handle already used by a lease or pending relocation.
+    pub fn grant(&self, id: LocationId, path: PathBuf) -> Result<(), LocalModelError> {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(StorageUnavailable);
+        }
+        let mut roots = self.0.roots.lock().map_err(|_| StorageUnavailable)?;
+        match roots.entry(id.0) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(path);
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(entry) if entry.get() == &path => Ok(()),
+            _ => Err(StorageUnavailable),
+        }
+    }
+
     /// Bind caller-approved opaque locations. The first is the initial default.
     /// Pass an application-private directory for durable catalog metadata.
     pub fn open(
@@ -127,7 +144,7 @@ impl LocalModels {
         Ok(Self(Arc::new(Store {
             _lock: lock,
             index,
-            roots: locations,
+            roots: Mutex::new(locations),
             default_location: LocationId(location),
             packages,
             downloads,
@@ -145,10 +162,12 @@ impl Store {
             .find(|p| p.model.id == *id)
             .ok_or(NotFound)
     }
-    fn root(&self, id: u64) -> Result<&Path, LocalModelError> {
+    fn root(&self, id: u64) -> Result<PathBuf, LocalModelError> {
         self.roots
+            .lock()
+            .map_err(|_| StorageUnavailable)?
             .get(&id)
-            .map(PathBuf::as_path)
+            .cloned()
             .ok_or(StorageUnavailable)
     }
     fn folder(&self, location: u64, generation: u64) -> Result<PathBuf, LocalModelError> {
@@ -198,12 +217,12 @@ impl Store {
                     retired.push(self.folder(index.location, old.generation)?);
                 }
                 let root = self.root(index.location)?;
-                fs::create_dir_all(root).map_err(storage)?;
+                fs::create_dir_all(&root).map_err(storage)?;
                 let (stage, files) = package::download(
                     package.clone(),
                     package.urls[selected].clone(),
                     self.downloads.as_ref(),
-                    root,
+                    &root,
                     events,
                 )
                 .await?;
@@ -234,13 +253,13 @@ impl Store {
                     return Err(InUse);
                 }
                 let root = self.root(destination.0)?;
-                fs::create_dir_all(root).map_err(storage)?;
+                fs::create_dir_all(&root).map_err(storage)?;
                 let old = index.location;
                 index.location = destination.0;
                 for (id, mut receipt) in std::mem::take(&mut index.installed) {
                     let source = self.folder(old, receipt.generation)?;
                     retired.push(source.clone());
-                    let stage = TempDir::new_in(root).map_err(storage)?;
+                    let stage = TempDir::new_in(&root).map_err(storage)?;
                     let stage = tokio::task::spawn_blocking(move || {
                         package::verify(&source, &receipt.files, Some(stage.path()))?;
                         Ok::<_, LocalModelError>((stage, receipt.files))

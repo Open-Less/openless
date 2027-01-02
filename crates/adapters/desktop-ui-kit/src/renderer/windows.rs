@@ -273,50 +273,60 @@ pub(crate) fn run(
 ) -> Result<(), String> {
     let outcome = Rc::new(RefCell::new(Ok(())));
     let result = outcome.clone();
-    Application::new()
-        .with_assets(assets::Resources::new()?)
-        .run(move |cx| {
-            gpui_component::init(cx);
-            let mut desktop = Desktop {
-                mounted: HashMap::new(),
-                event: Rc::new(RefCell::new(event)),
-                exit_on_close,
-            };
-            if let Err(e) = desktop.present(initial, cx) {
-                *result.borrow_mut() = Err(e);
-                cx.stop_event_loop();
-                return;
-            }
-            if exit_on_close {
-                cx.on_window_closed(|cx| {
-                    if cx.windows().is_empty() {
-                        cx.stop_event_loop()
-                    }
-                })
-                .detach();
-            }
-            cx.spawn(async move |cx| {
-                loop {
-                    let frame = updates().await;
-                    let keep_running = cx.update(|cx| {
-                        if let Some(frame) = frame {
-                            match desktop.present(frame, cx) {
-                                Ok(()) => return true,
-                                Err(e) => *result.borrow_mut() = Err(e),
-                            }
-                        }
-                        for (_, window) in desktop.mounted.drain() {
-                            let _ = window.handle.update(cx, |_, w, _| w.remove_window());
-                        }
-                        cx.stop_event_loop();
-                        false
-                    });
-                    if !matches!(keep_running, Ok(true)) {
-                        break;
-                    }
+    let app = Application::new().with_assets(assets::Resources::new()?);
+    let event: Handler = Rc::new(RefCell::new(event));
+    if !exit_on_close {
+        let reopen = event.clone();
+        app.on_reopen(move |_| (reopen.borrow_mut())(WindowEvent::Reopen));
+        let quit = event.clone();
+        app.on_quit_request(move || (quit.borrow_mut())(WindowEvent::QuitRequested));
+    }
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        #[cfg(target_os = "macos")]
+        if !exit_on_close {
+            accessibility::install_application_menu();
+        }
+        let mut desktop = Desktop {
+            mounted: HashMap::new(),
+            event,
+            exit_on_close,
+        };
+        if let Err(e) = desktop.present(initial, cx) {
+            *result.borrow_mut() = Err(e);
+            cx.stop_event_loop();
+            return;
+        }
+        if exit_on_close {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.stop_event_loop()
                 }
             })
             .detach();
-        });
+        }
+        cx.spawn(async move |cx| {
+            loop {
+                let frame = updates().await;
+                let keep_running = cx.update(|cx| {
+                    if let Some(frame) = frame {
+                        match desktop.present(frame, cx) {
+                            Ok(()) => return true,
+                            Err(e) => *result.borrow_mut() = Err(e),
+                        }
+                    }
+                    for (_, window) in desktop.mounted.drain() {
+                        let _ = window.handle.update(cx, |_, w, _| w.remove_window());
+                    }
+                    cx.stop_event_loop();
+                    false
+                });
+                if !matches!(keep_running, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    });
     outcome.replace(Ok(()))
 }

@@ -15,6 +15,8 @@ impl Desktop {
         } else {
             212.
         };
+        let pad = if short { 12. } else { 16. };
+        let matrix_width = (u.env.width - 274. - 2. * pad - if wide { 182. } else { 0. }).max(1.);
         let year = u.env.resources.calendar_year(u.env.now);
         let start = year
             .as_ref()
@@ -69,25 +71,28 @@ impl Desktop {
                 format!("{total} / {}", days.len()),
             ),
         ] {
-            stats.push(
-                u.col(vec![
-                    u.reading(
-                        key,
-                        value,
-                        if wide { 20. } else { 14. },
-                        Weight::Semibold,
-                        u.p.ink,
-                    )
-                    .tooltip(exact),
-                    u.text(
-                        u.t(key),
-                        if wide { 13. } else { 11. },
-                        Weight::Regular,
-                        u.p.muted,
-                    ),
-                ])
-                .gap(0.),
-            )
+            let value = u
+                .reading(
+                    key,
+                    value,
+                    if wide { 20. } else { 14. },
+                    Weight::Semibold,
+                    u.p.ink,
+                )
+                .tooltip(exact);
+            let label = u.text(
+                u.t(key),
+                if wide { 13. } else { 11. },
+                Weight::Regular,
+                u.p.muted,
+            );
+            stats.push(if wide {
+                u.col(vec![value, label]).gap(0.)
+            } else {
+                u.col(vec![value.lines(1), label.lines(1).tooltip(u.t(key))])
+                    .gap(0.)
+                    .grow()
+            });
         }
         let title = title.height(24.);
         let mut left = vec![title];
@@ -96,11 +101,18 @@ impl Desktop {
             side.push(u.col(vec![]).fill(u.p.line).width(1.));
             side.push(u.col(stats).width(149.).gap(0.).justify(Justify::Between));
         } else {
-            let group = u.row(stats).gap(15.).justify(Justify::Between);
+            // A bounded two-line heading leaves all seven calendar rows room to draw.
+            // Reserve the count and year on the left unless they have their own row.
+            let width = if stacked {
+                matrix_width
+            } else {
+                (matrix_width - 192.).min(390.)
+            };
+            let group = u.row(stats).gap(15.).size(width, 38.);
             if stacked {
                 left.push(group)
             } else {
-                left = vec![u.row(vec![left.remove(0), group]).justify(Justify::Between)]
+                left = vec![u.row(vec![left.remove(0).grow(), group]).height(38.)]
             }
         }
         let months = if let Some(year) = &year {
@@ -181,8 +193,6 @@ impl Desktop {
             .collect();
         let matrix = u.row(grid).align(Align::Stretch).gap(0.).grow();
         left.push(u.col(vec![labels, matrix]).gap(0.).pad(0., 18.).grow());
-        let pad = if short { 12. } else { 16. };
-        let matrix_width = (u.env.width - 274. - 2. * pad - if wide { 182. } else { 0. }).max(1.);
         let mut columns = vec![
             u.col(left)
                 .gap(0.)

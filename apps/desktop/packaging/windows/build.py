@@ -12,7 +12,7 @@ ROOT = HERE.parents[3]
 
 
 def build(icon, destination):
-    if destination.exists() or destination.suffix.lower() != ".exe":
+    if destination.exists() or destination.is_symlink() or destination.suffix.lower() != ".exe":
         raise ValueError("Supply a new .exe destination")
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT
@@ -20,13 +20,23 @@ def build(icon, destination):
     version = next(
         p["version"] for p in json.loads(metadata)["packages"] if p["name"] == "openless-desktop"
     )
-    major, minor, patch = map(int, version.split("."))
+    release = json.loads((ROOT / "shared" / "version.json").read_text(encoding="utf-8"))
+    number, prerelease, _ = version.partition("-")
+    if prerelease and version != release["version"]:
+        raise ValueError("Prerelease version does not match shared/version.json")
+    revision = release["revision"] if version == release["version"] else 0
+    components = (*map(int, number.split(".")), revision)
+    if len(components) != 4 or any(not 0 <= part <= 65535 for part in components):
+        raise ValueError("Windows version components must be 16-bit unsigned integers")
+    numeric_version = ",".join(map(str, components))
     with tempfile.TemporaryDirectory() as scratch:
         stage = Path(scratch)
         shutil.copyfile(icon, stage / "OpenLess.ico")
+        for prompt in ("speech_role.md", "spoken_fidelity.md"):
+            shutil.copyfile(ROOT / "shared" / "prompts" / prompt, stage / prompt)
         resource = stage / "OpenLess.res"
         header = (
-            f"#define OPENLESS_VERSION {major},{minor},{patch},0\n"
+            f"#define OPENLESS_VERSION {numeric_version}\n"
             f'#define OPENLESS_VERSION_TEXT "{version}"\n'
         )
         (stage / "app.rc").write_text(header + (HERE / "OpenLess.rc").read_text(encoding="utf-8"))

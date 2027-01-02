@@ -340,6 +340,9 @@ impl Desktop {
                                     d.effects
                                         .push(Effect::SetLocale(saved.settings.language.clone()));
                                 }
+                                if d.startup_preferences.is_none() {
+                                    d.nav.groups = saved.settings.desktop.typography.sidebar_groups;
+                                }
                                 d.startup_preferences = Some(saved.clone());
                             }
                         },
@@ -349,7 +352,17 @@ impl Desktop {
                     || SnapshotRequest::Guide,
                     |d, p| {
                         if let Projection::Guide(v) = p {
-                            d.show_guide(v.clone())
+                            let previous = d.guide.left();
+                            d.show_guide(v.clone());
+                            if !previous
+                                && d.guide.left()
+                                && matches!(d.lifecycle, LifecycleState::AwaitingPermissions(_))
+                            {
+                                d.refresh(Feature::Knowledge);
+                                d.read_overview();
+                                d.read_unsaved();
+                                d.load_page();
+                            }
                         }
                     },
                 );

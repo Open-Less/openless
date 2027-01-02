@@ -1,6 +1,8 @@
 // The UI kit already embeds the PerMonitorV2 application manifest.
 #include <winver.h>
 1 ICON "OpenLess.ico"
+SPEECH_ROLE_PROMPT RCDATA "speech_role.md"
+SPOKEN_FIDELITY_PROMPT RCDATA "spoken_fidelity.md"
 1 VERSIONINFO
  FILEVERSION OPENLESS_VERSION
  PRODUCTVERSION OPENLESS_VERSION

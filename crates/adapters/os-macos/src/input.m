@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/hidsystem/ev_keymap.h>
 extern bool ol_key(unsigned short usage,bool pressed,bool modified);
+extern void ol_copy_gesture(void);
 static CFMachPortRef tap;
 static CFRunLoopSourceRef source;
 static CGEventRef handle(CGEventTapProxy proxy,CGEventType type,CGEventRef event,void *context) {
@@ -29,6 +30,8 @@ static CGEventRef handle(CGEventTapProxy proxy,CGEventType type,CGEventRef event
         down=(CGEventGetFlags(event)&masks[code-54])!=0;
     }
     const CGEventFlags modifiers=kCGEventFlagMaskShift|kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|kCGEventFlagMaskCommand|kCGEventFlagMaskSecondaryFn;
+    if (type==kCGEventKeyDown && code==8 && (CGEventGetFlags(event)&modifiers)==kCGEventFlagMaskCommand &&
+        !CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat)) ol_copy_gesture();
     return ol_key(hid[code],down,(CGEventGetFlags(event)&modifiers)!=0) ? NULL : event;
 }
 
@@ -39,10 +42,15 @@ bool ol_tap(bool enable) {
         return ok;
     }
     if (enable && !tap) {
+        if (!CGPreflightListenEventAccess()) return false;
         CGEventMask mask=CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp)|CGEventMaskBit(kCGEventFlagsChanged);
-        tap=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,kCGEventTapOptionDefault,mask,handle,NULL);
+        tap=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,AXIsProcessTrusted() ? kCGEventTapOptionDefault : kCGEventTapOptionListenOnly,mask,handle,NULL);
         if (!tap) return false;
         source=CFMachPortCreateRunLoopSource(NULL,tap,0);
+        if (!source) {
+            CFMachPortInvalidate(tap); CFRelease(tap); tap = NULL;
+            return false;
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
         CGEventTapEnable(tap,true);
     } else if(!enable && tap) {

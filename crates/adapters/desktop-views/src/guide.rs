@@ -14,6 +14,11 @@ pub(super) struct Guide {
     name: String,
 }
 impl Guide {
+    pub(super) fn left(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.dismissed && state.step.is_none())
+    }
     pub fn active(&self) -> bool {
         self.state.as_ref().is_some_and(|s| s.step.is_some())
     }

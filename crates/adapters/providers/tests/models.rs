@@ -242,6 +242,23 @@ async fn mirror_progress_relocation_and_lease_survive_handle_drop_and_restart() 
         .is_err()
     );
     assert_eq!(installed(&store).await, Some(old.clone()));
+    let picked = fixture.root.path().join("picked");
+    std::fs::create_dir(&picked).unwrap();
+    store.grant(LocationId(7), picked).unwrap();
+    assert!(
+        store
+            .grant(LocationId(7), fixture.root.path().to_owned())
+            .is_err()
+    );
+    apply(
+        &store,
+        LocalModelChange::Relocate {
+            destination: LocationId(7),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed(&store).await.unwrap().location, LocationId(7));
     apply(&store, relocate).await.unwrap();
     drop(store);
     let store = fixture.open();

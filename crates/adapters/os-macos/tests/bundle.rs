@@ -15,6 +15,11 @@ fn signed_bundle_requires_a_decodable_icon_and_rejects_tampering() {
         assert!(app.packaged && app.icon_available);
         if mode == "valid" {
             assert!(app.signed);
+            // A valid first launch can register even if SMAppService has no record yet.
+            assert_ne!(
+                block_on(StartupRegistration::status(&Installation)).unwrap(),
+                RegistrationStatus::Unsupported
+            );
         } else {
             assert!(!app.signed);
             assert_eq!(

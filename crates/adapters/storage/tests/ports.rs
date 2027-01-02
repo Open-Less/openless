@@ -2367,7 +2367,9 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
         let root = tempfile::tempdir().unwrap();
         let vault = Vault::default();
         fs::create_dir(root.path().join("recordings")).unwrap();
+        fs::create_dir_all(root.path().join("quick-notes/recordings")).unwrap();
         let mut rows = vec![];
+        let mut legacy_audio = vec![];
         for (key, source, error) in [
             ("note", "quick_note", None),
             ("speech", "voice", None),
@@ -2375,8 +2377,14 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
             ("active", "voice", Some("recording")),
             ("draft", "voice", Some("selectionProcessing")),
         ] {
+            let directory = if key == "note" {
+                "quick-notes/recordings"
+            } else {
+                "recordings"
+            };
+            let path = root.path().join(directory).join(format!("{key}.wav"));
             let mut wav = hound::WavWriter::create(
-                root.path().join(format!("recordings/{key}.wav")),
+                &path,
                 hound::WavSpec {
                     channels: 1,
                     sample_rate: 16000,
@@ -2385,8 +2393,10 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
                 },
             )
             .unwrap();
-            wav.write_sample(16384_i16).unwrap();
+            wav.write_sample(if key == "note" { 8192_i16 } else { 16384_i16 })
+                .unwrap();
             wav.finalize().unwrap();
+            legacy_audio.push((path.clone(), fs::read(path).unwrap()));
             rows.push(json!({"id":key,"source":source,"createdAt":"2020-01-01T00:00:00Z","rawTranscript":key,"finalText":key,"hasAudioRecording":true,"errorCode":error}));
         }
         fs::write(
@@ -2399,6 +2409,13 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
             serde_json::to_vec(&rows).unwrap(),
         )
         .unwrap();
+        #[cfg(unix)]
+        let linked_recording = {
+            let link = root.path().join("recordings/note.wav");
+            let target = root.path().join("recordings/speech.wav");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            (link, target)
+        };
         let store = vault.open(&root);
         store.migrate().await.unwrap();
         let loaded = store.search(history()).await.unwrap().items;
@@ -2413,6 +2430,9 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
             .unwrap()
             .recording
             .unwrap();
+        let mut speech = RecordingStore::read(&store, ordinary).await.unwrap();
+        assert_eq!(next(&mut speech).await.unwrap().unwrap().samples, [0.5]);
+        drop(speech);
         let mut n = 1;
         let mut id = || {
             n += 1;
@@ -2426,7 +2446,7 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
             Err(RecordingError::NotFound)
         ));
         let mut stream = RecordingStore::read(&store, audio).await.unwrap();
-        assert!(next(&mut stream).await.unwrap().is_ok());
+        assert_eq!(next(&mut stream).await.unwrap().unwrap().samples, [0.25]);
         drop(stream);
         service
             .prune(now, 1, Some(5), Some(1), &mut id)
@@ -2441,7 +2461,12 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
             let mut audio = RecordingStore::read(&store, row.recording.unwrap())
                 .await
                 .unwrap();
-            assert!(next(&mut audio).await.unwrap().is_ok());
+            let expected = if row.source == RecordSource::QuickNote {
+                0.25
+            } else {
+                0.5
+            };
+            assert_eq!(next(&mut audio).await.unwrap().unwrap().samples, [expected]);
         }
         History::new(&store, &store)
             .delete(&[(note.id, note.revision)], &mut id)
@@ -2452,6 +2477,14 @@ fn upgraded_quick_notes_and_pending_work_survive_normal_cleanup_and_restart() {
             Err(RecordingError::NotFound)
         ));
         assert!(HistoryStore::read(&store, note.id).await.unwrap().is_none());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(linked_recording.0).unwrap(),
+            linked_recording.1
+        );
+        for (path, bytes) in legacy_audio {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
     })
 }
 

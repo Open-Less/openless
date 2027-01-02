@@ -20,6 +20,9 @@ pub enum Mutation<F> {
 
 pub trait Editor: Send + Sync + 'static {
     type Focus: Clone + Send + Sync;
+    fn writable(&self, _focus: &Self::Focus) -> Result<bool, HostError> {
+        Err(HostError::Unsupported)
+    }
     fn capture(&self) -> Result<(Self::Focus, String), HostError>;
     /// Only retain the scoped application identity in a live permission check.
     fn target_access(&self, _focus: &Self::Focus) -> Result<Option<TargetAccess>, HostError> {
@@ -169,6 +172,9 @@ impl<E: Editor> ForegroundContext for Document<E> {
 impl<E: Editor> HostDocument for Document<E> {
     fn target_access(&self, target: TargetReceipt) -> Result<Option<TargetAccess>, HostError> {
         self.at_target(target, |editor, focus| editor.target_access(focus))
+    }
+    fn writable(&self, target: TargetReceipt) -> Result<bool, HostError> {
+        self.at_target(target, |editor, focus| editor.writable(focus))
     }
     fn selection(&self) -> BoxFuture<'_, Result<SelectionSnapshot, HostError>> {
         Box::pin(async {

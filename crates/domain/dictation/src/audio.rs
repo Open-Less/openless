@@ -234,7 +234,18 @@ impl Capture {
                 DspStage::Noise if settings.noise_reduction => {
                     let (id, host, _) = host.ok_or(AudioError::UnsupportedFormat)?;
                     let mut pcm = samples.iter().copied().map(dsp::pcm).collect::<Vec<_>>();
-                    host.filter(id, d.noise_reduction, d.noise_strength, &mut pcm)?;
+                    match host.filter(id, d.noise_reduction, d.noise_strength, &mut pcm) {
+                        // Keep the unmodified input when a migrated model is unavailable.
+                        Err(AudioError::UnsupportedFormat)
+                            if matches!(
+                                d.noise_reduction,
+                                NoiseAlgorithm::Rnnoise | NoiseAlgorithm::Purevox
+                            ) =>
+                        {
+                            continue;
+                        }
+                        result => result?,
+                    }
                     for (dest, s) in samples.iter_mut().zip(pcm) {
                         *dest = f32::from(s) / 32768.
                     }

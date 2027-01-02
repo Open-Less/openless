@@ -1,0 +1,37 @@
+[package]
+name = "openless-desktop-services"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-assist-contract = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-domain-lifecycle = { workspace = true }
+openless-domain-remote = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-remote-contract = { workspace = true }
+openless-values = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+if-addrs = { workspace = true }
+rand = { workspace = true }
+rcgen = { workspace = true }
+reqwest = { workspace = true }
+same-file = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+minisign = { workspace = true }

@@ -1,8 +1,10 @@
 use super::*;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
 use openless_history_contract::*;
 use openless_knowledge_contract::*;
 use openless_providers_contract::*;
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, io::Read, time::Duration};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 fn timestamp(s: &str) -> Option<i64> {
@@ -284,6 +286,75 @@ fn knowledge(src: &mut Legacy, prefs: &Value, root: &Path) -> KnowledgeState {
     }
     k
 }
+fn recording_dir(parent: &Dir, name: impl AsRef<Path>) -> Db<Option<Dir>> {
+    let name = name.as_ref();
+    match parent.symlink_metadata(name) {
+        Ok(meta) if meta.is_dir() => parent
+            .open_dir_nofollow(name)
+            .map(Some)
+            .map_err(|_| Failure::Invalid),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Failure::Invalid),
+    }
+}
+
+fn legacy_recording(root: &Path, key: &str) -> Db<Option<Vec<AudioFrame>>> {
+    if !key
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Ok(None);
+    }
+    let Some(name) = root.file_name() else {
+        return Ok(None);
+    };
+    let parent = root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = match Dir::open_ambient_dir(parent, cap_std::ambient_authority()) {
+        Ok(parent) => parent,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Failure::Invalid),
+    };
+    let Some(profile) = recording_dir(&parent, name)? else {
+        return Ok(None);
+    };
+
+    let filename = format!("{key}.wav");
+    'archive: for segments in [&["recordings"][..], &["quick-notes", "recordings"][..]] {
+        let mut dir = profile.try_clone().map_err(|_| Failure::Invalid)?;
+        for name in segments {
+            let Some(next) = recording_dir(&dir, name)? else {
+                continue 'archive;
+            };
+            dir = next;
+        }
+        match dir.symlink_metadata(&filename) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(Failure::Invalid),
+        }
+        let mut file = dir
+            .open_with(
+                &filename,
+                OpenOptions::new().read(true).follow(FollowSymlinks::No),
+            )
+            .map_err(|_| Failure::Invalid)?;
+        if !file.metadata().map_err(|_| Failure::Invalid)?.is_file() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|_| Failure::Invalid)?;
+        if let Some(frames) = recording::wav(&bytes) {
+            return Ok(Some(frames));
+        }
+    }
+    Ok(None)
+}
+
 fn recording(
     db: &Connection,
     root: &Path,
@@ -291,19 +362,7 @@ fn recording(
     id: RecordingId,
     src: &mut Legacy,
 ) -> Db<Option<RecordingId>> {
-    let dir = root.join("recordings");
-    if dir.is_symlink()
-        || !key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
-        src.count(Recordings, false);
-        return Ok(None);
-    }
-    let Some(frames) = source::file(&dir.join(format!("{key}.wav")))
-        .map_err(|_| Failure::Invalid)?
-        .and_then(|b| recording::wav(&b))
-    else {
+    let Some(frames) = legacy_recording(root, key)? else {
         src.count(Recordings, false);
         return Ok(None);
     };

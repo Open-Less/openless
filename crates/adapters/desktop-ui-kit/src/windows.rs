@@ -36,6 +36,9 @@ pub enum WindowEvent {
     /// A native close gesture. In run_windows the client decides whether to
     /// remove this identity, hide it, or keep its current draft visible.
     CloseRequested(Id),
+    /// The application owns the dismissal decision and final shutdown.
+    QuitRequested,
+    Reopen,
 }
 
 /// One main-thread event loop. Each frame replaces the visible set by stable window

@@ -179,6 +179,8 @@ fn main() -> Result<(), String> {
             WindowEvent::CloseRequested(id) => eprintln!("close requested {id}"),
             WindowEvent::Active(id, active) => eprintln!("active {id} {active}"),
             WindowEvent::Appearance(..) => (),
+            WindowEvent::QuitRequested => eprintln!("quit requested"),
+            WindowEvent::Reopen => eprintln!("reopened"),
         },
         async move || rx.next().await,
     );

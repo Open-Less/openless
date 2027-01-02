@@ -195,6 +195,14 @@ impl Core {
     pub fn gate(&self, command: &Command) -> Result<(), CommandError> {
         self.events.read(|s| match &s.lifecycle {
             LifecycleState::Running { .. } => Ok(()),
+            LifecycleState::MigrationFailed(_)
+                if matches!(
+                    command,
+                    Command::Lifecycle(LifecycleCommand::Dispatch(CliIntent::Quit))
+                ) =>
+            {
+                Ok(())
+            }
             LifecycleState::AwaitingPermissions(_) => match command {
                 Command::Dictation(
                     DictationCommand::Start { .. }

@@ -3,6 +3,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         for framework in [
             "AppKit",
+            "CoreAudio",
             "ImageIO",
             "CoreGraphics",
             "ApplicationServices",
@@ -20,6 +21,9 @@ fn main() {
             .flag("-mmacosx-version-min=14.0");
         for file in [
             "src/system.m",
+            "src/desktop.m",
+            "src/materials.m",
+            "src/updates.m",
             "src/editor.m",
             "src/input.m",
             "src/shell.m",

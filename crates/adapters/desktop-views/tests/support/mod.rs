@@ -185,6 +185,7 @@ impl Core {
             recovery_delivery: Mutex::new(None),
             expressions: Slot::new(vec![]),
             guide: Slot::new(GuideState {
+                dismissed: false,
                 service_channel: None,
                 steps: vec![],
                 done: vec![],
@@ -1043,6 +1044,9 @@ impl CoreFacade for Core {
 
 struct Labels(bool);
 impl Resources for Labels {
+    fn noise_filter_available(&self, algorithm: NoiseAlgorithm) -> bool {
+        matches!(algorithm, NoiseAlgorithm::Off | NoiseAlgorithm::Spectral)
+    }
     fn scoped_app_access(&self) -> bool {
         self.0
     }
@@ -1370,6 +1374,9 @@ impl Harness {
             .find(|c| c.name == name && matches!(c.role, Role::TextField | Role::ComboBox))
             .unwrap()
             .value
+    }
+    pub fn main_controls(&self) -> &[Control] {
+        &self.presentation.main.body
     }
     pub fn hover_day(&mut self) {
         let day = self

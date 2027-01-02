@@ -126,8 +126,10 @@ impl Desktop {
             ]),
             LifecycleState::ShuttingDown => u.col(vec![u.label("desktop.quit")]),
             _ if self.guide.active() => self.guide_view(u),
-            LifecycleState::AwaitingPermissions(list) => self.permission_gate(u, list),
-            LifecycleState::Running { .. } => {
+            LifecycleState::AwaitingPermissions(list) if !self.guide.left() => {
+                self.permission_gate(u, list)
+            }
+            LifecycleState::Running { .. } | LifecycleState::AwaitingPermissions(_) => {
                 let settings = self.nav.page == Page::Settings;
                 let sidebar = if settings {
                     self.settings_sidebar(u)

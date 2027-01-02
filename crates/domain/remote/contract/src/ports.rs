@@ -9,6 +9,11 @@ pub trait RemoteTransport: Send + Sync {
     fn status(&self) -> BoxFuture<'_, Result<RemoteService, RemoteError>>;
     fn revoke(&self, peer: openless_values::DeviceId) -> BoxFuture<'_, Result<(), RemoteError>>;
     fn incoming(&self) -> BoxStream<'static, Result<RemoteInput, RemoteError>>;
+    /// A disconnected session never authorizes an edit. Transports without a
+    /// per-device insertion preference use the desktop's ordinary policy.
+    fn insert_on_host(&self, _source: RemoteSession) -> Result<bool, RemoteError> {
+        Ok(true)
+    }
     fn send(&self, reply: RemoteReply) -> BoxFuture<'_, Result<(), RemoteError>>;
 }
 

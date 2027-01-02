@@ -74,6 +74,7 @@ impl Lifecycle {
             None
         };
         GuideState {
+            dismissed: self.guide.dismissed(),
             service_channel,
             steps,
             done,

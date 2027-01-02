@@ -237,6 +237,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "asn1-rs"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
+dependencies = [
+ "asn1-rs-derive",
+ "asn1-rs-impl",
+ "displaydoc",
+ "nom 7.1.3",
+ "num-traits",
+ "rusticata-macros",
+ "thiserror 2.0.31",
+ "time",
+]
+
+[[package]]
+name = "asn1-rs-derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
+]
+
+[[package]]
+name = "asn1-rs-impl"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -560,7 +599,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.8.0",
 ]
 
 [[package]]
@@ -568,6 +607,15 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bitflags"
@@ -1684,6 +1732,20 @@ dependencies = [
  "const-oid",
  "pem-rfc7468",
  "zeroize",
+]
+
+[[package]]
+name = "der-parser"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
+dependencies = [
+ "asn1-rs",
+ "displaydoc",
+ "nom 7.1.3",
+ "num-bigint",
+ "num-traits",
+ "rusticata-macros",
 ]
 
 [[package]]
@@ -3184,6 +3246,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3209,6 +3277,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -3384,6 +3453,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf39cc0423ee66021dc5eccface85580e4a001e0c5288bae8bea7ecb69225e90"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4796,6 +4875,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oid-registry"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
+dependencies = [
+ "asn1-rs",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4872,7 +4960,7 @@ dependencies = [
 
 [[package]]
 name = "openless-adapter-credentials"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "futures",
  "openless-credentials-contract",
@@ -4882,7 +4970,7 @@ dependencies = [
 
 [[package]]
 name = "openless-adapter-marketplace"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "http-body-util",
  "image",
@@ -4900,7 +4988,7 @@ dependencies = [
 
 [[package]]
 name = "openless-adapter-providers"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "base64 0.22.1",
  "bzip2 0.6.1",
@@ -4936,7 +5024,7 @@ dependencies = [
 
 [[package]]
 name = "openless-adapter-storage"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -4971,7 +5059,7 @@ dependencies = [
 
 [[package]]
 name = "openless-adapter-sync"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-adapter-credentials",
  "openless-credentials-contract",
@@ -4988,7 +5076,7 @@ dependencies = [
 
 [[package]]
 name = "openless-application"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -5019,7 +5107,7 @@ dependencies = [
 
 [[package]]
 name = "openless-assist-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-dictation-contract",
@@ -5029,7 +5117,7 @@ dependencies = [
 
 [[package]]
 name = "openless-ax-macos"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "cc",
  "raw-window-handle",
@@ -5037,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "openless-credentials-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-values",
  "serde",
@@ -5045,24 +5133,79 @@ dependencies = [
 
 [[package]]
 name = "openless-desktop"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
+ "futures",
+ "getrandom 0.4.4",
  "openless-adapter-credentials",
  "openless-adapter-marketplace",
  "openless-adapter-providers",
  "openless-adapter-storage",
  "openless-adapter-sync",
  "openless-application",
+ "openless-credentials-contract",
+ "openless-desktop-services",
  "openless-desktop-ui-kit",
  "openless-desktop-views",
+ "openless-dictation-contract",
+ "openless-domain-knowledge",
+ "openless-domain-lifecycle",
+ "openless-domain-remote",
+ "openless-history-contract",
+ "openless-knowledge-contract",
+ "openless-lifecycle-contract",
+ "openless-marketplace-contract",
  "openless-os-linux",
  "openless-os-macos",
  "openless-os-windows",
+ "openless-providers-contract",
+ "openless-values",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "openless-desktop-services"
+version = "2.0.5-Beta.5"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "if-addrs",
+ "minisign",
+ "openless-assist-contract",
+ "openless-credentials-contract",
+ "openless-dictation-contract",
+ "openless-domain-lifecycle",
+ "openless-domain-remote",
+ "openless-lifecycle-contract",
+ "openless-remote-contract",
+ "openless-values",
+ "rand 0.10.5",
+ "rcgen",
+ "reqwest",
+ "same-file",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
 name = "openless-desktop-ui-kit"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "futures",
  "gpui",
@@ -5080,7 +5223,7 @@ dependencies = [
 
 [[package]]
 name = "openless-desktop-views"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-desktop-ui-kit",
  "openless-facade",
@@ -5088,7 +5231,7 @@ dependencies = [
 
 [[package]]
 name = "openless-dictation-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-values",
  "serde",
@@ -5096,7 +5239,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-assist"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-assist-contract",
  "openless-dictation-contract",
@@ -5108,7 +5251,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-dictation"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-dictation-contract",
  "openless-providers-contract",
@@ -5120,7 +5263,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-history"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "futures",
  "openless-history-contract",
@@ -5130,7 +5273,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-knowledge"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "futures",
  "image",
@@ -5144,7 +5287,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-lifecycle"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "base64 0.22.1",
  "minisign",
@@ -5163,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-providers"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-providers-contract",
@@ -5174,7 +5317,7 @@ dependencies = [
 
 [[package]]
 name = "openless-domain-remote"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-remote-contract",
@@ -5185,7 +5328,7 @@ dependencies = [
 
 [[package]]
 name = "openless-facade"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-assist-contract",
  "openless-credentials-contract",
@@ -5202,7 +5345,7 @@ dependencies = [
 
 [[package]]
 name = "openless-history-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-dictation-contract",
  "openless-values",
@@ -5211,7 +5354,7 @@ dependencies = [
 
 [[package]]
 name = "openless-knowledge-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-values",
  "serde",
@@ -5219,7 +5362,7 @@ dependencies = [
 
 [[package]]
 name = "openless-lifecycle-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-assist-contract",
  "openless-dictation-contract",
@@ -5230,7 +5373,7 @@ dependencies = [
 
 [[package]]
 name = "openless-marketplace-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-knowledge-contract",
@@ -5239,7 +5382,7 @@ dependencies = [
 
 [[package]]
 name = "openless-os-common"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "cpal",
  "futures",
@@ -5257,7 +5400,7 @@ dependencies = [
 
 [[package]]
 name = "openless-os-linux"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "cpal",
  "dbus",
@@ -5273,23 +5416,28 @@ dependencies = [
 
 [[package]]
 name = "openless-os-macos"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "cc",
  "cpal",
+ "flate2",
  "futures",
+ "futures-timer",
+ "hound",
  "image",
  "openless-dictation-contract",
  "openless-lifecycle-contract",
  "openless-os-common",
  "openless-values",
+ "serde_json",
+ "tar",
  "tempfile",
  "url",
 ]
 
 [[package]]
 name = "openless-os-windows"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "cc",
  "cpal",
@@ -5304,7 +5452,7 @@ dependencies = [
 
 [[package]]
 name = "openless-providers-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-values",
@@ -5313,7 +5461,7 @@ dependencies = [
 
 [[package]]
 name = "openless-remote-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-values",
@@ -5322,7 +5470,7 @@ dependencies = [
 
 [[package]]
 name = "openless-sync-client"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "base64 0.22.1",
  "openless-sync-protocol",
@@ -5337,7 +5485,7 @@ dependencies = [
 
 [[package]]
 name = "openless-sync-contract"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "openless-credentials-contract",
  "openless-values",
@@ -5345,7 +5493,7 @@ dependencies = [
 
 [[package]]
 name = "openless-sync-protocol"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -5365,7 +5513,7 @@ dependencies = [
 
 [[package]]
 name = "openless-values"
-version = "0.1.0"
+version = "2.0.5-Beta.5"
 dependencies = [
  "serde",
 ]
@@ -6153,6 +6301,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcgen"
+version = "0.14.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
+dependencies = [
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "x509-parser",
+ "yasna",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6548,6 +6709,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom 7.1.3",
 ]
 
 [[package]]
@@ -7600,6 +7770,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 dependencies = [
  "futures-core",
+]
+
+[[package]]
+name = "synstructure"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -9556,6 +9737,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "x509-parser"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
+dependencies = [
+ "asn1-rs",
+ "data-encoding",
+ "der-parser",
+ "lazy_static",
+ "nom 7.1.3",
+ "oid-registry",
+ "ring",
+ "rusticata-macros",
+ "thiserror 2.0.31",
+ "time",
+]
+
+[[package]]
 name = "xattr"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9665,6 +9864,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yasna"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
+dependencies = [
+ "bit-vec 0.9.1",
+ "time",
+]
+
+[[package]]
 name = "yazi"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9701,7 +9910,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.15",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]
@@ -10011,7 +10220,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.15",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]

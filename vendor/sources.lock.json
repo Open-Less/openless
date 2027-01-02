@@ -36,7 +36,7 @@
     "git": "69e2130295c2649963eb639fc70b4f2ee8ea1624",
     "path": "crates/gpui",
     "archiveSha256": "979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707",
-    "treeSha256": "251b17fdec639d8f0223a82df724bf03198ac917347ca47c5317b9d58e08612f",
+    "treeSha256": "34fcd1787b572ad9bf5ade9622acec730d2ac7d49713a6c17f0932e37360e81d",
     "patches": [
       "Cargo.toml",
       "OPENLESS.md",

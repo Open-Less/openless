@@ -17,6 +17,7 @@ struct Entry {
     expanded: bool,
 }
 unsafe extern "C" {
+    fn ol_application_menu();
     fn ol_titlebar_drag(view: *mut c_void);
     fn ol_ax_create(
         view: *mut c_void,
@@ -25,6 +26,12 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn ol_ax_present(tree: *mut c_void, nodes: *const Entry, count: usize);
     fn ol_ax_release(tree: *mut c_void);
+}
+
+/// Install standard responder-chain actions on the application thread.
+pub fn install_application_menu() {
+    // AppKit enforces main-thread ownership in the bridge.
+    unsafe { ol_application_menu() };
 }
 
 /// Forward the original mouse-down event on the window's custom drag surface.

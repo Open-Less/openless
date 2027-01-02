@@ -92,7 +92,11 @@ unsafe fn build_classes() {
             );
             decl.add_method(
                 sel!(applicationShouldHandleReopen:hasVisibleWindows:),
-                should_handle_reopen as extern "C" fn(&mut Object, Sel, id, bool),
+                should_handle_reopen as extern "C" fn(&mut Object, Sel, id, bool) -> bool,
+            );
+            decl.add_method(
+                sel!(applicationShouldTerminate:),
+                should_terminate as extern "C" fn(&mut Object, Sel, id) -> NSUInteger,
             );
             decl.add_method(
                 sel!(applicationWillTerminate:),
@@ -166,6 +170,7 @@ pub(crate) struct MacPlatformState {
     text_hash_pasteboard_type: id,
     metadata_pasteboard_type: id,
     reopen: Option<Box<dyn FnMut()>>,
+    quit_request: Option<Box<dyn FnMut()>>,
     on_keyboard_layout_change: Option<Box<dyn FnMut()>>,
     quit: Option<Box<dyn FnMut()>>,
     menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
@@ -208,6 +213,7 @@ impl MacPlatform {
             text_hash_pasteboard_type: unsafe { ns_string("zed-text-hash") },
             metadata_pasteboard_type: unsafe { ns_string("zed-metadata") },
             reopen: None,
+            quit_request: None,
             quit: None,
             menu_command: None,
             validate_menu_command: None,
@@ -907,6 +913,10 @@ impl Platform for MacPlatform {
         self.0.lock().quit = Some(callback);
     }
 
+    fn on_quit_request(&self, callback: Box<dyn FnMut()>) {
+        self.0.lock().quit_request = Some(callback);
+    }
+
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().reopen = Some(callback);
     }
@@ -1408,11 +1418,10 @@ extern "C" fn will_finish_launching(_this: &mut Object, _: Sel, _: id) {
         //
         // Adapted from: https://github.com/ghostty-org/ghostty/pull/8625
         let name = ns_string("NSAutoFillHeuristicControllerEnabled");
-        let existing_value: id = msg_send![user_defaults, objectForKey: name];
-        if existing_value == nil {
-            let false_value: id = msg_send![class!(NSNumber), numberWithBool:false];
-            let _: () = msg_send![user_defaults, setObject: false_value forKey: name];
-        }
+        let false_value: id = msg_send![class!(NSNumber), numberWithBool:false];
+        let registration: id = msg_send![class!(NSDictionary),
+            dictionaryWithObject: false_value forKey: name];
+        let _: () = msg_send![user_defaults, registerDefaults: registration];
     }
 }
 
@@ -1453,7 +1462,7 @@ extern "C" fn did_finish_launching(this: &mut Object, _: Sel, _: id) {
     }
 }
 
-extern "C" fn should_handle_reopen(this: &mut Object, _: Sel, _: id, has_open_windows: bool) {
+extern "C" fn should_handle_reopen(this: &mut Object, _: Sel, _: id, has_open_windows: bool) -> bool {
     let has_main_window = if has_open_windows {
         unsafe {
             let app: id = msg_send![APP_CLASS, sharedApplication];
@@ -1470,8 +1479,23 @@ extern "C" fn should_handle_reopen(this: &mut Object, _: Sel, _: id, has_open_wi
             drop(lock);
             callback();
             platform.0.lock().reopen.get_or_insert(callback);
+            return false;
         }
     }
+    true
+}
+
+extern "C" fn should_terminate(this: &mut Object, _: Sel, _: id) -> NSUInteger {
+    let platform = unsafe { get_mac_platform(this) };
+    let request = platform.0.lock().quit_request.take();
+    if let Some(mut request) = request {
+        request();
+        platform.0.lock().quit_request.get_or_insert(request);
+        // NSTerminateCancel lets the editor continue after a cancelled dialog.
+        // The approved path ends run() through stop_event_loop without reentry.
+        return 0;
+    }
+    1 // NSTerminateNow for ordinary unguarded clients.
 }
 
 extern "C" fn will_terminate(this: &mut Object, _: Sel, _: id) {

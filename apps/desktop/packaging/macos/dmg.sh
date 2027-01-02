@@ -11,6 +11,7 @@ stage=$(mktemp -d "$(dirname "$2")/.openless.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/volume"
 ditto "$1" "$stage/volume/OpenLess.app"
+codesign --verify --deep --strict "$stage/volume/OpenLess.app"
 ln -s /Applications "$stage/volume/Applications"
 hdiutil create -volname OpenLess -fs HFS+ -format UDZO -srcfolder "$stage/volume" "$stage/OpenLess.dmg"
 hdiutil verify "$stage/OpenLess.dmg"

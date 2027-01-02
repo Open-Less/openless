@@ -46,6 +46,10 @@ impl Desktop {
     }
     pub(crate) fn animate_page(&self, control: Control) -> Control {
         let epoch = self.showcase.page;
+        // An inactive window may never receive the second frame of a fade-in.
+        if epoch == 0 {
+            return control;
+        }
         control.style(|l| l.motion = Some(MotionCue::new(MotionKind::Page, epoch)))
     }
     pub(crate) fn animate_row(&self, control: Control, index: usize) -> Control {

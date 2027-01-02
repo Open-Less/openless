@@ -63,7 +63,10 @@ impl Processor {
                 .settings
                 .as_ref()
                 .is_some_and(|p| p.capture.streaming_insert && !p.capture.insertion.at_cursor)
-            && self.session.as_ref().is_some_and(|s| s.purpose.delivery())
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| matches!(s.purpose, Purpose::Deliver))
             && self.core.ports.dictation.delivery.supports_continuation()
         {
             self.stream_part(id).await?;

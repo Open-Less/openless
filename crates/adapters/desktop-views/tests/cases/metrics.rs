@@ -1,8 +1,47 @@
 use super::*;
+use openless_desktop_ui_kit::{Control, Kind, MotionKind};
+
+fn page_entrance(controls: &[Control]) -> bool {
+    controls.iter().any(|control| {
+        control
+            .layout
+            .motion
+            .is_some_and(|cue| cue.kind == MotionKind::Page)
+            || matches!(&control.kind, Kind::Group(_, children) if page_entrance(children))
+    })
+}
+
+fn compact_stats(controls: &[Control]) -> usize {
+    let mut found = 0;
+    for control in controls {
+        if let Kind::Group(_, children) = &control.kind {
+            found += compact_stats(children);
+        } else if let Kind::Text(text) = &control.kind
+            && matches!(
+                control.label.as_str(),
+                "overview.activityActiveDays"
+                    | "overview.activityPeakDay"
+                    | "overview.activityDailyAverage"
+            )
+        {
+            assert!(
+                text.nowrap || text.clamp_lines == Some(1),
+                "annual summary wraps into the calendar: {}",
+                control.label
+            );
+            found += 1;
+        }
+    }
+    found
+}
 
 #[test]
 fn overview_distinguishes_today_from_the_period_and_archive_and_links_to_services() {
     let mut h = Harness::open();
+    assert!(
+        !page_entrance(h.main_controls()),
+        "the initial page must be fully visible on the first frame"
+    );
     h.see("overview.metricChars");
     h.see("12");
     h.see("overview.metricTotal");
@@ -15,6 +54,10 @@ fn overview_distinguishes_today_from_the_period_and_archive_and_links_to_service
     h.see("overview.metricAvg");
     h.click("overview.serviceHint.llm");
     h.see("settings.providers.pipelineModeLabel");
+    assert!(
+        page_entrance(h.main_controls()),
+        "subsequent navigation keeps its transition"
+    );
 }
 
 #[test]
@@ -40,6 +83,10 @@ fn translation_languages_and_usage_cache_are_independent() {
 #[test]
 fn day_navigation_pointer_seeking_and_dsp_slider_reach_their_controls() {
     let mut h = Harness::open();
+    for (width, height) in [(760., 620.), (900., 640.), (1060., 740.)] {
+        h.host(openless_desktop_views::HostEvent::Viewport { width, height });
+        assert_eq!(compact_stats(h.main_controls()), 3);
+    }
     h.hover_day();
     h.click("nav.history");
     h.click("history.playRecording");
@@ -56,6 +103,19 @@ fn day_navigation_pointer_seeking_and_dsp_slider_reach_their_controls() {
     h.click("shell.footer.settings");
     h.click("modal.sections.advanced");
     h.click("settings.advancedPages.voiceEnhancementTitle");
+    h.choose(
+        "settings.recording.dsp.noise",
+        "dsp.rnnoise (settings.recording.dsp.unavailable)",
+    );
+    h.choose(
+        "settings.recording.dsp.noise",
+        "dsp.purevox (settings.recording.dsp.unavailable)",
+    );
+    h.choose(
+        "settings.recording.dsp.noise",
+        "settings.recording.dsp.spectral",
+    );
+    h.expect(|c|matches!(c,Command::Lifecycle(LifecycleCommand::ProposeSettings{settings,..})if settings.capture.dsp.noise_reduction==NoiseAlgorithm::Spectral));
     h.seek_fraction("settings.recording.dsp.strength", 0.75);
     h.expect(|c|matches!(c,Command::Lifecycle(LifecycleCommand::ProposeSettings{settings,..})if settings.capture.dsp.noise_strength==75));
 }

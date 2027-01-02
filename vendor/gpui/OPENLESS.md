@@ -4,6 +4,9 @@ This is the desktop source of the Apache-2.0 `gpui` 0.2.2 crate. The SHA-256 of 
 The root workspace uses one path override for every desktop target. The manifest excludes examples and development dependencies. Native renderer sources, build scripts, shaders and the license are included.
 
 ## Local changes
+- Unfocused macOS popups without a titlebar use a borderless nonactivating panel, clear background and no window shadow. They decline key and main status. The existing display link updates mouse pass-through against the window-local input regions.
+- AppKit uses the registration domain for its autofill default. No preference is written during application launch.
+- An optional AppKit delegate callback defers termination while a multiwindow owner handles unsaved edits and drains work. Reopen returns the delegate's native BOOL result.
 - Imported from the audited tree at `8bc4fc47` (tree SHA-256 `a64e53acddf7750f119a70e08ddb4edc4b5579b01663dcb8f85e9063b840fd51`). Window input dispatch and its result are crate-private. The old benchmark export is unnecessary for the desktop kit.
 
 - macOS keeps the original key-down event through `doCommandBySelector:` so text services preserve the native autorepeat flag. Shortcut interpretation remains with the receiving window.

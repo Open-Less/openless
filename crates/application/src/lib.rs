@@ -154,7 +154,6 @@ pub async fn launch(
         core.worker(core.clone().assist_loop(requests));
         // Pairing must retire its protected PIN even during shutdown.
         core.worker(core.clone().remote_loop(messages));
-        core.background(core.clone().host_events());
         core.background(core.clone().schedule_sync());
         if let Err(error) = core.dispatch_initial(intent).await {
             core.startup_error(error)
@@ -179,6 +178,8 @@ pub async fn launch(
             }
         });
     }
+    // The host still needs to receive Quit when migration locks the profile.
+    core.background(core.clone().host_events());
     Ok(Some(handle))
 }
 

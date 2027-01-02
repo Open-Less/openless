@@ -23,6 +23,16 @@ async fn only_the_primary_migrates_and_failed_migration_never_exposes_the_profil
         app.accept(start()).await,
         Err(CommandError::Unavailable)
     ));
+    app.done(Lifecycle(LifecycleCommand::Dispatch(CliIntent::Quit)))
+        .await;
+    assert!(matches!(
+        app.view(SnapshotRequest::Lifecycle).await,
+        Projection::Lifecycle(LifecycleState::ShuttingDown)
+    ));
+    assert!(matches!(
+        app.0.snapshot(SnapshotRequest::Knowledge).await,
+        Err(QueryError::Unavailable)
+    ));
 }
 
 #[tokio::test]

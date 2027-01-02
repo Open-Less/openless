@@ -35,6 +35,13 @@ pub enum RemoteInput {
 }
 
 pub enum RemoteReply {
+    /// Private response, scoped to the original authenticated connection.
+    Completed {
+        source: RemoteSession,
+        text: String,
+        inserted: bool,
+    },
+    Failed(RemoteSession),
     Pairing {
         operation: OperationId,
         decision: PairingDecision,

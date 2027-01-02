@@ -416,6 +416,33 @@ impl Processor {
                 outcome
             }
             Purpose::Remote(_) | Purpose::Deliver => {
+                if let Purpose::Remote(source) = s.purpose {
+                    let receiver = &self.core.ports.assistance.remote;
+                    match receiver.insert_on_host(source) {
+                        Err(e) => {
+                            self.engine
+                                .command(DictationCommand::Cancel(id))
+                                .map_err(error)?;
+                            return Err(OperationError::Remote(e));
+                        }
+                        Ok(false) => {
+                            job.commit()?;
+                            self.engine
+                                .command(DictationCommand::Cancel(id))
+                                .map_err(error)?;
+                            receiver
+                                .send(openless_remote_contract::RemoteReply::Completed {
+                                    source,
+                                    text: text.clone(),
+                                    inserted: false,
+                                })
+                                .await
+                                .map_err(OperationError::Remote)?;
+                            return self.core.record(s.entry, text).await;
+                        }
+                        Ok(true) => {}
+                    }
+                }
                 let attached = s.has_materials();
                 if let Some(items) = &s.materials
                     && s.blocked_by.is_none()
@@ -537,6 +564,21 @@ impl Processor {
                     Flush::Uncertain => Err(OperationError::DeliveryUnknown),
                     Flush::Inserted(_) | Flush::Deferred => Err(InvalidInput),
                 };
+                if let Purpose::Remote(source) = s.purpose {
+                    let inserted = s.entry.row.delivery == Some(DeliveryStatus::Inserted);
+                    // A lost phone connection cannot invalidate a completed local edit.
+                    let _ = self
+                        .core
+                        .ports
+                        .assistance
+                        .remote
+                        .send(openless_remote_contract::RemoteReply::Completed {
+                            source,
+                            text: text.clone(),
+                            inserted,
+                        })
+                        .await;
+                }
                 self.core
                     .record_delivery(id, s.entry, text, delivered)
                     .await

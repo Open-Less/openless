@@ -226,6 +226,17 @@ impl Desktop {
     pub(super) fn dsp(&self, u: &Ui, p: &Preferences) -> Vec<Control> {
         let c = &p.capture;
         let v = &c.dsp;
+        let model = |algorithm, label: &str| {
+            let name = u.t(label);
+            if u.env.resources.noise_filter_available(algorithm) {
+                (Some(algorithm), name)
+            } else {
+                (
+                    None,
+                    format!("{name} ({})", u.t("settings.recording.dsp.unavailable")),
+                )
+            }
+        };
         let echo = u.card(vec![
             u.toggle(
                 "settings.recording.echoCancellationLabel",
@@ -253,25 +264,34 @@ impl Desktop {
                 c.noise_reduction,
                 |d, v| d.edit_preferences(move |p| p.capture.noise_reduction = v),
             ),
-            u.picker(
-                "settings.recording.dsp.noise",
-                vec![
-                    (NoiseAlgorithm::Off, u.t("settings.recording.dsp.off")),
-                    (
-                        NoiseAlgorithm::Spectral,
-                        u.t("settings.recording.dsp.spectral"),
-                    ),
-                    (NoiseAlgorithm::Rnnoise, u.t("dsp.rnnoise")),
-                    (NoiseAlgorithm::Purevox, u.t("dsp.purevox")),
-                ],
-                &v.noise_reduction,
-                |d, v| {
-                    d.edit_preferences(move |p| {
-                        p.capture.noise_reduction = v != NoiseAlgorithm::Off;
-                        p.capture.dsp.noise_reduction = v
-                    })
-                },
-            ),
+            {
+                let choices = [
+                    (NoiseAlgorithm::Off, "settings.recording.dsp.off"),
+                    (NoiseAlgorithm::Spectral, "settings.recording.dsp.spectral"),
+                    (NoiseAlgorithm::Rnnoise, "dsp.rnnoise"),
+                    (NoiseAlgorithm::Purevox, "dsp.purevox"),
+                ];
+                let selected = choices
+                    .iter()
+                    .position(|(algorithm, _)| *algorithm == v.noise_reduction);
+                u.choice(
+                    "settings.recording.dsp.noise",
+                    "settings.recording.dsp.noise",
+                    choices
+                        .into_iter()
+                        .map(|(a, label)| model(a, label))
+                        .collect(),
+                    selected,
+                    |d, choice| {
+                        if let Some(algorithm) = choice {
+                            d.edit_preferences(move |p| {
+                                p.capture.noise_reduction = algorithm != NoiseAlgorithm::Off;
+                                p.capture.dsp.noise_reduction = algorithm
+                            })
+                        }
+                    },
+                )
+            },
             slider(
                 u,
                 "settings.recording.dsp.strength",

@@ -44,3 +44,18 @@ pub use shell::*;
 mod history_preview;
 #[cfg(target_os = "macos")]
 pub use history_preview::history_heic_preview;
+#[cfg(target_os = "macos")]
+mod desktop;
+#[cfg(target_os = "macos")]
+pub use desktop::*;
+#[cfg(target_os = "macos")]
+mod capture;
+#[cfg(target_os = "macos")]
+pub use capture::*;
+pub use openless_os_common::{Shell, UiEffect, UiRequest, notification_text, tray_status};
+#[cfg(target_os = "macos")]
+mod updates;
+#[cfg(target_os = "macos")]
+pub use updates::{UPDATE_TARGET, install_update};
+#[cfg(target_os = "macos")]
+mod materials;

@@ -37,9 +37,10 @@ impl Core {
         let stores = &self.ports.storage;
         let local = &self.ports.inference.models;
         if !matches!(request, Lifecycle)
-            && self
-                .events
-                .read(|s| matches!(s.lifecycle, LifecycleState::MigrationFailed(_)))
+            && self.events.read(|s| {
+                matches!(s.lifecycle, LifecycleState::MigrationFailed(_))
+                    || (s.saved.is_none() && matches!(s.lifecycle, LifecycleState::ShuttingDown))
+            })
         {
             return Err(Unavailable);
         }

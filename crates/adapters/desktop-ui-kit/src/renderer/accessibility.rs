@@ -9,6 +9,8 @@ use gpui::{
     Pixels,
 };
 
+pub(super) use ax::install_application_menu;
+
 pub(super) fn drag_titlebar(window: &Window) {
     ax::drag_titlebar(window)
 }

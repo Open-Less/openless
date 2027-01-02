@@ -40,13 +40,16 @@ int ol_login(int enable) {
         if (identity(NULL)!=7) return 3;
         SMAppService *app = SMAppService.mainAppService;
         NSError *error = nil;
-        if (enable==1 && app.status==SMAppServiceStatusNotRegistered &&
+        SMAppServiceStatus initial = app.status;
+        // A valid main bundle can have no record until its first registration.
+        if (enable==1 && (initial==SMAppServiceStatusNotRegistered || initial==SMAppServiceStatusNotFound) &&
             ![app registerAndReturnError:&error] && app.status!=SMAppServiceStatusRequiresApproval) return -1;
-        if (enable==0 && (app.status==SMAppServiceStatusEnabled || app.status==SMAppServiceStatusRequiresApproval) &&
+        if (enable==0 && (initial==SMAppServiceStatusEnabled || initial==SMAppServiceStatusRequiresApproval) &&
             ![app unregisterAndReturnError:&error]) return -1;
         switch (app.status) {
           case SMAppServiceStatusEnabled: return 1;
           case SMAppServiceStatusNotRegistered: return 0;
+          case SMAppServiceStatusNotFound: return enable==1 ? -1 : 4;
           case SMAppServiceStatusRequiresApproval: return 2;
           default: return 3;
         }
@@ -63,7 +66,8 @@ void *ol_defaults(const char *domain,const char *key,const void *bytes,size_t n,
             *len=1;
             return NULL;
         }
-        NSData *value = [defaults dataForKey:@(key)];
+        NSData *value = [defaults persistentDomainForName:@(domain)][@(key)];
+        if (value && ![value isKindOfClass:NSData.class]) { *len=SIZE_MAX; return NULL; }
         if (!value) return NULL;
         *len=value.length;
         void *result = malloc(MAX(*len,1));
@@ -131,5 +135,16 @@ int ol_permission(int kind,bool request) {
         }
         if (request && anchor) ol_open([@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:anchor].UTF8String,false);
         return status;
+    }
+}
+
+bool ol_isolate(void) {
+    @autoreleasepool {
+        // Security's process-wide switch also applies to the Keychain Services
+        // calls made by keyring. An isolated launch must never request user consent.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        return SecKeychainSetUserInteractionAllowed(false) == errSecSuccess;
+#pragma clang diagnostic pop
     }
 }

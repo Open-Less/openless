@@ -11,6 +11,13 @@ openless-lifecycle-contract = { workspace = true }
 openless-values = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+futures = { workspace = true }
+futures-timer = { workspace = true }
+serde_json = { workspace = true }
+hound = { workspace = true }
+tempfile = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
 cpal = { workspace = true }
 url = { workspace = true }
 

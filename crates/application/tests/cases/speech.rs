@@ -8,6 +8,15 @@ async fn permission_gate_failover_route_learning_history_and_reprocessing() {
     assert!(
         matches!(app.view(SnapshotRequest::Lifecycle).await,Projection::Lifecycle(LifecycleState::AwaitingPermissions(missing)) if missing.contains(&Permission::Microphone))
     );
+    app.done(Lifecycle(LifecycleCommand::DismissGuide)).await;
+    assert!(matches!(
+        app.view(SnapshotRequest::Guide).await,
+        Projection::Guide(GuideState {
+            step: None,
+            dismissed: true,
+            ..
+        })
+    ));
     assert!(matches!(
         app.accept(start()).await,
         Err(CommandError::PermissionDenied)

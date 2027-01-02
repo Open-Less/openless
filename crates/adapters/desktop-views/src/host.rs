@@ -29,6 +29,12 @@ pub struct CalendarYear {
     pub day_count: usize,
 }
 pub trait Resources {
+    fn noise_filter_available(
+        &self,
+        _algorithm: openless_facade::dictation::NoiseAlgorithm,
+    ) -> bool {
+        true
+    }
     /// Logical work area available at the suggestion anchor and OS text scale.
     fn suggestion_space(&self) -> Option<([f32; 2], f32)> {
         None

@@ -176,8 +176,21 @@ impl Speech {
         if !matches!(purpose, Purpose::Remote(_)) {
             self.suspended = false
         }
-        let cursor = self.core.cursor_consent();
-        let binding = if purpose.delivery() {
+        // Remote speech may target the caret but may not include local ambient text.
+        let cursor = matches!(purpose, Purpose::Deliver)
+            .then(|| self.core.cursor_consent())
+            .flatten();
+        let insert = match purpose {
+            Purpose::Remote(source) => self
+                .core
+                .ports
+                .assistance
+                .remote
+                .insert_on_host(source)
+                .map_err(OperationError::Remote)?,
+            _ => purpose.delivery(),
+        };
+        let binding = if insert {
             crate::document::Grant::acquire(&self.core).await.ok()
         } else {
             None
@@ -450,6 +463,15 @@ impl Speech {
                 .active
                 .engine
                 .command(DictationCommand::Cancel(session));
+        }
+        if let Some(Purpose::Remote(source)) = session.as_ref().map(|s| &s.purpose) {
+            let _ = self
+                .core
+                .ports
+                .assistance
+                .remote
+                .send(openless_remote_contract::RemoteReply::Failed(*source))
+                .await;
         }
         if let Some(s) = session
             && matches!(s.purpose, Purpose::Assist(_))

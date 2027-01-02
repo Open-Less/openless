@@ -70,10 +70,13 @@ impl Desktop {
                 }
             }
         } else if !self.guide.active()
-            && matches!(
+            && (matches!(
                 self.lifecycle,
                 openless_facade::lifecycle::LifecycleState::Running { .. }
-            )
+            ) || matches!(
+                self.lifecycle,
+                openless_facade::lifecycle::LifecycleState::AwaitingPermissions(_)
+            ) && self.guide.left())
         {
             self.commands.extend((1..=9).map(Navigate));
             self.commands.extend([Usage, Gallery, MotionTuning]);

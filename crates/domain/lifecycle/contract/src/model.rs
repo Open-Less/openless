@@ -109,6 +109,8 @@ pub enum GuideAction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuideState {
+    /// The user chose to leave or completed the guide. No device permission is implied.
+    pub dismissed: bool,
     pub service_channel: Option<openless_values::ChannelId>,
     pub steps: Vec<GuideStep>,
     pub done: Vec<GuideStep>,

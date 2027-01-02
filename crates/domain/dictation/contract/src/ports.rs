@@ -44,6 +44,10 @@ pub trait HostDocument: Send + Sync {
     fn target_access(&self, _target: TargetReceipt) -> Result<Option<TargetAccess>, HostError> {
         Ok(None)
     }
+    /// Query the captured field without changing its selection or contents.
+    fn writable(&self, _target: TargetReceipt) -> Result<bool, HostError> {
+        Err(HostError::Unsupported)
+    }
     fn selection(&self) -> BoxFuture<'_, Result<SelectionSnapshot, HostError>>;
     /// End observation immediately on focus or document loss.
     fn observe(&self, edit: EditReceipt) -> BoxStream<'static, Result<EditObservation, HostError>>;

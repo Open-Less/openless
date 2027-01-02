@@ -224,6 +224,10 @@ impl Guide {
             .map_or(Welcome, |p| p.step)
     }
 
+    pub fn dismissed(&self) -> bool {
+        self.record.dismissed || self.record.finished
+    }
+
     pub fn pending(&self) -> bool {
         self.record
             .guide_progress

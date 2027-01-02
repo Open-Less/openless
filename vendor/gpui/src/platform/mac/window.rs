@@ -285,11 +285,11 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
 
         decl.add_method(
             sel!(canBecomeMainWindow),
-            yes as extern "C" fn(&Object, Sel) -> BOOL,
+            can_take_focus as extern "C" fn(&Object, Sel) -> BOOL,
         );
         decl.add_method(
             sel!(canBecomeKeyWindow),
-            yes as extern "C" fn(&Object, Sel) -> BOOL,
+            can_take_focus as extern "C" fn(&Object, Sel) -> BOOL,
         );
         decl.add_method(
             sel!(windowDidResize:),
@@ -391,6 +391,7 @@ struct MacWindowState {
     native_window: id,
     native_view: NonNull<Object>,
     blurred_view: Option<id>,
+    overlay_regions: Option<Vec<[f32; 4]>>,
     display_link: Option<DisplayLink>,
     renderer: renderer::Renderer,
     disposed: bool,
@@ -423,6 +424,33 @@ struct MacWindowState {
 }
 
 impl MacWindowState {
+    // A pass-through panel gets no mouse-moved events. Recheck its local
+    // pointer on the existing main-thread display link, even while inactive.
+    fn update_overlay_input(&self) {
+        let Some(regions) = &self.overlay_regions else {
+            return;
+        };
+        if self.disposed {
+            return;
+        }
+        unsafe {
+            let window = self.native_window;
+            let hit = !regions.is_empty() && {
+                let p = convert_mouse_position(
+                    window.mouseLocationOutsideOfEventStream(),
+                    self.content_size().height,
+                );
+                regions.iter().any(|&[x, y, width, height]| {
+                    p.x >= px(x) && p.x < px(x + width) && p.y >= px(y) && p.y < px(y + height)
+                })
+            };
+            let ignores: BOOL = msg_send![window, ignoresMouseEvents];
+            if ignores != (!hit).to_objc() {
+                let _: () = msg_send![window, setIgnoresMouseEvents: (!hit).to_objc()];
+            }
+        }
+    }
+
     fn move_traffic_light(&self) {
         if let Some(traffic_light_position) = self.traffic_light_position {
             if self.is_fullscreen() {
@@ -600,8 +628,13 @@ impl MacWindow {
                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: NO];
             }
 
+            let overlay = kind == WindowKind::PopUp && !focus && titlebar.is_none();
             let mut style_mask;
-            if let Some(titlebar) = titlebar.as_ref() {
+            if overlay {
+                // Borderless is the zero mask. Titled full-size panels retain
+                // an AppKit frame around the transparent part of the overlay.
+                style_mask = NSWindowStyleMask::NSBorderlessWindowMask;
+            } else if let Some(titlebar) = titlebar.as_ref() {
                 style_mask =
                     NSWindowStyleMask::NSClosableWindowMask | NSWindowStyleMask::NSTitledWindowMask;
 
@@ -671,6 +704,13 @@ impl MacWindow {
                 target_screen,
             );
             assert!(!native_window.is_null());
+            if overlay {
+                let _: () = msg_send![native_window, setHasShadow: NO];
+                let _: () = msg_send![native_window, setHidesOnDeactivate: NO];
+                let _: () = msg_send![native_window, setIgnoresMouseEvents: YES];
+                native_window.setOpaque_(NO);
+                native_window.setBackgroundColor_(msg_send![class!(NSColor), clearColor]);
+            }
             let () = msg_send![
                 native_window,
                 registerForDraggedTypes:
@@ -692,13 +732,14 @@ impl MacWindow {
                 native_window,
                 native_view: NonNull::new_unchecked(native_view),
                 blurred_view: None,
+                overlay_regions: overlay.then(Vec::new),
                 display_link: None,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
                     native_view as *mut _,
                     bounds.size.map(|pixels| pixels.0),
-                    false,
+                    overlay,
                 ),
                 disposed: false,
                 request_frame_callback: None,
@@ -758,7 +799,7 @@ impl MacWindow {
                 });
             }
 
-            if titlebar.is_none_or(|titlebar| titlebar.appears_transparent) {
+            if !overlay && titlebar.is_none_or(|titlebar| titlebar.appears_transparent) {
                 native_window.setTitlebarAppearsTransparent_(YES);
                 native_window.setTitleVisibility_(NSWindowTitleVisibility::NSWindowTitleHidden);
             }
@@ -1263,8 +1304,22 @@ impl PlatformWindow for MacWindow {
 
     fn set_app_id(&mut self, _app_id: &str) {}
 
+    fn set_input_regions(&self, regions: &[[f32; 4]]) {
+        let mut state = self.0.lock();
+        if let Some(current) = &mut state.overlay_regions {
+            current.clear();
+            current.extend_from_slice(regions);
+            state.update_overlay_input();
+        }
+    }
+
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         let mut this = self.0.as_ref().lock();
+        if this.overlay_regions.is_some() {
+            // Keep the clear background installed before the panel was ordered.
+            this.renderer.update_transparency(true);
+            return;
+        }
 
         let opaque = background_appearance == WindowBackgroundAppearance::Opaque;
         this.renderer.update_transparency(!opaque);
@@ -1611,8 +1666,9 @@ unsafe fn drop_window_state(object: &Object) {
     }
 }
 
-extern "C" fn yes(_: &Object, _: Sel) -> BOOL {
-    YES
+extern "C" fn can_take_focus(this: &Object, _: Sel) -> BOOL {
+    let style: NSWindowStyleMask = unsafe { msg_send![this, styleMask] };
+    (style != NSWindowStyleMaskNonactivatingPanel).to_objc()
 }
 
 extern "C" fn dealloc_window(this: &Object, _: Sel) {
@@ -2170,6 +2226,7 @@ unsafe extern "C" fn step(view: *mut c_void) {
     let view = view as id;
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
+    lock.update_overlay_input();
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         drop(lock);

@@ -1,7 +1,7 @@
 use super::system::take;
 use openless_dictation_contract::*;
 use openless_os_common::{Document, Editor, Mutation};
-use openless_values::BoxFuture;
+use openless_values::{BoxFuture, BoxStream, SessionId};
 use std::{
     ffi::{CString, c_char, c_void},
     ptr::null_mut,
@@ -18,6 +18,8 @@ unsafe extern "C" {
     fn ol_scene(focus: *mut c_void, domain: *mut *mut c_char, terminal: *mut bool) -> *mut c_char;
     fn ol_icon(focus: *mut c_void, len: *mut usize) -> *mut u8;
     fn ol_observed(focus: *mut c_void) -> *mut c_char;
+    fn ol_writable(focus: *mut c_void) -> i32;
+    fn ol_enter(focus: *mut c_void, sequence: u64) -> bool;
     fn ol_copy(text: *const c_char) -> bool;
     fn ol_replace(focus: *mut c_void, text: *const c_char, next: *mut *mut c_void) -> i32;
     fn free(data: *mut c_void);
@@ -71,6 +73,13 @@ impl Editor for Accessibility {
             ol_target_access(bundle.as_ptr())
         })))
     }
+    fn writable(&self, focus: &Self::Focus) -> Result<bool, HostError> {
+        match unsafe { ol_writable(focus.0) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(HostError::StaleReceipt),
+        }
+    }
     fn continuation(&self, edit: &Self::Focus) -> Result<Self::Focus, HostError> {
         let next = unsafe { ol_continuation(edit.0) };
         if next.is_null() {
@@ -79,6 +88,9 @@ impl Editor for Accessibility {
         Ok(Arc::new(Focus(next)))
     }
     fn capture(&self) -> Result<(Self::Focus, String), HostError> {
+        if crate::isolated() {
+            return Err(HostError::PermissionDenied);
+        }
         let mut selected = null_mut();
         let focus = unsafe { ol_capture(&mut selected) };
         if focus.is_null() {
@@ -114,17 +126,83 @@ impl Editor for Accessibility {
             },
         )
     }
+    fn replace_materials(
+        &self,
+        target: &Self::Focus,
+        session: SessionId,
+        parts: &[DeliveryPart],
+    ) -> Result<Mutation<Self::Focus>, HostError> {
+        if parts.iter().all(|p| matches!(p, DeliveryPart::Text(_))) {
+            let text = parts
+                .iter()
+                .filter_map(|part| match part {
+                    DeliveryPart::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            return self.replace(target, &text);
+        }
+        Ok(match crate::materials::mixed(target.0, session, parts)? {
+            0 => Mutation::Changed,
+            -1 => Mutation::Rejected,
+            _ => Mutation::Uncertain,
+        })
+    }
     fn observed(&self, target: &Self::Focus) -> Result<String, HostError> {
         take(unsafe { ol_observed(target.0) }).ok_or(HostError::StaleReceipt)
     }
 }
 impl Clipboard for Accessibility {
+    fn references(
+        &self,
+        session: SessionId,
+    ) -> Option<BoxStream<'static, Result<UserCopy, HostError>>> {
+        crate::materials::references(session)
+    }
+    fn material_image(
+        &self,
+        session: SessionId,
+        id: MaterialId,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, HostError>> {
+        Box::pin(async move { Ok(crate::materials::image(session, id)) })
+    }
+    fn release_references(&self, session: SessionId) {
+        crate::materials::release(session)
+    }
+
     fn copy(&self, text: String) -> BoxFuture<'_, Result<(), HostError>> {
         Box::pin(async move {
+            if crate::isolated() {
+                return Err(HostError::PermissionDenied);
+            }
             let value = CString::new(text).map_err(|_| HostError::Unsupported)?;
             unsafe { ol_copy(value.as_ptr()) }
                 .then_some(())
                 .ok_or(HostError::Unavailable)
         })
     }
+}
+pub(crate) async fn auto_enter(
+    document: &Document<Accessibility>,
+    edit: EditReceipt,
+    delay: u32,
+) -> Result<(), AudioError> {
+    let target = document
+        .continuation(edit)
+        .await
+        .map_err(|_| AudioError::Interrupted)?;
+    let sequence = unsafe { ol_input_count() };
+    if delay > 0 {
+        futures_timer::Delay::new(std::time::Duration::from_millis(delay.into())).await;
+    }
+    document
+        .at_target(target, |_, s| {
+            unsafe { ol_enter(s.0, sequence) }
+                .then_some(())
+                .ok_or(HostError::StaleReceipt)
+        })
+        .map_err(|_| AudioError::Interrupted)
+}
+unsafe extern "C" {
+    fn ol_input_count() -> u64;
 }

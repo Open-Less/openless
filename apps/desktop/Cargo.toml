@@ -5,6 +5,20 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+openless-desktop-services = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+getrandom = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-domain-knowledge = { workspace = true }
+openless-knowledge-contract = { workspace = true }
+openless-domain-lifecycle = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-domain-remote = { workspace = true }
+openless-dictation-contract = { workspace = true }
 openless-adapter-credentials = { workspace = true }
 openless-adapter-marketplace = { workspace = true }
 openless-adapter-providers = { workspace = true }
@@ -22,3 +36,12 @@ openless-os-windows = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 openless-os-linux = { workspace = true }
+
+[dev-dependencies]
+openless-marketplace-contract = { workspace = true }
+openless-providers-contract = { workspace = true }
+openless-history-contract = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+openless-values = { workspace = true }
+tokio-tungstenite = { workspace = true }
