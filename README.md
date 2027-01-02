@@ -20,6 +20,8 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/Open-Less/openless/releases/latest"><strong>Download</strong></a>
   &nbsp;·&nbsp;
+  <a href="USAGE.md"><strong>User Guide</strong></a>
+  &nbsp;·&nbsp;
   <a href="docs/architecture.md"><strong>Architecture &amp; Platforms</strong></a>
   &nbsp;·&nbsp;
   <a href="README.md">English</a>
@@ -48,7 +50,7 @@
 </p>
 
 <p align="center">
-  QQ Group 1&nbsp; <strong>1078960553</strong> (full) &nbsp;·&nbsp; QQ Group 2&nbsp; <strong>1095794054</strong>
+  QQ Group 1&nbsp; <strong>1078960553</strong> &nbsp;·&nbsp; QQ Group 2&nbsp; <strong>1095794054</strong>
 </p>
 
 ---
@@ -219,7 +221,9 @@ Get running in three steps:
 
 1. **Download & Install**: Grab the installer for your OS from [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) or follow the [Online Install Guide](https://openless.top/en/docs/installation/) (Homebrew cask is also available on macOS).
 2. **Choose Speech & Model Services**: Enter your preferred ASR/LLM API key or pick a local offline engine — see the [Online Setup Guide](https://openless.top/en/docs/setup/).
-3. **Set a Hotkey & Talk**: Grant microphone and input permissions, bind a comfortable hotkey, place your cursor in any text field, and start speaking.
+3. **Dictate a sentence.** Grant microphone and input permissions, then place the cursor in a blank document. Hold the hotkey while speaking and release it to finish, or press it once to start and again to stop in toggle mode. Check that the text appears at the cursor.
+
+**Using a Windows tablet without a keyboard?** [OpenLess Dock](https://github.com/Open-Less/openless-dock) adds floating buttons for dictation, Backspace, and Enter. Follow the [touchscreen guide](USAGE.md#windows-touchscreen-dictation).
 
 ### Useful Docs
 

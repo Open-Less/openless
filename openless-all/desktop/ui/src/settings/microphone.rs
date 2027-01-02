@@ -1,14 +1,21 @@
 use crate::{shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::PermissionState;
+use openless_core::{MicrophoneDevice, PermissionState};
 
 #[derive(Default)]
 pub(super) struct Microphone {
     generation: u64,
-    devices: Vec<String>,
-    permission: Option<PermissionState>,
-    loading: bool,
-    load_error: Option<SharedString>,
+    pub(super) devices: Vec<MicrophoneDevice>,
+    pub(super) permission: Option<PermissionState>,
+    pub(super) loading: bool,
+    pub(super) load_error: Option<SharedString>,
+}
+
+pub(super) fn permission_allows_device_list(permission: PermissionState) -> bool {
+    matches!(
+        permission,
+        PermissionState::Granted | PermissionState::Unsupported
+    ) || (cfg!(target_os = "linux") && permission == PermissionState::Unknown)
 }
 
 impl Workspace {
@@ -22,15 +29,8 @@ impl Workspace {
             async move {
                 let api = &core.services().platform;
                 let permission = api.microphone_permission().await?.microphone;
-                let devices = if matches!(
-                    permission,
-                    PermissionState::Granted | PermissionState::Unsupported
-                ) {
-                    api.microphone_devices()
-                        .await?
-                        .into_iter()
-                        .map(|device| device.name)
-                        .collect()
+                let devices = if permission_allows_device_list(permission) {
+                    api.microphone_devices().await?
                 } else {
                     Vec::new()
                 };
@@ -63,14 +63,11 @@ impl Workspace {
     pub(super) fn microphone_row(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let mic = &self.settings.mic;
-        let permitted = matches!(
-            mic.permission,
-            Some(PermissionState::Granted | PermissionState::Unsupported)
-        );
+        let permitted = mic.permission.is_some_and(permission_allows_device_list);
         let pending = mic.loading && mic.permission.is_none();
         let control = if permitted {
             let current = self.prefs.microphone_device_name.clone();
-            let has_current = !current.is_empty() && mic.devices.contains(&current);
+            let has_current = !current.is_empty() && mic.devices.iter().any(|d| d.name == current);
             let default_label = self.t("settings.recording.microphoneDefault");
             let selected_label = if has_current {
                 SharedString::from(current.clone())
@@ -81,10 +78,10 @@ impl Workspace {
             entries.extend(
                 mic.devices
                     .iter()
-                    .map(|name| (SharedString::from(name.clone()), name == &current)),
+                    .map(|device| (SharedString::from(device.name.clone()), device.name == current)),
             );
             let names: Vec<String> = std::iter::once(String::new())
-                .chain(mic.devices.iter().cloned())
+                .chain(mic.devices.iter().map(|device| device.name.clone()))
                 .collect();
             self.picker_select(
                 "microphone-device".into(),
@@ -175,6 +172,28 @@ impl Workspace {
                 "settings.recording.microphoneDesc",
                 actions,
             ))
+            .child(crate::motion::Disclosure {
+                id: "smart-mic-recording-banner".into(),
+                body: self.prefs.smart_microphone_enabled.then(|| {
+                    row()
+                        .w_full()
+                        .mt(dp(8.))
+                        .p(dp(12.))
+                        .gap(dp(10.))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .bg(p.subtle)
+                        .child(
+                            paragraph(self.t("settings.smartMic.recordingBanner"), 12.5, p.text)
+                                .flex_1(),
+                        )
+                        .child(
+                            p.button("open-smart-mic", self.t("settings.smartMic.manageLink"))
+                                .on_press(self.click(cx, |s, _, cx| {
+                                    s.route_settings("advanced", "smartMicrophone", cx)
+                                })),
+                        )
+                }),
+            })
             .child(crate::motion::Disclosure {
                 id: "mic-load-error".into(),
                 body: mic.load_error.clone().map(|err| {

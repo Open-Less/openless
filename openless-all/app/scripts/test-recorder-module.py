@@ -43,6 +43,8 @@ uuid = { version = "1", features = ["v4"] }
 issue-1266-diagnostics = []
 [target.'cfg(target_os = "macos")'.dependencies]
 coreaudio-sys = "0.2"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 [build-dependencies]
 cc = "1"
 """)
@@ -52,11 +54,12 @@ fn main() {
         let host = std::path::Path::new(""" + json.dumps(mac_host.as_posix()) + """);
         cc::Build::new()
             .file(host.join("macos_mic_mode.m"))
+            .file(host.join("smart_mic_session.m"))
             .file(host.join("playback_reference_macos.m"))
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=14.0")
             .compile("openless_recorder");
-        for framework in ["AVFoundation", "Foundation", "CoreAudio"] {
+        for framework in ["AVFoundation", "Foundation", "CoreAudio", "AppKit", "CoreGraphics"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
@@ -79,7 +82,9 @@ fn main() {
         "    }\n"
         "}\n"
         + "#[path = " + json.dumps(str(app / "crates/openless-core/src/audio.rs"), ensure_ascii=False) + "]\npub mod audio;\n"
-        "pub use audio::{pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue, ReferenceAudioBuffer};\n"
+        "pub mod domains { #[derive(Clone, Debug, PartialEq)] pub struct MicrophoneDevice { pub id: String, pub name: String, pub is_default: bool } }\n"
+        "pub use domains::MicrophoneDevice;\n"
+        "pub use audio::*;\n"
         "pub trait AudioConsumer: Send + Sync { fn consume_pcm_chunk(&self, pcm: &[u8]); }\n"
         + '#[cfg(target_os = "macos")]\n#[path = ' + json.dumps((mac_host / "macos_mic_mode.rs").as_posix()) + "]\nmod macos_mic_mode;\n"
         + '#[cfg_attr(target_os = "macos", path = ' + json.dumps((mac_host / "issue1266_debug.rs").as_posix()) + ")]\n"

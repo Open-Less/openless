@@ -263,6 +263,8 @@ fn strip_local_only_preferences(value: &mut serde_json::Value, profile: &Platfor
         object.remove("lowLatencyDictationEnabled");
         object.remove("echoCancellationEnabled");
         object.remove("audioDsp");
+        object.remove("smartMicrophoneEnabled");
+        object.remove("smartMicrophoneExcludedDevices");
         // Retire the removed low-memory mode from legacy sync payloads.
         object.remove("lowMemoryBackgroundEnabled");
         for spec in profile
@@ -664,6 +666,15 @@ impl PreferencesStore {
                 "echoCancellationEnabled".to_string(),
                 serde_json::Value::Bool(state.echo_cancellation_enabled),
             );
+            object.insert(
+                "smartMicrophoneEnabled".to_string(),
+                serde_json::Value::Bool(state.smart_microphone_enabled),
+            );
+            object.insert(
+                "smartMicrophoneExcludedDevices".to_string(),
+                serde_json::to_value(&state.smart_microphone_excluded_devices)
+                    .map_err(|_| persistence_error("encode local smartMicrophoneExcludedDevices"))?,
+            );
             let mut audio_dsp = serde_json::to_value(&state.audio_dsp)
                 .map_err(|_| persistence_error("encode local audioDsp"))?;
             if let Some(previous) = old.remove("audioDsp") {
@@ -893,12 +904,16 @@ mod tests {
             "lowLatencyDictationEnabled": true,
             "echoCancellationEnabled": true,
             "audioDsp": {"noiseReduction": "purevox"},
+            "smartMicrophoneEnabled": true,
+            "smartMicrophoneExcludedDevices": ["BlackHole 2ch"],
             "microphoneDeviceName": "Built-in Mic",
         });
         strip_local_only_preferences(&mut value, &PlatformProfile::linux());
         assert!(value.get("lowLatencyDictationEnabled").is_none());
         assert!(value.get("echoCancellationEnabled").is_none());
         assert!(value.get("audioDsp").is_none());
+        assert!(value.get("smartMicrophoneEnabled").is_none());
+        assert!(value.get("smartMicrophoneExcludedDevices").is_none());
         assert_eq!(value["microphoneDeviceName"], "Built-in Mic");
     }
 

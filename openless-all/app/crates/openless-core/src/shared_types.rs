@@ -478,6 +478,14 @@ pub struct UserPreferences {
     /// Recording input device name. Empty string = system default microphone.
     #[serde(default)]
     pub microphone_device_name: String,
+    /// Experimental multi-room Smart Microphone switch (default off).
+    /// Concurrently evaluates participating microphones in memory only during
+    /// user-initiated recording and routes only the winning audio track.
+    #[serde(default)]
+    pub smart_microphone_enabled: bool,
+    /// Device names excluded from experimental Smart Microphone participation.
+    #[serde(default)]
+    pub smart_microphone_excluded_devices: Vec<String>,
     /// Opt-in local voice command listener. Standby audio is never sent to a cloud provider.
     #[serde(default)]
     pub voice_activation_enabled: bool,
@@ -1162,6 +1170,8 @@ impl UserPreferences {
             silence_auto_stop_enabled: false,
             silence_auto_stop_seconds: default_silence_auto_stop_seconds(),
             microphone_device_name: String::new(),
+            smart_microphone_enabled: false,
+            smart_microphone_excluded_devices: Vec::new(),
             voice_activation_enabled: false,
             voice_activation_hotkey_linked: false,
             voice_activation_wake_enabled: true,

@@ -18,11 +18,37 @@ struct BadgeCache {
     style_title: Option<SharedString>,
     translation_title: Option<SharedString>,
     ref_title: Option<SharedString>,
+    smart_mic_title: Option<SharedString>,
+    smart_mic_fallback: bool,
     rear_title: Option<SharedString>,
 }
 
+fn smart_mic_title(status: &openless_core::SmartMicStatus, lang: Language) -> SharedString {
+    use openless_core::SmartMicFallbackReason::*;
+    if status.healthy_count == 0 {
+        return lang.t("desktop.smartMicBadgeLost");
+    }
+    let device = status.active_device.as_deref().filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| lang.t("settings.recording.microphoneSystemDefault").to_string());
+    let scope = match status.fallback_reason {
+        None => status.healthy_count.to_string(),
+        Some(SingleDevice) => lang.t("desktop.smartMicBadgeSingle").to_string(),
+        Some(FallbackToDefault) => lang.t("desktop.smartMicBadgeFallback").to_string(),
+        Some(reason) => {
+            let label = lang.t(if reason == PartialOpenFailed {
+                "desktop.smartMicBadgeUnavailable"
+            } else {
+                "desktop.smartMicBadgeDisconnected"
+            });
+            format!("{label} {}/{}", status.healthy_count, status.total_count)
+        }
+    };
+    format!("{scope} · {device}").into()
+}
+
 impl BadgeCache {
-    fn build(frame: &Frame, lang: Language) -> Self {
+    fn build(frame: &Frame, lang: Language, desktop: &Desktop) -> Self {
         let state = &frame.state;
         let style_title = state.skip_auto_style.then(|| {
             state
@@ -56,6 +82,13 @@ impl BadgeCache {
                 }
             }
         });
+        let smart_mic = if state.phase == "recording" && !state.selection_polish && frame.interactive {
+            desktop.core.latest_smart_mic_status()
+                .filter(|(id, _)| id.is_some_and(|id| id.to_string() == frame.session_id))
+                .map(|(_, status)| status)
+        } else { None };
+        let smart_mic_fallback = smart_mic.as_ref().is_some_and(openless_core::SmartMicStatus::is_fallback);
+        let smart_mic_title = smart_mic.as_ref().map(|status| smart_mic_title(status, lang));
         let rear_title = (frame.processing_count > 0).then(|| {
             let text = if frame.processing_translation {
                 lang.t("capsule.translating")
@@ -72,6 +105,8 @@ impl BadgeCache {
             style_title,
             translation_title,
             ref_title,
+            smart_mic_title,
+            smart_mic_fallback,
             rear_title,
         }
     }
@@ -177,7 +212,7 @@ impl Panel {
             );
             submitted
         });
-        let badge_cache = BadgeCache::build(&frame, lang);
+        let badge_cache = BadgeCache::build(&frame, lang, &desktop);
         Self {
             style_picker_enabled: desktop
                 .core
@@ -263,7 +298,7 @@ impl Panel {
                 .dictation_picker_state()
                 .is_some_and(|s| s.enabled);
         self.lang = lang;
-        self.badge_cache = BadgeCache::build(&frame, lang);
+        self.badge_cache = BadgeCache::build(&frame, lang, &self.desktop);
         self.frame = frame;
     }
     fn dark(&self, w: &Window) -> bool {
@@ -636,6 +671,22 @@ impl Panel {
                 );
             }
         }
+        if let Some(title) = self.badge_cache.smart_mic_title.clone() {
+            let fallback = self.badge_cache.smart_mic_fallback;
+            let tint = if fallback {
+                Hsla::from(rgb(if p.dark { 0xf59e0b } else { 0xb45309 }))
+            } else {
+                p.text
+            };
+            row = row.child(
+                badge("smart-mic")
+                    .max_w(px(195.))
+                    .overflow_hidden()
+                    .when(fallback, |d| d.border_color(tint.opacity(0.45)))
+                    .child(icon("mic", 13., tint))
+                    .child(div().min_w_0().truncate().text_size(px(12.)).text_color(tint).child(title)),
+            );
+        }
         if let Some(title) = self.badge_cache.ref_title.clone() {
             row = row.child(
                 badge("refs")
@@ -807,7 +858,8 @@ impl Render for Panel {
         let has_badge = state.translation_active
             || state.skip_auto_style
             || state.reference_count > 0
-            || state.reference_notice.is_some();
+            || state.reference_notice.is_some()
+            || self.badge_cache.smart_mic_title.is_some();
         let badge_y = if aurora {
             if self.rail.aurora_visible(now) {
                 super::rail::AURORA_BADGE_Y
@@ -997,4 +1049,38 @@ pub(super) fn pill_surface(width: f32, p: Palette) -> Stateful<Div> {
         .rounded_full()
         .shadow(vec![shadow(p.dark)])
         .overflow_hidden()
+}
+
+#[cfg(test)]
+mod smart_mic_tests {
+    use super::smart_mic_title;
+    use crate::locale::{LANGUAGES, Language};
+    use openless_core::{SmartMicFallbackReason, SmartMicMode, SmartMicStatus};
+
+    #[test]
+    fn every_locale_distinguishes_partial_start_disconnect_and_total_loss() {
+        for (code, _) in LANGUAGES {
+            let lang = Language::new(code);
+            let mut status = SmartMicStatus {
+                mode: SmartMicMode::SingleDeviceFallback,
+                active_device: Some("Office".into()),
+                healthy_count: 1,
+                total_count: 2,
+                fallback_reason: Some(SmartMicFallbackReason::PartialOpenFailed),
+            };
+            let partial = smart_mic_title(&status, lang);
+            status.fallback_reason = Some(SmartMicFallbackReason::DeviceDisconnected);
+            let disconnected = smart_mic_title(&status, lang);
+            assert_ne!(partial, disconnected);
+            for title in [partial, disconnected] {
+                assert!(title.contains("1/2") && title.contains("Office"));
+                assert!(!title.contains("desktop."));
+            }
+            status.healthy_count = 0;
+            status.active_device = None;
+            let lost = smart_mic_title(&status, lang);
+            assert!(!lost.contains("desktop.") && !lost.contains("Office"));
+            assert_ne!(lost, lang.t("settings.recording.microphoneSystemDefault"));
+        }
+    }
 }
