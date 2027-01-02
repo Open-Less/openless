@@ -1,7 +1,0 @@
-node_modules/
-dist/
-**/target/
-vendor/
-src-tauri/gen/
-**/*.generated.json
-package-lock.json

@@ -1,0 +1,23 @@
+[package]
+name = "openless-os-common"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hound = { workspace = true }
+openless-assist-contract = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-values = { workspace = true }
+cpal = { workspace = true }
+futures = { workspace = true }
+futures-timer = { workspace = true }
+keyring = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+openless-domain-dictation = { workspace = true }
+openless-providers-contract = { workspace = true }
+tempfile = { workspace = true }

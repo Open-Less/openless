@@ -1,0 +1,21 @@
+[package]
+name = "openless-os-linux"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+tempfile = { workspace = true }
+openless-os-common = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-values = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true }
+dbus = { workspace = true }
+url = { workspace = true }
+x11rb = { workspace = true }
+
+[dev-dependencies]
+futures = { workspace = true }

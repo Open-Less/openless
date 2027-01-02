@@ -1,0 +1,50 @@
+{
+  "localeOrder": [
+    "en",
+    "zh-CN",
+    "zh-TW",
+    "ja",
+    "ko",
+    "es",
+    "fr",
+    "de"
+  ],
+  "messages": {
+    "modal.descriptions.general": [
+      "Recording, live transcripts, text insertion and remote input.",
+      "设置录音、实时字幕、文字插入和远程输入。",
+      "設定錄音、即時字幕、文字插入和遠端輸入。",
+      "録音、ライブ字幕、テキストの挿入、リモート入力を設定します。",
+      "녹음, 실시간 자막, 텍스트 삽입 및 원격 입력을 설정합니다.",
+      "Grabación, transcripción en directo, inserción de texto y entrada remota.",
+      "Enregistrement, transcription en direct, insertion de texte et saisie à distance.",
+      "Aufnahme, Live-Transkript, Texteinfügung und Ferneingabe."
+    ],
+    "settings.generalPages.capsuleDesc": [
+      "Control the recording capsule, live transcript and text size.",
+      "设置录音胶囊、实时字幕和文字大小。",
+      "設定錄音膠囊、即時字幕與文字大小。",
+      "録音カプセル、ライブ字幕、文字サイズを設定します。",
+      "녹음 캡슐, 실시간 자막 및 글자 크기를 설정합니다.",
+      "Configura la cápsula, la transcripción en directo y el tamaño del texto.",
+      "Réglez la capsule, la transcription en direct et la taille du texte.",
+      "Aufnahmekapsel, Live-Transkript und Schriftgröße einstellen."
+    ],
+    "settings.recording.capsuleTranscriptDesc": [
+      "Show text above the recording capsule as it arrives. Some services return text only after you stop recording.",
+      "在录音胶囊上方显示识别原文。部分服务会在录音结束后才返回文字。",
+      "在錄音膠囊上方顯示辨識原文。部分服務會在錄音結束後才傳回文字。",
+      "認識したテキストを録音カプセルの上に表示します。サービスによっては録音終了後に表示されます。",
+      "인식된 원문을 녹음 캡슐 위에 표시합니다. 일부 서비스는 녹음이 끝난 후에만 결과를 보냅니다.",
+      "Muestra el texto encima de la cápsula a medida que llega. Algunos servicios solo lo envían al terminar la grabación.",
+      "Affiche le texte au-dessus de la capsule dès sa réception. Certains services l’envoient uniquement à la fin de l’enregistrement.",
+      "Zeigt erkannten Text über der Aufnahmekapsel an. Manche Dienste liefern den Text erst nach der Aufnahme."
+    ]
+  },
+  "aliases": {
+    "settings.generalPages.capsuleTitle": "settings.recording.capsuleLabel"
+  },
+  "removed": [
+    "settings.recording.capsuleGroupTitle"
+  ]
+}

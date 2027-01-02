@@ -1,0 +1,10 @@
+[package]
+name = "openless-providers-contract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-values = { workspace = true }

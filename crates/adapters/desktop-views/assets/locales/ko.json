@@ -1,0 +1,261 @@
+{
+  "appStyles": {
+    "browser": "브라우저 앱 식별자(선택 사항)",
+    "browserScene": "웹사이트 추가",
+    "domain": "웹사이트 도메인"
+  },
+  "capsule": {
+    "deliveryComplete": "삽입됨"
+  },
+  "desktop": {
+    "hotkeyRetry": "단축키 등록 다시 시도",
+    "notificationsOverflow": "9+",
+    "percent": "{{count}}%"
+  },
+  "desktopGuide": {
+    "collapse": "확대 보기 종료",
+    "expand": "동영상 확대",
+    "greetingName": ", {{name}}",
+    "inputMonitoringBody": "다른 앱에서도 OpenLess 단축키를 사용할 수 있습니다.",
+    "inputMonitoringHint": "입력 모니터링에서 OpenLess를 활성화한 후 돌아오세요.",
+    "inputMonitoringTitle": "입력 모니터링",
+    "mute": "음소거",
+    "pause": "일시 정지",
+    "play": "재생",
+    "scopedAccessBody": "OpenLess가 받아쓴 텍스트를 입력할 수 있는 앱을 선택하세요.",
+    "seek": "재생 위치",
+    "unmute": "음소거 해제"
+  },
+  "diagnostics": {
+    "characters": "선택한 문자 수 {{count}}",
+    "writable": "텍스트 삽입 가능"
+  },
+  "dsp": {
+    "band": "대역 {{count}}",
+    "purevox": "PureVox",
+    "rnnoise": "RNNoise"
+  },
+  "history": {
+    "materialFile": "파일",
+    "materialFolder": "폴더",
+    "materialText": "텍스트"
+  },
+  "localAsr": {
+    "inUse": "모델을 사용 중입니다. 제거하기 전에 인식을 중지하세요.",
+    "insufficientSpace": "모델을 다운로드하려면 저장 공간을 확보하세요.",
+    "integrityError": "모델 검증에 실패했습니다. 다시 다운로드하세요."
+  },
+  "marketplace": {
+    "likes": "좋아요 {{count}}개",
+    "summary": "설명",
+    "tags": "쉼표로 태그 구분"
+  },
+  "overview": {
+    "localArchive": "로컬 보관함"
+  },
+  "playback": {
+    "paused": "일시 정지됨",
+    "playing": "재생 중"
+  },
+  "protocol": {
+    "chat": "Chat Completions",
+    "messages": "Messages",
+    "responses": "Responses"
+  },
+  "qa": {
+    "addAttachment": "첨부 파일 추가",
+    "failures": {
+      "unhealthyServer": "선택한 서버를 사용할 수 없습니다. 연결을 확인하세요."
+    },
+    "voice": "음성 입력",
+    "webSearch": "웹 검색 허용"
+  },
+  "search": {
+    "bing": "Bing",
+    "brave": "Brave",
+    "freeSerp": "Free SERP",
+    "searx": "SearXNG",
+    "tavily": "Tavily"
+  },
+  "settings": {
+    "about": {
+      "installUpdate": "업데이트 설치",
+      "updateFailed": "업데이트를 확인하거나 설치하지 못했습니다."
+    },
+    "addArgument": "인수 추가",
+    "argumentName": "매개변수 이름",
+    "argumentValue": "값",
+    "audioRetention": "녹음 보관 기간",
+    "channels": {
+      "removeHint": "서비스 목록에서 이 채널을 제거할까요?"
+    },
+    "codingAgent": "코딩 에이전트",
+    "codingAgentHint": "프로젝트를 선택하고 제안된 작업을 검토하세요.",
+    "codingInstruction": "변경 사항 설명",
+    "codingRun": "요청 검토",
+    "codingWorkspace": "프로젝트 폴더 선택",
+    "dataStorage": {
+      "unlimited": "계속 보관"
+    },
+    "invalidNumber": "올바른 숫자를 입력하세요.",
+    "lessComputer": "Less Computer",
+    "lessComputerRun": "도구 호출 검토",
+    "mcpServer": "MCP 서버",
+    "mcpTool": "도구 이름",
+    "permissions": {
+      "systemAudio": "시스템 오디오"
+    },
+    "providers": {
+      "agentPlan": "Agent Plan",
+      "errors": {
+        "insufficientBalance": "제공업체 계정의 잔액이 부족합니다. 결제 정보를 확인하세요.",
+        "serviceNotActivated": "제공업체 계정에서 이 서비스를 활성화하세요."
+      },
+      "publicHeadersHint": "이 헤더는 일반 설정으로 저장됩니다. 키와 토큰은 인증 필드에 입력하세요.",
+      "reenterCredential": "저장하기 전에 이 연결에 필요한 인증 정보를 모두 입력하세요.",
+      "secureHeaders": "인증 헤더(JSON)"
+    },
+    "recording": {
+      "capsuleScale": "캡슐 크기",
+      "doubleTap": "두 번 탭",
+      "manualStart": "녹음 단축키로 직접 받아쓰기를 시작할 수 있습니다.",
+      "microphoneReady": "마이크 준비 완료",
+      "monitor": "마이크 테스트",
+      "script": "중국어 표기",
+      "scriptPreserve": "원문 유지",
+      "simplified": "중국어 간체",
+      "traditional": "중국어 번체",
+      "voiceActivationPause": "듣기 일시 정지",
+      "voiceActivationResume": "듣기 재개",
+      "wakeDescription": "이 기기에서 깨우기 문구를 감지하면 받아쓰기를 시작합니다.",
+      "wakeDownload": "Zipformer 다운로드",
+      "wakeModelMissing": "음성 활성화를 사용하려면 기기에 Zipformer 모델을 설치하세요.",
+      "wakePrivacy": "대기 중 오디오는 기기 메모리에서만 처리하며 저장하거나 업로드하지 않습니다."
+    },
+    "remoteInput": {
+      "disconnect": "연결 해제",
+      "revoke": "기기 접근 권한 취소",
+      "revokeConfirm": "이 기기를 다시 연결하려면 다시 페어링해야 합니다."
+    },
+    "riskBlocked": "이 작업은 차단되었습니다.",
+    "riskDestructive": "이 작업은 데이터를 영구 삭제하거나 덮어쓸 수 있습니다.",
+    "riskEdit": "이 작업은 파일이나 설정을 변경할 수 있습니다.",
+    "riskRead": "읽기 전용",
+    "shortcuts": {
+      "computerPanel": "Less Computer 열기",
+      "computerQuick": "Less Computer 빠른 작업",
+      "computerVoice": "Less Computer 음성 입력"
+    }
+  },
+  "shortcut": {
+    "alt": "Alt",
+    "control": "Ctrl",
+    "escape": "Esc",
+    "left": "왼쪽 {{key}}",
+    "meta": "Meta",
+    "right": "오른쪽 {{key}}",
+    "shift": "Shift"
+  },
+  "siwc": {
+    "saveToRefresh": "모델 목록을 새로 고치려면 채널을 저장하세요."
+  },
+  "style": {
+    "pack": {
+      "outputLanguage": "출력 언어",
+      "saveCopy": "새 팩으로 저장"
+    }
+  },
+  "thinking": {
+    "high": "높음",
+    "low": "낮음",
+    "medium": "보통"
+  },
+  "tier": {
+    "fast": "빠름",
+    "flex": "Flex",
+    "priority": "우선",
+    "standard": "표준"
+  },
+  "uiRefinement": {
+    "fontCjk": "PingFang · Microsoft YaHei",
+    "fontHumanist": "Avenir Next · Aptos",
+    "fontMenlo": "Menlo · Consolas",
+    "fontMono": "SF Mono · Cascadia Code",
+    "fontSerif": "New York · Georgia",
+    "fontSong": "Songti · SimSun"
+  },
+  "vaultSync": {
+    "accept": "동의하고 계속",
+    "disclosure": "OpenLess는 이 기기에서 선택한 데이터를 암호화한 다음 위에 표시된 위치로 업로드합니다. 페어링된 기기는 이 데이터를 복호화할 수 있습니다. 인증 정보를 포함하면 해당 기기에도 공유됩니다. 복구 문구는 다른 사람에게 공개하지 마세요.",
+    "disclosureVersion": "동기화 안내 버전 {{count}}",
+    "reconnectExpired": "복구 키 확인 시간이 만료되었습니다. 키를 다시 확인하세요."
+  },
+  "vocab": {
+    "pronunciation": "발음(선택 사항)"
+  },
+  "gallery": {
+    "accurate": "정확",
+    "balanced": "균형",
+    "busy": "작업 전환",
+    "buttons": "버튼 모음",
+    "checkbox": "체크박스",
+    "colors": "의미별 색상",
+    "confirm": "확인 팝업",
+    "confirmed": "확인됨",
+    "controls": "컨트롤",
+    "disclose": "펼치기 전환",
+    "disclosureBody": "동작 줄이기 설정을 따릅니다.",
+    "done": "완료 알림",
+    "empty": "빈 화면",
+    "emptyHint": "다음 작업을 하나만 표시합니다.",
+    "error": "오류 알림",
+    "fast": "빠름",
+    "feedback": "피드백과 오버레이",
+    "ghost": "투명",
+    "icons": "아이콘과 동작",
+    "input": "입력해 보세요…",
+    "noItems": "항목 없음",
+    "open": "열기",
+    "primary": "기본",
+    "random": "무작위",
+    "replay": "모두 재생",
+    "sample": "선명한 음성 입력",
+    "secondary": "보조",
+    "skeleton": "로딩 화면",
+    "spacing": "모서리와 간격",
+    "subtle": "은은함",
+    "title": "구성 요소 모음",
+    "toggle": "스위치",
+    "tokens": "토큰",
+    "type": "글자 크기",
+    "warning": "경고 알림"
+  },
+  "motion": {
+    "replay": "재생",
+    "reset": "초기화",
+    "title": "동작",
+    "toast": "알림",
+    "tuning": "동작 조절",
+    "menu": "메뉴",
+    "submenu": "하위 메뉴",
+    "panel": "패널",
+    "preview": "미리보기",
+    "toolbar": "도구 모음",
+    "tooltip": "도움말",
+    "accordion": "접기",
+    "list": "목록",
+    "page": "페이지",
+    "bounce": "반동",
+    "damping": "감쇠",
+    "dampingRatio": "감쇠비",
+    "delay": "지연",
+    "duration": "시간",
+    "lag": "시차",
+    "offset": "이동",
+    "scale": "초기 배율",
+    "slide": "슬라이드",
+    "speed": "속도",
+    "squash": "압축",
+    "stagger": "간격"
+  }
+}

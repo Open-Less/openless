@@ -1,0 +1,22 @@
+[package]
+name = "openless-desktop-ui-kit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-facade = { workspace = true }
+gpui = { workspace = true }
+gpui-component = { workspace = true }
+image = { workspace = true }
+mp4 = { workspace = true }
+openh264 = { workspace = true }
+resvg = { workspace = true }
+roxmltree = { workspace = true }
+unicode-segmentation = { workspace = true }
+serde_json = { workspace = true }
+
+futures = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+openless-ax-macos = { workspace = true }

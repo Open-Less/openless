@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpenLess
+Comment=Dictate and edit text by voice
+Exec=openless
+TryExec=openless
+Icon=openless
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=true

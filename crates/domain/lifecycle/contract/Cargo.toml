@@ -1,0 +1,12 @@
+[package]
+name = "openless-lifecycle-contract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-assist-contract = { workspace = true }
+openless-remote-contract = { workspace = true }
+openless-dictation-contract = { workspace = true }
+serde = { workspace = true }
+openless-values = { workspace = true }

@@ -1,0 +1,91 @@
+{
+  "revision": 2,
+  "zh-CN": {
+    "title": "WebDAV 加密同步说明",
+    "updatedTitle": "同步说明已更新",
+    "updatedDescription": "请重新核对同步位置与选中的数据范围。",
+    "apiKeyNotice": "服务密钥默认只留在本机。只有选中“服务凭据”才会将渠道和 API 密钥加密后上传。",
+    "apiProviderUse": "使用您配置的转写或模型服务时，OpenLess 客户端使用相应的 API 密钥向您配置的服务端点认证；同步服务另行处理登录认证及必要元数据。",
+    "intro": "请选择保存位置和同步内容，并了解如何在新设备上恢复。",
+    "sections": [
+      {
+        "id": "provider",
+        "title": "保存位置",
+        "body": "官方服务使用 GitHub 登录换取独立的同步会话。自建 HTTPS WebDAV 只使用你提供的用户名和密码或令牌。服务端能看到连接地址、请求时间和加密文件大小。"
+      },
+      {
+        "id": "scope",
+        "title": "同步范围",
+        "body": "默认同步词典、词汇预设、纠错规则、风格和可迁移偏好。历史文本与活动统计、服务凭据分别选用。移动端只同步词典、预设、纠错、风格、历史、活动、渠道和服务密钥，仍受你的选择限制。"
+      },
+      {
+        "id": "excluded",
+        "title": "留在设备上的内容",
+        "body": "录音、模型、系统权限、设备专属设置、登录令牌和设备种子不参与同步。关闭某一范围不会删除以前上传的副本。"
+      },
+      {
+        "id": "recovery",
+        "title": "保护恢复词",
+        "body": "Epsilon+ 使用后量子混合端到端加密。配对时请核对完整设备指纹。恢复词只显示一次，请离线保管。没有可信设备或恢复词时，服务方无法解密数据。没有可信签名回执的首次恢复无法判断服务器是否返回了旧版本。"
+      },
+      {
+        "id": "disconnect",
+        "title": "断开与撤销",
+        "body": "断开会清除本机同步状态，官方服务还会尝试撤销当前同步会话。市场登录、本地内容和远端加密文件会保留。撤销设备会更换密钥，但不能收回已有副本。自建服务的访问权限需要另行管理。"
+      }
+    ],
+    "draftBoundary": "自建服务器的费用、可用性和文件保留规则由服务商决定。",
+    "checkbox": "我已核对保存位置和选中的同步内容，并了解如何保管恢复词。",
+    "confirm": "同意更新告知并继续",
+    "cancel": "暂不同意",
+    "cancelHint": "暂不同意不会记录本次确认；在重新确认前，本设备暂停后续同步。已经发出的请求仍可能完成。",
+    "firstTimeTitle": "WebDAV 加密同步说明",
+    "firstTimeCheckbox": "我已核对保存位置和选中的同步内容，并了解如何保管恢复词。",
+    "firstTimeConfirm": "同意并继续",
+    "firstTimeCancelHint": "取消后将保持同步关闭。"
+  },
+  "en": {
+    "title": "Encrypted WebDAV sync",
+    "updatedTitle": "Sync disclosure updated",
+    "updatedDescription": "Review your storage destination and selected data again.",
+    "apiKeyNotice": "Provider keys stay local by default. Select Credentials to upload encrypted channels and API keys.",
+    "apiProviderUse": "When you use a transcription or model service you have configured, the OpenLess client uses the corresponding API key to authenticate to your configured service endpoint. The sync service separately handles sign-in and necessary metadata.",
+    "intro": "Choose where to store encrypted data and what to sync. Learn how to recover on a new device.",
+    "sections": [
+      {
+        "id": "provider",
+        "title": "Storage",
+        "body": "Official storage exchanges your GitHub login for a separate sync session. Custom HTTPS WebDAV uses only the username and password or bearer token you supply. The server sees connection addresses, request times and encrypted file sizes."
+      },
+      {
+        "id": "scope",
+        "title": "What syncs",
+        "body": "Core includes dictionary entries, vocabulary presets, corrections, styles and portable preferences. History includes private text and activity. History and Credentials are separate opt-ins. Mobile is limited to dictionaries, presets, corrections, styles, history, activity, channels and keys within your selection."
+      },
+      {
+        "id": "excluded",
+        "title": "What stays local",
+        "body": "Recordings, models, permissions, device settings, sign-in tokens and device seeds stay local. Disabling a scope leaves earlier uploads in storage."
+      },
+      {
+        "id": "recovery",
+        "title": "Keep the recovery phrase safe",
+        "body": "Epsilon+ uses post-quantum hybrid end-to-end encryption. Verify the full device fingerprint when pairing. Keep the one-time recovery phrase offline. The service cannot decrypt your data if you lose every trusted device and the phrase. Without a trusted signed receipt, first recovery cannot detect an older valid version."
+      },
+      {
+        "id": "disconnect",
+        "title": "Disconnect and revoke",
+        "body": "Disconnect clears local sync state and attempts to revoke the current official session. Marketplace sign-in, local content and remote encrypted files remain. Revoking a device rotates keys but cannot recall copies it already received. Manage custom server access separately."
+      }
+    ],
+    "draftBoundary": "Your custom server provider controls its fees, availability and file retention.",
+    "checkbox": "I have reviewed the destination and selected data and understand how to keep my recovery phrase safe.",
+    "confirm": "Agree to the update and continue",
+    "cancel": "Not now",
+    "cancelHint": "Declining does not record this confirmation. Further sync on this device is paused until you confirm again. Requests already sent may still complete.",
+    "firstTimeTitle": "Encrypted WebDAV sync",
+    "firstTimeCheckbox": "I have reviewed the destination and selected data and understand how to keep my recovery phrase safe.",
+    "firstTimeConfirm": "Agree and continue",
+    "firstTimeCancelHint": "Cancel to leave sync off."
+  }
+}
