@@ -1,0 +1,81 @@
+[
+  {
+    "package": "cpal",
+    "github": "https://github.com/RustAudio/cpal",
+    "version": "0.18.2",
+    "git": "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7",
+    "path": "",
+    "archiveSha256": "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1",
+    "treeSha256": "fac42335a104e5181e609bcc7638725432cdc269a7bdbcfe4f026a955626c72b",
+    "patches": [
+      "Cargo.toml",
+      "OPENLESS_PATCH.md",
+      "SECURITY.md",
+      "src/host/com.rs",
+      "src/host/mod.rs",
+      "src/host/pipewire/device.rs",
+      "src/host/pulseaudio/mod.rs",
+      "src/host/wasapi/device.rs",
+      "src/host/wasapi/logic.rs",
+      "src/host/wasapi/mod.rs",
+      "src/host/wasapi/stream.rs",
+      "src/platform/mod.rs",
+      "tests/windows_lifecycle.rs"
+    ],
+    "auditedTreeSha256": "fac42335a104e5181e609bcc7638725432cdc269a7bdbcfe4f026a955626c72b",
+    "license": {
+      "spdx": "Apache-2.0",
+      "file": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  },
+  {
+    "package": "gpui",
+    "github": "https://github.com/zed-industries/zed",
+    "version": "0.2.2",
+    "git": "69e2130295c2649963eb639fc70b4f2ee8ea1624",
+    "path": "crates/gpui",
+    "archiveSha256": "979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707",
+    "treeSha256": "34fcd1787b572ad9bf5ade9622acec730d2ac7d49713a6c17f0932e37360e81d",
+    "patches": [
+      "Cargo.toml",
+      "OPENLESS.md",
+      "build.rs",
+      "src/app.rs",
+      "src/elements/text.rs",
+      "src/elements/uniform_list.rs",
+      "src/platform.rs",
+      "src/platform/blade/blade_renderer.rs",
+      "src/platform/blade/shaders.wgsl",
+      "src/platform/linux.rs",
+      "src/platform/linux/platform.rs",
+      "src/platform/linux/wayland/client.rs",
+      "src/platform/linux/wayland/window.rs",
+      "src/platform/linux/x11/client.rs",
+      "src/platform/linux/x11/window.rs",
+      "src/platform/linux/xdg_desktop_portal.rs",
+      "src/platform/mac/metal_renderer.rs",
+      "src/platform/mac/platform.rs",
+      "src/platform/mac/shaders.metal",
+      "src/platform/mac/window.rs",
+      "src/platform/windows/directx_renderer.rs",
+      "src/platform/windows/shaders.hlsl",
+      "src/scene.rs",
+      "src/style.rs",
+      "src/styled.rs",
+      "src/taffy.rs",
+      "src/text_system.rs",
+      "src/text_system/line.rs",
+      "src/text_system/line_layout.rs",
+      "src/text_system/line_wrapper.rs",
+      "src/window.rs",
+      "src/window/layers.rs"
+    ],
+    "auditedTreeSha256": "a64e53acddf7750f119a70e08ddb4edc4b5579b01663dcb8f85e9063b840fd51",
+    "license": {
+      "spdx": "Apache-2.0",
+      "file": "LICENSE-APACHE",
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    }
+  }
+]

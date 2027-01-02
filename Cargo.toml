@@ -1,0 +1,159 @@
+[workspace]
+resolver = "3"
+exclude = ["vendor/cpal", "vendor/gpui"]
+members = [
+    "crates/domain/values",
+    "crates/domain/credentials",
+    "crates/domain/sync",
+    "crates/domain/marketplace",
+    "crates/domain/providers/contract",
+    "crates/domain/providers",
+    "crates/domain/dictation/contract",
+    "crates/domain/dictation",
+    "crates/domain/knowledge/contract",
+    "crates/domain/knowledge",
+    "crates/domain/history/contract",
+    "crates/domain/history",
+    "crates/domain/assist/contract",
+    "crates/domain/assist",
+    "crates/domain/remote/contract",
+    "crates/domain/remote",
+    "crates/domain/lifecycle/contract",
+    "crates/domain/lifecycle",
+    "crates/application/facade",
+    "crates/application",
+    "crates/adapters/storage",
+    "crates/adapters/credentials",
+    "crates/adapters/providers",
+    "crates/adapters/sync",
+    "crates/adapters/marketplace",
+    "crates/adapters/sync/sync-protocol",
+    "crates/adapters/sync/sync-client",
+    "crates/adapters/desktop-ui-kit",
+    "crates/adapters/desktop-ui-kit/macos",
+    "crates/adapters/desktop-views",
+    "crates/adapters/desktop-services",
+    "crates/adapters/os-common",
+    "crates/adapters/os-macos",
+    "crates/adapters/os-windows",
+    "crates/adapters/os-linux",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "2.0.5-Beta.5"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+openless-values = { path = "crates/domain/values" }
+openless-credentials-contract = { path = "crates/domain/credentials" }
+openless-sync-contract = { path = "crates/domain/sync" }
+openless-marketplace-contract = { path = "crates/domain/marketplace" }
+openless-providers-contract = { path = "crates/domain/providers/contract" }
+openless-domain-providers = { path = "crates/domain/providers" }
+openless-dictation-contract = { path = "crates/domain/dictation/contract" }
+openless-domain-dictation = { path = "crates/domain/dictation" }
+openless-knowledge-contract = { path = "crates/domain/knowledge/contract" }
+openless-domain-knowledge = { path = "crates/domain/knowledge" }
+openless-history-contract = { path = "crates/domain/history/contract" }
+openless-domain-history = { path = "crates/domain/history" }
+openless-assist-contract = { path = "crates/domain/assist/contract" }
+openless-domain-assist = { path = "crates/domain/assist" }
+openless-remote-contract = { path = "crates/domain/remote/contract" }
+openless-domain-remote = { path = "crates/domain/remote" }
+openless-lifecycle-contract = { path = "crates/domain/lifecycle/contract" }
+openless-domain-lifecycle = { path = "crates/domain/lifecycle" }
+openless-facade = { path = "crates/application/facade" }
+openless-application = { path = "crates/application" }
+openless-adapter-storage = { path = "crates/adapters/storage" }
+openless-adapter-credentials = { path = "crates/adapters/credentials" }
+openless-adapter-providers = { path = "crates/adapters/providers" }
+openless-adapter-sync = { path = "crates/adapters/sync" }
+openless-adapter-marketplace = { path = "crates/adapters/marketplace" }
+openless-sync-protocol = { path = "crates/adapters/sync/sync-protocol" }
+openless-sync-client = { path = "crates/adapters/sync/sync-client" }
+openless-ax-macos = { path = "crates/adapters/desktop-ui-kit/macos" }
+openless-desktop-ui-kit = { path = "crates/adapters/desktop-ui-kit" }
+openless-desktop-views = { path = "crates/adapters/desktop-views" }
+openless-desktop-services = { path = "crates/adapters/desktop-services" }
+openless-os-common = { path = "crates/adapters/os-common" }
+openless-os-macos = { path = "crates/adapters/os-macos" }
+openless-os-windows = { path = "crates/adapters/os-windows" }
+openless-os-linux = { path = "crates/adapters/os-linux" }
+
+argon2 = { version = "0.5", features = ["zeroize"] }
+base64 = "0.22.1"
+bzip2 = "0.6"
+cap-fs-ext = "4.0"
+cap-std = "4.0"
+cc = "1"
+chacha20poly1305 = { version = "0.11", features = ["getrandom"] }
+cpal = { version = "=0.18.2", features = ["pipewire", "pulseaudio"] }
+dbus = { version = "0.9", features = ["vendored"] }
+ed25519-dalek = "3.0.0"
+flate2 = "1"
+futures = "0.3.31"
+futures-timer = "3"
+futures-util = { version = "0.3.31", features = ["sink"] }
+getrandom = "0.4"
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui-component = { version = "0.5", default-features = false }
+hkdf = "0.12"
+hmac = "0.12.1"
+hound = "3.5.1"
+if-addrs = "0.14"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+md-5 = "0.10.6"
+minisign = "0.7.9"
+minisign-verify = "0.2.4"
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+mp4 = "0.14.0"
+openh264 = { version = "0.9.3", default-features = false, features = ["source"] }
+percent-encoding = "2.3"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+raw-window-handle = "0.6"
+regex = "1.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "stream", "json"] }
+resvg = { version = "0.45.1", default-features = false }
+roxmltree = "0.21"
+rsa = "0.10"
+rand = "0.10"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+same-file = "1.0"
+semver = "1.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.145", features = ["raw_value"] }
+sha1 = "0.10.6"
+sha2 = "0.10.9"
+sherpa-onnx = "=1.13.8"
+similar = { version = "2.7", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+tar = "0.4.44"
+tempfile = "3.23.0"
+thiserror = "2"
+time = { version = "0.3.44", features = ["parsing"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "fs", "net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
+url = "2.5.7"
+uuid = { version = "1.11", features = ["v4"] }
+x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+x11rb = { version = "0.13", features = ["xinput"] }
+zeroize = { version = "1.8.1", features = ["derive"] }
+zhconv = "0.3.3"
+rhai = { version = "1.28.1", features = ["no_module", "no_time", "no_custom_syntax", "no_optimize"] }
+zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
+
+[patch.crates-io]
+# Keep passive monitors separate from recording and bind WASAPI devices to their COM apartment.
+cpal = { path = "vendor/cpal" }
+# Non-activating overlays, safe native teardown, CJK remeasurement and consistent desktop rendering.
+gpui = { path = "vendor/gpui" }

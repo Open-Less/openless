@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.18)
+project(OpenLessInput VERSION 1.0.0 LANGUAGES CXX)
+include(GNUInstallDirs)
+find_package(Fcitx5Core REQUIRED)
+find_package(Fcitx5ModuleDBus REQUIRED)
+add_library(openless MODULE bridge.cpp)
+target_compile_features(openless PRIVATE cxx_std_17)
+target_link_libraries(openless PRIVATE Fcitx5::Core Fcitx5::Module::DBus)
+configure_file(openless.conf.in openless.conf @ONLY)
+install(TARGETS openless LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/openless.conf"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")

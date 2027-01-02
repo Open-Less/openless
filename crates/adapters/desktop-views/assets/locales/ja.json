@@ -1,0 +1,261 @@
+{
+  "appStyles": {
+    "browser": "ブラウザのアプリ識別子（任意）",
+    "browserScene": "ウェブサイトを追加",
+    "domain": "ウェブサイトのドメイン"
+  },
+  "capsule": {
+    "deliveryComplete": "挿入しました"
+  },
+  "desktop": {
+    "hotkeyRetry": "ショートカット登録を再試行",
+    "notificationsOverflow": "9+",
+    "percent": "{{count}}%"
+  },
+  "desktopGuide": {
+    "collapse": "拡大表示を終了",
+    "expand": "動画を拡大",
+    "greetingName": "、{{name}}",
+    "inputMonitoringBody": "ほかのアプリでも OpenLess のショートカットを使えるようにします。",
+    "inputMonitoringHint": "「入力監視」で OpenLess を有効にし、ここに戻ってください。",
+    "inputMonitoringTitle": "入力監視",
+    "mute": "消音",
+    "pause": "一時停止",
+    "play": "再生",
+    "scopedAccessBody": "OpenLess が音声入力したテキストを挿入できるアプリを選んでください。",
+    "seek": "再生位置",
+    "unmute": "消音を解除"
+  },
+  "diagnostics": {
+    "characters": "選択文字数 {{count}}",
+    "writable": "テキストを挿入可能"
+  },
+  "dsp": {
+    "band": "バンド {{count}}",
+    "purevox": "PureVox",
+    "rnnoise": "RNNoise"
+  },
+  "history": {
+    "materialFile": "ファイル",
+    "materialFolder": "フォルダ",
+    "materialText": "テキスト"
+  },
+  "localAsr": {
+    "inUse": "このモデルは使用中です。削除する前に認識を停止してください。",
+    "insufficientSpace": "空き容量を増やしてからダウンロードしてください。",
+    "integrityError": "モデルを検証できませんでした。もう一度ダウンロードしてください。"
+  },
+  "marketplace": {
+    "likes": "いいね {{count}} 件",
+    "summary": "説明",
+    "tags": "タグ（半角カンマ区切り）"
+  },
+  "overview": {
+    "localArchive": "ローカルアーカイブ"
+  },
+  "playback": {
+    "paused": "一時停止中",
+    "playing": "再生中"
+  },
+  "protocol": {
+    "chat": "Chat Completions",
+    "messages": "Messages",
+    "responses": "Responses"
+  },
+  "qa": {
+    "addAttachment": "添付ファイルを追加",
+    "failures": {
+      "unhealthyServer": "選択したサーバーを利用できません。接続を確認してください。"
+    },
+    "voice": "音声入力",
+    "webSearch": "ウェブ検索を許可"
+  },
+  "search": {
+    "bing": "Bing",
+    "brave": "Brave",
+    "freeSerp": "Free SERP",
+    "searx": "SearXNG",
+    "tavily": "Tavily"
+  },
+  "settings": {
+    "about": {
+      "installUpdate": "アップデートをインストール",
+      "updateFailed": "アップデートの検証またはインストールに失敗しました。"
+    },
+    "addArgument": "引数を追加",
+    "argumentName": "パラメーター名",
+    "argumentValue": "値",
+    "audioRetention": "録音の保存期間",
+    "channels": {
+      "removeHint": "このチャンネルをサービス一覧から削除しますか？"
+    },
+    "codingAgent": "コーディングエージェント",
+    "codingAgentHint": "プロジェクトを選択し、提案された操作を確認します。",
+    "codingInstruction": "変更内容を入力",
+    "codingRun": "リクエストを確認",
+    "codingWorkspace": "プロジェクトフォルダを選択",
+    "dataStorage": {
+      "unlimited": "無期限に保存"
+    },
+    "invalidNumber": "有効な数値を入力してください。",
+    "lessComputer": "Less Computer",
+    "lessComputerRun": "ツールの呼び出しを確認",
+    "mcpServer": "MCP サーバー",
+    "mcpTool": "ツール名",
+    "permissions": {
+      "systemAudio": "システムオーディオ"
+    },
+    "providers": {
+      "agentPlan": "Agent Plan",
+      "errors": {
+        "insufficientBalance": "プロバイダーの残高が不足しています。請求情報を確認してください。",
+        "serviceNotActivated": "プロバイダーのアカウントでサービスを有効にしてください。"
+      },
+      "publicHeadersHint": "これらのヘッダーは通常の設定として保存されます。キーやトークンは認証欄に入力してください。",
+      "reenterCredential": "接続に必要な認証情報をすべて入力してから保存してください。",
+      "secureHeaders": "認証ヘッダー（JSON）"
+    },
+    "recording": {
+      "capsuleScale": "カプセルのサイズ",
+      "doubleTap": "ダブルタップ",
+      "manualStart": "録音ショートカットで手動で音声入力を開始できます。",
+      "microphoneReady": "マイクの準備ができました",
+      "monitor": "マイクをテスト",
+      "script": "中国語の字体",
+      "scriptPreserve": "原文を保持",
+      "simplified": "簡体字中国語",
+      "traditional": "繁体字中国語",
+      "voiceActivationPause": "待ち受けを一時停止",
+      "voiceActivationResume": "待ち受けを再開",
+      "wakeDescription": "この端末で起動フレーズを聞き取ると音声入力を開始します。",
+      "wakeDownload": "Zipformer をダウンロード",
+      "wakeModelMissing": "音声起動にはローカルの Zipformer モデルが必要です。",
+      "wakePrivacy": "待ち受け中の音声は端末のメモリ内でのみ処理され、保存も送信もされません。"
+    },
+    "remoteInput": {
+      "disconnect": "接続を解除",
+      "revoke": "デバイスのアクセスを取り消す",
+      "revokeConfirm": "再接続には、この端末の再ペアリングが必要です。"
+    },
+    "riskBlocked": "この操作はブロックされました。",
+    "riskDestructive": "この操作でデータが完全に削除または上書きされる可能性があります。",
+    "riskEdit": "この操作でファイルや設定が変更される可能性があります。",
+    "riskRead": "読み取り専用",
+    "shortcuts": {
+      "computerPanel": "Less Computer を開く",
+      "computerQuick": "Less Computer のクイック操作",
+      "computerVoice": "Less Computer の音声入力"
+    }
+  },
+  "shortcut": {
+    "alt": "Alt",
+    "control": "Ctrl",
+    "escape": "Esc",
+    "left": "左 {{key}}",
+    "meta": "Meta",
+    "right": "右 {{key}}",
+    "shift": "Shift"
+  },
+  "siwc": {
+    "saveToRefresh": "モデル一覧を更新するには、チャンネルを保存してください。"
+  },
+  "style": {
+    "pack": {
+      "outputLanguage": "出力言語",
+      "saveCopy": "新しいパックとして保存"
+    }
+  },
+  "thinking": {
+    "high": "高",
+    "low": "低",
+    "medium": "中"
+  },
+  "tier": {
+    "fast": "高速",
+    "flex": "Flex",
+    "priority": "優先",
+    "standard": "標準"
+  },
+  "uiRefinement": {
+    "fontCjk": "PingFang · Microsoft YaHei",
+    "fontHumanist": "Avenir Next · Aptos",
+    "fontMenlo": "Menlo · Consolas",
+    "fontMono": "SF Mono · Cascadia Code",
+    "fontSerif": "New York · Georgia",
+    "fontSong": "Songti · SimSun"
+  },
+  "vaultSync": {
+    "accept": "同意して続行",
+    "disclosure": "OpenLess はこのデバイス上で選択したデータを暗号化してから、上記の保存先にアップロードします。ペアリング済みのデバイスで復号できます。認証情報を含めると、それらのデバイスにも共有されます。復旧フレーズは他人に教えないでください。",
+    "disclosureVersion": "説明のバージョン {{count}}",
+    "reconnectExpired": "復元キーの確認期限が切れました。もう一度確認してください。"
+  },
+  "vocab": {
+    "pronunciation": "読み方（任意）"
+  },
+  "gallery": {
+    "accurate": "高精度",
+    "balanced": "標準",
+    "busy": "処理中を切替",
+    "buttons": "ボタン一覧",
+    "checkbox": "チェックボックス",
+    "colors": "意味別の配色",
+    "confirm": "確認ポップアップ",
+    "confirmed": "確認済み",
+    "controls": "操作部品",
+    "disclose": "開閉",
+    "disclosureBody": "視差効果を減らす設定に従います。",
+    "done": "完了通知",
+    "empty": "空の状態",
+    "emptyHint": "次の操作を一つだけ表示します。",
+    "error": "エラー通知",
+    "fast": "高速",
+    "feedback": "通知と表示",
+    "ghost": "透明",
+    "icons": "アイコンと動き",
+    "input": "ここに入力…",
+    "noItems": "項目なし",
+    "open": "開く",
+    "primary": "主要",
+    "random": "ランダム",
+    "replay": "全て再生",
+    "sample": "明瞭な音声入力",
+    "secondary": "補助",
+    "skeleton": "骨組み表示",
+    "spacing": "角丸と間隔",
+    "subtle": "淡色",
+    "title": "部品一覧",
+    "toggle": "スイッチ",
+    "tokens": "変数",
+    "type": "文字サイズ",
+    "warning": "警告通知"
+  },
+  "motion": {
+    "replay": "再生",
+    "reset": "リセット",
+    "title": "動き",
+    "toast": "通知",
+    "tuning": "動きの調整",
+    "menu": "メニュー",
+    "submenu": "サブメニュー",
+    "panel": "パネル",
+    "preview": "プレビュー",
+    "toolbar": "ツールバー",
+    "tooltip": "ヒント",
+    "accordion": "開閉",
+    "list": "リスト",
+    "page": "ページ",
+    "bounce": "反動",
+    "damping": "減衰",
+    "dampingRatio": "減衰比",
+    "delay": "遅延",
+    "duration": "時間",
+    "lag": "遅れ",
+    "offset": "移動量",
+    "scale": "初期倍率",
+    "slide": "スライド",
+    "speed": "速度",
+    "squash": "圧縮",
+    "stagger": "時間差"
+  }
+}

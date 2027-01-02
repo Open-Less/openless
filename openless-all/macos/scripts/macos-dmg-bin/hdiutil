@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-exec "${OPENLESS_DMG_LAYOUT_PYTHON:?}" "$(dirname "$0")/../macos-dmg-layout.py" wrap "$@"

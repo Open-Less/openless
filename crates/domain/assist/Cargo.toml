@@ -1,0 +1,13 @@
+[package]
+name = "openless-domain-assist"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-assist-contract = { workspace = true }
+openless-dictation-contract = { workspace = true }
+openless-values = { workspace = true }
+openless-providers-contract = { workspace = true }
+similar = { workspace = true }
+unicode-segmentation = { workspace = true }

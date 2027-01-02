@@ -1,0 +1,261 @@
+{
+  "appStyles": {
+    "browser": "Browser app identifier (optional)",
+    "browserScene": "Add website",
+    "domain": "Website domain"
+  },
+  "capsule": {
+    "deliveryComplete": "Inserted"
+  },
+  "desktop": {
+    "hotkeyRetry": "Retry shortcut registration",
+    "notificationsOverflow": "9+",
+    "percent": "{{count}}%"
+  },
+  "desktopGuide": {
+    "collapse": "Exit expanded view",
+    "expand": "Expand video",
+    "greetingName": ", {{name}}",
+    "inputMonitoringBody": "Allow OpenLess to respond to your shortcuts in other apps.",
+    "inputMonitoringHint": "Enable OpenLess under Input Monitoring, then return here.",
+    "inputMonitoringTitle": "Input Monitoring",
+    "mute": "Mute",
+    "pause": "Pause",
+    "play": "Play",
+    "scopedAccessBody": "Choose the apps where OpenLess can insert your dictated text.",
+    "seek": "Video position",
+    "unmute": "Unmute"
+  },
+  "diagnostics": {
+    "characters": "Selected characters {{count}}",
+    "writable": "Text insertion available"
+  },
+  "dsp": {
+    "band": "Band {{count}}",
+    "purevox": "PureVox",
+    "rnnoise": "RNNoise"
+  },
+  "history": {
+    "materialFile": "File",
+    "materialFolder": "Folder",
+    "materialText": "Text"
+  },
+  "localAsr": {
+    "inUse": "This model is in use. Stop recognition before removing it.",
+    "insufficientSpace": "Free up space to download this model.",
+    "integrityError": "The model failed verification. Download it again."
+  },
+  "marketplace": {
+    "likes": "{{count}} likes",
+    "summary": "Description",
+    "tags": "Tags separated by commas"
+  },
+  "overview": {
+    "localArchive": "Local archive"
+  },
+  "playback": {
+    "paused": "Paused",
+    "playing": "Playing"
+  },
+  "protocol": {
+    "chat": "Chat Completions",
+    "messages": "Messages",
+    "responses": "Responses"
+  },
+  "qa": {
+    "addAttachment": "Add attachment",
+    "failures": {
+      "unhealthyServer": "The selected server is unavailable. Check its connection."
+    },
+    "voice": "Voice input",
+    "webSearch": "Allow web search"
+  },
+  "search": {
+    "bing": "Bing",
+    "brave": "Brave",
+    "freeSerp": "Free SERP",
+    "searx": "SearXNG",
+    "tavily": "Tavily"
+  },
+  "settings": {
+    "about": {
+      "installUpdate": "Install update",
+      "updateFailed": "The update could not be verified or installed."
+    },
+    "addArgument": "Add argument",
+    "argumentName": "Parameter name",
+    "argumentValue": "Value",
+    "audioRetention": "Recording retention",
+    "channels": {
+      "removeHint": "Remove this channel from the service list?"
+    },
+    "codingAgent": "Coding Agent",
+    "codingAgentHint": "Choose a project and review proposed actions.",
+    "codingInstruction": "Describe the change",
+    "codingRun": "Review request",
+    "codingWorkspace": "Choose project folder",
+    "dataStorage": {
+      "unlimited": "Keep indefinitely"
+    },
+    "invalidNumber": "Enter a valid number.",
+    "lessComputer": "Less Computer",
+    "lessComputerRun": "Review tool call",
+    "mcpServer": "MCP server",
+    "mcpTool": "Tool name",
+    "permissions": {
+      "systemAudio": "System audio"
+    },
+    "providers": {
+      "agentPlan": "Agent Plan",
+      "errors": {
+        "insufficientBalance": "Your provider balance is too low. Check billing.",
+        "serviceNotActivated": "Enable this service in your provider account."
+      },
+      "publicHeadersHint": "These headers are public settings. Keep keys and tokens in the authentication fields.",
+      "reenterCredential": "Enter all required credentials for this connection before saving.",
+      "secureHeaders": "Authentication headers (JSON)"
+    },
+    "recording": {
+      "capsuleScale": "Capsule size",
+      "doubleTap": "Double-tap",
+      "manualStart": "You can still start dictation manually with the recording shortcut.",
+      "microphoneReady": "Microphone ready",
+      "monitor": "Test microphone",
+      "script": "Chinese script",
+      "scriptPreserve": "Keep original",
+      "simplified": "Simplified Chinese",
+      "traditional": "Traditional Chinese",
+      "voiceActivationPause": "Pause listening",
+      "voiceActivationResume": "Resume listening",
+      "wakeDescription": "Listen for a wake phrase on this device to begin dictation.",
+      "wakeDownload": "Download Zipformer",
+      "wakeModelMissing": "Install the local Zipformer model to use voice activation.",
+      "wakePrivacy": "Standby audio stays in memory on this device. It is never saved or uploaded."
+    },
+    "remoteInput": {
+      "disconnect": "Disconnect",
+      "revoke": "Revoke device access",
+      "revokeConfirm": "This device will need to pair again to reconnect."
+    },
+    "riskBlocked": "This action is blocked.",
+    "riskDestructive": "This action can permanently remove or overwrite data.",
+    "riskEdit": "This action can change your files or settings.",
+    "riskRead": "Read only",
+    "shortcuts": {
+      "computerPanel": "Open Less Computer",
+      "computerQuick": "Less Computer quick action",
+      "computerVoice": "Less Computer voice input"
+    }
+  },
+  "shortcut": {
+    "alt": "Alt",
+    "control": "Ctrl",
+    "escape": "Esc",
+    "left": "Left {{key}}",
+    "meta": "Meta",
+    "right": "Right {{key}}",
+    "shift": "Shift"
+  },
+  "siwc": {
+    "saveToRefresh": "Save this channel to refresh its model list."
+  },
+  "style": {
+    "pack": {
+      "outputLanguage": "Output language",
+      "saveCopy": "Save as new pack"
+    }
+  },
+  "thinking": {
+    "high": "High",
+    "low": "Low",
+    "medium": "Medium"
+  },
+  "tier": {
+    "fast": "Fast",
+    "flex": "Flex",
+    "priority": "Priority",
+    "standard": "Standard"
+  },
+  "uiRefinement": {
+    "fontCjk": "PingFang · Microsoft YaHei",
+    "fontHumanist": "Avenir Next · Aptos",
+    "fontMenlo": "Menlo · Consolas",
+    "fontMono": "SF Mono · Cascadia Code",
+    "fontSerif": "New York · Georgia",
+    "fontSong": "Songti · SimSun"
+  },
+  "vaultSync": {
+    "accept": "Accept and continue",
+    "disclosure": "OpenLess will encrypt the selected data on this device before uploading it to the destination shown above. Paired devices can decrypt it. If you include credentials, they will also be shared with those devices. Keep your recovery phrase private.",
+    "disclosureVersion": "Disclosure version {{count}}",
+    "reconnectExpired": "The recovery check expired. Check your key again."
+  },
+  "vocab": {
+    "pronunciation": "Pronunciation (optional)"
+  },
+  "gallery": {
+    "accurate": "Accurate",
+    "balanced": "Balanced",
+    "busy": "Toggle busy",
+    "buttons": "Button matrix",
+    "checkbox": "Checkbox option",
+    "colors": "Semantic color tokens",
+    "confirm": "Popconfirm",
+    "confirmed": "Confirmed",
+    "controls": "Controls",
+    "disclose": "Toggle disclosure",
+    "disclosureBody": "Animated disclosure body honoring Reduced Motion.",
+    "done": "Done toast",
+    "empty": "Show empty",
+    "emptyHint": "Use one clear next action.",
+    "error": "Error toast",
+    "fast": "Fast",
+    "feedback": "Feedback & overlays",
+    "ghost": "Ghost",
+    "icons": "Icons & motion",
+    "input": "Try typing here…",
+    "noItems": "No items yet",
+    "open": "Open",
+    "primary": "Primary",
+    "random": "Randomize",
+    "replay": "Replay all",
+    "sample": "Voice input crafted with clarity",
+    "secondary": "Secondary",
+    "skeleton": "Show skeleton",
+    "spacing": "Radius & spacing",
+    "subtle": "Subtle",
+    "title": "Component Gallery",
+    "toggle": "Demo toggle",
+    "tokens": "Tokens",
+    "type": "Type scale",
+    "warning": "Warning toast"
+  },
+  "motion": {
+    "replay": "Replay",
+    "reset": "Reset",
+    "title": "Motion",
+    "toast": "Toast",
+    "tuning": "Motion tuning",
+    "menu": "Menu",
+    "submenu": "Submenu",
+    "panel": "Panel",
+    "preview": "Preview",
+    "toolbar": "Toolbar",
+    "tooltip": "Tooltip",
+    "accordion": "Accordion",
+    "list": "List",
+    "page": "Page",
+    "bounce": "Bounce",
+    "damping": "Damping",
+    "dampingRatio": "Damping ratio",
+    "delay": "Delay",
+    "duration": "Duration",
+    "lag": "Lag",
+    "offset": "Offset",
+    "scale": "Start scale",
+    "slide": "Slide",
+    "speed": "Speed",
+    "squash": "Squash",
+    "stagger": "Stagger"
+  }
+}

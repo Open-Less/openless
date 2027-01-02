@@ -1,0 +1,261 @@
+{
+  "appStyles": {
+    "browser": "浏览器应用标识（可选）",
+    "browserScene": "添加网站",
+    "domain": "网站域名"
+  },
+  "capsule": {
+    "deliveryComplete": "已插入"
+  },
+  "desktop": {
+    "hotkeyRetry": "重新注册快捷键",
+    "notificationsOverflow": "9+",
+    "percent": "{{count}}%"
+  },
+  "desktopGuide": {
+    "collapse": "退出放大",
+    "expand": "放大视频",
+    "greetingName": "，{{name}}",
+    "inputMonitoringBody": "允许 OpenLess 在其他应用中响应你的快捷键。",
+    "inputMonitoringHint": "在“输入监控”中启用 OpenLess，然后返回此页面。",
+    "inputMonitoringTitle": "输入监控",
+    "mute": "静音",
+    "pause": "暂停",
+    "play": "播放",
+    "scopedAccessBody": "选择允许 OpenLess 插入听写文字的应用。",
+    "seek": "播放进度",
+    "unmute": "取消静音"
+  },
+  "diagnostics": {
+    "characters": "已选字符数 {{count}}",
+    "writable": "可插入文本"
+  },
+  "dsp": {
+    "band": "频段 {{count}}",
+    "purevox": "PureVox",
+    "rnnoise": "RNNoise"
+  },
+  "history": {
+    "materialFile": "文件",
+    "materialFolder": "文件夹",
+    "materialText": "文字"
+  },
+  "localAsr": {
+    "inUse": "模型正在使用，请先停止识别再移除。",
+    "insufficientSpace": "存储空间不足，请清理后重试。",
+    "integrityError": "模型校验失败，请重新下载。"
+  },
+  "marketplace": {
+    "likes": "{{count}} 人喜欢",
+    "summary": "简介",
+    "tags": "标签，用英文逗号分隔"
+  },
+  "overview": {
+    "localArchive": "本机存档"
+  },
+  "playback": {
+    "paused": "已暂停",
+    "playing": "播放中"
+  },
+  "protocol": {
+    "chat": "Chat Completions",
+    "messages": "Messages",
+    "responses": "Responses"
+  },
+  "qa": {
+    "addAttachment": "添加附件",
+    "failures": {
+      "unhealthyServer": "所选服务器不可用，请检查连接。"
+    },
+    "voice": "语音输入",
+    "webSearch": "允许联网搜索"
+  },
+  "search": {
+    "bing": "Bing",
+    "brave": "Brave",
+    "freeSerp": "Free SERP",
+    "searx": "SearXNG",
+    "tavily": "Tavily"
+  },
+  "settings": {
+    "about": {
+      "installUpdate": "安装更新",
+      "updateFailed": "无法验证或安装更新。"
+    },
+    "addArgument": "添加参数",
+    "argumentName": "参数名",
+    "argumentValue": "参数值",
+    "audioRetention": "录音保留时长",
+    "channels": {
+      "removeHint": "从服务列表中移除此渠道？"
+    },
+    "codingAgent": "编程助手",
+    "codingAgentHint": "选择项目并审阅操作请求。",
+    "codingInstruction": "描述你希望完成的修改",
+    "codingRun": "审阅请求",
+    "codingWorkspace": "选择项目文件夹",
+    "dataStorage": {
+      "unlimited": "永久保留"
+    },
+    "invalidNumber": "请输入有效数字。",
+    "lessComputer": "Less Computer",
+    "lessComputerRun": "审阅工具调用",
+    "mcpServer": "MCP 服务器",
+    "mcpTool": "工具名称",
+    "permissions": {
+      "systemAudio": "系统音频"
+    },
+    "providers": {
+      "agentPlan": "Agent Plan",
+      "errors": {
+        "insufficientBalance": "服务商账户余额不足，请检查账单。",
+        "serviceNotActivated": "请先在服务商账户中开通此服务。"
+      },
+      "publicHeadersHint": "这些请求头会以普通设置保存。请在身份验证字段中填写密钥和令牌。",
+      "reenterCredential": "请填写此连接所需的全部凭据，再保存。",
+      "secureHeaders": "认证请求头（JSON）"
+    },
+    "recording": {
+      "capsuleScale": "胶囊大小",
+      "doubleTap": "双击",
+      "manualStart": "仍可使用录音快捷键手动开始听写。",
+      "microphoneReady": "麦克风已预热",
+      "monitor": "测试麦克风",
+      "script": "中文简繁转换",
+      "scriptPreserve": "保留原文",
+      "simplified": "简体中文",
+      "traditional": "繁体中文",
+      "voiceActivationPause": "暂停监听",
+      "voiceActivationResume": "恢复监听",
+      "wakeDescription": "在本机监听唤醒词，听到后开始听写。",
+      "wakeDownload": "下载 Zipformer",
+      "wakeModelMissing": "请先安装本地 Zipformer 模型以使用语音唤醒。",
+      "wakePrivacy": "待机音频仅在本机内存中处理，不会保存或上传。"
+    },
+    "remoteInput": {
+      "disconnect": "断开连接",
+      "revoke": "撤销设备访问权限",
+      "revokeConfirm": "此设备需要重新配对才能再次连接。"
+    },
+    "riskBlocked": "此操作已被阻止。",
+    "riskDestructive": "此操作可能永久删除或覆盖数据。",
+    "riskEdit": "此操作可能更改文件或设置。",
+    "riskRead": "只读",
+    "shortcuts": {
+      "computerPanel": "打开 Less Computer",
+      "computerQuick": "Less Computer 快捷操作",
+      "computerVoice": "Less Computer 语音输入"
+    }
+  },
+  "shortcut": {
+    "alt": "Alt",
+    "control": "Ctrl",
+    "escape": "Esc",
+    "left": "左 {{key}}",
+    "meta": "Meta",
+    "right": "右 {{key}}",
+    "shift": "Shift"
+  },
+  "siwc": {
+    "saveToRefresh": "保存渠道后即可刷新模型列表。"
+  },
+  "style": {
+    "pack": {
+      "outputLanguage": "输出语言",
+      "saveCopy": "另存为新风格包"
+    }
+  },
+  "thinking": {
+    "high": "高",
+    "low": "低",
+    "medium": "中"
+  },
+  "tier": {
+    "fast": "快速",
+    "flex": "Flex",
+    "priority": "优先",
+    "standard": "标准"
+  },
+  "uiRefinement": {
+    "fontCjk": "PingFang · Microsoft YaHei",
+    "fontHumanist": "Avenir Next · Aptos",
+    "fontMenlo": "Menlo · Consolas",
+    "fontMono": "SF Mono · Cascadia Code",
+    "fontSerif": "New York · Georgia",
+    "fontSong": "Songti · SimSun"
+  },
+  "vaultSync": {
+    "accept": "同意并继续",
+    "disclosure": "OpenLess 会先在此设备上加密所选数据，再上传至上方所示的存储位置。已配对设备可以解密这些数据。若勾选凭据，凭据也会同步到这些设备。请妥善保管恢复短语。",
+    "disclosureVersion": "同步说明版本 {{count}}",
+    "reconnectExpired": "恢复密钥验证已过期，请重新验证。"
+  },
+  "vocab": {
+    "pronunciation": "读音（可选）"
+  },
+  "gallery": {
+    "accurate": "精准",
+    "balanced": "均衡",
+    "busy": "切换忙碌",
+    "buttons": "按钮矩阵",
+    "checkbox": "复选框",
+    "colors": "语义颜色",
+    "confirm": "气泡确认",
+    "confirmed": "已确认",
+    "controls": "控件",
+    "disclose": "切换展开",
+    "disclosureBody": "展开动画遵循减少动态效果设置。",
+    "done": "成功提示",
+    "empty": "显示空状态",
+    "emptyHint": "只需一个清晰的下一步操作。",
+    "error": "错误提示",
+    "fast": "快速",
+    "feedback": "反馈与浮层",
+    "ghost": "透明",
+    "icons": "图标与动效",
+    "input": "试试在这里输入…",
+    "noItems": "暂无内容",
+    "open": "打开",
+    "primary": "主要",
+    "random": "随机更新",
+    "replay": "全部重播",
+    "sample": "清晰自然的语音输入",
+    "secondary": "次要",
+    "skeleton": "显示骨架屏",
+    "spacing": "圆角与间距",
+    "subtle": "柔和",
+    "title": "组件库",
+    "toggle": "开关示例",
+    "tokens": "设计变量",
+    "type": "字号层级",
+    "warning": "警告提示"
+  },
+  "motion": {
+    "replay": "重播",
+    "reset": "重置",
+    "title": "动效",
+    "toast": "提示条",
+    "tuning": "动效调节",
+    "menu": "菜单",
+    "submenu": "子菜单",
+    "panel": "面板",
+    "preview": "预览",
+    "toolbar": "工具栏",
+    "tooltip": "工具提示",
+    "accordion": "折叠面板",
+    "list": "列表",
+    "page": "页面",
+    "bounce": "回弹",
+    "damping": "阻尼",
+    "dampingRatio": "阻尼比",
+    "delay": "延迟",
+    "duration": "时长",
+    "lag": "滞后",
+    "offset": "偏移",
+    "scale": "初始缩放",
+    "slide": "滑动",
+    "speed": "速度",
+    "squash": "压缩",
+    "stagger": "错开"
+  }
+}

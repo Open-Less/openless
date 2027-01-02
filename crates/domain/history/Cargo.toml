@@ -1,0 +1,13 @@
+[package]
+name = "openless-domain-history"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-history-contract = { workspace = true }
+openless-values = { workspace = true }
+openless-providers-contract = { workspace = true }
+
+[dev-dependencies]
+futures = { workspace = true }

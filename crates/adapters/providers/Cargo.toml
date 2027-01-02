@@ -1,0 +1,39 @@
+[package]
+name = "openless-adapter-providers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hound = { workspace = true }
+openless-assist-contract = { workspace = true }
+openless-credentials-contract = { workspace = true }
+openless-lifecycle-contract = { workspace = true }
+openless-providers-contract = { workspace = true }
+openless-values = { workspace = true }
+openless-domain-providers = { workspace = true }
+base64 = { workspace = true }
+bzip2 = { workspace = true }
+futures-util = { workspace = true }
+getrandom = { workspace = true }
+hmac = { workspace = true }
+jsonwebtoken = { workspace = true }
+md-5 = { workspace = true }
+sha1 = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
+reqwest = { workspace = true }
+roxmltree = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sherpa-onnx = { workspace = true }
+tar = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rsa = { workspace = true }
+rand = { workspace = true }

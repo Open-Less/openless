@@ -1,0 +1,11 @@
+[package]
+name = "openless-ax-macos"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }

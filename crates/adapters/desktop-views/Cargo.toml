@@ -1,0 +1,9 @@
+[package]
+name = "openless-desktop-views"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+openless-desktop-ui-kit = { workspace = true }
+openless-facade = { workspace = true }
