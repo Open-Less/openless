@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>OpenLess</string>
+    <key>CFBundleName</key>
+    <string>OpenLess</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.openless.app</string>
+    <key>CFBundleExecutable</key>
+    <string>OpenLess</string>
+    <key>CFBundleIconFile</key>
+    <string>OpenLess.icns</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>OpenLess uses your microphone to transcribe speech.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>OpenLess uses playback audio to reduce echo while you dictate.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>OpenLess uses accessibility access for shortcuts, selected text and insertion at the cursor.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>OpenLess can use Apple speech recognition to transcribe dictation.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OpenLess sends paste commands to insert text into your selected application.</string>
+</dict>
+</plist>

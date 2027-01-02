@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/cpal", "vendor/gpui"]
 members = [
     "crates/domain/values",
     "crates/domain/credentials",
@@ -30,6 +31,7 @@ members = [
     "crates/adapters/sync/sync-client",
     "crates/adapters/desktop-ui-kit",
     "crates/adapters/desktop-views",
+    "crates/adapters/os-common",
     "crates/adapters/os-macos",
     "crates/adapters/os-windows",
     "crates/adapters/os-linux",
@@ -71,6 +73,7 @@ openless-sync-protocol = { path = "crates/adapters/sync/sync-protocol" }
 openless-sync-client = { path = "crates/adapters/sync/sync-client" }
 openless-desktop-ui-kit = { path = "crates/adapters/desktop-ui-kit" }
 openless-desktop-views = { path = "crates/adapters/desktop-views" }
+openless-os-common = { path = "crates/adapters/os-common" }
 openless-os-macos = { path = "crates/adapters/os-macos" }
 openless-os-windows = { path = "crates/adapters/os-windows" }
 openless-os-linux = { path = "crates/adapters/os-linux" }
@@ -78,15 +81,22 @@ openless-os-linux = { path = "crates/adapters/os-linux" }
 argon2 = { version = "0.5", features = ["zeroize"] }
 base64 = "0.22.1"
 bzip2 = "0.6"
+cc = "1"
 chacha20poly1305 = { version = "0.11", features = ["getrandom"] }
+cpal = { version = "=0.18.2", features = ["pipewire", "pulseaudio"] }
+dbus = { version = "0.9", features = ["vendored"] }
 ed25519-dalek = "3.0.0"
 flate2 = "1"
 futures = "0.3.31"
+futures-timer = "3"
 futures-util = { version = "0.3.31", features = ["sink"] }
 getrandom = "0.4"
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui-component = { version = "0.5", default-features = false }
 hkdf = "0.12"
 hound = "3.5.1"
 http-body-util = "0.1"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 minisign = "0.7.9"
 minisign-verify = "0.2.4"
 ml-dsa = { version = "0.1", features = ["zeroize"] }
@@ -110,6 +120,13 @@ unicode-segmentation = "1.12"
 url = "2.5.7"
 uuid = { version = "1.11", features = ["v4"] }
 x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+x11rb = { version = "0.13", features = ["xinput"] }
 zeroize = { version = "1.8.1", features = ["derive"] }
 zhconv = "0.3.3"
 zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
+
+[patch.crates-io]
+# Keep passive monitors separate from recording and bind WASAPI devices to their COM apartment.
+cpal = { path = "vendor/cpal" }
+# Non-activating overlays, safe native teardown, CJK remeasurement and consistent desktop rendering.
+gpui = { path = "vendor/gpui" }

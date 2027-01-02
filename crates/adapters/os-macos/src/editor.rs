@@ -1,0 +1,100 @@
+use super::system::take;
+use openless_dictation_contract::*;
+use openless_os_common::{Document, Editor, Mutation};
+use openless_values::BoxFuture;
+use std::{
+    ffi::{CString, c_char, c_void},
+    ptr::null_mut,
+    sync::Arc,
+};
+
+unsafe extern "C" {
+    fn ol_capture(selected: *mut *mut c_char) -> *mut c_void;
+    fn ol_release(focus: *mut c_void);
+    fn ol_scene(focus: *mut c_void, domain: *mut *mut c_char, terminal: *mut bool) -> *mut c_char;
+    fn ol_icon(focus: *mut c_void, len: *mut usize) -> *mut u8;
+    fn ol_observed(focus: *mut c_void) -> *mut c_char;
+    fn ol_copy(text: *const c_char) -> bool;
+    fn ol_replace(focus: *mut c_void, text: *const c_char, next: *mut *mut c_void) -> i32;
+    fn free(data: *mut c_void);
+}
+
+/// A retained, immutable AX snapshot. The native layer only mutates a new snapshot before publication.
+pub struct Focus(*mut c_void);
+unsafe impl Send for Focus {}
+unsafe impl Sync for Focus {}
+impl Drop for Focus {
+    fn drop(&mut self) {
+        unsafe { ol_release(self.0) }
+    }
+}
+
+pub struct Accessibility;
+impl Accessibility {
+    pub fn icon(document: &Document<Self>, target: TargetReceipt) -> Result<Vec<u8>, HostError> {
+        document.at_target(target, |_, focus| {
+            let mut len = 0;
+            let data = unsafe { ol_icon(focus.0, &mut len) };
+            if data.is_null() {
+                return Err(HostError::Unavailable);
+            }
+            unsafe {
+                let result = std::slice::from_raw_parts(data, len).to_vec();
+                free(data.cast());
+                Ok(result)
+            }
+        })
+    }
+}
+impl Editor for Accessibility {
+    type Focus = Arc<Focus>;
+    fn capture(&self) -> Result<(Self::Focus, String), HostError> {
+        let mut selected = null_mut();
+        let focus = unsafe { ol_capture(&mut selected) };
+        if focus.is_null() {
+            return Err(HostError::Unavailable);
+        }
+        Ok((
+            Arc::new(Focus(focus)),
+            take(selected).ok_or(HostError::Unavailable)?,
+        ))
+    }
+    fn context(&self, target: &Self::Focus) -> Result<ForegroundScene, HostError> {
+        let (mut domain, mut terminal) = (null_mut(), false);
+        let app = unsafe { ol_scene(target.0, &mut domain, &mut terminal) };
+        Ok(ForegroundScene {
+            application: take(app).ok_or(HostError::StaleReceipt)?,
+            browser_domain: take(domain),
+            terminal,
+        })
+    }
+    fn replace(
+        &self,
+        target: &Self::Focus,
+        text: &str,
+    ) -> Result<Mutation<Self::Focus>, HostError> {
+        let value = CString::new(text).map_err(|_| HostError::Unsupported)?;
+        let mut next = null_mut();
+        Ok(
+            match unsafe { ol_replace(target.0, value.as_ptr(), &mut next) } {
+                1 if !next.is_null() => Mutation::Confirmed(Arc::new(Focus(next))),
+                0 => Mutation::Changed,
+                -1 => Mutation::Rejected,
+                _ => Mutation::Uncertain,
+            },
+        )
+    }
+    fn observed(&self, target: &Self::Focus) -> Result<String, HostError> {
+        take(unsafe { ol_observed(target.0) }).ok_or(HostError::StaleReceipt)
+    }
+}
+impl Clipboard for Accessibility {
+    fn copy(&self, text: String) -> BoxFuture<'_, Result<(), HostError>> {
+        Box::pin(async move {
+            let value = CString::new(text).map_err(|_| HostError::Unsupported)?;
+            unsafe { ol_copy(value.as_ptr()) }
+                .then_some(())
+                .ok_or(HostError::Unavailable)
+        })
+    }
+}

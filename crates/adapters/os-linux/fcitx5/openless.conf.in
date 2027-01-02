@@ -1,0 +1,13 @@
+[Addon]
+Name=OpenLess
+Comment=Commit text to a verified OpenLess input context
+Category=Module
+Type=SharedLibrary
+Library=libopenless
+Version=@PROJECT_VERSION@
+OnDemand=False
+Configurable=False
+
+[Addon/Dependencies]
+0=core:@Fcitx5Core_VERSION@
+1=dbus

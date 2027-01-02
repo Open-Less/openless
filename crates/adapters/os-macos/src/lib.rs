@@ -1,1 +1,42 @@
+//! macOS bindings. Construct one document and input source for the host lifetime.
+pub const BUNDLE_ID: &str = "com.openless.app";
+#[cfg(target_os = "macos")]
+pub mod audio;
+#[cfg(target_os = "macos")]
+mod system;
+use openless_lifecycle_contract::{Directory, DirectoryLayout, PlatformError};
+use openless_os_common::Locations;
+pub use openless_os_common::{Attachments, Document, Instance, Keychain, SystemClock};
+use openless_values::{BoxFuture, LocationId};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+pub use system::*;
 
+pub struct Directories(Locations);
+impl Directories {
+    pub fn under(home: &Path) -> Self {
+        let folder = |name: &str| home.join("Library").join(name).join(BUNDLE_ID);
+        Self(Locations {
+            data: folder("Application Support"),
+            cache: folder("Caches"),
+            logs: folder("Logs"),
+            preferences: folder("Preferences"),
+        })
+    }
+    pub fn resolve(&self, id: LocationId) -> Option<&Path> {
+        self.0.resolve(id)
+    }
+}
+impl DirectoryLayout for Directories {
+    fn locate(&self, dir: Directory) -> BoxFuture<'_, Result<LocationId, PlatformError>> {
+        self.0.locate(dir)
+    }
+}
+#[cfg(target_os = "macos")]
+mod editor;
+#[cfg(target_os = "macos")]
+pub use editor::*;
+#[cfg(target_os = "macos")]
+mod shell;
+#[cfg(target_os = "macos")]
+pub use shell::*;
