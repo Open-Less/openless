@@ -1,4 +1,3 @@
-//! Stable Application context and its class loader; no Activity/Tao lookup.
 use jni::{
     objects::{GlobalRef, JClass, JObject, JString, JValue},
     JNIEnv, JavaVM,
@@ -67,7 +66,6 @@ pub fn with<R>(
         .map_err(|_| "context lock poisoned")?
         .clone()
         .ok_or("application context not registered")?;
-    // Clone before calling Java: callbacks must not execute under the registry lock.
     let mut env = registered
         .vm
         .attach_current_thread()
@@ -120,6 +118,22 @@ pub fn files_dir() -> Result<std::path::PathBuf, String> {
             return Err("filesDir must be absolute".into());
         }
         Ok(path)
+    })
+}
+
+pub fn install_bundled_asr(directory: &std::path::Path) -> Result<(), String> {
+    let directory = directory.to_str().ok_or("ModelStore path is not UTF-8")?;
+    with(|env, app, loader| {
+        let cls = class(env, loader, "com.openless.app.BundledAsrModel")?;
+        let path = env.new_string(directory).map_err(|e| e.to_string())?;
+        env.call_static_method(
+            cls,
+            "install",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(app), JValue::Object(path.as_ref())],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     })
 }
 

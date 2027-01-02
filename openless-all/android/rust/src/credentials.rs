@@ -1,5 +1,4 @@
-//! Existing Android v2 vault + Core-owned channel policy. Never a new plaintext
-//! store. Legacy migration/SIWC/E2EE restore stay unsupported, not silently reset.
+use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
 mod disk;
 #[cfg(test)]
 mod tests;
@@ -86,8 +85,6 @@ impl Storage {
         &self,
         change: impl FnOnce(&mut Value) -> Result<(T, bool), BackendError>,
     ) -> Result<T, BackendError> {
-        // Core gate BEFORE vault mutex, exactly the legacy native lock order.
-        // Binding is mandatory: an unbound early worker cannot bypass recovery.
         let gate = self
             .gate
             .lock()
@@ -104,8 +101,6 @@ impl Storage {
         let mut durable_changed = false;
         let prepared = (|| {
             let mut root = self.root()?;
-            // Validate the main image too before promoting a pending candidate:
-            // an unknown newer main image must never be overwritten by recovery.
             self.disk.validate_main_root(validate_root)?;
             self.disk.recover(&mut durable_changed)?;
             let (result, changed) = change(&mut root.0)?;
@@ -131,8 +126,6 @@ impl Storage {
                     permit.abort_unmodified().map_err(gate_error)?;
                     return Err(error);
                 }
-                // Dropping an uncertain intent intentionally leaves Core fenced.
-                // No key reset, deletion of verified recovery, or fake rollback.
                 drop(permit);
                 Err(BackendError::new(
                     BackendErrorCode::OutcomeUnknown,
@@ -174,9 +167,6 @@ struct LocalModels {
 pub struct AndroidCredentials {
     storage: Arc<Storage>,
     directory: CredentialDirectory,
-    // Extends Directory's metadata-only serialization across secret writes too.
-    // The owned lease moves into the worker so cancelling an async caller never
-    // permits delete-if-blank to race a still-running secret persistence step.
     mutations: Arc<tokio::sync::Mutex<()>>,
     models: Arc<Mutex<Option<LocalModels>>>,
 }
@@ -228,8 +218,6 @@ impl AndroidCredentials {
 }
 impl CredentialMetadataStore for Storage {
     fn load_metadata(&self) -> BoxFuture<'static, Result<CredentialMetadata, BackendError>> {
-        // Metadata storage is only constructed inside an Arc; cheap cloned views
-        // share the same operation mutex, sync gate and on-disk image.
         let result = self.inspect(metadata);
         Box::pin(async move { result })
     }
@@ -277,8 +265,6 @@ impl CredentialMetadataStore for Storage {
                     }
                     updated.insert(channel.id, Value::Object(entry));
                 }
-                // Removed channels may contain secrets; clear their temporary
-                // values instead of leaving a cloned plaintext payload behind.
                 drop(Root(Value::Object(previous)));
                 object(root, "providers")?.insert(name.into(), Value::Object(updated));
             }
@@ -319,9 +305,6 @@ impl CredentialMetadataStore for Storage {
         Box::pin(async move { result })
     }
 }
-// CredentialDirectory's storage trait has &self without Arc ownership. Wrap the
-// whole directory future on our explicit runtime blocking worker below, so its
-// synchronous metadata/Vault substeps never block a Tokio/UI thread.
 impl CredentialStore for AndroidCredentials {
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         self.storage.bind(gate)
@@ -380,7 +363,6 @@ impl CredentialStore for AndroidCredentials {
         &self,
         mutation: ChannelMutation,
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
-        // No local runtime registration/activation or SIWC binding is fabricated.
         if matches!(
             mutation,
             ChannelMutation::ActivateLocalAsr { .. }
@@ -580,6 +562,9 @@ fn validate_metadata(e: &Value) -> Result<(), BackendError> {
     if !e["temperature"].is_null() && e["temperature"].as_f64().is_none_or(|v| !v.is_finite()) {
         return Err(failure());
     }
+    if !e["realtimeOptions"].is_null() {
+        RealtimeOptions::parse(&e["realtimeOptions"].to_string()).map_err(|_| failure())?;
+    }
     if !e["extraHeaders"].is_null() {
         let _: std::collections::BTreeMap<String, String> =
             serde_json::from_value(e["extraHeaders"].clone()).map_err(|_| failure())?;
@@ -627,6 +612,7 @@ fn field(key: &CredentialKey) -> Result<&'static str, BackendError> {
         (Asr, "tencent_cloud.secret_id") => "tencentCloudSecretId",
         (Asr, "tencent_cloud.secret_key") => "tencentCloudSecretKey",
         (Llm, "ark.extra_headers") | (Omni, "omni.extra_headers") => "extraHeaders",
+        (Omni, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) => "realtimeOptions",
         (Llm, "ark.temperature") | (Omni, "omni.temperature") => "temperature",
         (Llm, "ark.request_format") => "requestFormat",
         (Llm, "ark.messages_thinking") => "messagesThinking",
@@ -677,11 +663,11 @@ fn read_key(root: &Value, key: &CredentialKey) -> Result<Option<SecretValue>, Ba
     let value = &entry(root, slot, &id)[field];
     Ok(match value {
         Value::Null => None,
-        Value::String(s) if field != "temperature" && field != "extraHeaders" => {
+        Value::String(s) if !matches!(field, "temperature" | "extraHeaders" | "realtimeOptions") => {
             Some(SecretValue::new(s.clone()))
         }
         Value::Number(_) if field == "temperature" => Some(SecretValue::new(value.to_string())),
-        Value::Object(_) if field == "extraHeaders" => Some(SecretValue::new(value.to_string())),
+        Value::Object(_) if matches!(field, "extraHeaders" | "realtimeOptions") => Some(SecretValue::new(value.to_string())),
         _ => return Err(failure()),
     })
 }
@@ -700,6 +686,12 @@ fn write_key(
     }
     let next = match value.filter(|s| !s.is_empty()) {
         None => None,
+        Some(value) if field == "realtimeOptions" => {
+            Some(json!(RealtimeOptions::parse(value).map_err(|_| invalid())?))
+        }
+        Some(value) if field == "extraHeaders" && slot == ProviderSlot::Omni && openless_core::provider_rules::is_realtime_omni_provider(&id) => {
+            Some(json!(openless_core::omni::realtime_options::parse_headers(value).map_err(|_| invalid())?))
+        }
         Some(value) if field == "extraHeaders" => {
             let headers: std::collections::BTreeMap<String, String> =
                 serde_json::from_str(value).map_err(|_| invalid())?;
@@ -816,14 +808,13 @@ fn status_with_models(
             l["baseURL"].as_str(),
         ),
         llm_model: present(l, "model"),
-        omni_api_key: present(o, "apiKey"),
+        omni_api_key: present(o, "apiKey") || (is_realtime_omni_provider(&omni)
+            && !o["realtimeOptions"].is_null() && RealtimeOptions::parse(&o["realtimeOptions"].to_string())
+                .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)),
         omni_endpoint: present(o, "baseURL"),
         omni_model: present(o, "model"),
         ..Default::default()
     };
-    // Credentials and inference use one store/runtime, not a separate guessed
-    // path or the mere presence of a local channel. Loading is not required to
-    // call a model configured, but a real available engine and installed target are.
     let local = if provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
         .is_some_and(|d| d.auth_requirement == AuthRequirement::None)
     {

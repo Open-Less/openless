@@ -3,25 +3,11 @@ package com.openless.app
 import android.content.Context
 import org.json.JSONObject
 
-/**
- * Coordinates the native local migration page's legacy JSON compatibility flow — collects
- * whichever of the five categories the user selected into one JSON object
- * for export, and applies whichever categories are both present in an
- * imported file and still checked. Deliberately its own file rather than
- * folded into an Activity, keeping this self-contained
- * read-everything/write-everything concern free of View dependencies.
- *
- * Plain, unencrypted JSON, by explicit product decision — a Cloud notes
- * token or (if CREDENTIALS is selected) an ASR/LLM API key ends up in the
- * exported file exactly as stored on this device. The settings page's own
- * export button carries a one-line warning about this; this class itself
- * makes no attempt to protect the file's contents.
- */
+/** Coordinates unencrypted JSON export and import for the native local migration page. */
 internal object OpenLessSettingsExport {
     const val VERSION = 2
     private const val PREFS_STORE = "openless_ime_ui"
 
-    /** One category = one row in the export/import checkbox dialog. Order here is the order shown. */
     enum class Category(val key: String, val labelZh: String, val labelEn: String) {
         CLOUD_NOTES("cloudNotes", "云笔记地址 / Token", "Cloud notes URL / token"),
         HAPTIC("haptic", "震动反馈", "Haptic feedback"),
@@ -74,7 +60,6 @@ internal object OpenLessSettingsExport {
         return root.toString(2)
     }
 
-    /** Portable Android-only state that is not represented by Core repositories. */
     fun exportPortable(context: Context): String {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_STORE, Context.MODE_PRIVATE)
@@ -91,8 +76,6 @@ internal object OpenLessSettingsExport {
                 put("debugFeaturesEnabled", prefs.getBoolean("key_debug_features_enabled", false))
             })
             put("strokeFrequency", JSONObject(StrokeUserFrequency.exportCombined(app)))
-            // Bundle schema 1 requires this field. It held LitePinyin's learning,
-            // which Rime replaced; the Rime user dictionary has its own export.
             put("pinyinLearnedPhrases", JSONObject())
         }.toString()
     }
@@ -117,7 +100,6 @@ internal object OpenLessSettingsExport {
         check(editor.commit()) { "Portable settings save failed" }
         beforeWrite("strokeFrequency")
         StrokeUserFrequency.importCombined(app, root.getJSONObject("strokeFrequency").toStringMap())
-        // "pinyinLearnedPhrases" is validated but no longer restored anywhere (see exportPortable()).
     }
 
     private fun parsePortable(json: String): JSONObject {
@@ -147,7 +129,6 @@ internal object OpenLessSettingsExport {
         return root
     }
 
-    /** Which categories are actually present in a previously-exported [json] — for the import dialog's checkbox list, which only ever offers what the file really has. Empty (not a throw) for unparseable input. */
     fun categoriesPresent(json: String): Set<Category> {
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptySet()
         if (root.optInt("openlessSettingsExportVersion", 0) !in 1..VERSION) return emptySet()
@@ -164,7 +145,6 @@ internal object OpenLessSettingsExport {
         val applied = mutableSetOf<Category>()
         val errors = mutableMapOf<Category, String>()
         val requested = selected.filter { root.has(it.key) }.toSet()
-        // Validate the shape of every requested category before any writes.
         requested.forEach { root.getJSONObject(it.key) }
         for (category in requested - setOf(Category.PROVIDER_SELECTION, Category.CREDENTIALS)) {
             runCatching {

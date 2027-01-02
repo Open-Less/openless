@@ -6,7 +6,6 @@ import android.view.inputmethod.EditorInfo
 
 internal object ImeLearningPolicy {
     const val PRIVACY_VERSION = 1
-    // LitePinyin's two stores are deleted outright by OpenLessRime.initialize().
     private val stores = listOf("openless_english_frequency", "openless_english_custom_words")
 
     fun isPassword(inputType: Int): Boolean {
@@ -22,7 +21,6 @@ internal object ImeLearningPolicy {
         inputType != InputType.TYPE_NULL && !isPassword(inputType) &&
             imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
 
-    /** Runs before any candidate executor starts; a failed clear must be retried. */
     fun migrate(context: Context): Boolean = runCatching {
         val marker = context.getSharedPreferences("openless_learning_privacy", Context.MODE_PRIVATE)
         if (marker.getInt("version", 0) >= PRIVACY_VERSION) return true

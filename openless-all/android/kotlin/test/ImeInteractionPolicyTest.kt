@@ -5,7 +5,6 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** SDK-free JUnit4：只验证策略的默认值、边界收敛与值语义。 */
 class ImeInteractionPolicyTest {
 
     @Test

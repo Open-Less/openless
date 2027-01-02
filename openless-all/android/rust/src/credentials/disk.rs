@@ -1,6 +1,8 @@
 //! Existing Android v2 envelope protocol, with no key reset or legacy fallback.
 //! Journal/restore recovery is owned by Core; this module only promotes a verified
-//! v2 .json.pending candidate while an ordinary mutation permit is held.
+//! v2 .json.pending candidate under an ordinary mutation or Core restore permit.
+//! Local-only OAuth/sync-key envelopes use the same verified persistence protocol
+//! under the vault operation lock, without altering the provider generation.
 use base64::Engine;
 use openless_core::{BackendError, BackendErrorCode};
 use serde::{Deserialize, Serialize};
@@ -159,7 +161,8 @@ impl Disk {
         }
         Ok(None)
     }
-    /// Called only under the host storage mutex + Core ordinary mutation permit.
+    /// Provider calls hold the storage mutex and a Core ordinary/exclusive permit.
+    /// Local-only bindings hold the same mutex and their own account-bound crypto.
     /// `changed` is set before uncertain durable effects, preventing abort-unmodified.
     pub fn recover(&self, changed: &mut bool) -> Result<(), BackendError> {
         if present_regular(&self.legacy())? {
@@ -170,7 +173,6 @@ impl Disk {
             return Ok(());
         }
         let bytes = fs::read(&pending).map_err(|_| error())?;
-        // Validation of the decrypted root happens in Storage before this promotion.
         let _ = self.decrypt(&bytes)?;
         *changed = true;
         self.crypto.mark_migration_complete()?;
@@ -203,8 +205,6 @@ impl Disk {
         if present_regular(&self.pending())? {
             return Err(error());
         }
-        // Unverified .json.tmp is never an authority. Replace only this exact
-        // regular sibling file, never follow a symlink or erase the main vault.
         let temporary = self.temporary();
         if present_regular(&temporary)? {
             fs::remove_file(&temporary).map_err(|_| error())?;

@@ -150,7 +150,8 @@ class HomeRouteContractTest {
         val shell = root.resolve("host/ComposeMochiShell.kt").readText()
         assertFalse(shell.contains("OverviewShortcuts("))
         val home = shell.substringAfter("PrimaryRouteId.HOME -> key(").substringBefore("PrimaryRouteId.HISTORY -> key(")
-        assertTrue(home.contains("onShortcut = rememberHomeShortcut(state, primary, preferencesState)"))
+        assertTrue(home.contains("onShortcut = rememberHomeShortcut(state, primary, preferencesState, openSettings)"))
+        assertTrue(shell.contains("else open(settingsEntryForShortcut(destination))"))
         assertTrue(shell.contains("slot.value = settingsEntryForShortcut(destination)"))
 
         val links = root.resolve("assembly/SettingsLinks.kt").readText()

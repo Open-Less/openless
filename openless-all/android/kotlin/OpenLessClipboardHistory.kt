@@ -8,20 +8,12 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-/** One remembered clipboard entry. */
 data class ClipboardEntry(val text: String, val timestamp: Long, val favorite: Boolean = false)
 
-/**
- * Persisted clipboard history for the IME's clipboard panel. Stored as a
- * small JSON file in the app's private storage (survives IME/device
- * restarts, matching how a normal clipboard manager behaves) — there is no
- * system API for clipboard *history*, only the current clip, so this app
- * has to keep its own record as new clips come in.
- */
+/** Persisted JSON clipboard history for the IME clipboard panel. */
 object OpenLessClipboardHistory {
     private const val FILE_NAME = "openless_clipboard_history.json"
     private const val MAX_ENTRIES = 200
-    // A failed disk write must leave the text available in the clipboard panel until retry or process exit.
     private var unsavedEntries: List<ClipboardEntry>? = null
 
     enum class Category { ALL, RECENT, TEXT, NUMBER, LINK }
@@ -46,8 +38,42 @@ object OpenLessClipboardHistory {
 
     private fun file(context: Context): File = File(context.filesDir, FILE_NAME)
 
+    private data class PendingCopy(val entry: ClipboardEntry, val catchUp: Boolean)
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<PendingCopy>()
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    // Never wait for an earlier fsync on the clipboard notification thread.
+    fun enqueueCopy(context: Context, text: String, catchUp: Boolean = false, completed: () -> Unit) {
+        if (text.isBlank() || ImeStructuredClipboard.ephemeral(text)) return
+        val app = context.applicationContext
+        pending.add(PendingCopy(ClipboardEntry(text, System.currentTimeMillis()), catchUp))
+        writer.execute {
+            synchronized(this) { if (pending.isNotEmpty()) load(app) }
+            completed()
+        }
+    }
+
+    // Synchronous edits must see earlier notifications, even before the writer runs.
     @Synchronized
     fun load(context: Context): List<ClipboardEntry> {
+        val current = readHistory(context)
+        val first = pending.poll() ?: return current
+        val entries = current.toMutableList()
+        var next = first
+        var changed = false
+        do {
+            // Compare after merging earlier notifications, not against a stale disk snapshot.
+            if (!next.catchUp || entries.firstOrNull()?.text != next.entry.text) {
+                prepend(entries, next.entry)
+                changed = true
+            }
+            next = pending.poll() ?: break
+        } while (true)
+        if (changed) save(context, entries)
+        return entries
+    }
+
+    private fun readHistory(context: Context): List<ClipboardEntry> {
         unsavedEntries?.let { return it }
         return try {
             val target = file(context)
@@ -94,29 +120,22 @@ object OpenLessClipboardHistory {
         }
     }
 
-    /**
-     * Records a freshly copied string (deduplicated — an existing entry with
-     * the same text is moved to the front and its timestamp refreshed
-     * instead of creating a second row). Also used to bump an existing
-     * history entry to the front when the user pastes it from the history
-     * browser, per the "after a selected clip is committed, move it to the front of the
-     * clipboard history" requirement. Returns true only after the entry is persisted;
-     * on failure, load() still exposes the in-memory copy.
-     */
+    /** Prepends or bumps [text] in clipboard history and persists to disk. */
     @Synchronized
     fun recordCopy(context: Context, text: String): Boolean {
-        if (text.isBlank()) return false
+        if (text.isBlank() || ImeStructuredClipboard.ephemeral(text)) return false
         val current = load(context).toMutableList()
-        // Preserve an existing favorite flag rather than silently clearing
-        // it just because the same text got copied again.
-        val wasFavorite = current.any { it.text == text && it.favorite }
-        current.removeAll { it.text == text }
-        current.add(0, ClipboardEntry(text, System.currentTimeMillis(), wasFavorite))
-        while (current.size > MAX_ENTRIES) current.removeAt(current.lastIndex)
+        prepend(current, ClipboardEntry(text, System.currentTimeMillis()))
         return save(context, current)
     }
 
-    /** Flips one entry's favorite flag by text — swipe-right on a clipboard history row. Preserves list order. */
+    private fun prepend(current: MutableList<ClipboardEntry>, entry: ClipboardEntry) {
+        val favorite = current.any { it.text == entry.text && it.favorite }
+        current.removeAll { it.text == entry.text }
+        current.add(0, entry.copy(favorite = favorite))
+        while (current.size > MAX_ENTRIES) current.removeAt(current.lastIndex)
+    }
+
     @Synchronized
     fun toggleFavorite(context: Context, text: String) {
         val current = load(context).map { entry ->
@@ -125,14 +144,12 @@ object OpenLessClipboardHistory {
         save(context, current)
     }
 
-    /** Removes one entry by text — the swipe-right "delete" zone, past the favorite zone. */
     @Synchronized
     fun delete(context: Context, text: String) {
         val current = load(context).filterNot { it.text == text }
         save(context, current)
     }
 
-    /** Removes every non-favorited entry — the history browser's "清空" (Clear) tab. Favorited entries are kept. */
     @Synchronized
     fun clearNonFavorites(context: Context) {
         val current = load(context).filter { it.favorite }

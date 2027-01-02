@@ -35,4 +35,47 @@ class ImeSurfaceLayoutTest {
             }
         }
     }
+
+    // Rotation (task-21): portrait keeps the stored panel size verbatim.
+    @Test fun portraitDockedHeightIsTheStoredPreference() {
+        assertEquals(420, ImeSurfaceLayout.dockedKeyboardHeight(420, 800, false, 220, 48))
+        assertEquals(300, ImeSurfaceLayout.dockedKeyboardHeight(300, 800, false, 220, 48))
+    }
+
+    // Landscape touch footprint (task-39): 780px on a 1080px-tall screen was
+    // 72%; cap into the 55%-60% band while portrait stays untouched.
+    @Test fun landscapeDockedHeightTargetsFiftyFiveToSixtyPercent() {
+        val capped = ImeSurfaceLayout.dockedKeyboardHeight(780, 1080, true, 220, 48)
+        assertEquals(615, capped)
+        assertTrue(capped >= 1080 * 0.55 && capped <= 1080 * 0.60)
+        // Already-small preferences stay within the same band.
+        assertEquals(600, ImeSurfaceLayout.dockedKeyboardHeight(600, 1080, true, 220, 48))
+    }
+
+    @Test fun landscapeDockedHeightFitsTheShortScreen() {
+        val capped = ImeSurfaceLayout.dockedKeyboardHeight(420, 400, true, 220, 48)
+        assertEquals(228, capped)
+        assertTrue(capped < 420)
+    }
+
+    @Test fun landscapeDockedHeightNeverDropsBelowTheUsableMinimum() {
+        assertEquals(220, ImeSurfaceLayout.dockedKeyboardHeight(180, 400, true, 220, 48))
+        // Tiny screens: the ratio target wins over the minimum-key floor.
+        assertEquals(114, ImeSurfaceLayout.dockedKeyboardHeight(420, 200, true, 220, 48))
+    }
+
+    @Test fun dockedHeightToleratesNegativeInputs() {
+        assertEquals(0, ImeSurfaceLayout.dockedKeyboardHeight(-10, -5, true, -1, -1))
+        assertEquals(0, ImeSurfaceLayout.dockedKeyboardHeight(0, 0, false, 220, 48))
+    }
+
+    // A stored portrait lift must clamp into the landscape frame for display
+    // only; the stored value itself is untouched by this helper.
+    @Test fun floatingPositionClampsIntoTheNewFrame() {
+        val (fraction, lift) = ImeSurfaceLayout.floatingPosition(0.9f, 300, 800, 360, 640, 300)
+        assertEquals(0.9f, fraction, 0.0001f)
+        assertEquals(60, lift)
+        val centered = ImeSurfaceLayout.floatingPosition(0.9f, 300, 640, 360, 640, 300)
+        assertEquals(0.5f, centered.first, 0.0001f)
+    }
 }

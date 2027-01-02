@@ -1,5 +1,3 @@
-//! Actual Android AudioRecord path, extracted from recorder/android_capture.rs.
-//! No Activity, Coordinator, Tauri, fake PCM or playback capture.
 use super::{
     open_failure_cleanup, permission, platform, CaptureOwnership, CleanupState, PcmDeadline,
 };
@@ -80,9 +78,6 @@ impl Record {
             if stop.load(Ordering::Acquire) {
                 return Err("capture canceled before AudioRecord construction".into());
             }
-            // Invoking the SDK constructor may allocate native state even if
-            // it later throws and yields no JObject. From this exact point a
-            // failed/unknown cleanup is a typed quarantine, never unopened.
             owner.resources_acquired();
             acquired.store(true, Ordering::Release);
             let object = env
@@ -98,12 +93,9 @@ impl Record {
                     ],
                 )
                 .map_err(|_| "AudioRecord construction failed")?;
-            // Establish release ownership before any fallible post-construction JNI.
             let recorder = match env.new_global_ref(&object) {
                 Ok(reference) => reference,
                 Err(_) => {
-                    // JNI forbids ordinary calls with a pending exception.
-                    // Preserve the failure result, clear only for owned cleanup.
                     let _ = env.exception_clear();
                     let result = env
                         .call_method(&object, "release", "()V", &[])
@@ -201,9 +193,6 @@ impl Record {
                     return Err("Android audio effect rejected setting".into());
                 }
             }
-            // AEC/effect/JNI construction can take time. Recheck the actual
-            // user/foreground authorization immediately before native start,
-            // not merely before asynchronous initialization began.
             if stop.load(Ordering::Acquire) {
                 return Err("capture canceled during AudioRecord setup".into());
             }
@@ -329,12 +318,8 @@ impl Record {
 }
 impl Drop for Record {
     fn drop(&mut self) {
-        // Preserve a previous partial-setup failure even if the remaining
-        // resource releases succeed. SDK success is not a physical-OEM proof.
         let mut error = self.setup_cleanup_error.take();
         if let Ok(mut env) = self.vm.attach_current_thread() {
-            // An earlier setup/read operation may have left an exception.
-            // Clear it only to perform owned cleanup, never to report success.
             let _ = env.exception_clear();
             let _ = env.call_method(self.recorder.as_obj(), "stop", "()V", &[]);
             let _ = env.exception_clear();
@@ -360,9 +345,6 @@ impl Drop for Record {
             error.get_or_insert_with(|| platform("JVM unavailable during microphone release"));
         }
         let outcome = error.map_or(Ok(()), Err);
-        // Quarantined means the process-wide gate deliberately stays held even
-        // after this Rust object is gone. No new capture may overlap unknown SDK
-        // resources, and the host receives Err rather than a demote permission.
         self.owner.cleanup_confirmed(outcome.is_ok());
         if let Ok(mut status) = self.cleanup.lock() {
             *status = Some(outcome);

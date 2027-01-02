@@ -5,9 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * SDK-free JUnit4：只验证帧门禁的归属/缓冲/退休语义，不依赖 Android/Service/JNI。
- */
 class ImeScopedFrameGateTest {
 
     private fun owner(epoch: Long, requestId: Long) = ImeRequestOwner(epoch, requestId)
@@ -18,8 +15,6 @@ class ImeScopedFrameGateTest {
         message: String? = null,
         level: Float = 0f,
     ) = ImeCapsuleFrame(sessionId = sessionId, state = state, message = message, level = level)
-
-    // --- 缓冲与 flush ---
 
     @Test
     fun framesBeforeBindAreBufferedAndFlushedOnBind() {
@@ -63,8 +58,6 @@ class ImeScopedFrameGateTest {
         assertEquals(1, gate.bufferedCount)
     }
 
-    // --- 无 id / 无 owner ---
-
     @Test
     fun framesWithoutIdAreUnidentifiedAndCannotChangeOwnState() {
         val gate = ImeScopedFrameGate()
@@ -75,7 +68,6 @@ class ImeScopedFrameGateTest {
         assertEquals(ImeFrameDisposition.UNIDENTIFIED, gate.accept(frame(null)))
         assertEquals(ImeFrameDisposition.UNIDENTIFIED, gate.accept(frame("")))
         assertEquals(ImeFrameDisposition.UNIDENTIFIED, gate.accept(frame("   ")))
-        // 无 id 帧不进缓存，也不影响绑定。
         assertEquals(0, gate.bufferedCount)
         assertEquals(ImeFrameDisposition.OWNED, gate.accept(frame("A")))
     }
@@ -96,8 +88,6 @@ class ImeScopedFrameGateTest {
         gate.retire("   ")
         assertEquals(0, gate.retiredCount)
     }
-
-    // --- 归属与绑定 ---
 
     @Test
     fun otherSessionIdIsForeignOnceBound() {
@@ -122,7 +112,6 @@ class ImeScopedFrameGateTest {
 
         gate.retire("R")
         assertNull(gate.bind(o, "R"))
-        // 拒绝的 bind 不应改变可用状态：仍可绑定真实的非退休 id。
         assertNull(gate.bind(o, "A"))
         assertEquals(ImeFrameDisposition.OWNED, gate.accept(frame("A")))
     }
@@ -166,8 +155,6 @@ class ImeScopedFrameGateTest {
         assertEquals(ImeFrameDisposition.FOREIGN, gate.accept(frame("B")))
     }
 
-    // --- isBound（只读确认） ---
-
     @Test
     fun isBoundIsFalseBeforeBindAndTrueAfterwards() {
         val gate = ImeScopedFrameGate()
@@ -177,7 +164,6 @@ class ImeScopedFrameGateTest {
 
         assertNull(gate.bind(o, "A"))
         assertTrue(gate.isBound(o, "A"))
-        // 重复 bind（无缓存时返回 null）后仍处于已绑定状态。
         assertNull(gate.bind(o, "A"))
         assertTrue(gate.isBound(o, "A"))
     }
@@ -240,15 +226,13 @@ class ImeScopedFrameGateTest {
         gate.begin(o)
         gate.bind(o, "A")
 
-        gate.retire("A") // active retire no-op
+        gate.retire("A")
         assertTrue("误 retire 活跃 id 后绑定必须保持", gate.isBound(o, "A"))
         assertEquals(ImeFrameDisposition.OWNED, gate.accept(frame("A")))
 
         gate.finish(o)
         assertTrue(!gate.isBound(o, "A"))
     }
-
-    // --- begin / finish 与退休 ---
 
     @Test
     fun beginRetiresPreviousBoundId() {
@@ -274,7 +258,6 @@ class ImeScopedFrameGateTest {
 
         assertEquals(1, gate.retiredCount)
         assertEquals(ImeFrameDisposition.STALE, gate.accept(frame("A")))
-        // 结束后回到无 owner：其他 id 一律 EXTERNAL。
         assertEquals(ImeFrameDisposition.EXTERNAL, gate.accept(frame("B")))
     }
 
@@ -326,8 +309,6 @@ class ImeScopedFrameGateTest {
         assertEquals(0, gate.bufferedCount)
     }
 
-    // --- retire ---
-
     @Test
     fun retiredBufferedIdIsRemovedAndCannotBeBound() {
         val gate = ImeScopedFrameGate()
@@ -349,14 +330,11 @@ class ImeScopedFrameGateTest {
         gate.begin(o)
         gate.bind(o, "A")
 
-        // 误把当前 active id 传给 retire：必须 no-op，活跃帧仍然 OWNED。
         gate.retire("A")
         assertEquals(ImeFrameDisposition.OWNED, gate.accept(frame("A")))
         assertEquals(0, gate.retiredCount)
-        // 绑定仍是 A：其他 id 依旧 FOREIGN。
         assertEquals(ImeFrameDisposition.FOREIGN, gate.accept(frame("B")))
 
-        // 只有 finish 才真正退休旧绑定 id，之后迟到帧才 STALE。
         gate.finish(o)
         assertEquals(1, gate.retiredCount)
         assertEquals(ImeFrameDisposition.STALE, gate.accept(frame("A")))
@@ -371,8 +349,6 @@ class ImeScopedFrameGateTest {
         assertEquals(0, gate.bufferedCount)
     }
 
-    // --- 边界 ---
-
     @Test
     fun bufferIsBoundedAndEvictsOldest() {
         val gate = ImeScopedFrameGate(bufferLimit = 2)
@@ -383,7 +359,6 @@ class ImeScopedFrameGateTest {
         gate.accept(frame("C", "recording"))
         assertEquals(2, gate.bufferedCount)
 
-        // 最旧的 A 已被逐出，bind A 得不到帧；C 仍可 flush。
         assertNull(gate.bind(o, "A"))
         assertEquals(0, gate.bufferedCount)
     }
@@ -395,11 +370,10 @@ class ImeScopedFrameGateTest {
         gate.begin(o)
         gate.accept(frame("A", "recording"))
         gate.accept(frame("B", "recording"))
-        gate.accept(frame("A", "done")) // A 刷新为最新 + 最新内容
-        gate.accept(frame("C", "recording")) // 逐出最久未更新的 B
+        gate.accept(frame("A", "done"))
+        gate.accept(frame("C", "recording"))
         assertEquals(2, gate.bufferedCount)
 
-        // A 被刷新过所以仍在缓存里，且返回的是最新内容 "done"。
         val flushed = gate.bind(o, "A")
         assertEquals("done", flushed?.state)
     }
@@ -412,7 +386,6 @@ class ImeScopedFrameGateTest {
         gate.retire("C")
         assertEquals(2, gate.retiredCount)
 
-        // A 已被逐出 → 不再 STALE；C 仍在。
         assertEquals(ImeFrameDisposition.EXTERNAL, gate.accept(frame("A")))
         assertEquals(ImeFrameDisposition.STALE, gate.accept(frame("C")))
     }
@@ -430,8 +403,6 @@ class ImeScopedFrameGateTest {
         gate.retire("Y")
         assertEquals(1, gate.retiredCount)
     }
-
-    // --- opaque id 语义 ---
 
     @Test
     fun idsAreExactOpaqueMatchWithoutTrimOrCaseFold() {
@@ -458,8 +429,6 @@ class ImeScopedFrameGateTest {
         assertEquals("done", flushed?.state)
         assertEquals(ImeFrameDisposition.FOREIGN, gate.accept(frame("A ")))
     }
-
-    // --- 帧内容不被解释 ---
 
     @Test
     fun frameStateMessageAndLevelAreNotInterpretedByGate() {

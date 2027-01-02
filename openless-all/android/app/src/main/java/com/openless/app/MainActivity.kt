@@ -419,7 +419,17 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             this@apply.setContent {
                 composeHost?.let { host ->
-                    ComposeMochiShell(state = host.state, onIntent = host::dispatch)
+                    ComposeMochiShell(state = host.state, onIntent = host::dispatch,
+                        openKeyboardSettings = { destination ->
+                            startActivity(NativeKeyboardSettingsActivity.intent(this@MainActivity, destination))
+                        },
+                        enableKeyboard = {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+                            }
+                        })
                 }
             }
         }

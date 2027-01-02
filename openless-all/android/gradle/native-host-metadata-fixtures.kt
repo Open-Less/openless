@@ -88,6 +88,24 @@ fun main(arguments: Array<String>) {
     reject("duplicate after distant padding is still detected", sequence(
         ByteArrayInputStream(elfHeader() + frame(valid)), latePadding, ByteArrayInputStream(frame(valid))),
         "Duplicate native host metadata marker")
+    val partial = valid.replace("complete-fixture", "repository-bootstrap").replace("true", "false")
+    check(bytes(partial).use { requireLocalDebugHost(it) }.readyForDistribution == false); checks++
+    for (json in listOf(valid, partial.replace("repository-bootstrap", "unknown-phase"),
+        partial.replace("\"schemaVersion\":1", "\"schemaVersion\":2"))) {
+        check(runCatching { bytes(json).use { requireLocalDebugHost(it) } }.isFailure); checks++
+    }
+    val acknowledgement = "I_ACCEPT_INCOMPLETE_NATIVE_DEBUG"
+    requireLocalDebugAcceptancePolicy(acknowledgement, listOf("arm64-v8a"), false, false); checks++
+    for (args in listOf(
+        Triple("", listOf("arm64-v8a"), false),
+        Triple("true", listOf("arm64-v8a"), false),
+        Triple(acknowledgement, listOf("x86_64"), false),
+        Triple(acknowledgement, listOf("arm64-v8a", "x86_64"), false),
+        Triple(acknowledgement, listOf("arm64-v8a"), true)
+    )) {
+        check(runCatching { requireLocalDebugAcceptancePolicy(args.first, args.second, args.third, false) }.isFailure); checks++
+    }
+    check(runCatching { requireLocalDebugAcceptancePolicy(acknowledgement, listOf("arm64-v8a"), false, true) }.isFailure); checks++
     check(arguments.size <= 1) { "Optional single argument: current partial native library to reject" }
     if (arguments.isNotEmpty()) {
         reject("real partial Rust host remains non-distributable", java.io.File(arguments[0]).inputStream(), "not readyForDistribution")

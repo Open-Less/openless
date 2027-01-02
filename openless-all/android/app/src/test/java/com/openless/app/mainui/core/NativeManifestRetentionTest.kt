@@ -6,7 +6,6 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.w3c.dom.Element
 
-/** Structural retention only: this does not certify working overlay/IME ports. */
 class NativeManifestRetentionTest {
     private val androidNs = "http://schemas.android.com/apk/res/android"
     private fun root() = File(System.getProperty("openless.android.project", "..") ?: "..")

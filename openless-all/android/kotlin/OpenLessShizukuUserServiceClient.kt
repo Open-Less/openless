@@ -11,10 +11,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import rikka.shizuku.Shizuku
 
-/**
- * Binds the Shizuku UserService for synchronous privileged operations. Recovery calls are
- * serialized; unbind removes the UserService after each operation.
- */
+/** Binds the Shizuku UserService for serialized privileged operations. */
 internal object OpenLessShizukuUserServiceClient {
     private const val TAG = "OpenLessShizukuClient"
     private const val BIND_TIMEOUT_MS = 8_000L
@@ -36,10 +33,7 @@ internal object OpenLessShizukuUserServiceClient {
         )
     }
 
-    /**
-     * Paste injection uses a daemon UserService so MTK/Xiaomi ROMs do not spawn
-     * `com.openless.app:shizuku`, where LoadedApk.makeApplicationInner NPEs.
-     */
+    /** Binds the daemon UserService for paste injection. */
     fun <T> withPasteService(context: Context, block: (IOpenLessShizukuUserService) -> T): T? {
         return bindUserService(
             context = context,

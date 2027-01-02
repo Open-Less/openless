@@ -179,11 +179,11 @@ class SettingsSecondaryStaticContractTest {
     }
 
     @Test
-    fun previewUsesTheSavedLevelWithoutClamping() {
+    fun keyboardControlsDoNotDrawASimulatedKeyboard() {
         val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
-        val preview = screen.substringAfter("private fun DictusKeyboardPreview(").substringBefore("private val ColorBlue")
-        assertTrue(preview.contains("val height = state.height.previewHeightDp.dp"))
-        assertTrue(preview.contains("modifier.fillMaxWidth().height(height)"))
+        assertFalse(screen.contains("DictusKeyboardPreview"))
+        assertFalse(screen.contains("previewHeightDp"))
+        assertTrue(screen.contains("SettingsSecondaryIntent.SetKeyboardHeight(it)"))
     }
 
     @Test

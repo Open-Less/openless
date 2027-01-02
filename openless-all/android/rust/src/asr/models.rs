@@ -1,4 +1,3 @@
-//! Core model lifecycle adapter; file download/verification/relocation remains in ModelStore.
 use super::*;
 use std::collections::HashMap;
 
@@ -204,7 +203,6 @@ impl ModelRuntimeAdapter for NativeModels {
             if !matches!(provider_type.as_str(), "sherpa-onnx" | "sherpa-onnx-local") {
                 return Err(unsupported());
             }
-            // Same repository-owned speech fixture used by the previous native host. Never microphone input.
             let pcm =
                 openless_core::audio::decode_dictation_wav(include_bytes!("local-asr-test.wav"))?;
             let audio_ms = openless_core::asr::pcm::pcm_duration_ms(pcm);

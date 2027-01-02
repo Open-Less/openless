@@ -1,9 +1,4 @@
-//! Process-local microphone admission, independent of Android/JNI/UI objects.
-//! This model validates trusted bridge receipts; it does NOT query the OS or
-//! turn backend readiness/current IME/overlay permission into microphone rights.
-//! The host binds the Core-reserved session before any engine/context await.
-//! https://developer.android.com/develop/background-work/services/fgs/service-types#microphone
-//! https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start#wiu-restrictions
+//! Process-local microphone admission and lease state machine.
 use openless_core::{BackendError, BackendErrorCode, SessionId};
 use std::{
     collections::HashMap,
@@ -40,7 +35,6 @@ impl AdmissionId {
     }
 }
 
-/// Trusted lifecycle evidence, not an assertion inferred from JNI registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerEvidence {
     pub origin: CaptureOrigin,
@@ -59,9 +53,6 @@ pub struct UserAction {
     pub permission_epoch: u64,
     pub action_id: u64,
 }
-/// Only emit after microphone startForeground promotion actually succeeded.
-/// An enqueued Intent, special-use service, permission bit or notification is
-/// not this receipt. All fields must match the already-created user admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromotionReceipt {
     pub admission_id: AdmissionId,
@@ -72,9 +63,6 @@ pub struct PromotionReceipt {
     pub permission_epoch: u64,
     pub service_generation: u64,
 }
-/// Fresh platform/lifecycle state supplied at the actual capture boundary.
-/// These values are not obtained from this registry, and must not be copied
-/// from its last successful state just to make authorization pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveEvidence {
     pub owner: OwnerEvidence,
@@ -96,7 +84,6 @@ pub struct LeaseIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RevokedLease {
     pub identity: LeaseIdentity,
-    /// Ask Core to stop/cancel only this session. This is NOT a release permit.
     pub session_to_cancel: Option<SessionId>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,8 +182,6 @@ impl CaptureLeaseRegistry {
             .map_err(|_| invalid("capture registry lock poisoned"))
     }
 
-    /// New permission epochs invalidate old requests, even after regrant. A
-    /// permission prompt result never replays a consumed action automatically.
     pub fn set_permission(
         &self,
         epoch: u64,
@@ -269,8 +254,6 @@ impl CaptureLeaseRegistry {
         }))
     }
 
-    /// Must be called by a real user handler with fresh monotonic request/action
-    /// identities. Failed permission/eligibility attempts still consume them.
     pub fn begin(
         &self,
         action: UserAction,
@@ -390,8 +373,6 @@ impl CaptureLeaseRegistry {
         Ok(())
     }
 
-    /// Exactly one real Core reservation may bind. Never call this implicitly
-    /// from authorize() when an unknown session reaches the recorder.
     pub fn bind(
         &self,
         id: AdmissionId,
@@ -432,8 +413,6 @@ impl CaptureLeaseRegistry {
         Ok(())
     }
 
-    /// Pure validation of an existing binding and fresh externally-observed
-    /// state. It performs no platform actions and never auto-admits a session.
     pub fn authorize(
         &self,
         session: SessionId,
@@ -466,9 +445,6 @@ impl CaptureLeaseRegistry {
         Ok(())
     }
 
-    /// Call only from actual recorder/Core started acknowledgement, not from a
-    /// void JNI spawn or queued service Intent. Start TTL then no longer limits
-    /// a long recording; live authorization/revocation still applies.
     pub fn capture_started(&self, session: SessionId, now: Instant) -> Result<(), BackendError> {
         let mut state = self.lock()?;
         let id = *state
@@ -504,8 +480,6 @@ impl CaptureLeaseRegistry {
             a.action.origin == origin && a.action.owner_generation == generation
         }))
     }
-    /// Destruction is a revocation, NOT release confirmation. Keep the receipt
-    /// until actual capture cleanup settles it; old service events do nothing.
     pub fn service_destroyed(&self, generation: u64) -> Result<Vec<RevokedLease>, BackendError> {
         let mut state = self.lock()?;
         let Some((id, current)) = state.service else {
@@ -518,8 +492,6 @@ impl CaptureLeaseRegistry {
         Ok(revoke_where(&mut state, |a| a.id == id))
     }
 
-    /// Exact recorder cleanup confirmation. Err is terminal quarantine; a later
-    /// stale Ok cannot clear it or release another service/session owner.
     pub fn released(
         &self,
         session: SessionId,
@@ -532,8 +504,6 @@ impl CaptureLeaseRegistry {
             .ok_or_else(|| denied("release belongs to an unknown Core session"))?;
         finish(&mut state, id, Some(session), outcome)
     }
-    /// Only valid while Core has never bound this admission. The mutex prevents
-    /// a concurrent reservation from binding after this safe no-capture settle.
     pub fn abandon_unbound(&self, id: AdmissionId) -> Result<ReleasePermit, BackendError> {
         let mut state = self.lock()?;
         let a = state
@@ -548,8 +518,6 @@ impl CaptureLeaseRegistry {
             _ => unreachable!(),
         }
     }
-    /// Trusted recorder-preflight outcome only: never use a generic Core error,
-    /// timeout or cancellation as proof that no native resource was acquired.
     pub fn settle_start_without_native_capture(
         &self,
         id: AdmissionId,

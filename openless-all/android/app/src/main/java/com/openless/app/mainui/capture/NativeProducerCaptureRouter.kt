@@ -4,8 +4,7 @@ import com.openless.app.CaptureProducerOwner
 import com.openless.app.CaptureProducerSource
 import com.openless.app.OpenLessProducerCaptureBridge
 
-/** Separate producer state machines; an overlay command can never address an
- * IME request, and either producer's lifecycle cannot revoke the other. */
+/** Routes capture commands and revocations separately for IME and overlay producers. */
 class NativeProducerCaptureRouter(
     private val ime:OpenLessProducerCaptureBridge,
     private val overlay:OpenLessProducerCaptureBridge,

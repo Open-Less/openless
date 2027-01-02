@@ -3,8 +3,7 @@ package com.openless.app.mainui.core
 import org.json.JSONObject
 import java.util.UUID
 
-/** Metadata-only view of an identified Core frame. No transcript, clipboard or
- * control authority is projected through this external-session mirror. */
+/** Metadata-only parser for identified Core capsule frames. */
 internal object NativeCapsuleFrames {
     data class Frame(val state:String,val message:String?,val level:Float,val sessionId:String)
     fun decode(raw:String):Frame? = runCatching {

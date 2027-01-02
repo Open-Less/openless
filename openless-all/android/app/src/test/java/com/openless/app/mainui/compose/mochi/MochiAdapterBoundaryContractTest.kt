@@ -34,7 +34,7 @@ class MochiAdapterBoundaryContractTest {
                 + "[\\w.]*\\s*(?:as\\s+\\w+)?\\s*$"
         )
         val violations = Files.walk(featureRoot).use { paths ->
-            paths.filter {
+            paths.iterator().asSequence().filter {
                 it.isRegularFile() && it.toString().endsWith(".kt") &&
                     !it.startsWith(adapterRoot)
             }

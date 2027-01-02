@@ -174,6 +174,8 @@ impl LocalAsrRuntime {
     }
 }
 
+pub const SHERPA_ZIPFORMER_ZH_14M_ID: &str = "zipformer-zh-14m-streaming";
+
 const FOUNDRY_MODEL_ALIASES: &[&str] = &[
     "whisper-small",
     "whisper-medium",
@@ -189,6 +191,8 @@ const SHERPA_MODEL_ALIASES: &[&str] = &[
     "whisper-large-v3-multi",
     "qwen3-asr-0.6b-int8",
     "zipformer-bilingual-zh-en-streaming",
+    #[cfg(any(target_os = "android", test))]
+    SHERPA_ZIPFORMER_ZH_14M_ID,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -238,6 +242,8 @@ impl LocalAsrTarget {
             "paraformer-zh" => Some(SherpaModelFamily::Paraformer),
             "whisper-small-multi" | "whisper-large-v3-multi" => Some(SherpaModelFamily::Whisper),
             "qwen3-asr-0.6b-int8" => Some(SherpaModelFamily::Qwen3Asr),
+            #[cfg(any(target_os = "android", test))]
+            SHERPA_ZIPFORMER_ZH_14M_ID => Some(SherpaModelFamily::Zipformer),
             "zipformer-bilingual-zh-en-streaming" => Some(SherpaModelFamily::Zipformer),
             _ => None,
         }
@@ -247,7 +253,7 @@ impl LocalAsrTarget {
         if self.runtime != LocalAsrRuntime::SherpaOnnx {
             return None;
         }
-        Some(if self.model_id == "zipformer-bilingual-zh-en-streaming" {
+        Some(if self.sherpa_family() == Some(SherpaModelFamily::Zipformer) {
             LocalAsrExecutionMode::Online
         } else {
             LocalAsrExecutionMode::Offline

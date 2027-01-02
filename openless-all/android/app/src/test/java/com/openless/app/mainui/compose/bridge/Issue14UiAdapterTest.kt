@@ -16,6 +16,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.RuntimeEnvironment
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = Application::class, sdk = [28])
 class Issue14UiAdapterTest {
     private class Steps : Executor {
         private val tasks = ArrayDeque<Runnable>()

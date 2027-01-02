@@ -301,6 +301,7 @@ data class OpenLessSpacing(
     val tabBar: Dp = 62.dp,
     val fab: Dp = 56.dp,
     val searchBar: Dp = 48.dp,
+    val control: Dp = 12.dp,
     val icon: Dp = 22.dp,
     val progress: Dp = 20.dp,
 )

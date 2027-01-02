@@ -19,7 +19,7 @@ class OpenLessDesignSystemBoundaryTest {
                 + "[\\w.]*\\s*(?:as\\s+\\w+)?\\s*$",
         )
         val violations = Files.walk(composeRoot).use { files ->
-            files.filter { it.isRegularFile() && it.toString().endsWith(".kt") }
+            files.iterator().asSequence().filter { it.isRegularFile() && it.toString().endsWith(".kt") }
                 .filter { !it.startsWith(designSystemRoot) }
                 .flatMap { file ->
                     forbidden.findAll(file.readText()).map { "${file.fileName}: ${it.value.trim()}" }.asSequence()

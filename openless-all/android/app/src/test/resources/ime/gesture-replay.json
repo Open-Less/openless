@@ -1,0 +1,8 @@
+[
+  {"case":"two pointers","events":["down:0","down:1","up:0","up:1"],"taps":2},
+  {"case":"cancel","events":["down:1","cancel","up:1"],"taps":0},
+  {"case":"repeat backpressure","events":["delete:1","tick:400","tick:600","cancel","tick:800"],"deletes":1},
+  {"case":"late result","events":["offer:1","offer:2","frame"],"published":[2]},
+  {"case":"editor switch","events":["down:1","offer:1","switch","frame","up:1"],"published":[],"taps":0},
+  {"case":"paging","events":["page:64","page:64","page:96"],"offset":128}
+]

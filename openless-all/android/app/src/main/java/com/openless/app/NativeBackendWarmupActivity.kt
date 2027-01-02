@@ -10,7 +10,7 @@ import com.openless.app.mainui.navigation.NativeEntryPoints
 
 /** Keeps legacy component/API identities while replacing activity-based cold
  * boot with process-owned background Core initialization. This compatibility
- * Activity is never needed by ensureBackendReady and never hosts a WebView. */
+ * Activity is never needed by ensureBackendReady and never hosts embedded content. */
 class OpenLessBackendWarmupActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

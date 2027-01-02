@@ -1,6 +1,4 @@
-//! Strict capture-time Android accessibility insertion. Only opaque target tokens
-//! cross JNI; document text stays in the accessibility process and is never prompt
-//! context. No current-focus recapture, clipboard or Shizuku fallback exists.
+//! Capture-time Android accessibility text insertion using opaque target tokens.
 use futures_util::future::BoxFuture;
 use openless_core::{
     BackendError, BackendErrorCode, CapturedTextTarget, DictationContext, InsertOutcome,
@@ -27,6 +25,7 @@ trait TargetBridge: Send + Sync {
     fn capture(&self) -> Result<String, BackendError>;
     fn finish(&self, token: &str, text: &str) -> Result<(), BackendError>;
     fn abort(&self, token: &str);
+    fn copy_fallback(&self, _text: &str) -> Result<(), BackendError> { Err(unavailable()) }
 }
 struct JavaBridge;
 impl JavaBridge {
@@ -39,7 +38,10 @@ impl JavaBridge {
                 loader,
                 "com.openless.app.mainui.capture.NativeCapturedInsertion",
             )?;
-            let value = if let Some(token) = token {
+            let value = if method == "copyFallback" {
+                let text = env.new_string(text.ok_or("missing fallback text")?).map_err(|_| "fallback text unavailable")?;
+                env.call_static_method(class, method, "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(text.as_ref())])
+            } else if let Some(token) = token {
                 let jt = env
                     .new_string(token)
                     .map_err(|_| "insertion token unavailable")?;
@@ -78,10 +80,18 @@ impl JavaBridge {
         .map_err(|_| unavailable())
     }
 }
+fn valid_target_token(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() == 36
+        && [8, 13, 18, 23].iter().all(|&index| bytes[index] == b'-')
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit()
+        })
+}
 impl TargetBridge for JavaBridge {
     fn capture(&self) -> Result<String, BackendError> {
         let token = Self::call("capture", None, None)?;
-        if token.len() != 36 || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        if !valid_target_token(&token) {
             return Err(unavailable());
         }
         Ok(token)
@@ -97,18 +107,17 @@ impl TargetBridge for JavaBridge {
     fn abort(&self, token: &str) {
         let _ = Self::call("abort", Some(token), None);
     }
+    fn copy_fallback(&self, text: &str) -> Result<(), BackendError> {
+        if Self::call("copyFallback", None, Some(text))? == "copied" { Ok(()) } else { Err(unavailable()) }
+    }
 }
 
-/// Install in BackendDependencies.text_inserter. MAIN/IME must continue to use
-/// insert_text=false; only admitted overlay ordinary dictation opts into this.
 pub fn make_inserter() -> Arc<dyn TextInserter> {
     Arc::new(NativeInserter {
         bridge: Arc::new(JavaBridge),
         captured: None,
     })
 }
-// Drop never invokes platform IPC on the dropping thread. Failed/shutdown
-// scheduling leaves only the bounded Java TTL fallback, never a new target write.
 static CLEANUPS: AtomicUsize = AtomicUsize::new(0);
 struct TokenLease {
     bridge: Arc<dyn TargetBridge>,
@@ -158,7 +167,6 @@ impl Drop for TokenLease {
         let permit = CleanupPermit;
         let bridge = self.bridge.clone();
         let token = std::mem::take(&mut self.token);
-        // Tokio shutdown may discard a queued closure; permit is still dropped.
         runtime.spawn_blocking(move || {
             let _permit = permit;
             bridge.abort(&token);
@@ -172,7 +180,6 @@ struct NativeInserter {
 fn begin_captured(
     token: Result<Arc<TokenLease>, BackendError>,
 ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-    // The future itself owns the lease before its first poll.
     Box::pin(async move {
         Ok(Arc::new(InsertionSession { lease: token? }) as Arc<dyn TextInsertionSession>)
     })
@@ -182,8 +189,6 @@ impl TextInserter for NativeInserter {
         true
     }
     fn capture_target(&self) -> Option<CapturedTextTarget> {
-        // Always return a frozen adapter, including an explicit failed capture.
-        // Returning None would permit fallback to a newly focused target later.
         let result = self
             .bridge
             .capture()
@@ -213,7 +218,42 @@ impl TextInserter for NativeInserter {
                     .ok_or_else(rejected)
             })
             .and_then(|result| result);
-        begin_captured(token)
+        match token {
+            // No target existed at capture time. Do not fail transcription or
+            // recapture a later editor: explicitly return a clipboard outcome.
+            Err(error) if self.captured.is_some() && error.code == BackendErrorCode::Unsupported => {
+                let session = ClipboardInsertionSession { bridge: self.bridge.clone(), state: AtomicU8::new(0) };
+                Box::pin(async move { Ok(Arc::new(session) as Arc<dyn TextInsertionSession>) })
+            }
+            other => begin_captured(other),
+        }
+    }
+}
+struct ClipboardInsertionSession {
+    bridge: Arc<dyn TargetBridge>,
+    state: AtomicU8,
+}
+impl TextInsertionSession for ClipboardInsertionSession {
+    fn supports_streaming(&self) -> bool { false }
+    fn write(&self, _text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    fn copy(&self, _text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+        if text.is_empty() || text.encode_utf16().count() > 131072 || self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Box::pin(async { Err(rejected()) });
+        }
+        let bridge = self.bridge.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || bridge.copy_fallback(&text)).await.map_err(|_| rejected())??;
+            Ok(InsertOutcome::CopiedFallback)
+        })
+    }
+    fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        let _ = self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire);
+        Box::pin(async { Ok(()) })
     }
 }
 struct InsertionSession {
@@ -232,8 +272,6 @@ impl TextInsertionSession for InsertionSession {
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let lease = self.lease.clone();
         Box::pin(async move {
-            // Reserve only on first poll. An abandoned unpolled finish future
-            // must leave cancellation/Drop able to erase the captured target.
             if text.is_empty()
                 || lease
                     .state

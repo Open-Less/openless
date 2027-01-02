@@ -1,8 +1,7 @@
-//! Public Ice dictionary refreshes. No editor text or user dictionaries enter this module.
-//! A ready snapshot is selected only on the next engine initialization.
+//! Public Ice IME dictionary snapshot updater.
+use crate::fs_ops as fs;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -91,7 +90,7 @@ fn snapshot(base: &Path, sha: &str) -> Option<PathBuf> {
         ])
     {
         let meta = fs::symlink_metadata(path.join(name)).ok()?;
-        if !meta.is_file() || meta.len() == 0 {
+        if !meta.is_file() || meta.is_empty() {
             return None;
         }
     }
@@ -180,7 +179,6 @@ fn table(source: &[u8], name: &str, sha: &str) -> Result<Vec<u8>, String> {
     let (header, body) = text
         .split_once("\n...\n")
         .ok_or("missing dictionary header")?;
-    // The base table has a substantial upstream change log before its YAML header.
     if header.len() > 1024 * 1024 || header.contains("import_tables:") {
         return Err("unsupported dictionary header".into());
     }
@@ -215,8 +213,7 @@ fn copy_base(base: &Path, stage: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// At most weekly on success and daily after failures. This only stages public data;
-/// it never reloads a live composition or writes learned words to the network.
+/// Stage a public dictionary update (weekly on success, daily after failures).
 pub async fn update(base: &Path, force: bool) -> Result<DictionaryStatus, String> {
     if RUNNING
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
@@ -290,8 +287,7 @@ pub async fn update(base: &Path, force: bool) -> Result<DictionaryStatus, String
         fs::write(stage.join("rime-ice-LICENSE"), license).map_err(|_| "write dictionary license")?;
         fs::write(stage.join("openless-public-revision.txt"), sha).map_err(|_| "write dictionary revision")?;
         let destination = root(base).join(sha);
-        if destination.exists() {
-            // Never overwrite a snapshot an existing engine might still read.
+        if crate::fs_ops::exists(&destination).unwrap_or(false) {
             if snapshot(base, sha).is_none() { return Err("dictionary snapshot already exists but is incomplete".into()); }
         } else { fs::rename(&stage, &destination).map_err(|_| "publish dictionary snapshot")?; }
         let _guard = META.lock();
@@ -301,8 +297,6 @@ pub async fn update(base: &Path, force: bool) -> Result<DictionaryStatus, String
         let result = status(base, &state);
         let keep = [revision(&state.active).to_owned(), revision(&state.ready).to_owned(), revision(&state.previous).to_owned()];
         drop(_guard);
-        // Retain the running, pending and rollback versions only. This root
-        // contains public snapshots, never the adjacent personal profile.
         if let Ok(entries) = fs::read_dir(root(base)) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -313,7 +307,6 @@ pub async fn update(base: &Path, force: bool) -> Result<DictionaryStatus, String
         }
         Ok(result)
     }.await;
-    // Only our unique temporary cache is removed. Bundled data and personal databases are untouched.
     let _ = fs::remove_dir_all(&stage);
     result
 }
@@ -335,8 +328,6 @@ mod tests {
         fs::create_dir_all(&temp).unwrap();
         let base = temp.join(BUNDLED_DIRECTORY);
         copy_base(&source, &base).unwrap();
-        // Represent an older installed release so the full download/stage path
-        // is exercised even when upstream currently matches the bundled revision.
         save_state(
             &base,
             &State {

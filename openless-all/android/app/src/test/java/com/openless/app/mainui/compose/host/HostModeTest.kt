@@ -31,6 +31,8 @@ import java.nio.file.Path
 import java.util.Locale
 import kotlin.io.path.readText
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [28])
 class HostModeTest {
     @Test fun settingsSaveFailureMappingKeepsTypedOutcomeClasses() {
         assertTrue(settingsSaveFailureFor("expected revision 3, actual revision 4", 3L)

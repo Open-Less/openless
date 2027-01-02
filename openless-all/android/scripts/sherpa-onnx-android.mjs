@@ -1,16 +1,4 @@
-/**
- * Fetches the official sherpa-onnx Android libraries that local ASR links on
- * arm64 Android builds.
- *
- * The sherpa-onnx crate downloads prebuilt libraries for desktop targets only;
- * for Android it reads SHERPA_ONNX_LIB_DIR. This pins the release, checks the
- * archive's size and SHA-256, and extracts the arm64-v8a
- * libsherpa-onnx-c-api.so and libonnxruntime.so into a cache under
- * src-tauri/target/, so a build never links an unverified download.
- *
- * Usage (also called by run-android-tauri-build.mjs):
- *   node ../android/scripts/sherpa-onnx-android.mjs   # prints the library directory
- */
+/** Downloads and verifies prebuilt sherpa-onnx arm64 Android libraries. */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -19,7 +7,6 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-// Must match the sherpa-onnx crate version in src-tauri/Cargo.toml.
 export const SHERPA_ONNX_VERSION = '1.13.8';
 export const SHERPA_ONNX_ANDROID_ARCHIVE = {
   name: `sherpa-onnx-v${SHERPA_ONNX_VERSION}-android.tar.bz2`,
@@ -27,18 +14,17 @@ export const SHERPA_ONNX_ANDROID_ARCHIVE = {
   sizeBytes: 46_093_321,
   sha256: '2ff63469a71cb6009aa2e3ed5f4a670f8abdcbe4bb9ffd23776afc792a6b4f44',
 };
-/** The only ABI local ASR is built for; the others stay cloud-only. */
 export const SHERPA_ONNX_ANDROID_ABI = 'arm64-v8a';
-/** What the app links and ships: libopenless_lib.so needs the C API, which needs onnxruntime. */
 export const SHERPA_ONNX_ANDROID_LIBS = ['libsherpa-onnx-c-api.so', 'libonnxruntime.so'];
 
-const appRoot = fileURLToPath(new URL('../../app/', import.meta.url));
+const androidRoot = fileURLToPath(new URL('../', import.meta.url));
+const defaultCacheRoot = process.env.OPENLESS_CACHE_ROOT || join(androidRoot, 'build');
 
-export function sherpaOnnxAndroidCacheDir(root = appRoot) {
-  return join(root, 'src-tauri', 'target', 'sherpa-onnx-android', `v${SHERPA_ONNX_VERSION}`);
+export function sherpaOnnxAndroidCacheDir(root = defaultCacheRoot) {
+  return join(root, 'android-target', 'sherpa-onnx-prebuilt');
 }
 
-export function sherpaOnnxAndroidLibDir(root = appRoot) {
+export function sherpaOnnxAndroidLibDir(root = defaultCacheRoot) {
   return join(sherpaOnnxAndroidCacheDir(root), 'jniLibs', SHERPA_ONNX_ANDROID_ABI);
 }
 
@@ -48,10 +34,8 @@ async function sha256Of(path) {
   return hash.digest('hex');
 }
 
-/** Returns the directory holding the verified arm64 libraries, downloading them first if needed. */
-export async function ensureSherpaOnnxAndroidLibs({ root = appRoot, log = console.log } = {}) {
+export async function ensureSherpaOnnxAndroidLibs({ env = process.env, root = env.OPENLESS_CACHE_ROOT || defaultCacheRoot, log = console.log } = {}) {
   const libDir = sherpaOnnxAndroidLibDir(root);
-  if (SHERPA_ONNX_ANDROID_LIBS.every((lib) => existsSync(join(libDir, lib)))) return libDir;
 
   const cacheDir = sherpaOnnxAndroidCacheDir(root);
   mkdirSync(cacheDir, { recursive: true });

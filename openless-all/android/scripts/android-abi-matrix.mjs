@@ -1,9 +1,4 @@
-/**
- * Android ABI matrix helpers for CI (#1103).
- *
- * CLI target names match `tauri android build --target`.
- * Gradle ABI folder names match APK lib/ layout.
- */
+/** Android ABI target matrix mapping CLI names to Gradle ABI folders. */
 
 export const ANDROID_ABI_MATRIX = [
   {
@@ -53,10 +48,7 @@ export function entryForGradleAbi(gradleAbi) {
   return entry;
 }
 
-/**
- * Parse a comma/space-separated ABI list or the keyword "all".
- * Empty / whitespace → defaultAbis.
- */
+/** Parses a comma/space-separated ABI list or "all", defaulting to defaultAbis. */
 export function parseAndroidAbis(raw, { defaultAbis = ['aarch64'] } = {}) {
   const text = (raw ?? '').trim();
   if (!text) {
